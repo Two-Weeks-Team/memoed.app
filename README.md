@@ -21,7 +21,7 @@ Memoed separates what you experienced from what you read, links answers to their
 
 This repository contains research, design contracts and reproducible experiments. Experimental observations identify their actual SDK, model, device and input. Synthetic checks and planned acceptance targets are distinct from working product integrations.
 
-The interactive UX package and full product specification are maintained as separate deliverables. Their integration requires a consistent source, assets and validation snapshot. The repository does not currently claim complete native applications for all target platforms.
+The [product plan](docs/product/plan.md) and [73-page PDF](output/pdf/Memoed_Product_Plan.pdf) define the cross-platform experience, current technology contracts and acceptance gates. [Requirements coverage](docs/validation/product-coverage.md) and [UX acceptance](docs/validation/product-ux.md) distinguish documented designs from product execution. The interactive preview remains a separate deliverable; complete native applications for all target platforms are not yet verified.
 
 ## Local validation
 

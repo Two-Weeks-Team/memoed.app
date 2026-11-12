@@ -23,7 +23,10 @@ __pycache__/
 .venv/
 .DS_Store
 tmp/
-output/
+output/*
+!output/pdf/
+output/pdf/*
+!output/pdf/Memoed_Product_Plan.pdf
 test-results/
 preview/review/run-*/
 *.tsbuildinfo
