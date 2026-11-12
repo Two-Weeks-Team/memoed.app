@@ -1,0 +1,30 @@
+# Local credentials and signing
+.env
+.env.*
+!.env.example
+GoogleService-Info.plist
+*.p8
+*.p12
+*.mobileprovision
+*.xcuserstate
+xcuserdata/
+# Dependency and build products
+node_modules/
+dist/
+DerivedData/
+build/
+.build/
+.spm/
+.models/
+ios-lab/Vendor/
+# Tool output
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+tmp/
+output/
+test-results/
+preview/review/run-*/
+*.tsbuildinfo
+firebase-debug.log

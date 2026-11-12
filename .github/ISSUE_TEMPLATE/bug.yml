@@ -1,0 +1,16 @@
+name: Bug report
+description: Report unexpected behavior using synthetic data
+title: "[Bug] "
+body:
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction and environment
+      description: Expected behavior, actual behavior, versions and synthetic steps. Exclude secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and scope
+      description: State whether this is a mock, browser, device, network or user observation.

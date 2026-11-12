@@ -1,0 +1,37 @@
+# Memoed
+
+A personal memory agent connecting lived experiences and saved knowledge to evidence-based preparation.
+
+Memoed separates what you experienced from what you read, links answers to their original media, and updates preparation when you correct a memory. The product targets equivalent iOS and Android workflows with Chrome, macOS and Windows workspaces.
+
+## Explore the project
+
+| Read in this order | Purpose |
+|---|---|
+| [Research](docs/research/README.md) | User problem, platform capabilities, official sources and model/cost choices |
+| [Product](docs/product/README.md) | Memory capture, questions, original evidence and preparation |
+| [Architecture](docs/architecture/README.md) | Sources, ContextSets, goals, permissions and corrections |
+| [Decisions](docs/decisions/README.md) | Alternatives, selected contracts and open questions |
+| [Implementation](docs/implementation/README.md) | Schemas, modules, reproducible builds and integration boundaries |
+| [Experiments](ios-lab/README.md) | Synthetic device studies, observed results and limitations |
+| [Validation](docs/validation/README.md) | Counterexamples, evaluation protocols and reproducible checks |
+| [Submission](docs/submission/README.md) | Requirements, English materials and judge access |
+
+## Execution status
+
+This repository contains research, design contracts and reproducible experiments. Experimental observations identify their actual SDK, model, device and input. Synthetic checks and planned acceptance targets are distinct from working product integrations.
+
+The interactive UX package and full product specification are maintained as separate deliverables. Their integration requires a consistent source, assets and validation snapshot. The repository does not currently claim complete native applications for all target platforms.
+
+## Local validation
+
+```bash
+python3 -m unittest discover -s scripts/tests -v
+python3 scripts/check_repository.py
+```
+
+Experiment setup and additional checks are described in [ios-lab](ios-lab/README.md). No credentials or paid model calls are required by documentation CI.
+
+## Rights and security
+
+Project-authored code and documentation are provided under [MIT](LICENSE). Third-party dependencies and media retain their own terms; see [notices](THIRD_PARTY_NOTICES.md). Never commit Firebase settings, tokens, signing material or personal records. See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
