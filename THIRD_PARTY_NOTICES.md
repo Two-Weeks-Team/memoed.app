@@ -9,5 +9,7 @@ The root MIT license applies to project-authored material. External SDKs, model 
 - Synthetic assets carry input/build provenance. Future generated or third-party media must record origin, license and transformation steps alongside its manifest.
 - The product-plan PDF embeds subsets of KoPubWorld Batang and KoPubWorld Dotum fonts. These embedded font programs retain their own terms and are not relicensed under the project MIT license.
 - SDK/OS inference availability, experimental features and cloud data processing are governed by provider terms independently of this source license.
+- The PDF design refinement method and its adaptation in `scripts/pdf/build_value_proposal.py` credit Unslop by Damir Sokolovsky (@heydamir), licensed CC BY 4.0: https://heydamir.design/unslop. This attribution is also retained in the PDF and reference notes; the root MIT license does not replace that license.
+- The PDF uses KoPubWorld Dotum and Batang. Font files are not vendored; supply the named installed fonts when rebuilding and retain their applicable font terms.
 
 Review the complete dependency and asset list before redistribution. An upstream license is not replaced by the project license.

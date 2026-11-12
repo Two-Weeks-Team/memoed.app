@@ -23,10 +23,13 @@ __pycache__/
 .venv/
 .DS_Store
 tmp/
+!references/ios-lab/source/tmp/
+!references/ios-lab/source/tmp/**
 output/*
 !output/pdf/
 output/pdf/*
 !output/pdf/Memoed_Product_Plan.pdf
+!output/pdf/Memoed_v5_Value_Proposal.pdf
 test-results/
 preview/review/run-*/
 *.tsbuildinfo
