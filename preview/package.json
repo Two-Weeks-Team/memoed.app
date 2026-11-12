@@ -1,7 +1,7 @@
 {
   "name": "memoed-preview",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "description": "Memoed Grand Prize synthetic UX preview (synthetic data, simulated AI; no real inference)",
   "scripts": {
