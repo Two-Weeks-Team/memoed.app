@@ -19,7 +19,7 @@ esac
 cc -std=c11 -Wall -Wextra -Werror adapters/native/smoke.c -L target/debug -lmemoed_native -Wl,-rpath,"$PWD/target/debug" -o target/core-c
 target/core-c
 cc -std=c11 -Wall -Wextra -Werror -fPIC "$shared" -I "$jdk/include" -I "$jdk/include/$platform" adapters/android/memoed_jni.c -L target/debug -lmemoed_native -Wl,-rpath,"$PWD/target/debug" -o "target/debug/$libname"
-javac -d target/core-java adapters/android/example/memoed/*.java
+javac -encoding UTF-8 -d target/core-java adapters/android/example/memoed/*.java
 java -Djava.library.path=target/debug -cp target/core-java example.memoed.Consumer
 python3 scripts/core/check_host_examples.py jni
 if [[ "$platform" == darwin ]]; then
