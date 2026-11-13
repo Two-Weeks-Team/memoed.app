@@ -14,6 +14,12 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$compiler"
 cargo build -p memoed-native --target aarch64-linux-android --locked
 "$compiler" -std=c11 -Wall -Wextra -Werror -fPIC -shared adapters/android/memoed_jni.c target/aarch64-linux-android/debug/libmemoed_native.a -ldl -llog -lm -Wl,--version-script=adapters/android/exports.map -o target/aarch64-linux-android/debug/libmemoed_jni.so
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-readelf" -h target/aarch64-linux-android/debug/libmemoed_jni.so
-"$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-nm" -D --defined-only target/aarch64-linux-android/debug/libmemoed_jni.so | rg 'Java_example_memoed_MemoedCore_process'
-"$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-nm" -D --defined-only target/aarch64-linux-android/debug/libmemoed_native.so | rg ' memoed_process_v1$'
+python3 - "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-nm" <<'PYTHON'
+import subprocess,sys
+for library,symbol in [('libmemoed_jni.so','Java_example_memoed_MemoedCore_process'),('libmemoed_native.so','memoed_process_v1')]:
+ output=subprocess.check_output([sys.argv[1],'-D','--defined-only','target/aarch64-linux-android/debug/'+library],text=True)
+ names={line.split()[-1].split('@')[0] for line in output.splitlines() if line.split()}
+ assert symbol in names,(library,symbol)
+ print(library,symbol,'exported')
+PYTHON
 echo 'Android arm64 API26 Rust library + JNI shared library built; device execution NOT_RUN'
