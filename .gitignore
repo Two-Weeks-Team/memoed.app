@@ -34,3 +34,10 @@ test-results/
 preview/review/run-*/
 *.tsbuildinfo
 firebase-debug.log
+# Rust core build products
+/target/
+/adapters/web/pkg/
+.superpowers/
+
+/adapters/windows/bin/
+/adapters/windows/obj/

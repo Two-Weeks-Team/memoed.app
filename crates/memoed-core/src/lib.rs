@@ -1,0 +1,184 @@
+//! Deterministic decisions over host-owned, trusted snapshots. No I/O or persistence.
+#![forbid(unsafe_code)]
+pub mod audio;
+pub mod domain;
+
+pub use audio::{AudioReport, audio_gate};
+pub use domain::*;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InputTooLarge,
+    OutputTooLarge,
+    InvalidUtf8,
+    InvalidJson,
+    UnsupportedSchema,
+    InvalidWav,
+    UnsupportedAudio,
+    DurationExceeded,
+    InvalidField,
+    OriginalMismatch,
+    StaleRevision,
+    RevisionExhausted,
+    Deleted,
+    UnknownSource,
+    DuplicateSource,
+    PlaceMismatch,
+    UnconfirmedVisit,
+    InvalidState,
+    InternalError,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreError {
+    pub code: ErrorCode,
+}
+impl From<ErrorCode> for CoreError {
+    fn from(code: ErrorCode) -> Self {
+        Self { code }
+    }
+}
+pub type CoreResult<T> = Result<T, CoreError>;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    AudioGate {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        wav: Vec<u8>,
+    },
+    Create {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        original: Original,
+    },
+    Apply {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        record: Record,
+        #[serde(rename = "originalId")]
+        original_id: String,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        event: Event,
+    },
+    Project {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        record: Record,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+    },
+    ValidateDependencies {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        records: Vec<Record>,
+        sources: Vec<SourceRef>,
+    },
+    CheckAnswer {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        records: Vec<Record>,
+        claim: AnswerClaim,
+    },
+}
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Decision {
+    Audio(AudioReport),
+    Record(Box<Record>),
+    Projection(Projection),
+    Answer(CheckedAnswer),
+    Dependencies(DependencyCheck),
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    pub schema_version: u32,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<CoreError>,
+}
+impl Response {
+    pub fn from_result(result: CoreResult<Decision>) -> Self {
+        match result {
+            Ok(result) => Self {
+                schema_version: 1,
+                ok: true,
+                result: Some(result),
+                error: None,
+            },
+            Err(error) => Self {
+                schema_version: 1,
+                ok: false,
+                result: None,
+                error: Some(error),
+            },
+        }
+    }
+}
+pub fn decide(request: Request) -> CoreResult<Decision> {
+    let schema = match &request {
+        Request::AudioGate { schema_version, .. }
+        | Request::Create { schema_version, .. }
+        | Request::Apply { schema_version, .. }
+        | Request::Project { schema_version, .. }
+        | Request::ValidateDependencies { schema_version, .. }
+        | Request::CheckAnswer { schema_version, .. } => *schema_version,
+    };
+    if schema != SCHEMA_VERSION {
+        return Err(ErrorCode::UnsupportedSchema.into());
+    }
+    match request {
+        Request::AudioGate { wav, .. } => audio_gate(&wav).map(Decision::Audio),
+        Request::Create { original, .. } => {
+            Record::new(original).map(|record| Decision::Record(Box::new(record)))
+        }
+        Request::Apply {
+            record,
+            original_id,
+            expected_revision,
+            event,
+            ..
+        } => apply(&record, &original_id, expected_revision, event)
+            .map(|record| Decision::Record(Box::new(record))),
+        Request::Project {
+            record,
+            expected_revision,
+            ..
+        } => project(&record, expected_revision).map(Decision::Projection),
+        Request::ValidateDependencies {
+            records, sources, ..
+        } => validate_dependencies(&records, &sources).map(Decision::Dependencies),
+        Request::CheckAnswer { records, claim, .. } => {
+            check_answer(&records, &claim).map(Decision::Answer)
+        }
+    }
+}
+/// One UTF-8 JSON document, at most 4 MiB; always returns one bounded JSON response.
+pub fn process_json(input: &[u8]) -> Vec<u8> {
+    let result = if input.len() > MAX_INPUT_BYTES {
+        Err(ErrorCode::InputTooLarge.into())
+    } else if std::str::from_utf8(input).is_err() {
+        Err(ErrorCode::InvalidUtf8.into())
+    } else {
+        serde_json::from_slice(input)
+            .map_err(|_| ErrorCode::InvalidJson.into())
+            .and_then(decide)
+    };
+    let response = Response::from_result(result);
+    match serde_json::to_vec(&response) {
+        Ok(bytes) if bytes.len() <= MAX_OUTPUT_BYTES => bytes,
+        Ok(_) => br#"{"schemaVersion":1,"ok":false,"error":{"code":"output_too_large"}}"#.to_vec(),
+        Err(_) => br#"{"schemaVersion":1,"ok":false,"error":{"code":"internal_error"}}"#.to_vec(),
+    }
+}

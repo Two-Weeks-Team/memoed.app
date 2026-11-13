@@ -1,0 +1,4 @@
+module CMemoed {
+    header "../native/memoed.h"
+    export *
+}

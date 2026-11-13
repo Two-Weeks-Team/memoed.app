@@ -12,6 +12,7 @@ Memoed separates what you experienced from what you read, links answers to their
 | [Product](docs/product/README.md) | Memory capture, questions, original evidence and preparation |
 | [Architecture](docs/architecture/README.md) | Sources, ContextSets, goals, permissions and corrections |
 | [Decisions](docs/decisions/README.md) | Alternatives, selected contracts and open questions |
+| [Rust common core](docs/rust-core/README.md) | Reusable decision engine, five-platform adapters, API contracts and executable fixtures |
 | [Implementation](docs/implementation/README.md) | Schemas, modules, reproducible builds and integration boundaries |
 | [Experiments](ios-lab/README.md) | Synthetic device studies, observed results and limitations |
 | [Validation](docs/validation/README.md) | Counterexamples, evaluation protocols and reproducible checks |

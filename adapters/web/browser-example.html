@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Memoed WASM core consumer</title>
+<pre id="result">Loading generated WASM…</pre>
+<script type="module">
+import init, * as wasm from '../../target/web-pkg/memoed_wasm.js';
+import {createMemoedCore} from './memoed.mjs';
+const output=document.querySelector('#result');
+try {
+ await init();
+ const core=createMemoedCore(wasm);
+ const response=core({schemaVersion:1,operation:'check_answer',records:[],claim:{placeId:'gangmun',visited:false,sources:[]}});
+ output.textContent=JSON.stringify(response,null,2);
+} catch (error) {output.textContent=String(error);}
+</script>
