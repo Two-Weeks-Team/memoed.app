@@ -40,11 +40,19 @@ def handler_for(directory):
             self.send_header('Content-Security-Policy',CSP)
             self.send_header('Cache-Control','no-store')
             self.end_headers();self.wfile.write(body)
+        def local_authority(self):
+            return f'127.0.0.1:{self.server.server_port}'
+        def valid_host(self):
+            return self.headers.get_all('Host',[])==[self.local_authority()]
         def do_GET(self):
+            if not self.valid_host():self.reply(403);return
             name=urlsplit(self.path).path.removeprefix('/') or 'index.html'
             if name not in STATIC or not (directory/name).is_file():self.reply(404);return
             self.reply(200,(directory/name).read_bytes(),STATIC[name])
         def do_POST(self):
+            # Browser navigation may omit Origin, but a result write must be same-origin.
+            if not self.valid_host() or self.headers.get_all('Origin',[])!=['http://'+self.local_authority()]:
+                self.reply(403);return
             if urlsplit(self.path).path!='/result':self.reply(404);return
             try:length=int(self.headers.get('Content-Length','0'))
             except ValueError:self.reply(400);return

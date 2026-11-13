@@ -25,6 +25,13 @@ __pycache__/
 tmp/
 !references/ios-lab/source/tmp/
 !references/ios-lab/source/tmp/**
+# Rust core build products
+/target/
+/adapters/web/pkg/
+.superpowers/
+
+/adapters/windows/bin/
+/adapters/windows/obj/
 output/*
 !output/pdf/
 output/pdf/*
@@ -34,10 +41,3 @@ test-results/
 preview/review/run-*/
 *.tsbuildinfo
 firebase-debug.log
-# Rust core build products
-/target/
-/adapters/web/pkg/
-.superpowers/
-
-/adapters/windows/bin/
-/adapters/windows/obj/
