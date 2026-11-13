@@ -26,6 +26,11 @@ def stop_group(process):
             except ProcessLookupError:pass
         else:process.kill()
         process.wait(timeout=5)
+    # wait() observes only the leader. A finished leader can leave descendants
+    # that ignore SIGTERM, so finish the group even when wait() returned early.
+    if os.name=='posix':
+        try:os.killpg(process.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
 
 def run_snapshot(source,output,commands,env=None,cleanup=None):
     source=Path(source).resolve();output=Path(output).resolve();output.mkdir(parents=True,exist_ok=True)
@@ -71,7 +76,9 @@ def run_snapshot(source,output,commands,env=None,cleanup=None):
         if active is not None:stop_group(active)
         resources={}
         if cleanup:
-            try:resources=cleanup(clone,output)
+            try:
+                resources=cleanup(clone,output)
+                if any(resources.get(key) is False for key in ['containerRemoved','createdImageRemoved']):result['success']=False
             except Exception as error:resources=dict(resourceCleanupError=str(error));result['success']=False
         shutil.rmtree(temporary)
         result['cleanup']=dict(cloneRemoved=not temporary.exists(),ownedProcessGroupsStopped=True,**resources)

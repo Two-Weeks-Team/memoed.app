@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 spec=importlib.util.spec_from_file_location('local_ci',Path(__file__).with_name('local_ci.py'))
@@ -37,4 +38,28 @@ class CleanupTests(unittest.TestCase):
             self.assertFalse(result['success']);self.assertTrue(result['steps'][0]['timedOut'])
             self.assertTrue(result['cleanup']['cloneRemoved'])
             with self.assertRaises(ProcessLookupError):os.kill(result['steps'][0]['pid'],0)
+    def test_resource_cleanup_failure_prevents_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/'source';self.source(source)
+            result=module.run_snapshot(source,root/'evidence',[dict(name='success',argv=[sys.executable,'-c','pass'])],cleanup=lambda *_:dict(containerRemoved=False))
+            self.assertFalse(result['success']);self.assertTrue(result['cleanup']['cloneRemoved'])
+    @unittest.skipUnless(os.name=='posix','Process-group ownership is POSIX-specific')
+    def test_exited_parent_does_not_leave_term_ignoring_child(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/'source';self.source(source);ready=root/'child.pid'
+            child="import os,signal,time;from pathlib import Path;signal.signal(signal.SIGTERM,signal.SIG_IGN);Path("+repr(str(ready))+").write_text(str(os.getpid()));time.sleep(60)"
+            parent="import subprocess,sys,time;from pathlib import Path;subprocess.Popen([sys.executable,'-c',"+repr(child)+"]);p=Path("+repr(str(ready))+");\nwhile not p.exists():time.sleep(.01)"
+            pid=None
+            try:
+                result=module.run_snapshot(source,root/'evidence',[dict(name='orphan',argv=[sys.executable,'-c',parent],timeout=5)])
+                pid=int(ready.read_text());self.assertTrue(result['success'])
+                for _ in range(100):
+                    status=subprocess.run(['ps','-o','stat=','-p',str(pid)],text=True,stdout=subprocess.PIPE).stdout.strip()
+                    if not status or status.startswith('Z'):break
+                    time.sleep(.01)
+                self.assertTrue(not status or status.startswith('Z'),'Owned child is still running: '+status)
+            finally:
+                if pid:
+                    try:os.kill(pid,9)
+                    except ProcessLookupError:pass
 if __name__=='__main__':unittest.main()
