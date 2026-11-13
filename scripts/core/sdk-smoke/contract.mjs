@@ -11,3 +11,19 @@ export function remaining(stopAt,deadlineAt,now=Date.now()) {
  if(!Number.isFinite(left)||left<=0) throw new Error('DEADLINE_CLOSED');
  return Math.min(left,45000);
 }
+
+export function withCoreDeadline(run,{stopAt,deadlineAt,now=Date.now}) {
+ const timeout=Math.min(5000,remaining(stopAt,deadlineAt,now()));
+ const result=run(timeout);
+ remaining(stopAt,deadlineAt,now());
+ return result;
+}
+export async function boundedCleanup(close,timeoutMs=5000) {
+ let timer;
+ try {
+  return await Promise.race([
+   Promise.resolve().then(close),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('CLEANUP_TIMEOUT')),timeoutMs);})
+  ]);
+ } finally {clearTimeout(timer);}
+}

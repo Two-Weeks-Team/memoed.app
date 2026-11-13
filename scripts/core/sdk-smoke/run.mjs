@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {parseCandidate,remaining} from './contract.mjs';
+import {parseCandidate,remaining,withCoreDeadline,boundedCleanup} from './contract.mjs';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 if(!process.argv.includes('--run')){console.error('Explicit --run and MEMOED_ENV_FILE are required; no model call made.');process.exit(2);}
 assert.equal(process.version,'v26.13.1','Use exact Node 26.13.1');
@@ -44,7 +44,7 @@ globalThis.fetch=async(input,init)=>{
 };
 function core(operation,fields){
  const json=JSON.stringify({schemaVersion:1,operation,...fields});
- const result=JSON.parse(execFileSync(resolve(root,'target/debug',process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),{input:json,maxBuffer:4194304,timeout:5000}).toString());
+ const result=withCoreDeadline(timeout=>JSON.parse(execFileSync(resolve(root,'target/debug',process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),{input:json,maxBuffer:4194304,timeout}).toString()),{stopAt:env.HACKATHON_STOP_AT,deadlineAt});
  record.hostDecisions.push({operation,response:result});return result;
 }
 try {
@@ -53,6 +53,7 @@ try {
  if(!tokenResponse.ok)throw new Error('APPCHECK_EXCHANGE_FAILED');
  const token=await tokenResponse.json();
  assert.equal(typeof token.token,'string');assert.match(token.ttl,/^\d+(\.\d+)?s$/);
+ secrets.push(token.token);secrets.sort((a,b)=>b.length-a.length);
  attestation={token:token.token,expireTimeMillis:Date.now()+Number.parseFloat(token.ttl)*1000};
  app=initializeApp({apiKey:env.FIREBASE_API_KEY,appId:env.FIREBASE_APP_ID,projectId:env.FIREBASE_PROJECT_ID,messagingSenderId:env.FIREBASE_PROJECT_NUMBER},'memoed-rust-sdk-smoke');
  initializeAppCheck(app,{provider:new CustomProvider({getToken:async()=>attestation}),isTokenAutoRefreshEnabled:false});
@@ -86,10 +87,13 @@ try {
  const projection=core('project',{record:corrected,expectedRevision:3}).result;
  assert.equal(projection.resolvedPlaceId,'gangmun');assert.equal(projection.confirmedVisitPlaceId,null);
  assert.deepEqual(corrected.original,original.original);assert.equal(calls,1);
+ remaining(env.HACKATHON_STOP_AT,deadlineAt);
  record.status='PASS';
 } catch(error){record.status='FAIL';record.error=safe({name:error.name,code:error.code??error.message});}
 finally {
- try{if(app)await deleteApp(app);record.cleanup='app_deleted_no_auth_or_store_resources';}catch(error){record.cleanup='FAIL';record.status='FAIL';record.cleanupError=safe({name:error.name,code:error.code});}
+ record.cleanupStartedAt=new Date().toISOString();
+ try{if(app)await boundedCleanup(()=>deleteApp(app),5000);record.cleanup=app?'app_deleted_no_auth_or_store_resources':'app_not_created_no_resources';}catch(error){record.cleanup='FAIL';record.status='FAIL';record.cleanupError=safe({name:error.name,code:error.code??error.message});}
+ record.cleanupFinishedAt=new Date().toISOString();
  globalThis.fetch=originalFetch;record.observedInferenceDispatches=calls;record.finishedAt=new Date().toISOString();
  if(rawBody!==undefined){const raw=safe({rawHttpBody:rawBody});const bytes=JSON.stringify(raw,null,2)+'\n';await writeFile(resolve(output,'raw-response.redacted.json'),bytes,{mode:0o600,flag:'wx'});record.rawResponseSha256=sha(bytes);}
  const publicRecord=safe(record);
