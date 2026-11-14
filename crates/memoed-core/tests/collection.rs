@@ -884,3 +884,44 @@ fn stopped_acquisition_drains_pending_frames_until_a_bounded_core_deadline() {
             .any(|o| o["reason"] == "frame_outcome_unknown")
     );
 }
+
+#[test]
+fn store_effect_provides_exact_utf8_bytes_independent_of_host_json_key_order() {
+    let closed = send(&active(), 2500, json!({"type":"release"}));
+    let id = closed["effect"]["id"].clone();
+    let stored = send(
+        &closed,
+        2501,
+        json!({"type":"command_completed","effectId":id,"success":true,"receiptId":"os-stop"}),
+    );
+    let effect = &stored["effect"];
+    let text = effect["manifestJson"]
+        .as_str()
+        .expect("Core must supply exact bytes; hosts cannot recreate Rust field serialization");
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        effect["manifest"]
+    );
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert_eq!(digest, effect["manifestSha256"]);
+    let mut state = stored["state"].clone();
+    state["pending"]["manifestJson"] = json!(format!("{text} "));
+    // Change matching outbox too; even semantic JSON equivalence is insufficient.
+    let commands = state["outbox"].as_array_mut().unwrap();
+    for command in commands {
+        if command["effect"]["id"] == effect["id"] {
+            command["effect"]["manifestJson"] = json!(format!("{text} "));
+        }
+    }
+    let rejected = call(
+        json!({"schemaVersion":1,"operation":"collection_prepare_effect","state":state,"expectedRevision":stored["state"]["revision"],"nowMs":2502,"clockDomain":"host-monotonic","authority":authority(2502)}),
+    );
+    assert_eq!(
+        rejected["ok"], false,
+        "Forged exact bytes must not pass State validation: {rejected}"
+    );
+}

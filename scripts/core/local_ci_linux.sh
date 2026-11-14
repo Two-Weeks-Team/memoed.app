@@ -42,7 +42,7 @@ node --check scripts/core/browser/run.mjs
 npm ci --prefix scripts/core/sdk-smoke --ignore-scripts --no-audit --no-fund
 node --test scripts/core/sdk-smoke/*.test.mjs
 node --check scripts/core/sdk-smoke/run.mjs
-python3 -m unittest discover -s scripts/core -p test_local_ci.py -v
+python3 -m unittest discover -s scripts/core -p 'test_*.py' -v
 python3 -m unittest discover -s scripts/tests -v
 python3 -m unittest discover -s ios-lab/tools/bench/tests -v
 python3 -m unittest discover -s ios-lab/Bench/Tests -v

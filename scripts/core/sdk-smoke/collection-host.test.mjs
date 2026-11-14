@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';import {readFileSync} from 'node:fs';
 import * as hosts from '../../../adapters/web/runtime.mjs';
 const fixture=JSON.parse(readFileSync(new URL('../../../fixtures/core/collection.json',import.meta.url),'utf8'));
@@ -25,6 +26,7 @@ test('shared collection facade has no early capture and accepts an in-window lat
  await r.run();assert.equal(r.view.phase,'saved');assert.equal(r.view.saved,true);
  assert.equal(h.executed.filter(e=>e.kind==='start_acquisition').length,1);
  const store=h.executed.find(e=>e.kind==='store_context');assert.equal(store.manifest.images[0].asset.assetId,'synthetic-frame');assert.equal(h.outcomes.length,4);
+ assert.equal(createHash('sha256').update(store.manifestJson,'utf8').digest('hex'),store.manifestSha256);assert.deepEqual(JSON.parse(store.manifestJson),store.manifest);
 });
 test('collection authority query failure closes the gate through Core and never starts another acquisition',async()=>{
  const h=setup(),r=h.runtime;await r.start(fixture.spec);h.setNow(2000);await r.send({type:'tick'});await r.run();

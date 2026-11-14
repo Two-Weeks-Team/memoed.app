@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 private func encode(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
 private func object(_ data: Data) throws -> [String: Any] { try JSONSerialization.jsonObject(with: data) as! [String: Any] }
@@ -90,6 +91,12 @@ private actor SyntheticCollectionPorts: MemoedPorts {
     func execute(effect:Data,context:MemoedExecutionContext) throws -> Data {
         let e=try object(effect);let kind=e["kind"] as! String;executed+=1
         guard ["start_acquisition","capture_frame","stop_acquisition","store_context"].contains(kind) else {throw MemoedRuntimeError.invalidCoreResponse}
+        if kind=="store_context" {
+            let text=e["manifestJson"] as! String
+            let digest=SHA256.hash(data:Data(text.utf8)).map{String(format:"%02x",$0)}.joined()
+            guard digest==e["manifestSha256"] as? String,
+                  (try JSONSerialization.jsonObject(with:Data(text.utf8)) as! NSDictionary).isEqual(to:e["manifest"] as! [AnyHashable:Any]) else {throw MemoedRuntimeError.invalidCoreResponse}
+        }
         if kind=="capture_frame" {return try encode(["type":"frame_received","effectId":e["id"]!,"asset":object(fixture)["frameAsset"]!])}
         return try encode(["type":"command_completed","effectId":e["id"]!,"success":true,"receiptId":"synthetic-os-or-store-receipt"])
     }

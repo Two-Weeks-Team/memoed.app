@@ -1,6 +1,7 @@
 """Stage public WASM proof assets and serve only those files on IPv4 loopback."""
 import argparse
 import hashlib
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -15,6 +16,9 @@ CSP="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self
 STATIC={'index.html':'text/html; charset=utf-8','run.mjs':'text/javascript','memoed.mjs':'text/javascript','memoed_wasm.js':'text/javascript','memoed_wasm_bg.wasm':'application/wasm','vectors.json':'application/json'}
 
 def stage(directory):
+    spec=importlib.util.spec_from_file_location('wasm_manifest',ROOT/'scripts/core/wasm_manifest.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    identity=module.validate_build(root=ROOT)
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     if any(directory.iterdir()):raise FileExistsError('Use a new empty proof directory')
     head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
@@ -25,7 +29,7 @@ def stage(directory):
     assert script.count(CAPTURED_HEAD)==1
     (directory/'run.mjs').write_text(script.replace(CAPTURED_HEAD,head))
     hashes={name:hashlib.sha256((directory/name).read_bytes()).hexdigest() for name in sources}
-    manifest={'sourceHead':head,'assetHashes':hashes,'contentSecurityPolicy':CSP}
+    manifest={'sourceHead':head,'wasmBuildHead':identity['sourceHead'],'rustTreeSha256':identity['rustTreeSha256'],'assetHashes':hashes,'contentSecurityPolicy':CSP}
     (directory/'asset-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return manifest
 

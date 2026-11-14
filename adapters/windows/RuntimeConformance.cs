@@ -40,6 +40,11 @@ internal static class RuntimeConformance
         public Task<string> ExecuteAsync(string effect,CancellationToken cancellation,MemoedExecutionContext context) {
             var e=JsonNode.Parse(effect)!;var kind=e["kind"]!.GetValue<string>();Commands++;
             Check(new[]{"start_acquisition","capture_frame","stop_acquisition","store_context"}.Contains(kind));
+            if(kind=="store_context") {
+                var text=e["manifestJson"]!.GetValue<string>();
+                var hash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+                Check(hash==e["manifestSha256"]!.GetValue<string>() && JsonNode.DeepEquals(JsonNode.Parse(text),e["manifest"]));
+            }
             var result=new JsonObject{["effectId"]=e["id"]!.DeepClone()};
             if(kind=="capture_frame") {result["type"]="frame_received";result["asset"]=fixture["frameAsset"]!.DeepClone();}
             else {result["type"]="command_completed";result["success"]=true;result["receiptId"]="synthetic-os-or-store-receipt";}
@@ -173,7 +178,7 @@ internal static class RuntimeConformance
             Check(view["phase"]!.GetValue<string>()=="saved" && view["imageCount"]!.GetValue<int>()==1);
             var restored=new MemoedRuntime(Core,ports,journal,()=>3000,engine:MemoedEngine.Collection,clockDomain:"host-monotonic");
             await restored.RestoreAsync("synthetic-collection");await restored.RunAsync();Check(ports.Commands==4);
-            Console.WriteLine("C# shared collection pump + actual host library: no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0; host is not Windows proof");
+            Console.WriteLine($"C# shared collection pump + actual host library on {(OperatingSystem.IsWindows() ? "Windows" : "non-Windows")}: no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0");
         }
         Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, recorded outcome crash recovery, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
     }

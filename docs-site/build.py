@@ -12,9 +12,7 @@ ROOT = HERE.parent
 spec = importlib.util.spec_from_file_location('wasm_manifest', ROOT / 'scripts/core/wasm_manifest.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-identity = json.loads((ROOT / 'target/web-pkg/build-manifest.json').read_text())
-if identity['rustTreeSha256'] != module.tree_hash(module.source_hashes()):
-    raise SystemExit('WASM source differs: rebuild with bash scripts/core/check_wasm.sh')
+identity = module.validate_build(root=ROOT)
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 files = {name: HERE / 'site' / name for name in ('index.html', 'style.css', 'app.mjs')}
 files.update({name: ROOT / 'adapters/web' / name for name in ('memoed.mjs', 'runtime.mjs', 'indexeddb-journal.mjs')})

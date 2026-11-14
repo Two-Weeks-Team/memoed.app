@@ -86,6 +86,8 @@ pub enum CollectionEffect {
         id: String,
         idempotency_key: String,
         manifest_sha256: String,
+        /// Exact UTF-8 bytes to persist; do not reserialize the object in the host.
+        manifest_json: String,
         manifest: Box<ContextManifest>,
     },
 }
@@ -505,16 +507,18 @@ impl CollectionState {
             if let CollectionEffect::StoreContext {
                 manifest,
                 manifest_sha256,
+                manifest_json,
                 idempotency_key,
                 ..
             } = &command.effect
             {
                 let bytes = serde_json::to_vec(manifest).map_err(|_| ErrorCode::InvalidState)?;
-                let digest = Sha256::digest(bytes)
+                let digest = Sha256::digest(&bytes)
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                if digest != *manifest_sha256
+                if bytes.as_slice() != manifest_json.as_bytes()
+                    || digest != *manifest_sha256
                     || *idempotency_key != format!("{}:{}", self.spec.run_id, digest)
                     || manifest.context_id != self.spec.run_id
                     || manifest.owner_id != self.spec.owner_id
@@ -789,7 +793,7 @@ impl CollectionState {
             }
         };
         let bytes = serde_json::to_vec(&manifest).map_err(|_| ErrorCode::InternalError)?;
-        let digest = Sha256::digest(bytes)
+        let digest = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
@@ -797,6 +801,7 @@ impl CollectionState {
             id: self.effect_id(),
             idempotency_key: format!("{}:{}", self.spec.run_id, digest),
             manifest_sha256: digest,
+            manifest_json: String::from_utf8(bytes).map_err(|_| ErrorCode::InternalError)?,
             manifest: Box::new(manifest),
         });
         self.drain_deadline_ms = None;

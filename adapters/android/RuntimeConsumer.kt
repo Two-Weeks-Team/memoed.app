@@ -84,6 +84,11 @@ private class SyntheticCollectionPorts(private val fixture:JSONObject):MemoedPor
     override suspend fun execute(effect:String,context:MemoedExecutionContext):String {
         val e=JSONObject(effect);val kind=e.getString("kind");commands++
         check(kind in listOf("start_acquisition","capture_frame","stop_acquisition","store_context"))
+        if(kind=="store_context") {
+            val text=e.getString("manifestJson")
+            val hash=java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+            check(hash==e.getString("manifestSha256"));check(JSONObject(text).similar(e.getJSONObject("manifest")))
+        }
         val event=JSONObject().put("effectId",e.getString("id"))
         if(kind=="capture_frame")return event.put("type","frame_received").put("asset",fixture.getJSONObject("frameAsset")).toString()
         return event.put("type","command_completed").put("success",true).put("receiptId","synthetic-os-or-store-receipt").toString()

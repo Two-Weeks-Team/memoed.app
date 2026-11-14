@@ -127,15 +127,8 @@ class MemoedFirebaseSdkPort(
                 return JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measurements).toString()
             }
             beforeDispatch(effect);val started = clock();val remaining = left();invoked = true
-            val response = withTimeout(remaining) { model.generateContent(input) }
-            val finished = clock();val local = response.inferenceSource == InferenceSource.ON_DEVICE;val cloud = response.inferenceSource == InferenceSource.IN_CLOUD
-            val usage = response.usageMetadata?.let { u -> JSONObject().put("inputTokens", u.promptTokenCount).put("outputTokens", u.candidatesTokenCount ?: JSONObject.NULL).put("thinkingTokens", u.thoughtsTokenCount).put("cachedTokens", u.cachedContentTokenCount) } ?: JSONObject.NULL
-            val reason = response.candidates.firstOrNull()?.finishReason
-            val finish = when { reason == FinishReason.STOP -> "stop"; local && reason == null -> "stop"; reason == FinishReason.MAX_TOKENS -> "max_tokens"; reason == FinishReason.SAFETY -> "safety"; else -> "other" }
-            return JSONObject().put("type", "sdk_returned").put("effectId", id).put("request", r).put("provenance", if(local) "on_device" else if(cloud) "in_cloud" else "unknown")
-                .put("observedLocal", if(local) 1 else 0).put("observedCloud", if(cloud) 1 else 0).put("verifiedUnused", 0).put("finishReason", finish).put("rawOutput", response.text ?: "")
-                .put("observation", JSONObject().put("sdkVersion", sdkVersion).put("modelId", if(local) profile.getString("localModel") else profile.getString("cloudModel"))
-                    .put("returnedModelId", response.modelVersion ?: JSONObject.NULL).put("startedAtMs", started).put("finishedAtMs", finished).put("traceId", id).put("usage", usage).put("rawSha256", JSONObject.NULL)).toString()
+            val response = withTimeout(remaining) { generateObservedResponse { model.generateContent(input) } }
+            return sdkResponseEvent(e,response,sdkVersion,started,clock())
         } catch (_: CancellationException) { return fail("deadline") }
         catch (_: DeadlineClosed) { return fail("deadline") }
         catch (_: Exception) { return fail("unknown") }

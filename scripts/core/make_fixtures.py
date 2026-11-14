@@ -1,5 +1,5 @@
 """Regenerate synthetic, literal expected contract vectors; no user media."""
-import json, struct
+import argparse, hashlib, json, struct
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 def req(operation,**kw): return dict(schemaVersion=1,operation=operation,**kw)
@@ -63,5 +63,29 @@ add('dependency_stale',req('validate_dependencies',records=[withdrawn],sources=[
 add('dependency_deleted',req('validate_dependencies',records=[state(revision=2,deleted=True)],sources=[dict(originalId='o1',revision=2)]),err('deleted'))
 add('delete_rejects_extra_fields',req('apply',record=state(),originalId='o1',expectedRevision=1,event=dict(type='delete',text='extra')),err('invalid_json'))
 add('withdraw_rejects_extra_fields',req('apply',record=confirmed,originalId='o1',expectedRevision=4,event=dict(type='withdraw_visit',text='extra')),err('invalid_json'))
-(ROOT/'fixtures/core/vectors.json').write_text(json.dumps(cases,ensure_ascii=False,indent=2)+'\n')
+def sha(data):return hashlib.sha256(data).hexdigest()
+def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
+def manifest(kind,content):
+ payload=sha(content['body'].encode())
+ identity=dict(schemaVersion=1,kind=kind,originalSha256=content['originalSha256'],method=content['method'],methodVersion=content['methodVersion'],anchor=content['anchor'],payloadSha256=payload)
+ return dict(contentDigest=sha(canonical(content)),payloadSha256=payload,evidenceId=sha(canonical(identity)))
+body='합성 참고 글입니다.'
+content=dict(purpose='reference',schemaVersion=1,contentRevision=1,originalSha256=sha(body.encode()),body=body,method='original_text',methodVersion='utf8-v1',anchor=dict(kind='text',startByte=0,endByte=len(body.encode())))
+add('content-manifest-independent-sha256',req('content_manifest',sourceKind='note',content=content),ok(manifest('note',content)))
+add('content-manifest-rejects-body-hash-mismatch',req('content_manifest',sourceKind='note',content=content|{'originalSha256':'0'*64}),err('invalid_field'))
+original=dict(id='content-source',kind='note',capturedAt='2026-11-14')
+empty=state(original=original)
+stored=empty|dict(revision=2,content=content)
+add('content-store-authentic-revision',req('apply',record=empty,originalId='content-source',expectedRevision=1,event=dict(type='store_content',content=content)),ok(stored))
+add('content-delete-removes-body',req('apply',record=stored,originalId='content-source',expectedRevision=2,event=dict(type='delete')),ok(empty|dict(revision=3,deleted=True)))
+text='합성 원문입니다.'
+excerpt=dict(schemaVersion=1,purpose='reference',contentRevision=1,originalSha256=sha(text.encode()),body='합성',method='original_text_excerpt',methodVersion='utf8-v1',anchor=dict(kind='text',startByte=0,endByte=6))
+add('core-selected-utf8-original-excerpt',req('text_content',sourceKind='web',contentRevision=1,purpose='reference',text=text,range=dict(startByte=0,endByte=6)),ok(dict(content=excerpt,manifest=manifest('web',excerpt),originalBytes=len(text.encode()),coveredBytes=6,truncated=True)))
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--check',action='store_true',help='Compare all contracts without writing fixtures')
+args=parser.parse_args()
+target=ROOT/'fixtures/core/vectors.json'
+if args.check:
+ if json.loads(target.read_text())!=cases:raise SystemExit('Generated fixture contracts differ from checked-in corpus')
+else:target.write_text(json.dumps(cases,ensure_ascii=False,indent=2)+'\n')
 print(len(cases),'synthetic vectors')

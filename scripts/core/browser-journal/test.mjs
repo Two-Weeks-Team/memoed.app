@@ -1,8 +1,15 @@
 // Real browser IndexedDB/WebCrypto integration; no mock database implementation.
+import {finishProof} from './completion.mjs';
 const result=document.querySelector('#result');
+async function verifyContextStore(effect) {
+ if(effect.kind!=='store_context')return;
+ const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(effect.manifestJson)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+ if(digest!==effect.manifestSha256)throw new Error('EXACT_MANIFEST_BYTES_HASH_MISMATCH');
+}
 document.querySelector('#run').onclick=async()=>{
+ result.textContent='Running durable storage checks…';
  const checks=[];const check=(name,value)=>{if(!value)throw new Error(name);checks.push({name,pass:true});};
- const database='memoed-synthetic-proof-'+crypto.randomUUID();let journals=[];
+ const database='memoed-synthetic-proof-'+crypto.randomUUID();let journals=[],connection,report;
  try{
   const {openMemoedJournal}=await import('./indexeddb-journal.mjs');
   const settings={database,ownerId:'synthetic-owner',runId:'synthetic-run'};
@@ -43,6 +50,7 @@ document.querySelector('#run').onclick=async()=>{
   check('foreign run claim rejected',rejected);
   // Inspect only this test's own database to establish ciphertext/tamper evidence.
   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(database);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  connection=db;
   const read=(store,key)=>new Promise((resolve,reject)=>{const t=db.transaction(store);const r=t.objectStore(store).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
   const row=await read('runs',[settings.ownerId,settings.runId]);
   check('stored run is ciphertext, not serialized private state',row.envelope?.ciphertext instanceof ArrayBuffer&&!JSON.stringify(row).includes('awaiting_authority'));
@@ -50,9 +58,10 @@ document.querySelector('#run').onclick=async()=>{
   row.envelope.ciphertext=new Uint8Array(row.envelope.ciphertext).map((v,i)=>i===0?v^1:v).buffer;
   await new Promise((resolve,reject)=>{const t=db.transaction('runs','readwrite');t.objectStore('runs').put(row,[settings.ownerId,settings.runId]);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
   rejected=false;try{await first.load(settings.runId);}catch{rejected=true;}check('tampered ciphertext is rejected',rejected);db.close();
-  result.textContent=JSON.stringify({status:'PASS',checks,providerCalls:0,authority:'not tested; local storage only'},null,2);
- }catch(error){result.textContent=JSON.stringify({status:'FAIL',error:String(error),checks},null,2);}
- finally{for(const j of journals)j.close();await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('test cleanup blocked'));});}
+  report={status:'PASS',checks,providerCalls:0,authority:'not tested; local storage only'};
+ }catch(error){report={status:'FAIL',error:String(error),checks};}
+ report=await finishProof(report,async()=>{connection?.close();for(const j of journals)j.close();await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('test cleanup blocked'));});});
+ result.textContent=JSON.stringify(report,null,2);
 };
 
 async function runtimeFixture(settings,crash=false) {
@@ -164,6 +173,7 @@ document.querySelector('#run-collection').onclick=async()=>{
    executed.push(effect);
    if(effect.kind==='capture_frame'){entered();return new Promise(resolve=>{releaseFrame=()=>resolve({type:'frame_received',effectId:effect.id,asset:f.frameAsset});});}
    if(!['start_acquisition','stop_acquisition','store_context'].includes(effect.kind))throw new Error('UNEXPECTED_CONTEXT_EFFECT');
+   await verifyContextStore(effect);
    return {type:'command_completed',effectId:effect.id,success:true,receiptId:'synthetic-os-or-store-'+effect.id};
   }};
   const open=async()=>{const j=await openMemoedJournal(settings);journals.push(j);return j;};
@@ -207,6 +217,7 @@ async function realClockContext(settings) {
    const at=clock();return {type:'frame_received',effectId:effect.id,asset:{...f.frameAsset,timing:{rawClockDomain:clockDomain,rawTicks:String(at),rawUnit:'ms',mappingId:'synthetic-event-same-clock',mappedClockDomain:clockDomain,verified:true,lowerMs:at,upperMs:at}}};
   }
   if(!['start_acquisition','stop_acquisition','store_context'].includes(effect.kind))throw new Error('UNEXPECTED_REAL_CLOCK_EFFECT');
+  await verifyContextStore(effect);
   return {type:'command_completed',effectId:effect.id,success:true,receiptId:'synthetic-clock-receipt-'+effect.id};
  }};
  const runtime=createMemoedCollection({core:createMemoedCore({process_bytes:wasm.process_bytes}),ports,journal,clock,clockDomain});
