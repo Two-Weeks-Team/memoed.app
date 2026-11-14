@@ -231,6 +231,21 @@ impl RunState {
         }
         self.source_authority_matches(&relevant, now)
     }
+    fn revalidate_artifact_authority(&mut self, a: &Authority, now: u64) -> bool {
+        let current = self.artifact_authority_matches(a, now);
+        // A fresh revocation is still an observation of this owner's scope.
+        // Remember its sequence even when it hides the artifact, so a later
+        // response carrying an older permission snapshot cannot resurrect it.
+        if a.owner_id == self.spec.owner_id
+            && a.scope_digest == self.spec.scope.digest
+            && valid_number(a.server_sequence)
+            && a.observed_at_ms <= now
+            && now - a.observed_at_ms <= 30_000
+        {
+            self.last_server_sequence = self.last_server_sequence.max(a.server_sequence);
+        }
+        current
+    }
     fn cleanup_pending(&self) -> bool {
         matches!(
             self.pending,
@@ -757,6 +772,15 @@ pub fn advance_run(
             [observed_local, observed_cloud, verified_unused],
             now,
         )?;
+        // Accounting can be repaired after execution has expired. Publishing a
+        // cached artifact still requires current source/consent authority,
+        // independently of the old execution lease.
+        if matches!(s.status, RunStatus::Completed | RunStatus::Partial)
+            && !s.revalidate_artifact_authority(authority, now)
+        {
+            s.status = RunStatus::Invalidated;
+            s.reason = Some("artifact_authority_changed".into());
+        }
         let mut result = s.finish();
         result.effect = None;
         return Ok(result);
@@ -1279,6 +1303,25 @@ pub fn advance_run(
                     receipt_id,
                 });
                 s.next_effect();
+            } else if matches!(s.pending, Some(Effect::SearchSources { .. })) {
+                let sources = records
+                    .iter()
+                    .map(|record| SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    })
+                    .collect::<Vec<_>>();
+                s.artifact.sources = sources.clone();
+                s.artifact.read_results.push(ReadResult {
+                    command: super::ReadCommand {
+                        tool: super::ReadTool::SearchSources,
+                        sources,
+                    },
+                    records,
+                    receipt_id,
+                });
+                s.pending = None;
+                s.status = RunStatus::Completed;
             } else {
                 s.pending = None;
                 s.status = if s.artifact.omissions.is_empty() {
@@ -1784,11 +1827,10 @@ pub fn restore_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
-    if !state.artifact_authority_matches(authority, now) {
+    if !s.revalidate_artifact_authority(authority, now) {
         s.status = RunStatus::Invalidated;
         s.reason = Some("artifact_authority_changed".into());
     } else {
-        s.last_server_sequence = authority.server_sequence;
         s.status = if s.artifact.omissions.is_empty() {
             RunStatus::Completed
         } else {

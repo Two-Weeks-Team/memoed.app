@@ -97,10 +97,10 @@ class MemoedRuntime(
         val snapshot = authority()
         return accept(response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_advance")
             .put("state", state).put("expectedRevision", expected).put("nowMs", clock())
-            .put("authority", snapshot).put("event", event)), expected)
+            .put("authority", snapshot).put("event", event)), expected, true)
     }
     suspend fun send(event: String): String = mutex.withLock { advance(JSONObject(event)) }
-    private data class Started(val id: String, val effect: String, val task: Deferred<String>)
+    private data class Started(val completion: Deferred<Boolean>)
     suspend fun step(): Boolean {
         val recovered = mutex.withLock {
             val effect = current?.getJSONObject("state")?.optJSONObject("pending") ?: return@withLock false
@@ -124,21 +124,27 @@ class MemoedRuntime(
             if (effect.getString("kind") == "cancel_operation") operations[effect.getString("targetEffectId")]?.cancel()
             val encoded = effect.toString()
             val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded, MemoedExecutionContext { checkInput(it) }) }
-            operations[id] = task; task.start()
-            Started(id, encoded, task)
-        } ?: return false
-        val event = try { started.task.await() } catch (_: Exception) {
-            JSONObject().put("type", "effect_failed").put("effectId", started.id).put("error", "unknown").toString()
-        }
-        // Even UI/lifecycle cancellation must retain the uncertain completion.
-        withContext(NonCancellable) {
-            journal.recordOutcome(started.effect, event)
-            mutex.withLock {
-                operations.remove(started.id)
-                if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == started.id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
+            operations[id] = task
+            // Both I/O and its completion collector belong to the host scope.
+            // Cancelling a UI waiter must not invent an effect failure or lose
+            // a later SDK result/reservation receipt.
+            val completion = scope.async(start = CoroutineStart.LAZY) {
+                val event = try { task.await() } catch (_: Exception) {
+                    JSONObject().put("type", "effect_failed").put("effectId", id).put("error", "unknown").toString()
+                }
+                withContext(NonCancellable) {
+                    journal.recordOutcome(encoded, event)
+                    mutex.withLock {
+                        operations.remove(id)
+                        if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
+                    }
+                }
+                true
             }
-        }
-        return true
+            task.start(); completion.start()
+            Started(completion)
+        } ?: return false
+        return started.completion.await()
     }
     suspend fun run(): String? {
         repeat(64) { if (!step()) return view() }

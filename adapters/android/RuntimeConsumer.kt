@@ -16,6 +16,7 @@ private class SyntheticJournal : MemoedJournal {
     var crashOnCompletion = false
     override suspend fun commit(expectedRevision: Long, result: String): Boolean = mutex.withLock {
         if ((saved?.let { JSONObject(it).getJSONObject("state").getLong("revision") } ?: 0L) != expectedRevision) return@withLock false
+        if (JSONObject(result).getJSONObject("state").getLong("revision") != expectedRevision + 1) return@withLock false
         if (crashOnCompletion && JSONObject(result).getJSONObject("state").getJSONObject("ledger").getInt("committed") == 1) {
             crashOnCompletion = false; error("SIMULATED_PROCESS_EXIT")
         }
@@ -32,8 +33,9 @@ private class SyntheticJournal : MemoedJournal {
     } }
     override suspend fun loadOutcome(effectId: String, kind: String): String? = mutex.withLock { completed[effectId to kind] }
     override suspend fun load(runId: String): String? = mutex.withLock { saved }
+    suspend fun recordedTypes(): List<String> = mutex.withLock { outcomes.map { JSONObject(it).getString("type") } }
 }
-private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false, private val inputTokens: Int? = null) : MemoedPorts {
+private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false, private val inputTokens: Int? = null, private val sdkGate: CompletableDeferred<Unit>? = null) : MemoedPorts {
     val calls = AtomicInteger()
     var epoch = 1
     var observedAt = 1100L
@@ -61,6 +63,7 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                 val request = e.getJSONObject("request")
                 calls.incrementAndGet(); entered.complete(Unit)
                 if (holdSdk) awaitCancellation()
+                sdkGate?.await()
                 val output = if (e.getString("task") == "plan") JSONObject().put("type", "plan").put("steps", JSONArray())
                     else JSONObject().put("type", "explain").put("claim", JSONObject().put("placeId", JSONObject.NULL).put("visited", false).put("sources", JSONArray()))
                 event.put("type", "sdk_completed").put("request", request).put("provenance", "in_cloud")
@@ -84,6 +87,8 @@ fun main(args: Array<String>) = runBlocking {
             val journal = SyntheticJournal(); val ports = SyntheticPorts(lost)
             val runtime = MemoedRuntime(core, ports, journal, portScope) { 1100 }
             runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
+            runtime.send("""{"type":"tick"}""")
+            check(JSONObject(runtime.snapshot()!!).getJSONObject("state").getLong("revision") == 1L);check(ports.calls.get() == 0)
             val view = JSONObject(runtime.run()!!)
             val state = JSONObject(runtime.snapshot()!!).getJSONObject("state")
             check(view.getString("status")==state.getString("status"))
@@ -132,6 +137,21 @@ fun main(args: Array<String>) = runBlocking {
         val job = async { cancelling.run() };blocked.entered.await();cancelling.cancel();job.await()
         val cancelled = JSONObject(cancelling.snapshot()!!).getJSONObject("state")
         check(cancelled.getString("status") == "cancelled");check(cancelled.getJSONObject("ledger").getInt("unknown") == 1);check(blocked.calls.get() == 1)
-        println("Kotlin coroutines + actual Rust JNI: full task, lost ACK, restore/no replay, recorded outcome crash recovery, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
+        run {
+            val gate = CompletableDeferred<Unit>();val journal = SyntheticJournal();val ports = SyntheticPorts(sdkGate = gate)
+            val observedCompletion = CompletableDeferred<Unit>()
+            val runtime = MemoedRuntime(core, ports, journal, portScope,
+                onView = { view -> if (JSONObject(view).getJSONObject("ledger").getInt("committed") == 1) observedCompletion.complete(Unit) },
+                clock = { 1100 })
+            runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
+            val uiWaiter = launch { runtime.run() };ports.entered.await();uiWaiter.cancelAndJoin()
+            check("effect_failed" !in journal.recordedTypes()) { "UI_WAITER_IS_NOT_EFFECT_FAILURE" }
+            gate.complete(Unit)
+            withTimeout(5000) { observedCompletion.await() }
+            check("sdk_completed" in journal.recordedTypes())
+            check(JSONObject(runtime.run()!!).getString("status") == "completed")
+            check(ports.calls.get() == 2);check(journal.recordedTypes().count { it == "sdk_completed" } == 2)
+        }
+        println("Kotlin coroutines + actual Rust JNI: full task, strict no-op Tick, lost ACK, restore/no replay, recorded outcome crash recovery, UI waiter cancellation/late observer, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }
 }

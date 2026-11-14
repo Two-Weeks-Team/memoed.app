@@ -42,6 +42,19 @@ test('one shared task completes through actual Rust with a thin host and a durab
  assert.equal(h.r.state.ledger.logicalCalls,2);assert.equal(h.sdkCalls,2);assert.equal(h.j.outcomes.length,9);
  await assert.rejects(h.r.start(fixture.spec,fixture.configuration),/RUN_ALREADY_STARTED/);
 });
+test('a no-op Tick skips CAS while retaining the pending outbox and normal execution',async()=>{
+ const h=setup(),commit=h.j.commit;let commits=0;
+ h.j.commit=async(expected,result)=>{
+  if(result.state.revision!==expected+1)throw new Error('INVALID_JOURNAL_STATE');
+  commits++;return commit(expected,result);
+ };
+ await h.r.start(fixture.spec,fixture.configuration);
+ const before=h.r.state;
+ await h.r.send({type:'tick'});
+ assert.equal(commits,1);assert.equal(h.r.state.revision,before.revision);
+ assert.equal(h.r.state.pending.id,before.pending.id);assert.equal(h.sdkCalls,0);
+ await h.r.run();assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);
+});
 test('a crash after durable SDK completion recovers that event once without invoking the SDK again',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.step();await h.r.step();await h.r.step();
  const commit=h.j.commit;let crashed=false;

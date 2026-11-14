@@ -124,7 +124,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         var authority = await AuthorityAsync();
         return await AcceptAsync(Process(new JsonObject { ["schemaVersion"] = 1, ["operation"] = "runtime_advance",
             ["state"] = Clone(state), ["expectedRevision"] = expected, ["nowMs"] = Now,
-            ["authority"] = authority, ["event"] = @event }), expected);
+            ["authority"] = authority, ["event"] = @event }), expected, true);
     }
     public async Task<string> SendAsync(string @event)
     {

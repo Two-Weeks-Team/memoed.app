@@ -21,7 +21,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
   if(!current)throw new Error('RUN_NOT_STARTED');
   const expected=current.state.revision;
   const snapshot=await authority();
-  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected);
+  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected,true);
  }
  const api={
   get state(){return copy(current?.state??null);},

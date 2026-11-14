@@ -2156,6 +2156,150 @@ fn with_bound_content(mut spec: Value) -> Value {
         manifest["result"]["contentDigest"].clone();
     spec
 }
+
+#[test]
+fn reconciliation_after_expiry_updates_accounting_but_revalidates_published_content() {
+    let mut spec = with_bound_content(scoped_spec());
+    let plan = &mut spec["spec"]["policies"][0];
+    plan["mode"] = json!("prefer_in_cloud");
+    plan["dispatchBound"]["maximum"] = json!(2);
+    plan["remainingStageAttempts"] = json!(2);
+    bind_policy(plan);
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"commit-1","records":[]}),
+        1600,
+    );
+    assert_eq!(r["result"]["view"]["status"], "completed");
+    assert_eq!(r["result"]["state"]["ledger"]["unknown"], 1);
+    let state = &r["result"]["state"];
+    let authority = json!({"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,"sourceRevision":7,"cloudAi":true,"sync":false,"share":false,"deleted":false,"observedAtMs":70000,"leaseGeneration":99,"serverSequence":10,"sourceVersions":state["spec"]["scope"]["sourceVersions"]});
+    for (field, value) in [
+        ("unchanged", Value::Null),
+        ("epoch", json!(5)),
+        ("cloudAi", json!(false)),
+        ("deleted", json!(true)),
+        ("sourceRevision", json!(8)),
+        ("serverSequence", json!(9)),
+    ] {
+        let mut current = authority.clone();
+        if field != "unchanged" {
+            current[field] = value;
+            if field != "serverSequence" {
+                current["serverSequence"] = json!(11);
+            }
+        }
+        let result = run(
+            &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,"expectedRevision":state["revision"],"nowMs":70000,"authority":current,
+            "event":{"type":"reconcile_reservation","reservationId":state["reservations"][0]["id"],"receiptId":"verified-reconcile","observedLocal":0,"observedCloud":0,"verifiedUnused":1}}),
+        );
+        assert_eq!(result["ok"], true, "{field}: {result}");
+        assert_eq!(result["result"]["state"]["ledger"]["unknown"], 0);
+        assert_eq!(result["result"]["state"]["ledger"]["committed"], 1);
+        assert!(result["result"]["effect"].is_null());
+        if field == "unchanged" {
+            assert_eq!(result["result"]["view"]["status"], "completed");
+            assert!(result["result"]["view"]["artifact"].is_object());
+        } else {
+            assert_eq!(result["result"]["view"]["status"], "invalidated", "{field}");
+            assert_eq!(
+                result["result"]["view"]["reason"],
+                "artifact_authority_changed"
+            );
+            assert!(result["result"]["view"]["artifact"].is_null());
+            assert!(result["result"]["view"]["verifiedAtMs"].is_null());
+            if field == "epoch" {
+                let mut old = authority.clone();
+                old["observedAtMs"] = json!(71000);
+                let restored = run(
+                    &json!({"schemaVersion":1,"operation":"runtime_restore","state":result["result"]["state"],"expectedRevision":result["result"]["state"]["revision"],"nowMs":71000,"authority":old}),
+                );
+                assert_eq!(restored["ok"], true);
+                assert!(
+                    restored["result"]["view"]["artifact"].is_null(),
+                    "an older control snapshot cannot undo known revocation"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn search_completion_preserves_actual_matches_and_receipt_without_publishing_original_bodies() {
+    let mut spec = with_bound_content(scoped_spec());
+    spec["spec"]["kind"] = json!("search");
+    let record = spec["spec"]["records"][0].clone();
+    for records in [json!([record]), json!([])] {
+        let start = run(&spec);
+        let r = advance(
+            &start["result"]["state"],
+            json!({"type":"authority_refreshed","effectId":start["result"]["effect"]["id"]}),
+            1100,
+        );
+        assert_eq!(r["result"]["effect"]["kind"], "search_sources");
+        let r = advance(
+            &r["result"]["state"],
+            json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"actual-search-receipt","records":records}),
+            1200,
+        );
+        assert_eq!(r["result"]["view"]["status"], "completed");
+        assert_eq!(r["result"]["view"]["ledger"]["logicalCalls"], 0);
+        let expected = if records.as_array().unwrap().is_empty() {
+            json!([])
+        } else {
+            json!([{"originalId":"source-a","revision":1}])
+        };
+        let artifact = &r["result"]["view"]["artifact"];
+        assert_eq!(artifact["sources"], expected);
+        assert_eq!(artifact["readResults"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            artifact["readResults"][0]["receiptId"],
+            "actual-search-receipt"
+        );
+        assert_eq!(
+            artifact["readResults"][0]["command"]["tool"],
+            "search_sources"
+        );
+        assert_eq!(
+            artifact["readResults"][0]["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            records.as_array().unwrap().len()
+        );
+        if !records.as_array().unwrap().is_empty() {
+            assert_eq!(
+                artifact["readResults"][0]["records"][0]["original"]["id"],
+                "source-a"
+            );
+            assert!(artifact["readResults"][0]["records"][0]["content"].is_null());
+            assert!(
+                r["result"]["state"]["artifact"]["readResults"][0]["records"][0]["content"]
+                    .is_object()
+            );
+        }
+    }
+}
 #[test]
 fn source_content_is_bound_to_the_scopes_content_revision_and_digest_before_any_call() {
     let mut spec = with_bound_content(scoped_spec());

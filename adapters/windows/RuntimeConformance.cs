@@ -16,7 +16,7 @@ internal static class RuntimeConformance
             lock (gate)
             {
                 var revision = saved == null ? 0 : JsonNode.Parse(saved)!["state"]!["revision"]!.GetValue<long>();
-                if (revision != expected) return Task.FromResult(false);
+                if (revision != expected || JsonNode.Parse(result)!["state"]!["revision"]!.GetValue<long>() != expected + 1) return Task.FromResult(false);
                 if (CrashOnCompletion && JsonNode.Parse(result)!["state"]!["ledger"]!["committed"]!.GetValue<int>() == 1)
                 { CrashOnCompletion = false; throw new InvalidOperationException("SIMULATED_PROCESS_EXIT"); }
                 saved = result; return Task.FromResult(true);
@@ -94,6 +94,8 @@ internal static class RuntimeConformance
             var ports = new Ports(lost); var journal = new Journal();
             var runtime = new MemoedRuntime(Core, ports, journal, () => 1100);
             await runtime.StartAsync(spec, config);
+            await runtime.SendAsync("{\"type\":\"tick\"}");
+            Check(JsonNode.Parse((await runtime.SnapshotAsync())!)!["state"]!["revision"]!.GetValue<long>() == 1 && ports.Calls == 0);
             var view = JsonNode.Parse((await runtime.RunAsync())!)!;
             var state = JsonNode.Parse((await runtime.SnapshotAsync())!)!["state"]!;
             Check(view["status"]!.GetValue<string>() == state["status"]!.GetValue<string>());

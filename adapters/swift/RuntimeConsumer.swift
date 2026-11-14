@@ -12,6 +12,7 @@ private actor SyntheticJournal: MemoedJournal {
         let revision = try saved.map { (try object($0)["state"] as! [String: Any])["revision"] as! UInt64 } ?? 0
         guard !rejectCommit, revision == expectedRevision else { return false }
         let state = try object(result)["state"] as! [String: Any]
+        guard state["revision"] as? UInt64 == expectedRevision + 1 else { return false }
         if crashOnCompletion && (state["ledger"] as! [String: Any])["committed"] as? Int == 1 {
             crashOnCompletion = false; throw MemoedRuntimeError.busy
         }
@@ -87,6 +88,8 @@ private actor SyntheticPorts: MemoedPorts {
             let ports = SyntheticPorts(lostReservation: lost), journal = SyntheticJournal()
             let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
             _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
+            _ = try await runtime.send(event: encode(["type":"tick"]))
+            guard try object(await runtime.snapshot()!)["state"].map({ ($0 as! [String:Any])["revision"] as! UInt64 }) == 1, await ports.sdkCalls() == 0 else { throw MemoedRuntimeError.invalidJSON }
             _ = try await runtime.run()
             let result = try object(await runtime.snapshot()!)
             let state = result["state"] as! [String: Any], ledger = state["ledger"] as! [String: Any]

@@ -150,7 +150,7 @@ public actor MemoedRuntime {
                                      "state": try object(current)["state"] as Any,
                                      "expectedRevision": expected, "nowMs": clock(),
                                      "authority": try object(authority), "event": try object(event)]
-        return try await accept(core(bytes(request)), expected: expected)
+        return try await accept(core(bytes(request)), expected: expected, allowUnchanged: true)
     }
     private func freshAuthority() async throws -> Data {
         do { return try await ports.authority() }
