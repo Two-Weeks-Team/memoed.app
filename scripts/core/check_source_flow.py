@@ -181,6 +181,13 @@ def begin(store, run_id, mutation):
     return store.persist(core('source_begin', spec=dict(runId=run_id, clockDomain='proof-clock', startedAtMs=10, stopAtMs=1000, mutation=mutation)))
 
 
+def search(store, text):
+    sources = [json.loads(row[0]) for row in store.main.execute('SELECT body FROM sources')]
+    return core('source_search', spec=dict(ownerId='owner-synthetic', query=text,
+                sourceIds=[s['id'] for s in sources], timeFilter=None, limit=8, includeSamples=True),
+                sources=sources, indexHits=[])
+
+
 with tempfile.TemporaryDirectory(prefix='memoed-source-proof-') as temporary:
     root = Path(temporary)
     store = ProofStore(root)
@@ -200,6 +207,19 @@ with tempfile.TemporaryDirectory(prefix='memoed-source-proof-') as temporary:
     result = step(store, result)
     assert result['view']['indexed']
     assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '참고'").fetchone()[0] == 1
+    found = search(store, '참고')
+    assert found['status'] == 'matches' and found['cards'][0]['purpose'] == 'reference'
+    assert found['cards'][0]['visitStatus'] == 'unconfirmed' and found['cards'][0]['placeId'] is None
+    reference = dict(sourceId=result['state']['source']['id'], version=result['state']['version'])
+    preview = core('source_transfer_preview', intent=dict(ownerId='owner-synthetic', purpose='share',
+        selections=[dict(**reference, excerpt=None, includeOriginal=False)],
+        collections=[dict(id='prepared-collection', body='공유할 준비 메모', sources=[reference])]),
+        sources=[result['state']['source']])
+    assert sha(preview['payloadJson'].encode()) == preview['payloadSha256']
+    assert preview['payloadBytes'] == len(preview['payloadJson'].encode())
+    assert preview['ready'] and preview['requiresReview']
+    assert not preview['payload']['originals'] and not preview['payload']['excerpts']
+    assert FIXTURE['originalText'] not in preview['payloadJson'] and 'original-synthetic' not in preview['payloadJson']
     source = result['state']['source']
     result = begin(store, 'correction-proof', dict(type='correct_text', source=source, body='수정된 산책 계획', recordedAtMs=1794691000001))
     result = step(store, result)
@@ -208,6 +228,10 @@ with tempfile.TemporaryDirectory(prefix='memoed-source-proof-') as temporary:
     assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '참고'").fetchone()[0] == 0
     assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '산책'").fetchone()[0] == 1
     assert result['state']['source']['content']['body'] == FIXTURE['originalText']
+    assert search(store, '참고')['cards'] == []
+    corrected = search(store, '산책')
+    assert corrected['cards'][0]['matchOrigin'] == 'user_correction'
+    assert corrected['cards'][0]['version']['rowRevision'] == 2
     result = begin(store, 'delete-proof', dict(type='delete', source=result['state']['source'], recordedAtMs=1794691000002))
     result = step(store, result)
     assert result['view']['saved'] and not result['view']['purged']
@@ -218,6 +242,7 @@ with tempfile.TemporaryDirectory(prefix='memoed-source-proof-') as temporary:
     tombstone = json.loads(store.main.execute('SELECT body FROM sources').fetchone()[0])
     assert all(tombstone[key] is None for key in ('original', 'content', 'correction', 'sourceDeclaredAt'))
     assert tombstone['rowRevision'] == 3 and tombstone['contentRevision'] == 1 and tombstone['sourceEpoch'] == 4
+    assert search(store, '산책')['cards'] == []
     if os.name != 'nt':
         assert all(path.stat().st_mode & 0o077 == 0 for path in root.iterdir())
     store.close()

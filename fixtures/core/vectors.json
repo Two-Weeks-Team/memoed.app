@@ -6026,5 +6026,222 @@
         "code": "invalid_field"
       }
     }
+  },
+  {
+    "id": "source-search-reference-not-a-visit",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "source_search",
+      "spec": {
+        "ownerId": "owner-synthetic",
+        "query": "참고",
+        "sourceIds": [
+          "source-synthetic"
+        ],
+        "timeFilter": null,
+        "limit": 8,
+        "includeSamples": true
+      },
+      "sources": [
+        {
+          "schemaVersion": 1,
+          "id": "source-synthetic",
+          "ownerId": "owner-synthetic",
+          "kind": "note",
+          "origin": "attested_own_import",
+          "isSample": true,
+          "status": "active",
+          "uploadStatus": "pending",
+          "rowRevision": 7,
+          "contentRevision": 1,
+          "sourceEpoch": 3,
+          "original": {
+            "sha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "bytes": 27,
+            "availability": "local",
+            "handle": "original-synthetic"
+          },
+          "content": {
+            "purpose": "reference",
+            "schemaVersion": 1,
+            "contentRevision": 1,
+            "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "body": "합성 참고 글입니다.",
+            "method": "original_text",
+            "methodVersion": "utf8-v1",
+            "anchor": {
+              "kind": "text",
+              "startByte": 0,
+              "endByte": 27
+            }
+          },
+          "correction": null,
+          "sourceDeclaredAt": null,
+          "firstObservedAtMs": 1794690000000,
+          "recordedAtMs": 1794691000000
+        }
+      ],
+      "indexHits": []
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "status": "matches",
+        "cards": [
+          {
+            "sourceId": "source-synthetic",
+            "version": {
+              "rowRevision": 7,
+              "contentRevision": 1,
+              "sourceEpoch": 3
+            },
+            "lineageGroup": "sha256:59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "purpose": "reference",
+            "originalAvailability": "local",
+            "matchOrigin": "original_text",
+            "originalAnchor": {
+              "kind": "text",
+              "startByte": 0,
+              "endByte": 27
+            },
+            "excerpt": "합성 참고 글입니다.",
+            "excerptTruncated": false,
+            "visitStatus": "unconfirmed",
+            "placeId": null,
+            "score": 1
+          }
+        ],
+        "unknownTimeCount": 0,
+        "duplicateLineageCount": 0,
+        "rejectedIndexHits": 0,
+        "truncated": false
+      }
+    }
+  },
+  {
+    "id": "source-share-C-only-excludes-q-S",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "source_transfer_preview",
+      "intent": {
+        "ownerId": "owner-synthetic",
+        "purpose": "share",
+        "selections": [
+          {
+            "sourceId": "source-synthetic",
+            "version": {
+              "rowRevision": 7,
+              "contentRevision": 1,
+              "sourceEpoch": 3
+            },
+            "excerpt": null,
+            "includeOriginal": false
+          }
+        ],
+        "collections": [
+          {
+            "id": "collection-synthetic",
+            "body": "공유할 준비 메모",
+            "sources": [
+              {
+                "sourceId": "source-synthetic",
+                "version": {
+                  "rowRevision": 7,
+                  "contentRevision": 1,
+                  "sourceEpoch": 3
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "sources": [
+        {
+          "schemaVersion": 1,
+          "id": "source-synthetic",
+          "ownerId": "owner-synthetic",
+          "kind": "note",
+          "origin": "attested_own_import",
+          "isSample": true,
+          "status": "active",
+          "uploadStatus": "pending",
+          "rowRevision": 7,
+          "contentRevision": 1,
+          "sourceEpoch": 3,
+          "original": {
+            "sha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "bytes": 27,
+            "availability": "local",
+            "handle": "original-synthetic"
+          },
+          "content": {
+            "purpose": "reference",
+            "schemaVersion": 1,
+            "contentRevision": 1,
+            "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "body": "합성 참고 글입니다.",
+            "method": "original_text",
+            "methodVersion": "utf8-v1",
+            "anchor": {
+              "kind": "text",
+              "startByte": 0,
+              "endByte": 27
+            }
+          },
+          "correction": null,
+          "sourceDeclaredAt": null,
+          "firstObservedAtMs": 1794690000000,
+          "recordedAtMs": 1794691000000
+        }
+      ]
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "payload": {
+          "schemaVersion": 1,
+          "policyVersion": "memoed-transfer@1",
+          "ownerId": "owner-synthetic",
+          "purpose": "share",
+          "sources": [
+            {
+              "sourceId": "source-synthetic",
+              "version": {
+                "rowRevision": 7,
+                "contentRevision": 1,
+                "sourceEpoch": 3
+              }
+            }
+          ],
+          "collections": [
+            {
+              "id": "collection-synthetic",
+              "body": "공유할 준비 메모",
+              "sources": [
+                {
+                  "sourceId": "source-synthetic",
+                  "version": {
+                    "rowRevision": 7,
+                    "contentRevision": 1,
+                    "sourceEpoch": 3
+                  }
+                }
+              ]
+            }
+          ],
+          "excerpts": [],
+          "originals": []
+        },
+        "payloadJson": "{\"schemaVersion\":1,\"policyVersion\":\"memoed-transfer@1\",\"ownerId\":\"owner-synthetic\",\"purpose\":\"share\",\"sources\":[{\"sourceId\":\"source-synthetic\",\"version\":{\"rowRevision\":7,\"contentRevision\":1,\"sourceEpoch\":3}}],\"collections\":[{\"id\":\"collection-synthetic\",\"body\":\"공유할 준비 메모\",\"sources\":[{\"sourceId\":\"source-synthetic\",\"version\":{\"rowRevision\":7,\"contentRevision\":1,\"sourceEpoch\":3}}]}],\"excerpts\":[],\"originals\":[]}",
+        "payloadSha256": "fcecb96de1a2c854c89a83b31328c0279a1cd710eaa0e0737b11b6522a49a6b8",
+        "payloadBytes": 425,
+        "ready": true,
+        "requiresReview": true,
+        "reason": null,
+        "originalCopies": []
+      }
+    }
   }
 ]

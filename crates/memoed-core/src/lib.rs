@@ -54,6 +54,20 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    SourceTransferPreview {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        intent: sources::TransferIntent,
+        sources: Vec<sources::SourceDescriptor>,
+    },
+    SourceSearch {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: sources::SearchQueryPlan,
+        sources: Vec<sources::SourceDescriptor>,
+        #[serde(rename = "indexHits", default)]
+        index_hits: Vec<sources::SourceIndexHit>,
+    },
     SourceBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -290,6 +304,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    SourceTransferPreview(sources::TransferPreview),
+    SourceSearch(sources::SourceSearchResult),
     Source(Box<sources::SourceResult>),
     SourceView(sources::SourceView),
     SourceProjection(sources::SourceProjection),
@@ -338,7 +354,9 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::SourceBegin { schema_version, .. }
+        Request::SourceTransferPreview { schema_version, .. }
+        | Request::SourceSearch { schema_version, .. }
+        | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
         | Request::SourcePrepareEffect { schema_version, .. }
         | Request::SourceRestore { schema_version, .. }
@@ -371,6 +389,15 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::SourceTransferPreview {
+            intent, sources, ..
+        } => sources::transfer_preview(intent, sources).map(Decision::SourceTransferPreview),
+        Request::SourceSearch {
+            spec,
+            sources,
+            index_hits,
+            ..
+        } => sources::search_sources(spec, sources, index_hits).map(Decision::SourceSearch),
         Request::SourceBegin { spec, .. } => {
             sources::begin_source(spec).map(|r| Decision::Source(Box::new(r)))
         }

@@ -27,7 +27,7 @@ class FixtureRegenerationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertEqual(json.loads(target.read_bytes()), json.loads(before))
             vectors = json.loads(target.read_bytes())
-            self.assertEqual(len(vectors), 52)
+            self.assertEqual(len(vectors), 54)
             self.assertTrue({
                 'content-manifest-independent-sha256', 'content-manifest-rejects-body-hash-mismatch',
                 'content-store-authentic-revision', 'content-delete-removes-body',
