@@ -25,5 +25,8 @@ python3 scripts/core/check_host_examples.py jni
 if [[ "$platform" == darwin ]]; then
  swiftc -I adapters/swift adapters/swift/Consumer.swift -L target/debug -lmemoed_native -Xlinker -rpath -Xlinker "$PWD/target/debug" -o target/core-swift
  python3 scripts/core/check_host_examples.py swift
+ swiftc -swift-version 6 -parse-as-library -I adapters/swift adapters/swift/MemoedNative.swift adapters/swift/MemoedRuntime.swift adapters/swift/RuntimeConsumer.swift -L target/debug -lmemoed_native -Xlinker -rpath -Xlinker "$PWD/target/debug" -o target/core-swift-runtime
+ target/core-swift-runtime fixtures/core/runtime-begin.json
+ xcrun --sdk iphoneos swiftc -swift-version 6 -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -I adapters/swift -typecheck adapters/swift/MemoedNative.swift adapters/swift/MemoedRuntime.swift
  xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -I adapters/swift -typecheck adapters/swift/Consumer.swift
 fi

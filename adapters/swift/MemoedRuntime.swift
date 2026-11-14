@@ -1,0 +1,145 @@
+import Foundation
+
+/// Store implementations atomically CAS state and enqueue its effect. A claim
+/// survives crashes; an uncertain claimed operation requires reconciliation.
+public protocol MemoedJournal: Sendable {
+    func commit(expectedRevision: UInt64, result: Data) async throws -> Bool
+    func claim(effectID: String) async throws -> Bool
+    func recordOutcome(effect: Data, event: Data) async throws
+    func load(runID: String) async throws -> Data?
+}
+public protocol MemoedPorts: Sendable {
+    func authority() async throws -> Data
+    /// Official SDK/OS/Store effects only. Task decisions remain in Rust.
+    func execute(effect: Data) async throws -> Data
+}
+public enum MemoedRuntimeError: Error {
+    case invalidJSON, invalidCoreResponse, alreadyStarted, notStarted, busy
+    case stateConflict, missingRun, pumpLimit
+}
+
+/// Identical JSON protocol on iOS/macOS. Inject memoed_process_v1 as `core`;
+/// no model parsing, routing, workflow selection or retry is implemented here.
+public actor MemoedRuntime {
+    public typealias Core = @Sendable (Data) throws -> Data
+    private let core: Core
+    private let ports: any MemoedPorts
+    private let journal: any MemoedJournal
+    private let clock: @Sendable () -> UInt64
+    private var current: Data?
+    private var mutating = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var operations: [String: Task<Data, Error>] = [:]
+
+    public init(core: @escaping Core, ports: any MemoedPorts,
+                journal: any MemoedJournal,
+                clock: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }) {
+        self.core = core; self.ports = ports; self.journal = journal; self.clock = clock
+    }
+    private func object(_ data: Data) throws -> [String: Any] {
+        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MemoedRuntimeError.invalidJSON
+        }
+        return value
+    }
+    private func bytes(_ value: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    }
+    private func revision() throws -> UInt64 {
+        guard let current, let state = try object(current)["state"] as? [String: Any],
+              let revision = state["revision"] as? UInt64 else { throw MemoedRuntimeError.notStarted }
+        return revision
+    }
+    private func lock() async {
+        if mutating {
+            await withCheckedContinuation { waiters.append($0) }
+        } else { mutating = true }
+    }
+    private func unlock() {
+        if waiters.isEmpty { mutating = false }
+        else { waiters.removeFirst().resume() }
+    }
+    private func accept(_ response: Data, expected: UInt64) async throws -> Data {
+        let root = try object(response)
+        guard root["ok"] as? Bool == true, let result = root["result"] as? [String: Any] else {
+            throw MemoedRuntimeError.invalidCoreResponse
+        }
+        let next = try bytes(result)
+        guard try await journal.commit(expectedRevision: expected, result: next) else {
+            throw MemoedRuntimeError.stateConflict
+        }
+        current = next
+        return try bytes(result["view"] as Any)
+    }
+    public func start(spec: Data, configuration: Data) async throws -> Data {
+        await lock(); defer { unlock() }
+        guard current == nil else { throw MemoedRuntimeError.alreadyStarted }
+        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_begin",
+                                           "spec": object(spec), "configuration": object(configuration)])), expected: 0)
+    }
+    public func restore(runID: String) async throws {
+        await lock(); defer { unlock() }
+        guard current == nil else { throw MemoedRuntimeError.alreadyStarted }
+        guard let saved = try await journal.load(runID: runID) else { throw MemoedRuntimeError.missingRun }
+        current = saved
+        _ = try revision()
+    }
+    public func snapshot() -> Data? { current }
+    public func send(event: Data) async throws -> Data {
+        await lock(); defer { unlock() }
+        return try await advance(event)
+    }
+    private func advance(_ event: Data) async throws -> Data {
+        let expected = try revision()
+        let authority: Data
+        do { authority = try await ports.authority() }
+        catch {
+            authority = try bytes(["ownerId": "", "scopeDigest": "", "epoch": 0, "sourceRevision": 0,
+                                   "cloudAi": false, "sync": false, "share": false, "deleted": true,
+                                   "observedAtMs": clock(), "leaseGeneration": 0, "serverSequence": 0,
+                                   "sourceVersions": []] as [String: Any])
+        }
+        guard let current else { throw MemoedRuntimeError.notStarted }
+        let request: [String: Any] = ["schemaVersion": 1, "operation": "runtime_advance",
+                                     "state": try object(current)["state"] as Any,
+                                     "expectedRevision": expected, "nowMs": clock(),
+                                     "authority": try object(authority), "event": try object(event)]
+        return try await accept(core(bytes(request)), expected: expected)
+    }
+    private func beginEffect() async throws -> (String, Data, Task<Data, Error>)? {
+        await lock(); defer { unlock() }
+        guard let current, let effect = try object(current)["effect"] as? [String: Any],
+              let id = effect["id"] as? String else { return nil }
+        guard operations[id] == nil, try await journal.claim(effectID: id) else { return nil }
+        if effect["kind"] as? String == "cancel_operation", let target = effect["targetEffectId"] as? String {
+            operations[target]?.cancel()
+        }
+        let data = try bytes(effect), ports = self.ports
+        let task = Task { try await ports.execute(effect: data) }
+        operations[id] = task
+        return (id, data, task)
+    }
+    @discardableResult public func step() async throws -> Bool {
+        guard let (id, effect, task) = try await beginEffect() else { return false }
+        let event: Data
+        do { event = try await task.value }
+        catch { event = try bytes(["type": "effect_failed", "effectId": id, "error": "unknown"]) }
+        try await journal.recordOutcome(effect: effect, event: event)
+        operations.removeValue(forKey: id)
+        // Persist late outcomes without publishing them into a newer/cancelled state.
+        await lock(); defer { unlock() }
+        if let current, let state = try object(current)["state"] as? [String: Any],
+           let pending = state["pending"] as? [String: Any], pending["id"] as? String == id {
+            _ = try await advance(event)
+        }
+        return true
+    }
+    public func run() async throws -> Data? {
+        for _ in 0..<64 { if try await !step() { return current } }
+        throw MemoedRuntimeError.pumpLimit
+    }
+    public func cancel() async throws {
+        _ = try await send(event: bytes(["type": "cancel"]))
+        _ = try await step()
+    }
+}

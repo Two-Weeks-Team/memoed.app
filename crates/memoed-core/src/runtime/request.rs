@@ -87,6 +87,30 @@ fn instruction(task: Task) -> &'static str {
         }
     }
 }
+// Output constraints help both cloud structured output and local grammar
+// decoding. They supplement validation; they never replace source-pair checks.
+fn bind_schema(value: &mut Value, allowed: &[crate::SourceRef], input_ref: &str) {
+    if let Some(properties) = value.get_mut("properties").and_then(Value::as_object_mut) {
+        for (key, field) in properties {
+            if matches!(key.as_str(), "inputRef" | "contextRef" | "targetRef") {
+                field["enum"] = json!([input_ref]);
+            }
+            if key == "sources" {
+                field["maxItems"] = json!(allowed.len());
+            }
+            if !allowed.is_empty() && key == "originalId" {
+                field["enum"] = json!(allowed.iter().map(|s| &s.original_id).collect::<Vec<_>>());
+            }
+            if !allowed.is_empty() && key == "revision" {
+                field["enum"] = json!(allowed.iter().map(|s| s.revision).collect::<Vec<_>>());
+            }
+            bind_schema(field, allowed, input_ref);
+        }
+    }
+    if let Some(items) = value.get_mut("items") {
+        bind_schema(items, allowed, input_ref);
+    }
+}
 pub(super) fn build_payload(
     spec: &RunSpec,
     artifact: &RuntimeArtifact,
@@ -108,9 +132,20 @@ pub(super) fn build_payload(
         instruction(task),
         serde_json::to_string(&input).map_err(|_| ErrorCode::InternalError)?
     );
+    let allowed = if matches!(task, Task::Explain | Task::Prepare) {
+        &artifact.sources
+    } else {
+        &spec.scope.sources
+    };
+    let mut output_schema = schema(task);
+    bind_schema(&mut output_schema, allowed, input_ref);
+    if task == Task::Plan {
+        output_schema["properties"]["steps"]["maxItems"] =
+            json!(if allowed.is_empty() { 0 } else { 4 });
+    }
     let content = PayloadContent {
         prompt,
-        schema: schema(task),
+        schema: output_schema,
         input_refs: vec![input_ref.into()],
         max_output_tokens: policy.input.output_tokens,
         thinking_level: policy.model_profile.as_ref().and_then(|m| m.thinking_level),

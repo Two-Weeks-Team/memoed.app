@@ -887,6 +887,21 @@ fn rust_builds_the_common_sdk_payload_schema_and_digest() {
     assert_eq!(payload["sha256"].as_str().unwrap().len(), 64);
 }
 #[test]
+fn output_constraints_are_derived_from_the_current_source_scope() {
+    let r = in_flight();
+    let schema = &r["result"]["effect"]["request"]["payload"]["content"]["schema"];
+    assert_eq!(schema["properties"]["steps"]["maxItems"], 0);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"source1","revision":1}]}]}),
+        ),
+        1200,
+    );
+    assert_eq!(r["result"]["state"]["reason"], "invalid_task_output");
+}
+#[test]
 fn actual_core_request_must_fit_the_declared_serialized_envelope_before_reservation() {
     let mut spec = start_spec();
     spec["spec"]["policies"][0]["input"]["serializedBytes"] = json!(64);
