@@ -1,0 +1,45 @@
+"""Verify public artifact integrity, links, required guide surfaces and exposure."""
+from html.parser import HTMLParser
+import hashlib
+import json
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parent / 'dist'
+manifest = json.loads((ROOT / 'manifest.json').read_text())
+allowed = set(manifest['assets']) | {'manifest.json'}
+if {p.name for p in ROOT.iterdir()} != allowed:
+    raise SystemExit('Unexpected published file')
+for name, digest in manifest['assets'].items():
+    if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
+        raise SystemExit('Asset hash mismatch: ' + name)
+for p in ROOT.iterdir():
+    text = p.read_bytes().decode('utf-8', errors='replace')
+    if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', text):
+        raise SystemExit('Credential-shaped content: ' + p.name)
+    if any(marker in text for marker in ('/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
+        raise SystemExit('Private source marker: ' + p.name)
+
+class Guide(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.ids = set(); self.links = []; self.tabs = []
+    def handle_starttag(self, tag, attributes):
+        a = dict(attributes)
+        if 'id' in a:
+            if a['id'] in self.ids:
+                raise ValueError('Duplicate ID')
+            self.ids.add(a['id'])
+        if tag == 'a' and 'href' in a:
+            self.links.append(a['href'])
+        if a.get('role') == 'tab':
+            self.tabs.append(a.get('aria-controls'))
+guide = Guide(); guide.feed((ROOT / 'index.html').read_text())
+required = {'overview', 'boundary', 'quickstart', 'sdk', 'workflow', 'recovery', 'api', 'playground', 'evidence'}
+if not required <= guide.ids or len(guide.tabs) != 5 or not all(t in guide.ids for t in guide.tabs):
+    raise SystemExit('Required guide section or platform missing')
+for link in guide.links:
+    if link.startswith('#') and link[1:] not in guide.ids:
+        raise SystemExit('Missing anchor: ' + link)
+    if link.startswith('/') and link != '/' and link[1:] not in allowed:
+        raise SystemExit('Non-allowlisted local link: ' + link)
+print(f'Public allowlist {len(allowed)} files; hashes, links, five platforms and credential/private markers PASS')

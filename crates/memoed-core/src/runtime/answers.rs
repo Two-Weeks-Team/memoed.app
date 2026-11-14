@@ -70,11 +70,19 @@ pub(super) fn validate_answer(
             .map(|(s, _)| s.clone())
             .collect::<Vec<_>>();
         let visited = !confirmed.is_empty();
+        let compatible = candidate.sources.iter().all(|source| {
+            projections.iter().any(|(s, p)| {
+                s == source
+                    && p.place_id.as_deref() == Some(place.as_str())
+                    && (!visited || p.confirmed_visit_place_id.as_deref() == Some(place.as_str()))
+            })
+        });
         // Validate proposed citations independently; an invented/unread source
         // is rejected by the task validator before deterministic composition.
         if requested.as_deref() == Some(place.as_str())
             && candidate.visited == visited
             && !candidate.sources.is_empty()
+            && compatible
         {
             return checked(
                 records,
@@ -91,6 +99,8 @@ pub(super) fn validate_answer(
             "model_omitted_known_place"
         } else if candidate.visited != visited {
             "model_changed_confirmation_state"
+        } else if !compatible {
+            "model_cited_incompatible_evidence"
         } else {
             "model_omitted_selected_evidence"
         };
@@ -112,6 +122,8 @@ pub(super) fn validate_answer(
     // merely because it is first. The UI can still open every actually read source.
     let reason = if read.is_empty() {
         "no_read_sources"
+    } else if requested.is_some() && !places.contains(requested.as_ref().unwrap()) {
+        "requested_place_not_in_read_sources"
     } else if places.len() > 1 {
         "ambiguous_place"
     } else {

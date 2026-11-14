@@ -103,14 +103,19 @@ public struct MemoedAppleSdkPort: Sendable {
             let started = UInt64(Date().timeIntervalSince1970 * 1000)
             invoked = true
             let response = try await withThrowingTaskGroup(of: GenerateContentResponse.self) { group in
-                group.addTask { try await model.generateContent(contents) }
+                group.addTask {
+                    do { return try await model.generateContent(contents) }
+                    catch GenerateContentError.responseStoppedEarly(_, let response) { return response }
+                    catch GenerateContentError.promptBlocked(let response) { return response }
+                }
                 group.addTask { try await Task.sleep(nanoseconds: left * 1_000_000); throw MemoedApplePortError.deadline }
                 defer { group.cancelAll() }
                 return try await group.next()!
             }
             let finished = UInt64(Date().timeIntervalSince1970 * 1000)
             let reason = response.candidates.first?.finishReason
-            let finish = reason == .stop ? "stop" : reason == .maxTokens ? "max_tokens" : "other"
+            let finish = reason == .stop ? "stop" : reason == .maxTokens ? "max_tokens"
+                : reason == .safety || response.promptFeedback?.blockReason != nil ? "safety" : "other"
             let usage: Any = response.usageMetadata.map { u in
                 ["inputTokens": u.promptTokenCount, "outputTokens": u.candidatesTokenCount,
                  "thinkingTokens": u.thoughtsTokenCount, "cachedTokens": u.cachedContentTokenCount]
@@ -124,6 +129,11 @@ public struct MemoedAppleSdkPort: Sendable {
                                                "traceId": id, "usage": usage, "rawSha256": NSNull()]])
         } catch is CancellationError { return try failure("deadline") }
         catch MemoedApplePortError.deadline { return try failure("deadline") }
+        catch MemoedApplePortError.invalidPayload { return try failure("invalid_response") }
+        catch MemoedApplePortError.unsupported { return try failure("unsupported") }
+        catch let error as URLError {
+            return try failure(error.code == .cancelled || error.code == .timedOut ? "deadline" : "network")
+        }
         catch { return try failure("unknown") }
     }
 }

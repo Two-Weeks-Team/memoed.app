@@ -34,12 +34,18 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
   restore(runId){return queue(async()=>{
    if(current)throw new Error('RUN_ALREADY_STARTED');
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
+   if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
    current=copy(loaded);onView(copy(current.view));return copy(current.view);
   });},
   send(event){return queue(()=>advance(copy(event)));},
   async step(){
    const started=await queue(async()=>{
-    const effect=current?.effect;if(!effect)return null;
+    if(!current?.state.pending)return null;
+    const expected=current.state.revision;
+    const prepared=core({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:await authority()});
+    if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
+    if(prepared.result.state.revision!==expected)await accept(prepared,expected);
+    const effect=prepared.result.effect;if(!effect)return null;
     if(operations.has(effect.id)||!await journal.claim(effect.id))return {claimed:false};
     const controller=new AbortController();operations.set(effect.id,controller);
     if(effect.kind==='cancel_operation')operations.get(effect.targetEffectId)?.abort();
@@ -60,7 +66,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    });
    return true;
   },
-  async run(){for(let i=0;i<64;i++){if(!current?.effect||!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
+  async run(){for(let i=0;i<64;i++){if(!current?.state.pending||!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
   async cancel(){await api.send({type:'cancel'});await api.step();return api.view;}
  };
  return api;

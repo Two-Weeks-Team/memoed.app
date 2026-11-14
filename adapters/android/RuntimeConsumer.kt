@@ -1,0 +1,85 @@
+package example.memoed
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import org.json.JSONArray
+
+private class SyntheticJournal : MemoedJournal {
+    private val mutex = Mutex()
+    private var saved: String? = null
+    private val claims = mutableSetOf<String>()
+    val outcomes = mutableListOf<String>()
+    override suspend fun commit(expectedRevision: Long, result: String): Boolean = mutex.withLock {
+        if ((saved?.let { JSONObject(it).getJSONObject("state").getLong("revision") } ?: 0L) != expectedRevision) return@withLock false
+        saved = result; true
+    }
+    override suspend fun claim(effectId: String): Boolean = mutex.withLock { claims.add(effectId) }
+    override suspend fun recordOutcome(effect: String, event: String) { mutex.withLock { outcomes.add(event) } }
+    override suspend fun load(runId: String): String? = mutex.withLock { saved }
+}
+private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false) : MemoedPorts {
+    val calls = AtomicInteger()
+    val entered = CompletableDeferred<Unit>()
+    override suspend fun authority() = JSONObject().put("ownerId", "synthetic-owner").put("scopeDigest", "synthetic-scope-1")
+        .put("epoch", 1).put("sourceRevision", 1).put("cloudAi", true).put("sync", false).put("share", false)
+        .put("deleted", false).put("observedAtMs", 1100).put("leaseGeneration", 1).put("serverSequence", 1).put("sourceVersions", JSONArray()).toString()
+    override suspend fun execute(effect: String): String {
+        val e = JSONObject(effect); val event = JSONObject().put("effectId", e.getString("id"))
+        when (e.getString("kind")) {
+            "refresh_authority" -> event.put("type", "authority_refreshed")
+            "reserve_attempts" -> {
+                if (lostAck) error("ACK_LOST")
+                event.put("type", "reservation_committed").put("receiptId", "synthetic-" + e.getString("id"))
+            }
+            "invoke_sdk" -> {
+                calls.incrementAndGet(); entered.complete(Unit)
+                if (holdSdk) awaitCancellation()
+                val request = e.getJSONObject("request")
+                val output = if (e.getString("task") == "plan") JSONObject().put("type", "plan").put("steps", JSONArray())
+                    else JSONObject().put("type", "explain").put("claim", JSONObject().put("placeId", JSONObject.NULL).put("visited", false).put("sources", JSONArray()))
+                event.put("type", "sdk_completed").put("request", request).put("provenance", "in_cloud")
+                    .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0).put("finishReason", "stop").put("output", output)
+                    .put("observation", JSONObject().put("sdkVersion", "13.3.0").put("modelId", "gemini-3.5-flash-lite")
+                        .put("startedAtMs", request.getLong("dispatchedAtMs")).put("finishedAtMs", 1100).put("traceId", e.getString("id")).put("usage", JSONObject.NULL))
+            }
+            "commit_artifact" -> event.put("type", "host_completed").put("success", true).put("receiptId", "synthetic-commit").put("records", JSONArray())
+            "cancel_operation" -> event.put("type", "cleanup_finished").put("success", true)
+            else -> error("UNEXPECTED_EFFECT")
+        }
+        return event.toString()
+    }
+}
+fun main(args: Array<String>) = runBlocking {
+    val fixture = JSONObject(File(args.single()).readText())
+    val core: (String) -> String = { MemoedCore.process(it.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8) }
+    val portScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+        for (lost in listOf(false, true)) {
+            val journal = SyntheticJournal(); val ports = SyntheticPorts(lost)
+            val runtime = MemoedRuntime(core, ports, journal, portScope) { 1100 }
+            runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
+            val state = JSONObject(runtime.run()!!).getJSONObject("state")
+            if (lost) {
+                check(state.getString("reason") == "host_reservation_unknown");check(state.getJSONObject("ledger").getInt("unknown") == 1);check(ports.calls.get() == 0)
+            } else {
+                check(state.getString("status") == "completed");check(ports.calls.get() == 2);check(journal.outcomes.size == 7)
+                val restored = MemoedRuntime(core, ports, journal, portScope) { 1100 };restored.restore("synthetic-goal-1");restored.run();check(ports.calls.get() == 2)
+            }
+        }
+        val journal = SyntheticJournal(); val ports = SyntheticPorts()
+        val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }
+        original.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString());original.step();original.step()
+        val restored = MemoedRuntime(core, ports, journal, portScope) { 47000 };restored.restore("synthetic-goal-1")
+        check(JSONObject(restored.run()!!).getJSONObject("view").getString("status") == "expired");check(ports.calls.get() == 0)
+        val blocked = SyntheticPorts(holdSdk = true);val cancelJournal = SyntheticJournal()
+        val cancelling = MemoedRuntime(core, blocked, cancelJournal, portScope) { 1100 }
+        cancelling.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
+        val job = async { cancelling.run() };blocked.entered.await();cancelling.cancel();job.await()
+        val cancelled = JSONObject(cancelling.snapshot()!!).getJSONObject("state")
+        check(cancelled.getString("status") == "cancelled");check(cancelled.getJSONObject("ledger").getInt("unknown") == 1);check(blocked.calls.get() == 1)
+        println("Kotlin coroutines + actual Rust JNI: full task, lost ACK, restore/no replay, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
+    } finally { portScope.cancel() }
+}

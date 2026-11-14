@@ -137,6 +137,7 @@ pub enum Effect {
         attempts: u16,
         cloud_attempts: u16,
         permit_expires_at_ms: u64,
+        intent: Box<ReservationIntent>,
     },
     InvokeSdk {
         id: String,
@@ -381,6 +382,29 @@ pub struct ReservationRecord {
     pub observed_cloud: u16,
     pub verified_unused: u16,
     pub reconciliations: Vec<Reconciliation>,
+    pub intent: ReservationIntent,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReservationIntent {
+    pub run_id: String,
+    pub owner_id: String,
+    pub step_index: u16,
+    pub task: Task,
+    pub mode: InferenceMode,
+    pub lease_generation: u64,
+    pub scope_digest: String,
+    pub epoch: u64,
+    pub source_versions: Vec<SourceVersion>,
+    pub sdk_version: String,
+    pub surface: Surface,
+    pub model_profile_id: String,
+    pub model_config_digest: String,
+    pub transport_id: String,
+    pub payload_sha256: String,
+    pub media_sha256: Option<String>,
+    pub deadline_ms: u64,
+    pub envelope: InputEnvelope,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -479,6 +503,15 @@ pub struct RuntimeView {
     pub cleanup_required: bool,
     pub reason: Option<String>,
     pub can_continue: bool,
+    pub can_cancel: bool,
+    pub can_retry_cleanup: bool,
+    pub can_reconcile: bool,
+    pub current_task: Option<Task>,
+    pub processed_steps: u16,
+    pub total_steps: u16,
+    pub ledger: Ledger,
+    /// Publishable content is unavailable until the final Store commit ACK.
+    pub artifact: Option<RuntimeArtifact>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

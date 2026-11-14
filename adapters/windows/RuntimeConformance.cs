@@ -1,0 +1,103 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+internal static class RuntimeConformance
+{
+    private sealed class Journal : IMemoedJournal
+    {
+        private readonly object gate = new();
+        private string? saved;
+        private readonly HashSet<string> claims = [];
+        public int Outcomes;
+        public Task<bool> CommitAsync(long expected, string result)
+        {
+            lock (gate)
+            {
+                var revision = saved == null ? 0 : JsonNode.Parse(saved)!["state"]!["revision"]!.GetValue<long>();
+                if (revision != expected) return Task.FromResult(false);
+                saved = result; return Task.FromResult(true);
+            }
+        }
+        public Task<bool> ClaimAsync(string id) { lock (gate) return Task.FromResult(claims.Add(id)); }
+        public Task RecordOutcomeAsync(string effect, string result) { lock (gate) Outcomes++; return Task.CompletedTask; }
+        public Task<string?> LoadAsync(string id) { lock (gate) return Task.FromResult(saved); }
+    }
+    private sealed class Ports(bool lostAck = false, bool holdSdk = false) : IMemoedPorts
+    {
+        public int Calls;
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string> AuthorityAsync() => Task.FromResult(new JsonObject {
+            ["ownerId"] = "synthetic-owner", ["scopeDigest"] = "synthetic-scope-1", ["epoch"] = 1,
+            ["sourceRevision"] = 1, ["cloudAi"] = true, ["sync"] = false, ["share"] = false,
+            ["deleted"] = false, ["observedAtMs"] = 1100, ["leaseGeneration"] = 1,
+            ["serverSequence"] = 1, ["sourceVersions"] = new JsonArray()
+        }.ToJsonString());
+        public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation)
+        {
+            var e = JsonNode.Parse(effect)!; var id = e["id"]!.GetValue<string>();
+            var result = new JsonObject { ["effectId"] = id };
+            switch (e["kind"]!.GetValue<string>())
+            {
+                case "refresh_authority": result["type"] = "authority_refreshed"; break;
+                case "reserve_attempts":
+                    if (lostAck) throw new InvalidOperationException("ACK_LOST");
+                    result["type"] = "reservation_committed"; result["receiptId"] = "synthetic-" + id; break;
+                case "invoke_sdk":
+                    Interlocked.Increment(ref Calls); Entered.TrySetResult();
+                    if (holdSdk) await Task.Delay(Timeout.Infinite, cancellation);
+                    var request = e["request"]!;
+                    var output = e["task"]!.GetValue<string>() == "plan"
+                        ? new JsonObject { ["type"] = "plan", ["steps"] = new JsonArray() }
+                        : new JsonObject { ["type"] = "explain", ["claim"] = new JsonObject { ["placeId"] = null, ["visited"] = false, ["sources"] = new JsonArray() } };
+                    result["type"] = "sdk_completed"; result["request"] = request.DeepClone(); result["provenance"] = "in_cloud";
+                    result["observedLocal"] = 0; result["observedCloud"] = 1; result["verifiedUnused"] = 0;
+                    result["finishReason"] = "stop"; result["output"] = output;
+                    result["observation"] = new JsonObject { ["sdkVersion"] = "13.3.0", ["modelId"] = "gemini-3.5-flash-lite",
+                        ["startedAtMs"] = request["dispatchedAtMs"]!.DeepClone(), ["finishedAtMs"] = 1100, ["traceId"] = id, ["usage"] = null };
+                    break;
+                case "commit_artifact": result["type"] = "host_completed"; result["success"] = true; result["receiptId"] = "synthetic-commit"; result["records"] = new JsonArray(); break;
+                case "cancel_operation": result["type"] = "cleanup_finished"; result["success"] = true; break;
+                default: throw new InvalidOperationException("UNEXPECTED_EFFECT");
+            }
+            return result.ToJsonString();
+        }
+    }
+    private static void Check(bool value) { if (!value) throw new Exception("Runtime conformance assertion failed"); }
+    public static async Task RunAsync(string fixturePath)
+    {
+        var fixture = JsonNode.Parse(File.ReadAllText(fixturePath))!;
+        var spec = fixture["spec"]!.ToJsonString(); var config = fixture["configuration"]!.ToJsonString();
+        static string Core(string value) => Encoding.UTF8.GetString(MemoedCore.Process(Encoding.UTF8.GetBytes(value)));
+        foreach (var lost in new[] { false, true })
+        {
+            var ports = new Ports(lost); var journal = new Journal();
+            var runtime = new MemoedRuntime(Core, ports, journal, () => 1100);
+            await runtime.StartAsync(spec, config);
+            var result = JsonNode.Parse((await runtime.RunAsync())!)!; var state = result["state"]!;
+            if (lost)
+            {
+                Check(state["reason"]!.GetValue<string>() == "host_reservation_unknown");
+                Check(state["ledger"]!["unknown"]!.GetValue<int>() == 1); Check(ports.Calls == 0);
+            }
+            else
+            {
+                Check(state["status"]!.GetValue<string>() == "completed"); Check(ports.Calls == 2); Check(journal.Outcomes == 7);
+                var restored = new MemoedRuntime(Core, ports, journal, () => 1100);
+                await restored.RestoreAsync("synthetic-goal-1"); await restored.RunAsync(); Check(ports.Calls == 2);
+            }
+        }
+        var expiredPorts = new Ports(); var expiredJournal = new Journal();
+        var original = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 1100);
+        await original.StartAsync(spec, config); await original.StepAsync(); await original.StepAsync();
+        var expired = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 47000);
+        await expired.RestoreAsync("synthetic-goal-1");
+        Check(JsonNode.Parse((await expired.RunAsync())!)!["view"]!["status"]!.GetValue<string>() == "expired"); Check(expiredPorts.Calls == 0);
+        var blockedPorts = new Ports(holdSdk: true); var cancelJournal = new Journal();
+        var cancelling = new MemoedRuntime(Core, blockedPorts, cancelJournal, () => 1100);
+        await cancelling.StartAsync(spec, config); var running = cancelling.RunAsync();
+        await blockedPorts.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); await cancelling.CancelAsync(); await running;
+        var cancelled = JsonNode.Parse((await cancelling.SnapshotAsync())!)!["state"]!;
+        Check(cancelled["status"]!.GetValue<string>() == "cancelled"); Check(cancelled["ledger"]!["unknown"]!.GetValue<int>() == 1); Check(blockedPorts.Calls == 1);
+        Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
+    }
+}

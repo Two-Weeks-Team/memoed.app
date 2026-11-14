@@ -1,0 +1,109 @@
+package example.memoed
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+/** Atomic Store + outbox contract; claims must survive process restarts. */
+interface MemoedJournal {
+    suspend fun commit(expectedRevision: Long, result: String): Boolean
+    suspend fun claim(effectId: String): Boolean
+    suspend fun recordOutcome(effect: String, event: String)
+    suspend fun load(runId: String): String?
+}
+interface MemoedPorts {
+    suspend fun authority(): String
+    suspend fun execute(effect: String): String
+}
+/** The host serializes transport only. Rust owns all task/routing decisions. */
+class MemoedRuntime(
+    private val core: (String) -> String,
+    private val ports: MemoedPorts,
+    private val journal: MemoedJournal,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val mutex = Mutex()
+    private var current: JSONObject? = null
+    private val operations = mutableMapOf<String, Deferred<String>>()
+    suspend fun snapshot(): String? = mutex.withLock { current?.toString() }
+    private fun freshCopy(value: JSONObject) = JSONObject(value.toString())
+    private suspend fun authority(): JSONObject = try { JSONObject(ports.authority()) } catch (_: Exception) {
+        JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
+            .put("sourceRevision", 0).put("cloudAi", false).put("sync", false)
+            .put("share", false).put("deleted", true).put("observedAtMs", clock())
+            .put("leaseGeneration", 0).put("serverSequence", 0).put("sourceVersions", org.json.JSONArray())
+    }
+    private fun response(request: JSONObject): JSONObject {
+        val response = JSONObject(core(request.toString()))
+        check(response.optBoolean("ok")) { response.optJSONObject("error")?.optString("code") ?: "INVALID_CORE_RESPONSE" }
+        return response.getJSONObject("result")
+    }
+    private suspend fun accept(result: JSONObject, expected: Long): String {
+        check(journal.commit(expected, result.toString())) { "STATE_CAS_CONFLICT" }
+        current = freshCopy(result)
+        return result.getJSONObject("view").toString()
+    }
+    suspend fun start(spec: String, configuration: String): String = mutex.withLock {
+        check(current == null) { "RUN_ALREADY_STARTED" }
+        accept(response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_begin")
+            .put("spec", JSONObject(spec)).put("configuration", JSONObject(configuration))), 0)
+    }
+    suspend fun restore(runId: String) = mutex.withLock {
+        check(current == null) { "RUN_ALREADY_STARTED" }
+        val loaded = journal.load(runId) ?: error("RUN_NOT_FOUND")
+        val value = JSONObject(loaded)
+        check(value.getJSONObject("state").getJSONObject("spec").getString("runId") == runId) { "RUN_ID_MISMATCH" }
+        current = value
+    }
+    private suspend fun advance(event: JSONObject): String {
+        val state = current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
+        val expected = state.getLong("revision")
+        val snapshot = authority()
+        return accept(response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_advance")
+            .put("state", state).put("expectedRevision", expected).put("nowMs", clock())
+            .put("authority", snapshot).put("event", event)), expected)
+    }
+    suspend fun send(event: String): String = mutex.withLock { advance(JSONObject(event)) }
+    private data class Started(val id: String, val effect: String, val task: Deferred<String>)
+    suspend fun step(): Boolean {
+        val started = mutex.withLock {
+            val state = current?.getJSONObject("state") ?: return@withLock null
+            if (state.isNull("pending")) return@withLock null
+            val expected = state.getLong("revision")
+            val snapshot = authority()
+            val checked = response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_prepare_effect")
+                .put("state", state).put("expectedRevision", expected).put("nowMs", clock()).put("authority", snapshot))
+            if (checked.getJSONObject("state").getLong("revision") != expected) accept(checked, expected)
+            val effect = checked.optJSONObject("effect") ?: return@withLock null
+            val id = effect.getString("id")
+            if (operations.containsKey(id) || !journal.claim(id)) return@withLock null
+            if (effect.getString("kind") == "cancel_operation") operations[effect.getString("targetEffectId")]?.cancel()
+            val encoded = effect.toString()
+            val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded) }
+            operations[id] = task; task.start()
+            Started(id, encoded, task)
+        } ?: return false
+        val event = try { started.task.await() } catch (_: Exception) {
+            JSONObject().put("type", "effect_failed").put("effectId", started.id).put("error", "unknown").toString()
+        }
+        // Even UI/lifecycle cancellation must retain the uncertain completion.
+        withContext(NonCancellable) {
+            journal.recordOutcome(started.effect, event)
+            mutex.withLock {
+                operations.remove(started.id)
+                if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == started.id) advance(JSONObject(event))
+            }
+        }
+        return true
+    }
+    suspend fun run(): String? {
+        repeat(64) { if (!step()) return snapshot() }
+        error("HOST_PUMP_LIMIT")
+    }
+    suspend fun cancel() {
+        send(JSONObject().put("type", "cancel").toString())
+        step()
+    }
+}

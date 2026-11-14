@@ -29,6 +29,8 @@ tmp/
 /target/
 /adapters/web/pkg/
 .superpowers/
+.wrangler/
+/adapters/android/sdk/.gradle/
 
 /adapters/windows/bin/
 /adapters/windows/obj/

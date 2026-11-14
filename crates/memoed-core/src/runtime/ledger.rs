@@ -1,5 +1,5 @@
 //! Durable-host attestations settle accounting only. They never authorize replay.
-use super::{Authority, Reconciliation, ReservationRecord, RunState};
+use super::{Authority, Reconciliation, ReservationIntent, ReservationRecord, RunState};
 use crate::{CoreResult, ErrorCode};
 impl RunState {
     pub(super) fn valid_reservations(&self) -> bool {
@@ -19,6 +19,14 @@ impl RunState {
                 || !r.id.starts_with(&format!("{}:", self.spec.run_id))
                 || self.reservations[..i].iter().any(|p| p.id == r.id)
                 || r.reconciliations.len() > 14
+                || r.intent.run_id != self.spec.run_id
+                || r.intent.owner_id != self.spec.owner_id
+                || r.intent.scope_digest != self.spec.scope.digest
+                || r.intent.epoch != self.spec.scope.epoch
+                || r.intent.lease_generation != self.spec.lease.generation
+                || r.intent.source_versions != self.spec.scope.source_versions
+                || r.intent.step_index > self.step_index
+                || r.intent.deadline_ms != self.deadline()
             {
                 return false;
             }
@@ -53,7 +61,13 @@ impl RunState {
             r.reserved = 0;
         }
     }
-    pub(super) fn new_reservation(&mut self, id: String, maximum: u16, cloud_maximum: u16) {
+    pub(super) fn new_reservation(
+        &mut self,
+        id: String,
+        maximum: u16,
+        cloud_maximum: u16,
+        intent: ReservationIntent,
+    ) {
         self.reservations.push(ReservationRecord {
             id,
             receipt_id: None,
@@ -65,6 +79,7 @@ impl RunState {
             observed_cloud: 0,
             verified_unused: 0,
             reconciliations: vec![],
+            intent,
         });
     }
     pub(super) fn reconcile(

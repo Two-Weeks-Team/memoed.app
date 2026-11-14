@@ -222,7 +222,7 @@ fn known_contract(h: &HostCapabilities) -> bool {
             | (
                 Platform::Android,
                 Surface::FirebaseAndroid,
-                "18.2.0+ondevice16.0.0-beta08"
+                "18.2.0" | "18.2.0+ondevice16.0.0-beta08"
             )
             | (
                 Platform::Ios | Platform::Macos,
@@ -346,6 +346,8 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     }
     let local_available = p.local_allowed
         && p.host.local_api
+        && (p.host.surface != Surface::FirebaseAndroid
+            || p.host.sdk_version == "18.2.0+ondevice16.0.0-beta08")
         && matches!(
             p.host.surface,
             Surface::FirebaseWeb | Surface::FirebaseAndroid

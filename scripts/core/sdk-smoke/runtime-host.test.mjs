@@ -72,3 +72,11 @@ test('UI cancellation keeps a late SDK completion in the journal and never publi
  assert.equal(h.j.outcomes.at(-1).event.type,'sdk_completed');
  assert.equal(h.r.state.artifact.answer,null);assert.equal(h.r.state.ledger.logicalCalls,1);
 });
+test('restoring an unclaimed SDK effect after its deadline performs no model request',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);
+ await h.r.step();await h.r.step();assert.equal(h.r.state.pending.kind,'invoke_sdk');
+ const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>47000});
+ await restored.restore(fixture.spec.runId);await restored.run();
+ assert.equal(h.sdkCalls,0);assert.equal(restored.view.status,'expired');
+ assert.equal(restored.state.ledger.unknown,1);
+});

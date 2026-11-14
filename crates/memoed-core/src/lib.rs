@@ -72,6 +72,16 @@ pub enum Request {
         authority: runtime::Authority,
         event: runtime::RuntimeEvent,
     },
+    RuntimePrepareEffect {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<runtime::RunState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        authority: runtime::Authority,
+    },
     RuntimePolicy {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -161,6 +171,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         Request::RuntimeBegin { schema_version, .. }
         | Request::RuntimeStart { schema_version, .. }
         | Request::RuntimeAdvance { schema_version, .. }
+        | Request::RuntimePrepareEffect { schema_version, .. }
         | Request::RuntimePolicy { schema_version, .. }
         | Request::AudioGate { schema_version, .. }
         | Request::Create { schema_version, .. }
@@ -189,6 +200,14 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             event,
             ..
         } => runtime::advance_run(&state, expected_revision, now_ms, &authority, event)
+            .map(|r| Decision::Runtime(Box::new(r))),
+        Request::RuntimePrepareEffect {
+            state,
+            expected_revision,
+            now_ms,
+            authority,
+            ..
+        } => runtime::prepare_effect(&state, expected_revision, now_ms, &authority)
             .map(|r| Decision::Runtime(Box::new(r))),
         Request::RuntimePolicy { policy, .. } => {
             Ok(Decision::RuntimePolicy(runtime::select_policy(&policy)))

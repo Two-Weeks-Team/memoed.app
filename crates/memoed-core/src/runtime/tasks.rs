@@ -22,6 +22,10 @@ pub struct TranscriptCandidate {
     pub input_ref: String,
     pub text: String,
     pub anchor: Option<super::MediaSegment>,
+    #[serde(default)]
+    pub method: Option<Task>,
+    #[serde(default)]
+    pub frame_refs: Vec<super::MediaFrame>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -155,6 +159,34 @@ fn draft_text(s: &str) -> bool {
         .iter()
         .any(|p| lower.contains(p))
 }
+fn numeric_literals(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_ascii_digit() && !".-:/".contains(c))
+        .filter_map(|s| {
+            let value = s.trim_matches(|c: char| !c.is_ascii_digit());
+            (!value.is_empty()).then_some(value)
+        })
+        .collect()
+}
+fn sentence_count(text: &str) -> usize {
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut count = 0;
+    let mut content = false;
+    for (i, c) in chars.iter().enumerate() {
+        let decimal = *c == '.'
+            && i > 0
+            && chars[i - 1].is_ascii_digit()
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if ".!?。！？".contains(*c) && !decimal {
+            if content {
+                count += 1;
+                content = false;
+            }
+        } else if !c.is_whitespace() && !"\"'’”".contains(*c) {
+            content = true;
+        }
+    }
+    count + usize::from(content)
+}
 /// Validates task shape, source membership/current revision and conservative output.
 /// Draft prose remains needsReview=true; this does not prove general semantic truth.
 pub fn validate_output(
@@ -200,6 +232,8 @@ pub fn validate_output(
                 input_ref: target,
                 text,
                 anchor: None,
+                method: Some(task),
+                frame_refs: vec![],
             });
         }
         (
@@ -220,6 +254,8 @@ pub fn validate_output(
                 input_ref: target,
                 text,
                 anchor: None,
+                method: Some(task),
+                frame_refs: vec![],
             });
         }
         (
@@ -229,6 +265,23 @@ pub fn validate_output(
                 mut items,
             },
         ) => {
+            // This is a bounded literal/sentence check, not a proof of semantic
+            // fidelity, Korean number words, geography or paraphrase accuracy.
+            let corpus = artifact
+                .transcripts
+                .iter()
+                .map(|t| t.text.as_str())
+                .chain(records.iter().map(|r| r.original.captured_at.as_str()))
+                .chain(
+                    records
+                        .iter()
+                        .filter_map(|r| r.visit.as_ref().map(|v| v.period.as_str())),
+                )
+                .collect::<Vec<_>>();
+            let allowed_numbers = corpus
+                .iter()
+                .flat_map(|s| numeric_literals(s))
+                .collect::<std::collections::BTreeSet<_>>();
             if context_ref != input_ref
                 || items.is_empty()
                 || items.len() > 3
@@ -237,6 +290,10 @@ pub fn validate_output(
                         || !draft_text(&i.body)
                         || !refs(&i.sources, allowed)
                         || i.sources.is_empty()
+                        || sentence_count(&i.body) > 2
+                        || numeric_literals(&i.body)
+                            .iter()
+                            .any(|n| !allowed_numbers.contains(n))
                 })
             {
                 return Err(invalid());

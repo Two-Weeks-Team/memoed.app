@@ -152,7 +152,7 @@ impl RunState {
     fn id(&self) -> String {
         format!("{}:{}", self.spec.run_id, self.revision)
     }
-    fn deadline(&self) -> u64 {
+    pub(super) fn deadline(&self) -> u64 {
         self.spec
             .deadline_ms
             .min(self.spec.stop_at_ms)
@@ -254,6 +254,15 @@ impl RunState {
             cleanup_required: self.cleanup_pending() || self.cleanup_target.is_some(),
             reason: self.reason.clone(),
             can_continue: self.can_continue(),
+            can_cancel: !self.terminal() && !self.cleanup_pending(),
+            can_retry_cleanup: self.status == RunStatus::CleanupFailed,
+            can_reconcile: self.pending.is_none() && self.ledger.unknown > 0,
+            current_task: self.current_task(),
+            processed_steps: self.step_index,
+            total_steps: step_tasks(&self.spec).len() as u16,
+            ledger: self.ledger.clone(),
+            artifact: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+                .then(|| self.artifact.clone()),
         };
         RuntimeResult {
             effect: self.pending.clone(),
@@ -744,6 +753,10 @@ pub fn advance_run(
                         && let Some(last) = s.artifact.transcripts.last_mut()
                     {
                         last.anchor = media.and_then(|m| m.audio_segments.into_iter().next());
+                    } else if task == Task::Vision
+                        && let Some(last) = s.artifact.transcripts.last_mut()
+                    {
+                        last.frame_refs = media.map_or_else(Vec::new, |m| m.frames);
                     }
                 }
                 Err(_) => {
@@ -944,20 +957,46 @@ pub fn advance_run(
                 s.pending = None;
                 return Ok(s.finish());
             }
-            if super::request::build_payload(
+            let payload = match super::request::build_payload(
                 &s.spec,
                 &s.artifact,
                 task,
                 s.step_index,
                 &s.current_input_ref(task),
-            )
-            .is_err()
-            {
-                s.status = RunStatus::Deferred;
-                s.reason = Some("request_envelope_exceeded".into());
-                s.pending = None;
-                return Ok(s.finish());
-            }
+            ) {
+                Ok(payload) => payload,
+                Err(_) => {
+                    s.status = RunStatus::Deferred;
+                    s.reason = Some("request_envelope_exceeded".into());
+                    s.pending = None;
+                    return Ok(s.finish());
+                }
+            };
+            let model = p.model_profile.as_ref().ok_or(ErrorCode::InvalidState)?;
+            let intent = ReservationIntent {
+                run_id: s.spec.run_id.clone(),
+                owner_id: s.spec.owner_id.clone(),
+                step_index: s.step_index,
+                task,
+                mode: selection.mode.ok_or(ErrorCode::InvalidState)?,
+                lease_generation: s.spec.lease.generation,
+                scope_digest: s.spec.scope.digest.clone(),
+                epoch: s.spec.scope.epoch,
+                source_versions: s.spec.scope.source_versions.clone(),
+                sdk_version: p.host.sdk_version.clone(),
+                surface: p.host.surface,
+                model_profile_id: model.id.clone(),
+                model_config_digest: model.config_digest.clone(),
+                transport_id: p.transport_id.clone(),
+                payload_sha256: payload.sha256,
+                media_sha256: super::request::media_digest(&super::media::step_media(
+                    &s.spec,
+                    task,
+                    s.step_index,
+                ))?,
+                deadline_ms: s.deadline(),
+                envelope: p.input.clone(),
+            };
             let expires = now.saturating_add(30_000).min(s.deadline());
             s.ledger.reserved = selection.reserved_attempts;
             s.ledger.cloud_reserved = selection.reserved_cloud_attempts;
@@ -965,12 +1004,14 @@ pub fn advance_run(
                 s.id(),
                 selection.reserved_attempts,
                 selection.reserved_cloud_attempts,
+                intent.clone(),
             );
             s.pending = Some(Effect::ReserveAttempts {
                 id: s.id(),
                 attempts: selection.reserved_attempts,
                 cloud_attempts: selection.reserved_cloud_attempts,
                 permit_expires_at_ms: expires,
+                intent: Box::new(intent),
             });
             s.selection = Some(selection);
             s.permit_expires_at_ms = Some(expires);
@@ -993,6 +1034,7 @@ pub fn advance_run(
                 .ok_or(ErrorCode::InvalidState)?;
             reservation.receipt_id = Some(receipt_id.clone());
             let reservation_id = reservation.id.clone();
+            let intent = reservation.intent.clone();
             if now >= s.permit_expires_at_ms.ok_or(ErrorCode::InvalidState)? {
                 s.stop(RunStatus::Expired);
                 return Ok(s.finish());
@@ -1039,6 +1081,20 @@ pub fn advance_run(
                 )?,
                 envelope: policy.input.clone(),
             };
+            if request.payload.sha256 != intent.payload_sha256
+                || request.step_index != intent.step_index
+                || request.mode != intent.mode
+                || request.task != intent.task
+                || request.sdk_version != intent.sdk_version
+                || request.surface != intent.surface
+                || request.model_profile.id != intent.model_profile_id
+                || request.model_profile.config_digest != intent.model_config_digest
+                || request.transport_id != intent.transport_id
+                || request.envelope != intent.envelope
+                || super::request::media_digest(&request.media)? != intent.media_sha256
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
             let input_ref = request
                 .media
                 .as_ref()
@@ -1088,4 +1144,30 @@ pub fn advance_run(
         }
     }
     Ok(s.finish())
+}
+
+/// Revalidate a pending outbox against fresh authority and time immediately
+/// before claiming it. This authorizes the existing effect, never a new attempt.
+/// Cleanup remains executable after expiry or revocation.
+pub fn prepare_effect(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+) -> CoreResult<RuntimeResult> {
+    validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if !valid_number(now) || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    if state.cleanup_pending() || state.terminal() {
+        return Ok(state.clone().finish());
+    }
+    let mut result = advance_run(state, expected, now, authority, RuntimeEvent::Tick)?;
+    if result.state.revision == expected {
+        result.effect = result.state.pending.clone();
+    }
+    Ok(result)
 }

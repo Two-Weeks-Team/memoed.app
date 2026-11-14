@@ -885,6 +885,12 @@ fn rust_builds_the_common_sdk_payload_schema_and_digest() {
             .contains("Find saved references.")
     );
     assert_eq!(payload["sha256"].as_str().unwrap().len(), 64);
+    assert!(
+        payload["content"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("OUTPUT_JSON_SCHEMA")
+    );
 }
 #[test]
 fn output_constraints_are_derived_from_the_current_source_scope() {
@@ -900,6 +906,74 @@ fn output_constraints_are_derived_from_the_current_source_scope() {
         1200,
     );
     assert_eq!(r["result"]["state"]["reason"], "invalid_task_output");
+}
+#[test]
+fn pending_effect_dispatch_is_rechecked_by_rust_without_creating_a_new_call() {
+    let r = in_flight();
+    let request = |now| {
+        json!({"schemaVersion":1,"operation":"runtime_prepare_effect",
+        "state":r["result"]["state"],"expectedRevision":r["result"]["state"]["revision"],
+        "nowMs":now,"authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,
+            "sourceRevision":7,"cloudAi":true,"sync":false,"share":false,"deleted":false,
+            "observedAtMs":now,"leaseGeneration":1,"serverSequence":10,"sourceVersions":[]}})
+    };
+    let current = run(&request(1250));
+    assert_eq!(current["ok"], true);
+    assert_eq!(current["result"]["effect"], r["result"]["effect"]);
+    assert_eq!(current["result"]["state"], r["result"]["state"]);
+    let expired = run(&request(47000));
+    assert_eq!(expired["result"]["view"]["status"], "cancelling");
+    assert_eq!(
+        expired["result"]["state"]["terminalAfterCleanup"],
+        "expired"
+    );
+    assert_ne!(expired["result"]["effect"]["kind"], "invoke_sdk");
+}
+#[test]
+fn the_core_view_owns_visible_actions_and_withholds_uncommitted_artifacts() {
+    let r = in_flight();
+    assert_eq!(r["result"]["view"]["canCancel"], true);
+    assert_eq!(r["result"]["view"]["currentTask"], "plan");
+    assert_eq!(r["result"]["view"]["totalSteps"], 2);
+    assert_eq!(r["result"]["view"]["ledger"]["logicalCalls"], 1);
+    assert!(r["result"]["view"]["artifact"].is_null());
+    let r = advance(&r["result"]["state"], json!({"type":"cancel"}), 1250);
+    assert_eq!(r["result"]["view"]["canCancel"], false);
+    assert_eq!(r["result"]["view"]["canReconcile"], false);
+}
+#[test]
+fn stable_android_cloud_does_not_advertise_an_uninstalled_beta_local_provider() {
+    let mut p = policy();
+    p["policy"]["host"]["platform"] = json!("android");
+    p["policy"]["host"]["surface"] = json!("firebase_android");
+    p["policy"]["host"]["sdkVersion"] = json!("18.2.0");
+    p["policy"]["mode"] = json!("only_in_cloud");
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["status"], "ready");
+    p["policy"]["mode"] = json!("only_on_device");
+    bind_policy(&mut p["policy"]);
+    assert_ne!(run(&p)["result"]["status"], "ready");
+}
+#[test]
+fn the_atomic_reservation_carries_the_exact_dispatch_intent() {
+    let r = reserved_flow();
+    let intent = &r["result"]["effect"]["intent"];
+    assert_eq!(intent["ownerId"], "owner-1");
+    assert_eq!(intent["leaseGeneration"], 1);
+    assert_eq!(intent["epoch"], 4);
+    assert_eq!(intent["task"], "plan");
+    assert_eq!(intent["scopeDigest"], "digest-1");
+    assert_eq!(intent["payloadSha256"].as_str().unwrap().len(), 64);
+    assert_eq!(r["result"]["state"]["reservations"][0]["intent"], *intent);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"bound-receipt"}),
+        1200,
+    );
+    assert_eq!(
+        r["result"]["effect"]["request"]["payload"]["sha256"],
+        intent["payloadSha256"]
+    );
 }
 #[test]
 fn actual_core_request_must_fit_the_declared_serialized_envelope_before_reservation() {
@@ -1276,4 +1350,106 @@ fn a_model_cannot_downgrade_an_explicit_current_visit_confirmation() {
     assert_eq!(answer["visited"], true);
     assert_eq!(answer["origin"], "deterministic_template");
     assert_eq!(answer["modelOutputRejected"], true);
+}
+#[test]
+fn confirmed_and_reference_evidence_cannot_be_mixed_to_bypass_the_confirmation_projection() {
+    use memoed_core::runtime::{RuntimeArtifact, Task, validate_output};
+    let mut confirmed = synthetic_record("confirmed-a");
+    confirmed["interpretation"] = json!({"placeId":"gangmun","sdk":"synthetic","model":"synthetic","observedAt":"2026-11-14T00:00:00Z"});
+    confirmed["visit"] = json!({"placeId":"gangmun","period":"2026-11-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+    let mut reference = synthetic_record("reference-b");
+    reference["interpretation"] = confirmed["interpretation"].clone();
+    let records: Vec<memoed_core::Record> =
+        serde_json::from_value(json!([confirmed, reference])).unwrap();
+    let allowed: Vec<memoed_core::SourceRef> = serde_json::from_value(json!([{"originalId":"confirmed-a","revision":1},{"originalId":"reference-b","revision":1}])).unwrap();
+    let candidate = serde_json::from_value(json!({"type":"explain","claim":{"placeId":"gangmun","visited":true,"sources":[{"originalId":"reference-b","revision":1}]}})).unwrap();
+    let mut artifact = RuntimeArtifact::default();
+    validate_output(
+        Task::Explain,
+        candidate,
+        "query-1",
+        &allowed,
+        &records,
+        &mut artifact,
+    )
+    .unwrap();
+    let answer = artifact.answer.unwrap();
+    assert!(answer.visited);
+    assert!(answer.model_output_rejected);
+    assert_eq!(answer.sources[0].original_id, "confirmed-a");
+    assert_eq!(
+        answer.reason.as_deref(),
+        Some("model_cited_incompatible_evidence")
+    );
+}
+#[test]
+fn memo_drafts_reject_new_numeric_literals_and_more_than_two_sentences() {
+    use memoed_core::runtime::{RuntimeArtifact, Task, TranscriptCandidate, validate_output};
+    let records: Vec<memoed_core::Record> =
+        serde_json::from_value(json!([synthetic_record("source-a")])).unwrap();
+    let allowed: Vec<memoed_core::SourceRef> =
+        serde_json::from_value(json!([{"originalId":"source-a","revision":1}])).unwrap();
+    for body in [
+        "Save 99 places.",
+        "Read the article. Keep the reference. Plan a visit.",
+    ] {
+        let mut artifact = RuntimeArtifact {
+            transcripts: vec![TranscriptCandidate {
+                input_ref: "query-1".into(),
+                text: "Read 3 pages tomorrow. Read the article. Keep the reference. Plan a visit."
+                    .into(),
+                anchor: None,
+                method: Some(Task::CaptureAsr),
+                frame_refs: vec![],
+            }],
+            ..RuntimeArtifact::default()
+        };
+        let candidate = serde_json::from_value(json!({"type":"memo","contextRef":"query-1","items":[{"targetRef":"query-1","body":body,"sources":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
+        assert!(
+            validate_output(
+                Task::Memo,
+                candidate,
+                "query-1",
+                &allowed,
+                &records,
+                &mut artifact
+            )
+            .is_err()
+        );
+        assert!(artifact.drafts.is_empty());
+    }
+}
+#[test]
+fn vision_text_retains_only_the_exact_selected_frame_anchors() {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("capture");
+    spec["spec"]["includeVision"] = json!(true);
+    spec["spec"]["media"] = json!({"contextRef":"query-1","clockDomain":"synthetic","acquisitionStartMs":0,"acquisitionEndMs":1000,
+        "audioSegments":[],"frames":[{"id":"frame-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mimeType":"image/png","acquiredStartMs":100,"acquiredEndMs":110,"serializedBytes":1024}]});
+    let mut vision = policy()["policy"].clone();
+    vision["task"] = json!("vision");
+    vision["mode"] = json!("only_in_cloud");
+    vision["input"]["imageCount"] = json!(1);
+    vision["input"]["imageMimeTypes"] = json!(["image/png"]);
+    vision["modelProfile"]["modalities"] = json!(["text", "image"]);
+    bind_policy(&mut vision);
+    let mut memo = policy()["policy"].clone();
+    memo["task"] = json!("memo");
+    bind_policy(&mut memo);
+    spec["spec"]["policies"] = json!([vision, memo]);
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["task"], "vision");
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"vision","inputRef":"query-1","text":"A selected reference frame.","sources":[]}),
+        ),
+        1300,
+    );
+    let transcript = &r["result"]["state"]["artifact"]["transcripts"][0];
+    assert_eq!(transcript["method"], "vision");
+    assert_eq!(transcript["frameRefs"][0]["id"], "frame-1");
+    assert_eq!(transcript["frameRefs"][0]["acquiredEndMs"], 110);
+    assert!(transcript["anchor"].is_null());
 }

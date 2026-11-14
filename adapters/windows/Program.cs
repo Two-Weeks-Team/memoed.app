@@ -23,7 +23,7 @@ internal static class MemoedCore
 }
 internal static class Program
 {
-    public static void Main(string[] args)
+    public static async Task Main(string[] args)
     {
         using var vectors = JsonDocument.Parse(File.ReadAllBytes(args.Single()));
         var count = 0;
@@ -37,6 +37,7 @@ internal static class Program
         }
         var invalid = JsonNode.Parse(MemoedCore.Process([255]));
         if (invalid?["error"]?["code"]?.GetValue<string>() != "invalid_utf8") throw new Exception("Invalid UTF8 accepted");
-        Console.WriteLine($"C# P/Invoke: actual Windows DLL, {count} shared vectors + invalid UTF8 PASS");
+        Console.WriteLine($"C# P/Invoke: actual {(OperatingSystem.IsWindows() ? "Windows DLL" : "host native library")}, {count} shared vectors + invalid UTF8 PASS");
+        await RuntimeConformance.RunAsync(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args.Single()))!, "runtime-begin.json"));
     }
 }
