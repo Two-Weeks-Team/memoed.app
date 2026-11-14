@@ -40,12 +40,22 @@ bash scripts/core/check_wasm.sh
 python3 -m unittest discover -s scripts/core/browser -p test_serve.py -v
 node --check scripts/core/browser/run.mjs
 npm ci --prefix scripts/core/sdk-smoke --ignore-scripts --no-audit --no-fund
-node --test scripts/core/sdk-smoke/contract.test.mjs
+node --test scripts/core/sdk-smoke/*.test.mjs
 node --check scripts/core/sdk-smoke/run.mjs
 python3 -m unittest discover -s scripts/core -p test_local_ci.py -v
 python3 -m unittest discover -s scripts/tests -v
 python3 -m unittest discover -s ios-lab/tools/bench/tests -v
 python3 -m unittest discover -s ios-lab/Bench/Tests -v
 python3 scripts/check_repository.py
+node scripts/core/runtime_campaign.mjs --seeds 100 --output /evidence/runtime-campaigns
+python3 docs-site/build.py
+python3 docs-site/verify.py
+node --check docs-site/site/app.mjs
+node --check scripts/core/browser-journal/test.mjs
+node --check adapters/web/indexeddb-journal.mjs
+npm ci --prefix docs-site --ignore-scripts --no-audit --no-fund
+WRANGLER_SEND_METRICS=false node docs-site/node_modules/wrangler/bin/wrangler.js deploy --config docs-site/wrangler.jsonc --dry-run
+npm ci --prefix scripts/firebase-live --ignore-scripts --no-audit --no-fund
+(cd scripts/firebase-live && npm test && npx --no-install esbuild browser-entry.mjs --bundle --format=esm --platform=browser --outfile=/evidence/firebase-browser-bundle.js)
 python3 scripts/core/stress_core.py --seeds 100 --output /evidence/core-campaigns
 python3 scripts/core/mutation_controls.py --output /evidence/mutations
