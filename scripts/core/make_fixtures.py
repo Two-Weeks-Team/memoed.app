@@ -81,6 +81,24 @@ add('content-delete-removes-body',req('apply',record=stored,originalId='content-
 text='합성 원문입니다.'
 excerpt=dict(schemaVersion=1,purpose='reference',contentRevision=1,originalSha256=sha(text.encode()),body='합성',method='original_text_excerpt',methodVersion='utf8-v1',anchor=dict(kind='text',startByte=0,endByte=6))
 add('core-selected-utf8-original-excerpt',req('text_content',sourceKind='web',contentRevision=1,purpose='reference',text=text,range=dict(startByte=0,endByte=6)),ok(dict(content=excerpt,manifest=manifest('web',excerpt),originalBytes=len(text.encode()),coveredBytes=6,truncated=True)))
+# Independent calendar expectations: New York local midnight offsets are -05/-04.
+# UTC millisecond literals are calculated from the standard UTC datetime library,
+# never from Rust/Jiff or the host local timezone database.
+from datetime import datetime, timezone
+def utc_ms(iso): return int(datetime.fromisoformat(iso).replace(tzinfo=timezone.utc).timestamp()*1000)
+def time_result(precision,local,zone,status,start=None,end=None,resolved=None,reason=None):
+ return dict(local=local,zone=zone,precision=precision,resolution='reject',status=status,reason=reason,
+  startUtcMs=start,endUtcMs=end,resolvedLocal=resolved,tzdbVersion='2026f',policyVersion='memoed-time@1/jiff0.2.44/tzdb0.1.10')
+add('time-dst-day',req('time_range',precision='day',local='2026-03-08',zone='America/New_York'),ok(time_result('day','2026-03-08','America/New_York','resolved',utc_ms('2026-03-08T05:00:00'),utc_ms('2026-03-09T04:00:00'),'2026-03-08T00:00:00')))
+add('time-unknown-zone-no-observed-fallback',req('time_range',precision='day',local='2026-11-14',zone=None),ok(time_result('day','2026-11-14',None,'unknown_timezone')))
+add('time-fold-requires-choice',req('time_range',precision='minute',local='2026-11-01T01:30',zone='America/New_York'),ok(time_result('minute','2026-11-01T01:30','America/New_York','needs_resolution',reason='ambiguous_local_time')))
+add('time-invalid-date',req('time_range',precision='day',local='2026-02-30',zone='Etc/UTC'),err('invalid_field'))
+source=dict(schemaVersion=1,id='source-synthetic',ownerId='owner-synthetic',kind='note',origin='attested_own_import',isSample=True,status='active',uploadStatus='pending',rowRevision=7,contentRevision=1,sourceEpoch=3,
+ original=dict(sha256=content['originalSha256'],bytes=len(content['body'].encode()),availability='local',handle='original-synthetic'),content=content,correction=None,sourceDeclaredAt=None,firstObservedAtMs=1794690000000,recordedAtMs=1794691000000)
+projection=dict(sourceId=source['id'],rowRevision=7,contentRevision=1,sourceEpoch=3,lineageGroup='sha256:'+content['originalSha256'],indexable=True,searchKey='합성 참고 글입니다',purpose='reference',declaredStartUtcMs=None)
+add('source-independent-lineage-and-search',req('source_validate',source=source),ok(projection))
+add('source-hidden-not-indexed',req('source_validate',source=source|dict(status='hidden')),ok(projection|dict(indexable=False,searchKey='')))
+add('source-tombstone-rejects-body',req('source_validate',source=source|dict(status='deleted')),err('invalid_field'))
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--check',action='store_true',help='Compare all contracts without writing fixtures')
 args=parser.parse_args()

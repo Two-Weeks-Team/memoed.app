@@ -26,7 +26,14 @@ class FixtureRegenerationTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(script)], capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertEqual(json.loads(target.read_bytes()), json.loads(before))
-            self.assertEqual(len(json.loads(target.read_bytes())), 45)
+            vectors = json.loads(target.read_bytes())
+            self.assertEqual(len(vectors), 52)
+            self.assertTrue({
+                'content-manifest-independent-sha256', 'content-manifest-rejects-body-hash-mismatch',
+                'content-store-authentic-revision', 'content-delete-removes-body',
+                'core-selected-utf8-original-excerpt', 'time-dst-day',
+                'source-independent-lineage-and-search',
+            }.issubset({item['id'] for item in vectors}))
 
 
 if __name__ == '__main__':

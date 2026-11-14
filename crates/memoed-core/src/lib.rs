@@ -5,6 +5,8 @@ pub mod collection;
 pub mod content;
 pub mod domain;
 pub mod runtime;
+pub mod sources;
+pub mod time;
 
 pub use audio::{AudioReport, audio_gate};
 pub use domain::*;
@@ -52,6 +54,20 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    SourceValidate {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        source: Box<sources::SourceDescriptor>,
+    },
+    TimeRange {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        precision: time::TimePrecision,
+        local: String,
+        zone: Option<String>,
+        #[serde(default)]
+        resolution: time::TimeResolution,
+    },
     CollectionBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -226,6 +242,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    SourceProjection(sources::SourceProjection),
+    TimeRange(time::TimeRange),
     Collection(Box<collection::CollectionResult>),
     CollectionView(collection::CollectionView),
     TextContent(content::TextContent),
@@ -270,7 +288,9 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::CollectionBegin { schema_version, .. }
+        Request::SourceValidate { schema_version, .. }
+        | Request::TimeRange { schema_version, .. }
+        | Request::CollectionBegin { schema_version, .. }
         | Request::CollectionAdvance { schema_version, .. }
         | Request::CollectionRestore { schema_version, .. }
         | Request::CollectionPrepareEffect { schema_version, .. }
@@ -313,6 +333,17 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         .map(|v| Decision::Collection(Box::new(v))),
         Request::CollectionWithholdView { state, .. } => {
             collection::withhold_collection_view(&state).map(Decision::CollectionView)
+        }
+        Request::TimeRange {
+            precision,
+            local,
+            zone,
+            resolution,
+            ..
+        } => time::resolve_time_range(precision, &local, zone.as_deref(), resolution)
+            .map(Decision::TimeRange),
+        Request::SourceValidate { source, .. } => {
+            sources::source_projection(&source).map(Decision::SourceProjection)
         }
         Request::CollectionBegin {
             spec, clock_domain, ..

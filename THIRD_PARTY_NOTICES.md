@@ -13,5 +13,6 @@ The root MIT license applies to project-authored material. External SDKs, model 
 - The PDF uses KoPubWorld Dotum and Batang. Font files are not vendored; supply the named installed fonts when rebuilding and retain their applicable font terms.
 
 - Rust common core: serde/serde_json and wasm-bindgen use their upstream licenses; exact revisions/checksums and transitive dependencies are retained in `Cargo.lock`. JNI headers, Kotlin/.NET compilers, Node and Android NDK are build/host tools with their own upstream terms; downloaded toolchains/binaries are not vendored in this repository.
+- Source calendar policy uses Jiff 0.2.44 and jiff-tzdb 0.1.10 (Unlicense OR MIT), with the bundled IANA TZDB 2026f. Source search projections use unicode-normalization 0.1.26 ((MIT OR Apache-2.0) AND Unicode-3.0). Their exact resolved dependencies and registry checksums are retained in `Cargo.lock`; upstream licenses remain applicable. Jiff system-zone, system-tzdb and JS features are disabled.
 
 Review the complete dependency and asset list before redistribution. An upstream license is not replaced by the project license.
