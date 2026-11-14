@@ -50,6 +50,12 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RuntimeBegin {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: runtime::RunSpec,
+        configuration: runtime::RuntimeConfiguration,
+    },
     RuntimeStart {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -152,7 +158,8 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::RuntimeStart { schema_version, .. }
+        Request::RuntimeBegin { schema_version, .. }
+        | Request::RuntimeStart { schema_version, .. }
         | Request::RuntimeAdvance { schema_version, .. }
         | Request::RuntimePolicy { schema_version, .. }
         | Request::AudioGate { schema_version, .. }
@@ -166,6 +173,11 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::RuntimeBegin {
+            spec,
+            configuration,
+            ..
+        } => runtime::begin_run(spec, configuration).map(|r| Decision::Runtime(Box::new(r))),
         Request::RuntimeStart { spec, .. } => {
             runtime::start_run(spec).map(|r| Decision::Runtime(Box::new(r)))
         }

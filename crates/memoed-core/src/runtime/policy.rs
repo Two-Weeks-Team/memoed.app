@@ -125,6 +125,16 @@ pub struct ModelProfile {
     pub output_token_limit: u32,
     pub modalities: Vec<Modality>,
     pub features: Vec<Feature>,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ThinkingLevel {
+    Minimal,
+    Low,
+    Medium,
+    High,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -221,16 +231,19 @@ fn known_contract(h: &HostCapabilities) -> bool {
             )
     )
 }
-fn task_envelope(p: &PolicyInput) -> bool {
-    let i = &p.input;
-    let (tokens, output, audio, images) = match p.task {
+pub(super) fn app_task_limits(task: Task) -> (u32, u32, u32, u16) {
+    match task {
         Task::Plan => (4096, 512, 0, 0),
         Task::Explain => (2048, 256, 0, 0),
         Task::PttAsr => (4096, 1024, 30_000, 0),
         Task::CaptureAsr => (4096, 512, 10_000, 0),
         Task::Vision => (8192, 1024, 0, 3),
         Task::Memo | Task::Extract | Task::Prepare => (4096, 1024, 0, 0),
-    };
+    }
+}
+fn task_envelope(p: &PolicyInput) -> bool {
+    let i = &p.input;
+    let (tokens, output, audio, images) = app_task_limits(p.task);
     i.input_token_upper_bound > 0
         && i.input_token_upper_bound <= tokens
         && i.output_tokens > 0
@@ -414,7 +427,9 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     // The pinned Web PREFER_IN_CLOUD path can dispatch cloud, then local on
     // an eligible error. A host attestation cannot undercut that source bound.
     // These are client dispatches, not provider-internal physical inference.
-    let minimum = if p.host.surface == Surface::FirebaseWeb && mode == PreferInCloud {
+    let minimum = if (p.host.surface == Surface::FirebaseWeb && mode == PreferInCloud)
+        || (p.host.surface == Surface::FirebaseAndroid && mode == PreferOnDevice)
+    {
         2
     } else {
         1

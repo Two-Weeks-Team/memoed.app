@@ -48,7 +48,7 @@ fn observation_matches(
                 && !matches!((u.cached_tokens, u.input_tokens), (Some(c), Some(i)) if c > i)
         })
 }
-fn step_tasks(s: &RunSpec) -> Vec<Task> {
+pub(super) fn step_tasks(s: &RunSpec) -> Vec<Task> {
     match s.kind {
         WorkflowKind::TextGoal | WorkflowKind::Prepare => vec![Task::Plan, Task::Explain],
         WorkflowKind::PttGoal => vec![Task::PttAsr, Task::Plan, Task::Explain],
@@ -64,7 +64,7 @@ fn step_tasks(s: &RunSpec) -> Vec<Task> {
         _ => vec![],
     }
 }
-fn goal_limit(kind: WorkflowKind) -> u16 {
+pub(super) fn goal_limit(kind: WorkflowKind) -> u16 {
     match kind {
         WorkflowKind::TextGoal | WorkflowKind::Prepare => 2,
         WorkflowKind::PttGoal => 3,
@@ -111,7 +111,15 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     {
         return Err(ErrorCode::InvalidField.into());
     }
-    if s.records.len() > 128 || s.scope.sources.len() > 128 {
+    if s.records.len() > 128
+        || s.scope.sources.len() > 128
+        || s.records.iter().any(|r| {
+            !s.scope.sources.contains(&SourceRef {
+                original_id: r.original.id.clone(),
+                revision: r.revision,
+            })
+        })
+    {
         return Err(ErrorCode::InvalidField.into());
     }
     if !s.scope.sources.is_empty() {
@@ -259,7 +267,7 @@ impl RunState {
             let target = id.clone();
             if let Some(Effect::InvokeSdk { request, .. }) = &self.pending {
                 self.traces.push(InferenceTrace {
-                    request: *request.clone(),
+                    request: TraceRequest::from(request.as_ref()),
                     observation: None,
                     provenance: Provenance::Unknown,
                     observed_local: 0,
@@ -273,6 +281,28 @@ impl RunState {
             self.ledger.unknown += self.ledger.reserved;
             self.ledger.reserved = 0;
             self.ledger.cloud_reserved = 0;
+            self.status = RunStatus::Cancelling;
+            self.pending = Some(Effect::CancelOperation {
+                id: self.id(),
+                target_effect_id: target,
+            });
+        } else if matches!(
+            self.pending,
+            Some(
+                Effect::ReadTool { .. }
+                    | Effect::SearchSources { .. }
+                    | Effect::StoreOriginal { .. }
+                    | Effect::Synchronize { .. }
+                    | Effect::Export { .. }
+                    | Effect::CommitArtifact { .. }
+            )
+        ) {
+            let target = self
+                .pending
+                .as_ref()
+                .map(Effect::id)
+                .unwrap_or_default()
+                .to_owned();
             self.status = RunStatus::Cancelling;
             self.pending = Some(Effect::CancelOperation {
                 id: self.id(),
@@ -364,6 +394,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         traces: vec![],
         last_server_sequence,
         reservations: vec![],
+        host_failures: vec![],
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -404,6 +435,7 @@ fn validate_state(s: &RunState) -> CoreResult<()> {
         || !valid_number(s.last_server_sequence)
         || s.last_server_sequence < s.spec.scope.server_sequence
         || s.reservations.len() > 14
+        || s.host_failures.len() > 64
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -427,6 +459,78 @@ pub fn advance_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
+    let event = match event {
+        RuntimeEvent::SdkReturned {
+            effect_id,
+            provenance,
+            observed_local,
+            observed_cloud,
+            verified_unused,
+            finish_reason,
+            raw_output,
+            request,
+            observation,
+        } => RuntimeEvent::SdkCompleted {
+            effect_id,
+            provenance,
+            observed_local,
+            observed_cloud,
+            verified_unused,
+            finish_reason,
+            output: if raw_output.len() <= 65_536 {
+                serde_json::Value::String(raw_output)
+            } else {
+                serde_json::Value::Null
+            },
+            request,
+            observation,
+        },
+        other => other,
+    };
+    let event = if let RuntimeEvent::EffectFailed { effect_id, error } = event {
+        if state.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
+            || s.host_failures.len() >= 64
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.host_failures.push(HostFailureRecord {
+            effect_id: effect_id.clone(),
+            error,
+            observed_at_ms: now,
+        });
+        match s.pending.as_ref() {
+            Some(Effect::InvokeSdk { .. }) => RuntimeEvent::SdkFailed {
+                effect_id,
+                error: SdkFailure::Unknown,
+                no_dispatch_verified: false,
+            },
+            Some(Effect::RefreshAuthority { .. }) => {
+                s.pending = None;
+                s.status = RunStatus::Deferred;
+                s.reason = Some("authority_unavailable".into());
+                return Ok(s.finish());
+            }
+            Some(Effect::CancelOperation { .. } | Effect::ReleaseReservation { .. }) => {
+                s.pending = None;
+                s.status = RunStatus::CleanupFailed;
+                s.reason = Some("cleanup_failed".into());
+                return Ok(s.finish());
+            }
+            Some(Effect::ReserveAttempts { .. }) => {
+                s.stop(RunStatus::Failed);
+                s.reason = Some("host_reservation_unknown".into());
+                return Ok(s.finish());
+            }
+            Some(_) => {
+                s.stop(RunStatus::Failed);
+                s.reason = Some("host_effect_unknown".into());
+                return Ok(s.finish());
+            }
+            None => return Err(ErrorCode::InvalidState.into()),
+        }
+    } else {
+        event
+    };
     if let RuntimeEvent::ReconcileReservation {
         reservation_id,
         receipt_id,
@@ -558,7 +662,7 @@ pub fn advance_run(
             let observed_identity_valid =
                 observation_matches(&request, &observation, provenance, now);
             s.traces.push(InferenceTrace {
-                request: *request,
+                request: TraceRequest::from(request.as_ref()),
                 observation: Some(*observation),
                 provenance,
                 observed_local,
@@ -619,14 +723,21 @@ pub fn advance_run(
             } else {
                 s.spec.scope.sources.clone()
             };
-            match validate_output(
-                task,
-                output,
-                &input_ref,
-                &allowed,
-                &s.spec.records,
-                &mut s.artifact,
-            ) {
+            let parsed = match output {
+                serde_json::Value::String(raw) => serde_json::from_str::<super::TaskOutput>(&raw),
+                other => serde_json::from_value::<super::TaskOutput>(other),
+            }
+            .map_err(|_| crate::CoreError::from(ErrorCode::InvalidField));
+            match parsed.and_then(|output| {
+                validate_output(
+                    task,
+                    output,
+                    &input_ref,
+                    &allowed,
+                    &s.spec.records,
+                    &mut s.artifact,
+                )
+            }) {
                 Ok(reads) => {
                     s.read_queue = reads;
                     if matches!(task, Task::PttAsr | Task::CaptureAsr)
@@ -660,7 +771,7 @@ pub fn advance_run(
             {
                 failed_input_ref = input_ref.clone();
                 s.traces.push(InferenceTrace {
-                    request: *request.clone(),
+                    request: TraceRequest::from(request.as_ref()),
                     observation: None,
                     provenance: Provenance::Unknown,
                     observed_local: 0,
@@ -810,7 +921,15 @@ pub fn advance_run(
                 .clone();
             p.cloud_allowed &= s.spec.scope.cloud_ai;
             p.remaining_goal_attempts = p.remaining_goal_attempts.min(s.remaining());
-            p.remaining_stage_attempts = p.remaining_stage_attempts.min(1);
+            // Text/voice stage counts are logical steps. Verified SDK fallback
+            // may consume the remaining Goal budget; Capture has separate hard
+            // ASR/OCR/memo dispatch caps, so each of its selected steps stays1.
+            let stage_limit = if s.spec.kind == WorkflowKind::Capture {
+                1
+            } else {
+                s.ledger.limit
+            };
+            p.remaining_stage_attempts = p.remaining_stage_attempts.min(stage_limit);
             let selection = select_policy(&p);
             if selection.status != PolicyStatus::Ready {
                 s.status = RunStatus::Deferred;
@@ -918,6 +1037,7 @@ pub fn advance_run(
                     s.step_index,
                     &s.current_input_ref(task),
                 )?,
+                envelope: policy.input.clone(),
             };
             let input_ref = request
                 .media
@@ -958,6 +1078,8 @@ pub fn advance_run(
             return Ok(result);
         }
         RuntimeEvent::Cancel
+        | RuntimeEvent::EffectFailed { .. }
+        | RuntimeEvent::SdkReturned { .. }
         | RuntimeEvent::RetryCleanup
         | RuntimeEvent::ContinuePartial
         | RuntimeEvent::ReconcileReservation { .. }

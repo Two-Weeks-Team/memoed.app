@@ -373,8 +373,8 @@ fn provider_plan_cannot_request_unknown_source_or_arbitrary_tool() {
         json!({"type":"plan","steps":[{"tool":"send_email","sources":[]}]}),
     );
     assert_eq!(
-        advance(&r["result"]["state"], e, 1300)["error"]["code"],
-        "invalid_json"
+        advance(&r["result"]["state"], e, 1300)["result"]["state"]["reason"],
+        "invalid_task_output"
     );
 }
 
@@ -912,4 +912,353 @@ fn latest_apple_132_contract_is_cloud_only_after_exact_sdk_compile() {
     assert_eq!(run(&p)["result"]["mode"], "only_in_cloud");
     p["policy"]["mode"] = json!("only_on_device");
     assert_eq!(run(&p)["result"]["reason"], "local_unavailable");
+}
+
+#[test]
+fn a_valid_cloud_first_step_can_spend_goal_budget_without_hiding_fallback() {
+    let mut spec = start_spec();
+    let p = &mut spec["spec"]["policies"][0];
+    p["mode"] = json!("prefer_in_cloud");
+    p["remainingStageAttempts"] = json!(2);
+    p["dispatchBound"]["maximum"] = json!(2);
+    bind_policy(p);
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["kind"], "invoke_sdk");
+    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
+    e["observedLocal"] = json!(1);
+    e["observedCloud"] = json!(1);
+    let r = advance(&r["result"]["state"], e, 1300);
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 2);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    assert_ne!(r["result"]["effect"]["kind"], "invoke_sdk");
+    assert_eq!(r["result"]["state"]["reason"], "attempt_budget_exhausted");
+}
+
+#[test]
+fn android_local_first_reserves_default_and_exception_fallback_dispatches() {
+    let mut p = policy();
+    p["policy"]["host"]["platform"] = json!("android");
+    p["policy"]["host"]["surface"] = json!("firebase_android");
+    p["policy"]["host"]["sdkVersion"] = json!("18.2.0+ondevice16.0.0-beta08");
+    p["policy"]["remainingStageAttempts"] = json!(2);
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["reason"], "dispatch_bound_unverified");
+    p["policy"]["dispatchBound"]["maximum"] = json!(2);
+    assert_eq!(run(&p)["result"]["reservedAttempts"], 2);
+    p["policy"]["mode"] = json!("prefer_in_cloud");
+    p["policy"]["dispatchBound"]["maximum"] = json!(1);
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["reservedAttempts"], 1);
+}
+
+fn configuration() -> Value {
+    let p = policy()["policy"].clone();
+    json!({"host":p["host"],"mode":"prefer_on_device","localAllowed":true,"transportId":p["transportId"],"modelProfile":p["modelProfile"],
+        "bounds":[
+            {"mode":"prefer_on_device","maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-web-generateContent","configDigest":"config-1"},
+            {"mode":"only_on_device","maximum":1,"cloudMaximum":0,"evidenceId":"synthetic-web-local","configDigest":"config-1"},
+            {"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-web-cloud","configDigest":"config-1"}]})
+}
+#[test]
+fn begin_builds_shared_task_policies_so_shells_do_not_reimplement_the_workflow() {
+    let mut req = start_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["configuration"] = configuration();
+    let r = run(&req);
+    assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
+    assert_eq!(
+        r["result"]["state"]["spec"]["policies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(r["result"]["state"]["spec"]["policies"][0]["task"], "plan");
+    assert_eq!(
+        r["result"]["state"]["spec"]["policies"][1]["task"],
+        "explain"
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "reserve_attempts");
+}
+#[test]
+fn begin_selects_separate_no_cloud_evidence_and_rejects_a_stale_config_registry() {
+    let mut req = start_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["configuration"] = configuration();
+    req["spec"]["scope"]["cloudAi"] = json!(false);
+    let r = run(&req);
+    assert_eq!(
+        r["result"]["state"]["spec"]["policies"][0]["dispatchBound"]["binding"]["mode"],
+        "only_on_device"
+    );
+    for b in req["configuration"]["bounds"].as_array_mut().unwrap() {
+        b["configDigest"] = json!("old-config");
+    }
+    let r = run(&req);
+    assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["state"]["reason"], "dispatch_bound_unverified");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 0);
+}
+
+#[test]
+fn begin_preserves_local_refusal_instead_of_manufacturing_permission() {
+    let mut req = start_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["configuration"] = configuration();
+    req["spec"]["scope"]["cloudAi"] = json!(false);
+    req["configuration"]["localAllowed"] = json!(false);
+    let r = run(&req);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["state"]["reason"], "local_unavailable");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 0);
+}
+#[test]
+fn begin_uses_the_longest_actual_capture_segment_when_building_one_stage_profile() {
+    let mut req = capture_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["configuration"] = configuration();
+    req["spec"]["nowMs"] = json!(2000);
+    req["spec"]["media"]["acquisitionEndMs"] = json!(1500);
+    req["spec"]["media"]["audioSegments"][1]["endMs"] = json!(1500);
+    let r = run(&req);
+    assert_eq!(
+        r["result"]["state"]["spec"]["policies"][0]["input"]["audioMs"],
+        1000
+    );
+}
+
+#[test]
+fn begin_keeps_capture_media_out_of_the_final_text_memo_stage() {
+    let mut req = capture_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["configuration"] = configuration();
+    let r = run(&req);
+    assert_eq!(
+        r["result"]["state"]["spec"]["policies"][1]["input"]["audioMs"],
+        0
+    );
+}
+
+#[test]
+fn trace_retains_the_request_hash_without_copying_unbounded_payload_history() {
+    let r = in_flight();
+    let digest = r["result"]["effect"]["request"]["payload"]["sha256"].clone();
+    let r = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    assert_eq!(
+        r["result"]["state"]["traces"][0]["request"]["payloadSha256"],
+        digest
+    );
+    assert!(r["result"]["state"]["traces"][0]["request"]["payload"].is_null());
+}
+
+#[test]
+fn a_failed_host_reservation_is_unknown_and_cannot_be_refunded_as_a_rejection() {
+    let r = reserved_flow();
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"effect_failed","effectId":r["result"]["effect"]["id"],"error":"unknown"}),
+        1200,
+    );
+    assert_eq!(r["result"]["state"]["ledger"]["unknown"], 1);
+    assert_eq!(r["result"]["state"]["reason"], "host_reservation_unknown");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 0);
+    assert!(r["result"]["effect"].is_null());
+}
+#[test]
+fn authority_failure_defers_without_a_model_or_reservation() {
+    let r = run(&start_spec());
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"effect_failed","effectId":r["result"]["effect"]["id"],"error":"unavailable"}),
+        1100,
+    );
+    assert_eq!(r["result"]["state"]["reason"], "authority_unavailable");
+    assert_eq!(
+        r["result"]["state"]["hostFailures"][0]["error"],
+        "unavailable"
+    );
+    assert_eq!(r["result"]["state"]["ledger"]["reserved"], 0);
+}
+#[test]
+fn cancelling_a_host_sync_also_requires_the_real_operation_cleanup_ack() {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("sync");
+    spec["spec"]["scope"]["sync"] = json!(true);
+    let r = run(&spec);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "synchronize");
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation");
+    assert_eq!(c["result"]["state"]["status"], "cancelling");
+}
+
+#[test]
+fn malformed_provider_json_is_a_consumed_failed_result_not_a_transport_replay() {
+    let r = in_flight();
+    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
+    e["type"] = json!("sdk_returned");
+    e.as_object_mut().unwrap().remove("output");
+    e["rawOutput"] = json!("{truncated-json");
+    let r = advance(&r["result"]["state"], e, 1300);
+    assert_eq!(r["result"]["state"]["status"], "failed");
+    assert_eq!(r["result"]["state"]["reason"], "invalid_task_output");
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 1);
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+}
+#[test]
+fn a_place_free_explanation_has_an_explicit_unresolved_result_without_a_fake_place_id() {
+    let r = in_flight();
+    let r = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-2"}),
+        1500,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+        ),
+        1600,
+    );
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["answer"]["status"],
+        "insufficient_evidence"
+    );
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["answer"]["reason"],
+        "no_read_sources"
+    );
+    assert!(r["result"]["effect"]["artifact"]["answer"]["placeId"].is_null());
+}
+
+#[test]
+fn a_store_snapshot_cannot_send_records_outside_the_selected_source_scope() {
+    let mut spec = start_spec();
+    spec["spec"]["records"] = json!([synthetic_record("not-selected")]);
+    assert_eq!(run(&spec)["error"]["code"], "invalid_field");
+    let mut spec = scoped_spec();
+    spec["spec"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(synthetic_record("not-selected"));
+    assert_eq!(run(&spec)["error"]["code"], "invalid_field");
+}
+
+fn explaining_known_source(confirmed: bool) -> Value {
+    let mut spec = scoped_spec();
+    spec["spec"]["scope"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    spec["spec"]["scope"]["sourceVersions"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    spec["spec"]["records"].as_array_mut().unwrap().truncate(1);
+    spec["spec"]["records"][0]["interpretation"] = json!({"placeId":"gangmun","sdk":"synthetic","model":"synthetic","observedAt":"2026-11-14T00:00:00Z"});
+    if confirmed {
+        spec["spec"]["records"][0]["visit"] = json!({"placeId":"gangmun","period":"2026-11-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+    }
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    );
+    advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reserve-2"}),
+        1600,
+    )
+}
+#[test]
+fn omitted_model_citations_use_current_selected_evidence_in_a_deterministic_template() {
+    let r = explaining_known_source(false);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+        ),
+        1700,
+    );
+    let answer = &r["result"]["effect"]["artifact"]["answer"];
+    assert_eq!(answer["placeId"], "gangmun");
+    assert_eq!(answer["visited"], false);
+    assert_eq!(answer["sources"][0]["originalId"], "source-a");
+    assert_eq!(answer["origin"], "deterministic_template");
+    assert_eq!(answer["modelOutputRejected"], true);
+}
+#[test]
+fn a_model_cannot_downgrade_an_explicit_current_visit_confirmation() {
+    let r = explaining_known_source(true);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"explain","claim":{"placeId":"gangmun","visited":false,"sources":[{"originalId":"source-a","revision":1}]}}),
+        ),
+        1700,
+    );
+    let answer = &r["result"]["effect"]["artifact"]["answer"];
+    assert_eq!(answer["status"], "confirmed_visit");
+    assert_eq!(answer["visited"], true);
+    assert_eq!(answer["origin"], "deterministic_template");
+    assert_eq!(answer["modelOutputRejected"], true);
 }

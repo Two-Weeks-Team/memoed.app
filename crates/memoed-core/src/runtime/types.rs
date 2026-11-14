@@ -1,7 +1,10 @@
 //! Host-executed effects; authenticated current snapshots and durable CAS are required.
 use super::BoundPayload;
-use super::{InferenceMode, MediaInputs, ModelProfile, PolicyDecision, PolicyInput, Surface, Task};
-use super::{ReadCommand, RuntimeArtifact, TaskOutput};
+use super::{
+    InferenceMode, InputEnvelope, MediaInputs, ModelProfile, PolicyDecision, PolicyInput, Surface,
+    Task,
+};
+use super::{ReadCommand, RuntimeArtifact};
 use crate::{Record, SourceRef};
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +80,7 @@ pub struct RunSpec {
     pub input_ref: String,
     #[serde(default)]
     pub input_text: Option<String>,
+    #[serde(default)]
     pub policies: Vec<PolicyInput>,
     #[serde(default)]
     pub records: Vec<Record>,
@@ -207,6 +211,10 @@ impl Effect {
     deny_unknown_fields
 )]
 pub enum RuntimeEvent {
+    EffectFailed {
+        effect_id: String,
+        error: HostFailure,
+    },
     SdkCompleted {
         effect_id: String,
         provenance: Provenance,
@@ -214,7 +222,18 @@ pub enum RuntimeEvent {
         observed_cloud: u16,
         verified_unused: u16,
         finish_reason: FinishReason,
-        output: TaskOutput,
+        output: serde_json::Value,
+        request: Box<RequestIdentity>,
+        observation: Box<InferenceObservation>,
+    },
+    SdkReturned {
+        effect_id: String,
+        provenance: Provenance,
+        observed_local: u16,
+        observed_cloud: u16,
+        verified_unused: u16,
+        finish_reason: FinishReason,
+        raw_output: String,
         request: Box<RequestIdentity>,
         observation: Box<InferenceObservation>,
     },
@@ -307,6 +326,22 @@ pub struct RunState {
     pub traces: Vec<InferenceTrace>,
     pub last_server_sequence: u64,
     pub reservations: Vec<ReservationRecord>,
+    pub host_failures: Vec<HostFailureRecord>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostFailure {
+    Unavailable,
+    PermissionDenied,
+    Conflict,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostFailureRecord {
+    pub effect_id: String,
+    pub error: HostFailure,
+    pub observed_at_ms: u64,
 }
 /// Constructed by Rust and echoed by the Shell. The host must bind its actual
 /// request bytes/configuration and durable outbox to this identity before I/O.
@@ -331,6 +366,7 @@ pub struct RequestIdentity {
     pub media: Option<MediaInputs>,
     pub reservation_id: String,
     pub payload: BoundPayload,
+    pub envelope: InputEnvelope,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -366,6 +402,8 @@ pub struct InferenceObservation {
     pub trace_id: String,
     #[serde(default)]
     pub raw_sha256: Option<String>,
+    #[serde(default)]
+    pub returned_model_id: Option<String>,
 }
 /// Provider token categories are retained verbatim. No absent field is zero;
 /// overlapping output/thinking categories must be reconciled before pricing.
@@ -380,7 +418,7 @@ pub struct TokenUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InferenceTrace {
-    pub request: RequestIdentity,
+    pub request: TraceRequest,
     pub observation: Option<InferenceObservation>,
     pub provenance: Provenance,
     pub observed_local: u16,
@@ -388,6 +426,48 @@ pub struct InferenceTrace {
     pub verified_unused: u16,
     pub finish_reason: Option<FinishReason>,
     pub error: Option<SdkFailure>,
+}
+/// Request bodies belong to the host's protected outbox/evidence, addressed by
+/// hash. Keeping each full prompt in cumulative core state would multiply size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TraceRequest {
+    pub run_id: String,
+    pub effect_id: String,
+    pub reservation_id: String,
+    pub task: Task,
+    pub mode: InferenceMode,
+    pub lease_generation: u64,
+    pub scope_digest: String,
+    pub epoch: u64,
+    pub sdk_version: String,
+    pub model_profile_id: String,
+    pub model_config_digest: String,
+    pub payload_sha256: String,
+    pub dispatched_at_ms: u64,
+    pub deadline_ms: u64,
+    pub media: Option<MediaInputs>,
+}
+impl From<&RequestIdentity> for TraceRequest {
+    fn from(r: &RequestIdentity) -> Self {
+        Self {
+            run_id: r.run_id.clone(),
+            effect_id: r.effect_id.clone(),
+            reservation_id: r.reservation_id.clone(),
+            task: r.task,
+            mode: r.mode,
+            lease_generation: r.lease_generation,
+            scope_digest: r.scope_digest.clone(),
+            epoch: r.epoch,
+            sdk_version: r.sdk_version.clone(),
+            model_profile_id: r.model_profile.id.clone(),
+            model_config_digest: r.model_profile.config_digest.clone(),
+            payload_sha256: r.payload.sha256.clone(),
+            dispatched_at_ms: r.dispatched_at_ms,
+            deadline_ms: r.deadline_ms,
+            media: r.media.clone(),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

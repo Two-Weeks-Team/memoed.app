@@ -1,9 +1,6 @@
 //! Structured provider candidates. No field grants a user action or arbitrary tool.
 use super::Task;
-use crate::{
-    AnswerClaim, CheckedAnswer, CoreResult, ErrorCode, Record, SourceRef, check_answer,
-    validate_dependencies,
-};
+use crate::{AnswerStatus, CoreResult, ErrorCode, Record, SourceRef, validate_dependencies};
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +32,34 @@ pub struct MemoDraft {
     pub needs_review: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NullablePlace(pub Option<String>);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeAnswerClaim {
+    pub place_id: NullablePlace,
+    pub visited: bool,
+    pub sources: Vec<SourceRef>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeAnswer {
+    pub status: AnswerStatus,
+    pub visited: bool,
+    pub place_id: Option<String>,
+    pub sources: Vec<SourceRef>,
+    pub message: String,
+    pub reason: Option<String>,
+    pub origin: AnswerOrigin,
+    pub model_output_rejected: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerOrigin {
+    CheckedCandidate,
+    DeterministicTemplate,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -46,7 +71,7 @@ pub enum TaskOutput {
         steps: Vec<ReadCommand>,
     },
     Explain {
-        claim: AnswerClaim,
+        claim: RuntimeAnswerClaim,
     },
     Transcript {
         input_ref: String,
@@ -70,7 +95,7 @@ pub enum TaskOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeArtifact {
-    pub answer: Option<CheckedAnswer>,
+    pub answer: Option<RuntimeAnswer>,
     pub transcripts: Vec<TranscriptCandidate>,
     pub drafts: Vec<MemoDraft>,
     pub sources: Vec<SourceRef>,
@@ -156,7 +181,7 @@ pub fn validate_output(
             if !refs(&claim.sources, allowed) {
                 return Err(invalid());
             }
-            artifact.answer = Some(check_answer(records, &claim)?);
+            artifact.answer = Some(super::answers::validate_answer(records, allowed, claim)?);
         }
         (
             Task::PttAsr | Task::CaptureAsr,

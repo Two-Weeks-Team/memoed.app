@@ -1,0 +1,67 @@
+/** Thin shared host pump. Rust owns tasks, routing, permission and recovery.
+ * journal.commit(expectedRevision, result) MUST atomically CAS state + enqueue
+ * its effect; claim(id) MUST durably prevent repeated execution across restarts.
+ * recordOutcome must retain the completion before state publication, including
+ * late/unknown outcomes. An in-memory journal is only a synthetic example.
+ */
+export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()=>{}}) {
+ for(const name of ['commit','claim','recordOutcome'])if(typeof journal?.[name]!=='function')throw new TypeError('MISSING_JOURNAL_'+name);
+ let current=null,serial=Promise.resolve();const operations=new Map();
+ const copy=value=>structuredClone(value);
+ const queue=action=>{const next=serial.then(action);serial=next.catch(()=>{});return next;};
+ const invalidAuthority=()=>({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
+ async function authority(){try{return await ports.authority();}catch{return invalidAuthority();}}
+ async function accept(response,expected){
+  if(!response?.ok)throw Object.assign(new Error(response?.error?.code??'INVALID_CORE_RESPONSE'),{code:response?.error?.code});
+  const result=response.result;
+  if(!await journal.commit(expected,copy(result)))throw new Error('STATE_CAS_CONFLICT');
+  current=copy(result);onView(copy(current.view));return copy(current.view);
+ }
+ async function advance(event){
+  if(!current)throw new Error('RUN_NOT_STARTED');
+  const expected=current.state.revision;
+  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:await authority(),event}),expected);
+ }
+ const api={
+  get state(){return copy(current?.state??null);},
+  get view(){return copy(current?.view??null);},
+  start(spec,configuration){return queue(async()=>{
+   if(current)throw new Error('RUN_ALREADY_STARTED');
+   return accept(core({schemaVersion:1,operation:'runtime_begin',spec,configuration}),0);
+  });},
+  /** Loading preserves journal ownership. Previously claimed effects are never
+   * automatically replayed; the Store port must reconcile an uncertain outbox. */
+  restore(runId){return queue(async()=>{
+   if(current)throw new Error('RUN_ALREADY_STARTED');
+   const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
+   current=copy(loaded);onView(copy(current.view));return copy(current.view);
+  });},
+  send(event){return queue(()=>advance(copy(event)));},
+  async step(){
+   const started=await queue(async()=>{
+    const effect=current?.effect;if(!effect)return null;
+    if(operations.has(effect.id)||!await journal.claim(effect.id))return {claimed:false};
+    const controller=new AbortController();operations.set(effect.id,controller);
+    if(effect.kind==='cancel_operation')operations.get(effect.targetEffectId)?.abort();
+    // Start outside the state lock; UI cancellation may advance while I/O waits.
+    const completion=Promise.resolve().then(()=>ports.execute(copy(effect),{signal:controller.signal})).then(
+      event=>({event}),()=>({event:{type:'effect_failed',effectId:effect.id,error:'unknown'}}));
+    return {claimed:true,effect:copy(effect),completion};
+   });
+   if(!started||!started.claimed)return false;
+   const {event}=await started.completion;
+   await journal.recordOutcome(started.effect,copy(event));
+   operations.delete(started.effect.id);
+   await queue(async()=>{
+    // A late result is retained in the durable journal for reconciliation; it
+    // cannot overwrite cancelled/invalidated state or cause another SDK call.
+    if(current?.state.pending?.id!==started.effect.id)return;
+    await advance(event);
+   });
+   return true;
+  },
+  async run(){for(let i=0;i<64;i++){if(!current?.effect||!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
+  async cancel(){await api.send({type:'cancel'});await api.step();return api.view;}
+ };
+ return api;
+}
