@@ -1,7 +1,7 @@
 {
   "name": "memoed-preview",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "type": "module",
   "description": "Memoed Grand Prize synthetic UX preview (synthetic data, simulated AI; no real inference)",
   "scripts": {
@@ -13,7 +13,7 @@
     "logic": "node tests/logic-check.mjs",
     "manifest": "node tests/manifest.mjs",
     "manifest:check": "node tests/manifest.mjs --check",
-    "story:test": "node --test tests/story-playback.test.mjs"
+    "story:test": "node --test tests/story-playback.test.mjs tests/narration-player.test.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans-kr": "5.3.0",
