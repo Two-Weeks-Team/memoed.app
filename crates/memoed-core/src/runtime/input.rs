@@ -69,7 +69,12 @@ pub fn admit_input(
             .max()
             .unwrap_or(0),
     };
-    if now >= state.deadline() || now >= request.deadline_ms {
+    if now >= state.deadline()
+        || now >= request.deadline_ms
+        || state
+            .permit_expires_at_ms
+            .is_none_or(|expires| now >= expires)
+    {
         return Ok(decision("execution_expired"));
     }
     if !state.authority_matches(authority, now) {

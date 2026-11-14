@@ -229,6 +229,64 @@ fn workflow_does_not_dispatch_after_deadline_or_permit_expiry() {
     assert_ne!(v["result"]["effect"]["kind"], "invoke_sdk");
 }
 #[test]
+fn restored_sdk_outbox_and_token_admission_expire_with_the_reservation_permit() {
+    let r = in_flight();
+    let state = &r["result"]["state"];
+    let mut request = input_admission_request(state, 12, 31_100);
+    request["operation"] = json!("runtime_prepare_effect");
+    request.as_object_mut().unwrap().remove("measurements");
+    let prepared = run(&request);
+    assert_ne!(prepared["result"]["effect"]["kind"], "invoke_sdk");
+    assert_eq!(
+        prepared["result"]["state"]["terminalAfterCleanup"],
+        "expired"
+    );
+    assert_eq!(prepared["result"]["state"]["ledger"]["unknown"], 1);
+    assert_eq!(
+        input_admission(state, 12, 31_100)["result"]["reason"],
+        "execution_expired"
+    );
+}
+
+#[test]
+fn explain_failures_commit_current_evidence_templates_without_another_model_call() {
+    for failure in ["safety", "network", "truncated", "invalid_citation"] {
+        let r = explaining_known_source(true);
+        let event = match failure {
+            "safety" | "network" => {
+                json!({"type":"sdk_failed","effectId":r["result"]["effect"]["id"],"error":failure,"noDispatchVerified":false})
+            }
+            "truncated" => {
+                let mut e = success_event(
+                    &r,
+                    json!({"type":"explain","claim":{"placeId":"gangmun","visited":true,"sources":[]}}),
+                );
+                e["finishReason"] = json!("max_tokens");
+                e
+            }
+            _ => success_event(
+                &r,
+                json!({"type":"explain","claim":{"placeId":"gangmun","visited":true,"sources":[{"originalId":"unread-source","revision":1}]}}),
+            ),
+        };
+        let next = advance(&r["result"]["state"], event, 1700);
+        assert_eq!(
+            next["result"]["effect"]["kind"], "commit_artifact",
+            "{failure}: {next}"
+        );
+        let a = &next["result"]["effect"]["artifact"];
+        assert_eq!(a["answer"]["origin"], "deterministic_template");
+        assert_eq!(a["answer"]["visited"], true);
+        assert_eq!(a["answer"]["sources"][0]["originalId"], "source-a");
+        assert_eq!(
+            a["answer"]["modelOutputRejected"],
+            matches!(failure, "truncated" | "invalid_citation")
+        );
+        assert_eq!(a["omissions"].as_array().unwrap().len(), 1);
+        assert_eq!(next["result"]["state"]["ledger"]["logicalCalls"], 2);
+    }
+}
+#[test]
 fn workflow_cancellation_keeps_unknown_consumption_and_requires_cleanup_ack() {
     let r = reserved_flow();
     let r = advance(
@@ -654,7 +712,15 @@ fn actual_tool_results_reach_the_next_sdk_request_and_constrain_citations() {
         ),
         1700,
     );
-    assert_eq!(r["result"]["state"]["reason"], "invalid_task_output");
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["answer"]["generationReason"],
+        "invalid_task_output"
+    );
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["answer"]["modelOutputRejected"],
+        true
+    );
 }
 
 fn capture_spec() -> Value {
@@ -763,6 +829,29 @@ fn continuing_a_partial_capture_skips_failed_chunk_and_never_refunds_unknown() {
     assert_eq!(r["result"]["effect"]["inputRef"], "chunk-2");
     assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 2);
     assert_eq!(r["result"]["state"]["traces"][0]["error"], "network");
+}
+#[test]
+fn truncated_capture_chunks_offer_explicit_partial_continuation() {
+    let r = flight_from_spec(capture_spec());
+    let mut event = success_event(
+        &r,
+        json!({"type":"asr","inputRef":"chunk-1","text":"partial"}),
+    );
+    event["finishReason"] = json!("max_tokens");
+    let r = advance(&r["result"]["state"], event, 1300);
+    assert_eq!(r["result"]["view"]["canContinue"], true);
+    assert_eq!(
+        r["result"]["state"]["artifact"]["omissions"][0]["inputRef"],
+        "chunk-1"
+    );
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 1);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"continue_partial"}),
+        1400,
+    );
+    assert_eq!(r["result"]["state"]["stepIndex"], 1);
+    assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
 }
 #[test]
 fn partial_continuation_cannot_retry_a_text_model_or_extend_an_expired_lease() {

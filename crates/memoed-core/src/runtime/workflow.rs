@@ -230,6 +230,7 @@ impl RunState {
                     || matches!(
                         r,
                         "invalid_task_output"
+                            | "unverifiable_or_incomplete_inference"
                             | "attempt_budget_exhausted"
                             | "local_preparation_required"
                     )
@@ -250,6 +251,29 @@ impl RunState {
                 reason: reason.clone(),
             });
         }
+    }
+    fn fail_inference(
+        &mut self,
+        input_ref: String,
+        reason: &str,
+        rejected: bool,
+    ) -> CoreResult<()> {
+        self.status = RunStatus::Failed;
+        self.reason = Some(reason.into());
+        self.omit_current(input_ref);
+        if matches!(self.current_task(), Some(Task::Explain | Task::Prepare)) {
+            let mut answer = super::answers::template_answer(
+                &self.spec.records,
+                &self.artifact.sources,
+                reason,
+            )?;
+            answer.model_output_rejected = rejected;
+            self.artifact.answer = Some(answer);
+            self.reason = None;
+            self.step_index += 1;
+            self.next_effect();
+        }
+        Ok(())
     }
     fn finish(mut self) -> RuntimeResult {
         if self.cleanup_pending() {
@@ -734,8 +758,7 @@ pub fn advance_run(
                 || (provenance == Provenance::InCloud && observed_cloud == 0)
                 || finish_reason != FinishReason::Stop
             {
-                s.status = RunStatus::Failed;
-                s.reason = Some("unverifiable_or_incomplete_inference".into());
+                s.fail_inference(input_ref, "unverifiable_or_incomplete_inference", true)?;
                 return Ok(s.finish());
             }
             let allowed = if matches!(task, Task::Explain | Task::Prepare) {
@@ -771,9 +794,7 @@ pub fn advance_run(
                     }
                 }
                 Err(_) => {
-                    s.status = RunStatus::Failed;
-                    s.reason = Some("invalid_task_output".into());
-                    s.omit_current(input_ref);
+                    s.fail_inference(input_ref, "invalid_task_output", true)?;
                     return Ok(s.finish());
                 }
             }
@@ -833,7 +854,9 @@ pub fn advance_run(
                     .as_str()
                     .ok_or(ErrorCode::InternalError)?
             ));
-            s.omit_current(failed_input_ref);
+            s.permit_expires_at_ms = None;
+            let reason = s.reason.clone().ok_or(ErrorCode::InvalidState)?;
+            s.fail_inference(failed_input_ref, &reason, false)?;
         }
         RuntimeEvent::HostCompleted {
             effect_id,
@@ -1241,6 +1264,17 @@ pub fn prepare_effect(
     }
     if state.cleanup_pending() || state.terminal() {
         return Ok(state.clone().finish());
+    }
+    if matches!(state.pending, Some(Effect::InvokeSdk { .. }))
+        && state
+            .permit_expires_at_ms
+            .is_none_or(|expires| now >= expires)
+    {
+        let mut s = state.clone();
+        s.revision += 1;
+        s.last_now_ms = now;
+        s.stop(RunStatus::Expired);
+        return Ok(s.finish());
     }
     let mut result = advance_run(state, expected, now, authority, RuntimeEvent::Tick)?;
     if result.state.revision == expected {
