@@ -22,12 +22,14 @@ class MemoedRuntime(
     private val ports: MemoedPorts,
     private val journal: MemoedJournal,
     private val scope: CoroutineScope,
+    private val onView: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = Mutex()
     private var current: JSONObject? = null
     private val operations = mutableMapOf<String, Deferred<String>>()
     suspend fun snapshot(): String? = mutex.withLock { current?.toString() }
+    suspend fun view(): String? = mutex.withLock { current?.getJSONObject("view")?.toString() }
     private fun freshCopy(value: JSONObject) = JSONObject(value.toString())
     private suspend fun authority(): JSONObject = try { JSONObject(ports.authority()) } catch (_: Exception) {
         JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
@@ -43,7 +45,7 @@ class MemoedRuntime(
     private suspend fun accept(result: JSONObject, expected: Long): String {
         check(journal.commit(expected, result.toString())) { "STATE_CAS_CONFLICT" }
         current = freshCopy(result)
-        return result.getJSONObject("view").toString()
+        val view=result.getJSONObject("view").toString();onView(view);return view
     }
     suspend fun start(spec: String, configuration: String): String = mutex.withLock {
         check(current == null) { "RUN_ALREADY_STARTED" }
@@ -55,7 +57,17 @@ class MemoedRuntime(
         val loaded = journal.load(runId) ?: error("RUN_NOT_FOUND")
         val value = JSONObject(loaded)
         check(value.getJSONObject("state").getJSONObject("spec").getString("runId") == runId) { "RUN_ID_MISMATCH" }
-        current = value
+        val expected=value.getJSONObject("state").getLong("revision")
+        val snapshot=authority()
+        accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
+            .put("state",value.getJSONObject("state")).put("expectedRevision",expected)
+            .put("nowMs",clock()).put("authority",snapshot)),expected)
+    }
+    suspend fun refresh(): String = mutex.withLock {
+        val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
+        val expected=state.getLong("revision");val snapshot=authority()
+        accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
+            .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)),expected)
     }
     private suspend fun advance(event: JSONObject): String {
         val state = current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
@@ -99,11 +111,12 @@ class MemoedRuntime(
         return true
     }
     suspend fun run(): String? {
-        repeat(64) { if (!step()) return snapshot() }
+        repeat(64) { if (!step()) return view() }
         error("HOST_PUMP_LIMIT")
     }
-    suspend fun cancel() {
+    suspend fun cancel(): String? {
         send(JSONObject().put("type", "cancel").toString())
         step()
+        return view()
     }
 }

@@ -174,6 +174,11 @@ impl RunState {
             .unwrap_or_else(|| self.spec.input_ref.clone())
     }
     fn authority_matches(&self, a: &Authority, now: u64) -> bool {
+        self.source_authority_matches(a, now)
+            && a.lease_generation == self.spec.lease.generation
+            && now < self.spec.lease.expires_at_ms
+    }
+    fn source_authority_matches(&self, a: &Authority, now: u64) -> bool {
         a.owner_id == self.spec.owner_id
             && a.scope_digest == self.spec.scope.digest
             && a.epoch == self.spec.scope.epoch
@@ -181,8 +186,6 @@ impl RunState {
             && a.cloud_ai == self.spec.scope.cloud_ai
             && a.sync == self.spec.scope.sync
             && a.share == self.spec.scope.share
-            && a.lease_generation == self.spec.lease.generation
-            && now < self.spec.lease.expires_at_ms
             && a.server_sequence >= self.last_server_sequence
             && valid_number(a.server_sequence)
             && a.source_versions == self.spec.scope.source_versions
@@ -263,6 +266,8 @@ impl RunState {
             ledger: self.ledger.clone(),
             artifact: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
                 .then(|| self.artifact.clone()),
+            verified_at_ms: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+                .then_some(self.last_now_ms),
         };
         RuntimeResult {
             effect: self.pending.clone(),
@@ -957,6 +962,47 @@ pub fn advance_run(
                 s.pending = None;
                 return Ok(s.finish());
             }
+            // Admit the complete remaining route before spending on its first
+            // stage. A verified hybrid fallback bound is not a license to use
+            // all Goal attempts and strand a mandatory later stage.
+            let mut required = 0u32;
+            for future_task in step_tasks(&s.spec)
+                .into_iter()
+                .skip(usize::from(s.step_index))
+            {
+                let mut future = s
+                    .spec
+                    .policies
+                    .iter()
+                    .find(|p| p.task == future_task)
+                    .ok_or(ErrorCode::InvalidState)?
+                    .clone();
+                future.cloud_allowed &= s.spec.scope.cloud_ai;
+                future.remaining_goal_attempts = future.remaining_goal_attempts.min(s.remaining());
+                future.remaining_stage_attempts = future.remaining_stage_attempts.min(stage_limit);
+                let future_selection = select_policy(&future);
+                if future_selection.status != PolicyStatus::Ready {
+                    s.status = RunStatus::Deferred;
+                    s.reason = Some(
+                        serde_json::to_value(future_selection.reason)
+                            .map_err(|_| ErrorCode::InternalError)?
+                            .as_str()
+                            .ok_or(ErrorCode::InternalError)?
+                            .into(),
+                    );
+                    s.selection = Some(future_selection);
+                    s.pending = None;
+                    return Ok(s.finish());
+                }
+                required += u32::from(future_selection.reserved_attempts);
+            }
+            if required > u32::from(s.remaining()) {
+                s.status = RunStatus::Deferred;
+                s.reason = Some("goal_route_budget_exceeded".into());
+                s.selection = Some(selection);
+                s.pending = None;
+                return Ok(s.finish());
+            }
             let payload = match super::request::build_payload(
                 &s.spec,
                 &s.artifact,
@@ -1170,4 +1216,44 @@ pub fn prepare_effect(
         result.effect = result.state.pending.clone();
     }
     Ok(result)
+}
+
+/// Fresh source permission/revision checks precede exposing a restored result.
+/// A completed artifact's validity is separate from its expired execution lease.
+/// Private original state/trace is retained when the published view is hidden.
+pub fn restore_run(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+) -> CoreResult<RuntimeResult> {
+    validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if !valid_number(now) || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    let cached_artifact = matches!(state.status, RunStatus::Completed | RunStatus::Partial)
+        || (state.status == RunStatus::Invalidated
+            && state.reason.as_deref() == Some("artifact_authority_changed"));
+    if !cached_artifact {
+        return prepare_effect(state, expected, now, authority);
+    }
+    let mut s = state.clone();
+    s.revision += 1;
+    s.last_now_ms = now;
+    if !state.source_authority_matches(authority, now) {
+        s.status = RunStatus::Invalidated;
+        s.reason = Some("artifact_authority_changed".into());
+    } else {
+        s.last_server_sequence = authority.server_sequence;
+        s.status = if s.artifact.omissions.is_empty() {
+            RunStatus::Completed
+        } else {
+            RunStatus::Partial
+        };
+        s.reason = None;
+    }
+    Ok(s.finish())
 }

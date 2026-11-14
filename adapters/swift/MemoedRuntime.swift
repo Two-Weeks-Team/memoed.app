@@ -26,6 +26,7 @@ public actor MemoedRuntime {
     private let ports: any MemoedPorts
     private let journal: any MemoedJournal
     private let clock: @Sendable () -> UInt64
+    private let onView: @Sendable (Data) -> Void
     private var current: Data?
     private var mutating = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -33,8 +34,10 @@ public actor MemoedRuntime {
 
     public init(core: @escaping Core, ports: any MemoedPorts,
                 journal: any MemoedJournal,
-                clock: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }) {
+                clock: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+                onView: @escaping @Sendable (Data) -> Void = { _ in }) {
         self.core = core; self.ports = ports; self.journal = journal; self.clock = clock
+        self.onView = onView
     }
     private func object(_ data: Data) throws -> [String: Any] {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -69,7 +72,9 @@ public actor MemoedRuntime {
             throw MemoedRuntimeError.stateConflict
         }
         current = next
-        return try bytes(result["view"] as Any)
+        let view = try bytes(result["view"] as Any)
+        onView(view)
+        return view
     }
     public func start(spec: Data, configuration: Data) async throws -> Data {
         await lock(); defer { unlock() }
@@ -77,7 +82,7 @@ public actor MemoedRuntime {
         return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_begin",
                                            "spec": object(spec), "configuration": object(configuration)])), expected: 0)
     }
-    public func restore(runID: String) async throws {
+    @discardableResult public func restore(runID: String) async throws -> Data {
         await lock(); defer { unlock() }
         guard current == nil else { throw MemoedRuntimeError.alreadyStarted }
         guard let saved = try await journal.load(runID: runID) else { throw MemoedRuntimeError.missingRun }
@@ -85,10 +90,25 @@ public actor MemoedRuntime {
               let spec = state["spec"] as? [String: Any], spec["runId"] as? String == runID else {
             throw MemoedRuntimeError.invalidCoreResponse
         }
-        current = saved
-        _ = try revision()
+        let expected = state["revision"] as? UInt64
+        guard let expected else { throw MemoedRuntimeError.invalidCoreResponse }
+        let authority = try await freshAuthority()
+        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_restore",
+                                         "state": state, "expectedRevision": expected,
+                                         "nowMs": clock(), "authority": object(authority)])), expected: expected)
+    }
+    public func refresh() async throws -> Data {
+        await lock(); defer { unlock() }
+        guard let current else { throw MemoedRuntimeError.notStarted }
+        let expected = try revision(), authority = try await freshAuthority()
+        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_restore",
+                                           "state": object(current)["state"] as Any, "expectedRevision": expected,
+                                           "nowMs": clock(), "authority": object(authority)])), expected: expected)
     }
     public func snapshot() -> Data? { current }
+    public func view() throws -> Data? {
+        try current.map { try bytes(object($0)["view"] as Any) }
+    }
     public func send(event: Data) async throws -> Data {
         await lock(); defer { unlock() }
         return try await advance(event)
@@ -152,11 +172,12 @@ public actor MemoedRuntime {
         return true
     }
     public func run() async throws -> Data? {
-        for _ in 0..<64 { if try await !step() { return current } }
+        for _ in 0..<64 { if try await !step() { return try view() } }
         throw MemoedRuntimeError.pumpLimit
     }
-    public func cancel() async throws {
+    @discardableResult public func cancel() async throws -> Data? {
         _ = try await send(event: bytes(["type": "cancel"]))
         _ = try await step()
+        return try view()
     }
 }

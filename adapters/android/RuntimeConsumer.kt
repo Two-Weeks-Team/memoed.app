@@ -22,10 +22,12 @@ private class SyntheticJournal : MemoedJournal {
 }
 private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false) : MemoedPorts {
     val calls = AtomicInteger()
+    var epoch = 1
+    var observedAt = 1100L
     val entered = CompletableDeferred<Unit>()
     override suspend fun authority() = JSONObject().put("ownerId", "synthetic-owner").put("scopeDigest", "synthetic-scope-1")
-        .put("epoch", 1).put("sourceRevision", 1).put("cloudAi", true).put("sync", false).put("share", false)
-        .put("deleted", false).put("observedAtMs", 1100).put("leaseGeneration", 1).put("serverSequence", 1).put("sourceVersions", JSONArray()).toString()
+        .put("epoch", epoch).put("sourceRevision", 1).put("cloudAi", true).put("sync", false).put("share", false)
+        .put("deleted", false).put("observedAtMs", observedAt).put("leaseGeneration", 1).put("serverSequence", 1).put("sourceVersions", JSONArray()).toString()
     override suspend fun execute(effect: String): String {
         val e = JSONObject(effect); val event = JSONObject().put("effectId", e.getString("id"))
         when (e.getString("kind")) {
@@ -61,19 +63,29 @@ fun main(args: Array<String>) = runBlocking {
             val journal = SyntheticJournal(); val ports = SyntheticPorts(lost)
             val runtime = MemoedRuntime(core, ports, journal, portScope) { 1100 }
             runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
-            val state = JSONObject(runtime.run()!!).getJSONObject("state")
+            val view = JSONObject(runtime.run()!!)
+            val state = JSONObject(runtime.snapshot()!!).getJSONObject("state")
+            check(view.getString("status")==state.getString("status"))
             if (lost) {
                 check(state.getString("reason") == "host_reservation_unknown");check(state.getJSONObject("ledger").getInt("unknown") == 1);check(ports.calls.get() == 0)
             } else {
                 check(state.getString("status") == "completed");check(ports.calls.get() == 2);check(journal.outcomes.size == 7)
                 val restored = MemoedRuntime(core, ports, journal, portScope) { 1100 };restored.restore("synthetic-goal-1");restored.run();check(ports.calls.get() == 2)
+                ports.observedAt = 100000
+                val fresh = MemoedRuntime(core, ports, journal, portScope) { 100000 }
+                val freshView = JSONObject(fresh.restore("synthetic-goal-1"))
+                check(freshView.getString("status") == "completed"); check(freshView.getLong("verifiedAtMs") == 100000L)
+                ports.epoch = 2
+                val hidden = JSONObject(fresh.refresh())
+                check(hidden.getString("status") == "invalidated"); check(hidden.isNull("artifact")); check(ports.calls.get() == 2)
+
             }
         }
         val journal = SyntheticJournal(); val ports = SyntheticPorts()
         val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }
         original.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString());original.step();original.step()
         val restored = MemoedRuntime(core, ports, journal, portScope) { 47000 };restored.restore("synthetic-goal-1")
-        check(JSONObject(restored.run()!!).getJSONObject("view").getString("status") == "expired");check(ports.calls.get() == 0)
+        check(JSONObject(restored.run()!!).getString("status") == "expired");check(ports.calls.get() == 0)
         val blocked = SyntheticPorts(holdSdk = true);val cancelJournal = SyntheticJournal()
         val cancelling = MemoedRuntime(core, blocked, cancelJournal, portScope) { 1100 }
         cancelling.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())

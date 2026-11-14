@@ -512,6 +512,7 @@ pub struct RuntimeView {
     pub ledger: Ledger,
     /// Publishable content is unavailable until the final Store commit ACK.
     pub artifact: Option<RuntimeArtifact>,
+    pub verified_at_ms: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

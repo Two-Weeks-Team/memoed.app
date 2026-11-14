@@ -1004,27 +1004,40 @@ fn latest_apple_132_contract_is_cloud_only_after_exact_sdk_compile() {
 }
 
 #[test]
-fn a_valid_cloud_first_step_can_spend_goal_budget_without_hiding_fallback() {
+fn whole_goal_route_bounds_are_checked_before_the_first_paid_reservation() {
     let mut spec = start_spec();
     let p = &mut spec["spec"]["policies"][0];
     p["mode"] = json!("prefer_in_cloud");
     p["remainingStageAttempts"] = json!(2);
     p["dispatchBound"]["maximum"] = json!(2);
     bind_policy(p);
-    let r = flight_from_spec(spec);
-    assert_eq!(r["result"]["effect"]["kind"], "invoke_sdk");
-    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
-    e["observedLocal"] = json!(1);
-    e["observedCloud"] = json!(1);
-    let r = advance(&r["result"]["state"], e, 1300);
-    assert_eq!(r["result"]["state"]["ledger"]["committed"], 2);
+    let started = run(&spec);
     let r = advance(
-        &r["result"]["state"],
-        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
-        1400,
+        &started["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":started["result"]["effect"]["id"]}),
+        1100,
     );
-    assert_ne!(r["result"]["effect"]["kind"], "invoke_sdk");
-    assert_eq!(r["result"]["state"]["reason"], "attempt_budget_exhausted");
+    assert_eq!(r["result"]["state"]["status"], "deferred");
+    assert_eq!(r["result"]["state"]["reason"], "goal_route_budget_exceeded");
+    assert!(r["result"]["effect"].is_null());
+    assert_eq!(r["result"]["state"]["ledger"]["reserved"], 0);
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 0);
+}
+
+#[test]
+fn a_later_unverified_route_prevents_a_partial_paid_goal() {
+    let mut spec = start_spec();
+    spec["spec"]["policies"][1]["dispatchBound"] = Value::Null;
+    let started = run(&spec);
+    let r = advance(
+        &started["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":started["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["state"]["status"], "deferred");
+    assert_eq!(r["result"]["state"]["reason"], "dispatch_bound_unverified");
+    assert_eq!(r["result"]["state"]["ledger"]["reserved"], 0);
+    assert!(r["result"]["effect"].is_null());
 }
 
 #[test]

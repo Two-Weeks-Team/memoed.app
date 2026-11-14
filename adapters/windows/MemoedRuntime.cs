@@ -14,7 +14,7 @@ public interface IMemoedPorts
 }
 /// <summary>Transport/outbox pump; Rust owns workflows, routing and recovery.</summary>
 public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
-                                 IMemoedJournal journal, Func<long>? clock = null)
+                                 IMemoedJournal journal, Func<long>? clock = null, Action<string>? onView = null)
 {
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly Dictionary<string, CancellationTokenSource> operations = new();
@@ -41,11 +41,15 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     {
         if (!await journal.CommitAsync(expected, next.ToJsonString())) throw new InvalidOperationException("STATE_CAS_CONFLICT");
         current = (JsonObject)next.DeepClone();
-        return next["view"]!.ToJsonString();
+        var view=next["view"]!.ToJsonString();onView?.Invoke(view);return view;
     }
     public async Task<string?> SnapshotAsync()
     {
         await serial.WaitAsync(); try { return current?.ToJsonString(); } finally { serial.Release(); }
+    }
+    public async Task<string?> ViewAsync()
+    {
+        await serial.WaitAsync();try { return current?["view"]?.ToJsonString(); }finally { serial.Release(); }
     }
     public async Task<string> StartAsync(string spec, string configuration)
     {
@@ -58,7 +62,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         }
         finally { serial.Release(); }
     }
-    public async Task RestoreAsync(string runId)
+    public async Task<string> RestoreAsync(string runId)
     {
         await serial.WaitAsync();
         try
@@ -66,7 +70,22 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             if (current != null) throw new InvalidOperationException("RUN_ALREADY_STARTED");
             var loaded = Object(await journal.LoadAsync(runId) ?? throw new InvalidOperationException("RUN_NOT_FOUND"));
             if (loaded["state"]?["spec"]?["runId"]?.GetValue<string>() != runId) throw new InvalidOperationException("RUN_ID_MISMATCH");
-            current = loaded;
+            var expected=loaded["state"]!["revision"]!.GetValue<long>();
+            var authority=await AuthorityAsync();
+            return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
+                ["state"]=Clone(loaded["state"]),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected);
+        }
+        finally { serial.Release(); }
+    }
+    public async Task<string> RefreshAsync()
+    {
+        await serial.WaitAsync();
+        try
+        {
+            var state=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
+            var expected=state["revision"]!.GetValue<long>();var authority=await AuthorityAsync();
+            return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
+                ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected);
         }
         finally { serial.Release(); }
     }
@@ -120,11 +139,12 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     }
     public async Task<string?> RunAsync()
     {
-        for (var i = 0; i < 64; i++) if (!await StepAsync()) return await SnapshotAsync();
+        for (var i = 0; i < 64; i++) if (!await StepAsync()) return await ViewAsync();
         throw new InvalidOperationException("HOST_PUMP_LIMIT");
     }
-    public async Task CancelAsync()
+    public async Task<string?> CancelAsync()
     {
         await SendAsync(new JsonObject { ["type"] = "cancel" }.ToJsonString()); await StepAsync();
+        return await ViewAsync();
     }
 }

@@ -36,7 +36,13 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    if(current)throw new Error('RUN_ALREADY_STARTED');
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
    if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
-   current=copy(loaded);onView(copy(current.view));return copy(current.view);
+   const snapshot=await authority(),expected=loaded.state.revision;
+   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected);
+  });},
+  refresh(){return queue(async()=>{
+   if(!current)throw new Error('RUN_NOT_STARTED');
+   const snapshot=await authority(),expected=current.state.revision;
+   return accept(core({schemaVersion:1,operation:'runtime_restore',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected);
   });},
   send(event){return queue(()=>advance(copy(event)));},
   async step(){

@@ -86,3 +86,26 @@ test('the transition clock is sampled after awaited authority, even across a mil
  await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
  assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);
 });
+test('restoring a completed result after a scope change hides it before publishing a view',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+ const original=h.ports.authority;h.ports.authority=async()=>({...await original(),epoch:2});
+ const shown=[];const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>1100,onView:v=>shown.push(v)});
+ await restored.restore(fixture.spec.runId);
+ assert.equal(restored.view.status,'invalidated');assert.equal(restored.view.artifact,null);
+ assert(shown.every(v=>v.artifact===null));assert.equal(h.sdkCalls,2);
+});
+test('completed artifact freshness uses current source authority, separately from its expired execution lease',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+ const original=h.ports.authority;h.ports.authority=async()=>({...await original(),observedAtMs:100000,leaseGeneration:2});
+ const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>100000});
+ await restored.restore(fixture.spec.runId);
+ assert.equal(restored.view.status,'completed');assert.equal(restored.view.verifiedAtMs,100000);
+ assert(restored.view.artifact);assert.equal(h.sdkCalls,2);
+});
+test('a temporary authority outage hides a cached result and fresh revalidation recovers without inference',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+ const read=h.ports.authority;h.ports.authority=async()=>{throw new Error('OFFLINE');};
+ await h.r.refresh();assert.equal(h.r.view.status,'invalidated');assert.equal(h.r.view.artifact,null);
+ h.ports.authority=read;await h.r.refresh();
+ assert.equal(h.r.view.status,'completed');assert(h.r.view.artifact);assert.equal(h.sdkCalls,2);
+});

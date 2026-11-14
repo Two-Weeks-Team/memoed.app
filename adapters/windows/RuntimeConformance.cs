@@ -25,11 +25,13 @@ internal static class RuntimeConformance
     private sealed class Ports(bool lostAck = false, bool holdSdk = false) : IMemoedPorts
     {
         public int Calls;
+        public int Epoch = 1;
+        public long ObservedAt = 1100;
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string> AuthorityAsync() => Task.FromResult(new JsonObject {
-            ["ownerId"] = "synthetic-owner", ["scopeDigest"] = "synthetic-scope-1", ["epoch"] = 1,
+            ["ownerId"] = "synthetic-owner", ["scopeDigest"] = "synthetic-scope-1", ["epoch"] = Epoch,
             ["sourceRevision"] = 1, ["cloudAi"] = true, ["sync"] = false, ["share"] = false,
-            ["deleted"] = false, ["observedAtMs"] = 1100, ["leaseGeneration"] = 1,
+            ["deleted"] = false, ["observedAtMs"] = ObservedAt, ["leaseGeneration"] = 1,
             ["serverSequence"] = 1, ["sourceVersions"] = new JsonArray()
         }.ToJsonString());
         public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation)
@@ -73,7 +75,9 @@ internal static class RuntimeConformance
             var ports = new Ports(lost); var journal = new Journal();
             var runtime = new MemoedRuntime(Core, ports, journal, () => 1100);
             await runtime.StartAsync(spec, config);
-            var result = JsonNode.Parse((await runtime.RunAsync())!)!; var state = result["state"]!;
+            var view = JsonNode.Parse((await runtime.RunAsync())!)!;
+            var state = JsonNode.Parse((await runtime.SnapshotAsync())!)!["state"]!;
+            Check(view["status"]!.GetValue<string>() == state["status"]!.GetValue<string>());
             if (lost)
             {
                 Check(state["reason"]!.GetValue<string>() == "host_reservation_unknown");
@@ -84,6 +88,14 @@ internal static class RuntimeConformance
                 Check(state["status"]!.GetValue<string>() == "completed"); Check(ports.Calls == 2); Check(journal.Outcomes == 7);
                 var restored = new MemoedRuntime(Core, ports, journal, () => 1100);
                 await restored.RestoreAsync("synthetic-goal-1"); await restored.RunAsync(); Check(ports.Calls == 2);
+                ports.ObservedAt = 100000;
+                var fresh = new MemoedRuntime(Core, ports, journal, () => 100000);
+                var freshView = JsonNode.Parse(await fresh.RestoreAsync("synthetic-goal-1"))!;
+                Check(freshView["status"]!.GetValue<string>() == "completed"); Check(freshView["verifiedAtMs"]!.GetValue<long>() == 100000);
+                ports.Epoch = 2;
+                var hidden = JsonNode.Parse((await fresh.RefreshAsync())!)!;
+                Check(hidden["status"]!.GetValue<string>() == "invalidated"); Check(hidden["artifact"] == null); Check(ports.Calls == 2);
+
             }
         }
         var expiredPorts = new Ports(); var expiredJournal = new Journal();
@@ -91,7 +103,7 @@ internal static class RuntimeConformance
         await original.StartAsync(spec, config); await original.StepAsync(); await original.StepAsync();
         var expired = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 47000);
         await expired.RestoreAsync("synthetic-goal-1");
-        Check(JsonNode.Parse((await expired.RunAsync())!)!["view"]!["status"]!.GetValue<string>() == "expired"); Check(expiredPorts.Calls == 0);
+        Check(JsonNode.Parse((await expired.RunAsync())!)!["status"]!.GetValue<string>() == "expired"); Check(expiredPorts.Calls == 0);
         var blockedPorts = new Ports(holdSdk: true); var cancelJournal = new Journal();
         var cancelling = new MemoedRuntime(Core, blockedPorts, cancelJournal, () => 1100);
         await cancelling.StartAsync(spec, config); var running = cancelling.RunAsync();

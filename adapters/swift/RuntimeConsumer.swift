@@ -18,12 +18,14 @@ private actor SyntheticJournal: MemoedJournal {
 }
 private actor SyntheticPorts: MemoedPorts {
     var calls = 0
+    var epoch = 1, observedAt = 1100
+    func setAuthority(epoch: Int, observedAt: Int) { self.epoch = epoch; self.observedAt = observedAt }
     let lostReservation: Bool
     init(lostReservation: Bool = false) { self.lostReservation = lostReservation }
     func authority() throws -> Data {
-        try encode(["ownerId": "synthetic-owner", "scopeDigest": "synthetic-scope-1", "epoch": 1,
+        try encode(["ownerId": "synthetic-owner", "scopeDigest": "synthetic-scope-1", "epoch": epoch,
                     "sourceRevision": 1, "cloudAi": true, "sync": false, "share": false,
-                    "deleted": false, "observedAtMs": 1100, "leaseGeneration": 1,
+                    "deleted": false, "observedAtMs": observedAt, "leaseGeneration": 1,
                     "serverSequence": 1, "sourceVersions": []] as [String: Any])
     }
     func execute(effect: Data) throws -> Data {
@@ -59,7 +61,8 @@ private actor SyntheticPorts: MemoedPorts {
             let ports = SyntheticPorts(lostReservation: lost), journal = SyntheticJournal()
             let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
             _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
-            let result = try object(try await runtime.run()!)
+            _ = try await runtime.run()
+            let result = try object(await runtime.snapshot()!)
             let state = result["state"] as! [String: Any], ledger = state["ledger"] as! [String: Any]
             if lost {
                 precondition(state["reason"] as? String == "host_reservation_unknown")
@@ -73,6 +76,17 @@ private actor SyntheticPorts: MemoedPorts {
                 try await restored.restore(runID: "synthetic-goal-1")
                 _ = try await restored.run()
                 let after = await ports.sdkCalls(); precondition(after == 2)
+                await ports.setAuthority(epoch: 1, observedAt: 100000)
+                let fresh = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 100000 })
+                let freshView = try object(await fresh.restore(runID: "synthetic-goal-1"))
+                precondition(freshView["status"] as? String == "completed")
+                precondition(freshView["verifiedAtMs"] as? Int == 100000)
+                await ports.setAuthority(epoch: 2, observedAt: 100000)
+                let hidden = try object(await fresh.refresh())
+                precondition(hidden["status"] as? String == "invalidated")
+                precondition(hidden["artifact"] is NSNull)
+                let stillTwo = await ports.sdkCalls(); precondition(stillTwo == 2)
+
             }
         }
         let ports = SyntheticPorts(), journal = SyntheticJournal(rejectCommit: true)
