@@ -1,0 +1,225 @@
+"""Actual CLI/native Source consumer + isolated SQLite/FTS/file I/O.
+
+Synthetic local Store proof, not a production encrypted Store, OS notification,
+Firebase server-authority or five-platform acceptance claim. No credentials.
+"""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = json.loads((ROOT / 'fixtures/core/source-flow.json').read_text())
+LIB = 'memoed_native.dll' if sys.platform == 'win32' else 'libmemoed_native.dylib' if sys.platform == 'darwin' else 'libmemoed_native.so'
+CLI = ROOT / 'target/debug' / ('memoed-cli.exe' if sys.platform == 'win32' else 'memoed-cli')
+
+
+class NativeResult(ctypes.Structure):
+    _fields_ = [('status', ctypes.c_uint32), ('length', ctypes.c_size_t)]
+
+
+native = ctypes.CDLL(str(ROOT / 'target/debug' / LIB)).memoed_process_v1
+native.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+native.restype = NativeResult
+calls = 0
+
+
+def core(operation, **fields):
+    global calls
+    payload = json.dumps(dict(schemaVersion=1, operation=operation, **fields), ensure_ascii=False).encode()
+    data = ctypes.create_string_buffer(payload)
+    size = native(data, len(payload), None, 0)
+    assert size.status == 3 and 0 < size.length <= 4 * 1024 * 1024
+    output = ctypes.create_string_buffer(size.length)
+    result = native(data, len(payload), output, size.length)
+    assert result.status == 0
+    actual = json.loads(output.raw[:result.length])
+    cli = json.loads(subprocess.run([str(CLI)], input=payload, capture_output=True, check=True).stdout)
+    assert actual == cli, operation
+    assert actual['ok'], actual
+    calls += 1
+    return actual['result']
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class ProofStore:
+    def __init__(self, root):
+        self.root = root
+        root.chmod(0o700)
+        self.main = sqlite3.connect(root / 'main.sqlite')
+        self.cache = sqlite3.connect(root / 'cache.sqlite')
+        for db in (self.main, self.cache):
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA secure_delete=ON')
+        self.main.executescript('''CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS journals(id TEXT PRIMARY KEY, source_id TEXT, body TEXT NOT NULL);''')
+        self.cache.execute('CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(source_id UNINDEXED, body)')
+        self.protect()
+
+    def protect(self):
+        for path in self.root.iterdir():
+            if path.is_file():
+                path.chmod(0o600)
+
+    def authority(self, result):
+        state = result['state']
+        row = self.main.execute('SELECT body FROM sources WHERE id=?', (state['source']['id'],)).fetchone()
+        source = json.loads(row[0]) if row else None
+        return dict(ownerId=state['spec']['ownerId'], sourceId=state['source']['id'],
+                    rowRevision=source['rowRevision'] if source else 0,
+                    contentRevision=source['contentRevision'] if source else 0,
+                    sourceEpoch=source['sourceEpoch'] if source else state['version']['sourceEpoch'],
+                    deleted=source is not None and source['status'] in ('deleted', 'access_revoked'), observedAtMs=20)
+
+    def persist(self, result):
+        s = result['state']
+        with self.main:
+            self.main.execute('INSERT OR REPLACE INTO journals VALUES(?,?,?)',
+                              (s['spec']['runId'], s['source']['id'], json.dumps(result, ensure_ascii=False)))
+        self.protect()
+        return result
+
+    def execute(self, effect):
+        kind, key = effect['kind'], effect['idempotencyKey']
+        if kind == 'query_receipt':
+            row = self.main.execute('SELECT body FROM receipts WHERE id=?', (effect['targetKey'],)).fetchone()
+            return dict(type='receipt_found', effectId=effect['id'], receipt=json.loads(row[0])) if row else dict(type='receipt_absent', effectId=effect['id'])
+        existing = self.main.execute('SELECT body FROM receipts WHERE id=?', (key,)).fetchone()
+        if existing:
+            return dict(type='receipt', effectId=effect['id'], receipt=json.loads(existing[0]))
+        if kind == 'stage_original':
+            original = effect['original']
+            data = FIXTURE['originalText'].encode()
+            assert sha(data) == original['sha256'] and len(data) == original['bytes']
+            temporary = self.root / 'owned-original.tmp'
+            with temporary.open('wb') as stream:
+                os.chmod(temporary, 0o600)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.root / 'owned-original.blob')
+            assert sha((self.root / 'owned-original.blob').read_bytes()) == original['sha256']
+            receipt = dict(kind='original_staged', sha256=original['sha256'], bytes=original['bytes'], handle=original['handle'], receiptId='original-receipt')
+        elif kind == 'commit_source':
+            source, outbox = effect['sourceJson'], effect['outboxJson']
+            assert json.loads(source) == effect['source'] and sha(source.encode()) == effect['sourceSha256']
+            assert json.loads(outbox) == effect['outbox'] and sha(outbox.encode()) == effect['outboxSha256']
+            sid = effect['source']['id']
+            with self.main:
+                row = self.main.execute('SELECT body FROM sources WHERE id=?', (sid,)).fetchone()
+                before = json.loads(row[0]) if row else None
+                version = {key: before[key] for key in ('rowRevision', 'contentRevision', 'sourceEpoch')} if before else None
+                assert version == effect['baseVersion'], 'canonical TX CAS conflict'
+                assert before is None or before['status'] not in ('deleted', 'access_revoked'), 'resurrection'
+                self.main.execute('INSERT OR REPLACE INTO sources VALUES(?,?)', (sid, source))
+                self.main.execute('INSERT INTO outbox VALUES(?,?)', (key, outbox))
+                receipt = dict(kind='source_committed', sourceSha256=effect['sourceSha256'], outboxSha256=effect['outboxSha256'], version=effect['outbox']['version'], receiptId='commit-receipt')
+                self.main.execute('INSERT INTO receipts VALUES(?,?)', (key, json.dumps(receipt)))
+            self.protect()
+            return dict(type='receipt', effectId=effect['id'], receipt=receipt)
+        elif kind == 'apply_index':
+            sid, projection = effect['sourceId'], effect['projection']
+            assert json.loads(effect['projectionJson']) == projection
+            assert sha(effect['projectionJson'].encode()) == effect['projectionSha256']
+            row = self.main.execute('SELECT body FROM sources WHERE id=?', (sid,)).fetchone()
+            source = json.loads(row[0])
+            assert all(source[field] == effect['version'][field] for field in ('rowRevision', 'contentRevision', 'sourceEpoch'))
+            # ProofStore is single-threaded; production must serialize this main
+            # version check through cache commit with deletion/revocation writes.
+            with self.cache:
+                self.cache.execute('DELETE FROM search WHERE source_id=?', (sid,))
+                if projection['indexable']:
+                    self.cache.execute('INSERT INTO search VALUES(?,?)', (sid, projection['searchKey']))
+            if effect['removeOriginal']:
+                assert effect['purgeScopes'] == FIXTURE['purgeScopes']
+                (self.root / 'owned-original.blob').unlink(missing_ok=True)
+                with self.main:
+                    self.main.execute('DELETE FROM journals WHERE source_id=?', (sid,))
+                    self.main.execute('DELETE FROM outbox')
+                    self.main.execute('DELETE FROM receipts')
+                # This controlled proof creates no Evidence, Artifact, external
+                # notification or temporary export. No OS cleanup is claimed.
+                assert not list(self.root.glob('*.tmp'))
+            receipt = dict(kind='index_applied', projectionSha256=effect['projectionSha256'], version=effect['version'], receiptId='index-receipt', purgedScopes=effect['purgeScopes'])
+        else:
+            raise AssertionError(kind)
+        with self.main:
+            self.main.execute('INSERT OR REPLACE INTO receipts VALUES(?,?)', (key, json.dumps(receipt)))
+        self.protect()
+        return dict(type='receipt', effectId=effect['id'], receipt=receipt)
+
+    def close(self):
+        for db in (self.main, self.cache):
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            db.close()
+
+
+def transition(store, result, operation, event=None):
+    fields = dict(state=result['state'], expectedRevision=result['state']['revision'], nowMs=20, clockDomain='proof-clock', authority=store.authority(result))
+    if event is not None:
+        fields['event'] = event
+    return store.persist(core(operation, **fields))
+
+
+def step(store, result):
+    prepared = transition(store, result, 'source_prepare_effect')
+    assert prepared['effect'], prepared['view']
+    return transition(store, prepared, 'source_advance', store.execute(prepared['effect']))
+
+
+def begin(store, run_id, mutation):
+    return store.persist(core('source_begin', spec=dict(runId=run_id, clockDomain='proof-clock', startedAtMs=10, stopAtMs=1000, mutation=mutation)))
+
+
+with tempfile.TemporaryDirectory(prefix='memoed-source-proof-') as temporary:
+    root = Path(temporary)
+    store = ProofStore(root)
+    result = begin(store, 'ingest-proof', dict(type='ingest', source=FIXTURE['source']))
+    result = step(store, result)
+    assert result['state']['pending']['kind'] == 'commit_source'
+    result = transition(store, result, 'source_prepare_effect')
+    store.execute(result['effect'])  # Actual commit succeeds; deliberately drop its ACK.
+    assert store.cache.execute('SELECT count(*) FROM search').fetchone()[0] == 0
+    store.close()
+    store = ProofStore(root)
+    result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('ingest-proof',)).fetchone()[0])
+    result = transition(store, result, 'source_restore')
+    assert result['state']['pending']['kind'] == 'query_receipt'
+    result = step(store, result)
+    assert result['view']['saved'] and result['state']['pending']['kind'] == 'apply_index'
+    result = step(store, result)
+    assert result['view']['indexed']
+    assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '참고'").fetchone()[0] == 1
+    source = result['state']['source']
+    result = begin(store, 'correction-proof', dict(type='correct_text', source=source, body='수정된 산책 계획', recordedAtMs=1794691000001))
+    result = step(store, result)
+    assert result['view']['saved'] and not result['view']['indexed']
+    result = step(store, result)
+    assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '참고'").fetchone()[0] == 0
+    assert store.cache.execute("SELECT count(*) FROM search WHERE search MATCH '산책'").fetchone()[0] == 1
+    assert result['state']['source']['content']['body'] == FIXTURE['originalText']
+    result = begin(store, 'delete-proof', dict(type='delete', source=result['state']['source'], recordedAtMs=1794691000002))
+    result = step(store, result)
+    assert result['view']['saved'] and not result['view']['purged']
+    result = step(store, result)
+    assert result['view']['purged'] and not (root / 'owned-original.blob').exists()
+    assert store.cache.execute('SELECT count(*) FROM search').fetchone()[0] == 0
+    assert FIXTURE['originalText'] not in ''.join(row[0] for row in store.main.execute('SELECT body FROM journals'))
+    tombstone = json.loads(store.main.execute('SELECT body FROM sources').fetchone()[0])
+    assert all(tombstone[key] is None for key in ('original', 'content', 'correction', 'sourceDeclaredAt'))
+    assert tombstone['rowRevision'] == 3 and tombstone['contentRevision'] == 1 and tombstone['sourceEpoch'] == 4
+    if os.name != 'nt':
+        assert all(path.stat().st_mode & 0o077 == 0 for path in root.iterdir())
+    store.close()
+assert not root.exists()
+print(f'{calls} identical actual CLI/native decisions; SQLite TX+WAL/FTS+atomic file; commit ACK-loss/reopen/receipt-only recovery; correction/reindex; tombstone/purge/owned cleanup PASS. Synthetic local Store, no Firebase/OS protection certification.')

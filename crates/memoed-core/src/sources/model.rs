@@ -162,8 +162,8 @@ pub fn validate_source(s: &SourceDescriptor) -> CoreResult<()> {
         (OriginalAvailability::OtherDevice | OriginalAvailability::Missing, None) => {}
         _ => return Err(ErrorCode::InvalidField.into()),
     }
-    if (s.status == SourceStatus::OriginMissing)
-        != (o.availability == OriginalAvailability::Missing)
+    if (s.status == SourceStatus::OriginMissing && o.availability != OriginalAvailability::Missing)
+        || (s.status == SourceStatus::Active && o.availability == OriginalAvailability::Missing)
     {
         return Err(ErrorCode::InvalidField.into());
     }

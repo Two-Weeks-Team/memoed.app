@@ -54,6 +54,54 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    SourceBegin {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: sources::SourceRunSpec,
+    },
+    SourceWithholdView {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::SourceState>,
+    },
+    SourcePrepareEffect {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::SourceState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::SourceAuthority,
+    },
+    SourceRestore {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::SourceState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::SourceAuthority,
+    },
+    SourceAdvance {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::SourceState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::SourceAuthority,
+        event: sources::SourceEvent,
+    },
+
     SourceValidate {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -242,6 +290,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    Source(Box<sources::SourceResult>),
+    SourceView(sources::SourceView),
     SourceProjection(sources::SourceProjection),
     TimeRange(time::TimeRange),
     Collection(Box<collection::CollectionResult>),
@@ -288,7 +338,12 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::SourceValidate { schema_version, .. }
+        Request::SourceBegin { schema_version, .. }
+        | Request::SourceAdvance { schema_version, .. }
+        | Request::SourcePrepareEffect { schema_version, .. }
+        | Request::SourceRestore { schema_version, .. }
+        | Request::SourceWithholdView { schema_version, .. }
+        | Request::SourceValidate { schema_version, .. }
         | Request::TimeRange { schema_version, .. }
         | Request::CollectionBegin { schema_version, .. }
         | Request::CollectionAdvance { schema_version, .. }
@@ -316,6 +371,54 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::SourceBegin { spec, .. } => {
+            sources::begin_source(spec).map(|r| Decision::Source(Box::new(r)))
+        }
+        Request::SourceWithholdView { state, .. } => {
+            sources::withhold_source_view(&state).map(Decision::SourceView)
+        }
+        Request::SourceAdvance {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            event,
+            ..
+        } => sources::advance_source(
+            *state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            authority,
+            event,
+        )
+        .map(|r| Decision::Source(Box::new(r))),
+        Request::SourcePrepareEffect {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => sources::prepare_source_effect(
+            *state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            authority,
+        )
+        .map(|r| Decision::Source(Box::new(r))),
+        Request::SourceRestore {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => sources::restore_source(*state, expected_revision, now_ms, &clock_domain, authority)
+            .map(|r| Decision::Source(Box::new(r))),
+
         Request::CollectionPrepareEffect {
             state,
             expected_revision,
