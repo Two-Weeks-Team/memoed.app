@@ -14,6 +14,20 @@ fn field(s: &str) -> bool {
 fn valid_number(v: u64) -> bool {
     v <= MAX_REVISION
 }
+fn content_matches(record: &crate::Record, versions: &[SourceVersion]) -> bool {
+    record.content.as_ref().is_none_or(|content| {
+        super::super::content::content_manifest(&record.original.kind, content).is_ok_and(
+            |manifest| {
+                versions.iter().any(|version| {
+                    version.source_id == record.original.id
+                        && version.content_revision == content.content_revision
+                        && version.row_revision == record.revision
+                        && version.content_digest == manifest.content_digest
+                })
+            },
+        )
+    })
+}
 fn observation_matches(
     r: &RequestIdentity,
     o: &InferenceObservation,
@@ -56,7 +70,8 @@ fn observation_matches(
 }
 pub(super) fn step_tasks(s: &RunSpec) -> Vec<Task> {
     match s.kind {
-        WorkflowKind::TextGoal | WorkflowKind::Prepare => vec![Task::Plan, Task::Explain],
+        WorkflowKind::TextGoal => vec![Task::Plan, Task::Explain],
+        WorkflowKind::Prepare => vec![Task::Plan],
         WorkflowKind::PttGoal => vec![Task::PttAsr, Task::Plan, Task::Explain],
         WorkflowKind::Capture => {
             let mut tasks = vec![Task::CaptureAsr; usize::from(s.audio_chunks)];
@@ -120,10 +135,11 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     if s.records.len() > 128
         || s.scope.sources.len() > 128
         || s.records.iter().any(|r| {
-            !s.scope.sources.contains(&SourceRef {
-                original_id: r.original.id.clone(),
-                revision: r.revision,
-            })
+            !content_matches(r, &s.scope.source_versions)
+                || !s.scope.sources.contains(&SourceRef {
+                    original_id: r.original.id.clone(),
+                    revision: r.revision,
+                })
         })
     {
         return Err(ErrorCode::InvalidField.into());
@@ -247,6 +263,11 @@ impl RunState {
                         r,
                         "invalid_task_output"
                             | "unverifiable_or_incomplete_inference"
+                            | "input_token_limit_exceeded"
+                            | "measurement_identity_mismatch"
+                            | "measurement_route_unverified"
+                            | "local_output_tokens_unverified"
+                            | "output_token_limit_exceeded"
                             | "attempt_budget_exhausted"
                             | "local_preparation_required"
                     )
@@ -278,6 +299,9 @@ impl RunState {
         self.reason = Some(reason.into());
         self.omit_current(input_ref);
         if matches!(self.current_task(), Some(Task::Explain | Task::Prepare)) {
+            if let Some(packet) = &self.artifact.explain_packet {
+                self.artifact.explanations = super::template_lines(packet);
+            }
             let mut answer = super::answers::template_answer(
                 &self.spec.records,
                 &self.artifact.sources,
@@ -311,7 +335,7 @@ impl RunState {
             total_steps: step_tasks(&self.spec).len() as u16,
             ledger: self.ledger.clone(),
             artifact: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
-                .then(|| self.artifact.clone()),
+                .then(|| self.artifact.publishable()),
             verified_at_ms: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
                 .then_some(self.last_now_ms),
         };
@@ -319,6 +343,19 @@ impl RunState {
             effect: self.pending.clone(),
             state: self,
             view,
+        }
+    }
+    fn release_effect(&self, receipt_id: String, disposition: ReservationDisposition) -> Effect {
+        let reservation_id = self
+            .reservations
+            .iter()
+            .find(|r| r.receipt_id.as_ref() == Some(&receipt_id))
+            .map_or_else(String::new, |r| r.id.clone());
+        Effect::ReleaseReservation {
+            id: self.id(),
+            receipt_id,
+            reservation_id,
+            disposition,
         }
     }
     fn stop(&mut self, terminal: RunStatus) {
@@ -363,6 +400,7 @@ impl RunState {
             self.pending,
             Some(
                 Effect::ReadTool { .. }
+                    | Effect::MeasureInput { .. }
                     | Effect::SearchSources { .. }
                     | Effect::StoreOriginal { .. }
                     | Effect::Synchronize { .. }
@@ -383,10 +421,8 @@ impl RunState {
             });
         } else if let Some(receipt) = &self.reservation_receipt {
             self.status = terminal;
-            self.pending = Some(Effect::ReleaseReservation {
-                id: self.id(),
-                receipt_id: receipt.clone(),
-            });
+            self.pending =
+                Some(self.release_effect(receipt.clone(), ReservationDisposition::VerifiedUnused));
         } else if self.ledger.reserved > 0 {
             // Host reservation outcome not yet reconciled; never silently reuse it.
             self.settle_reservation(0, 0, 0);
@@ -416,6 +452,23 @@ impl RunState {
             self.pending = Some(Effect::RefreshAuthority { id: self.id() });
             return;
         }
+        if self.spec.kind == WorkflowKind::Prepare {
+            match super::build_explain_packet(&self.spec, &self.artifact).and_then(|packet| {
+                let prepare = super::build_prepare(&self.spec, &self.artifact, packet.as_ref())?;
+                Ok((packet, prepare))
+            }) {
+                Ok((packet, prepare)) => {
+                    self.artifact.explain_packet = packet;
+                    self.artifact.prepare = Some(prepare);
+                }
+                Err(_) => {
+                    self.pending = None;
+                    self.status = RunStatus::Failed;
+                    self.reason = Some("invalid_prepare_dependencies".into());
+                    return;
+                }
+            }
+        }
         let id = self.id();
         let input_ref = self.spec.input_ref.clone();
         self.status = RunStatus::AwaitingHost;
@@ -427,7 +480,7 @@ impl RunState {
             _ => Effect::CommitArtifact {
                 id,
                 input_ref,
-                artifact: Box::new(self.artifact.clone()),
+                artifact: Box::new(self.artifact.publishable()),
             },
         });
     }
@@ -468,6 +521,8 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         last_server_sequence,
         reservations: vec![],
         host_failures: vec![],
+        input_request: None,
+        input_measurements: vec![],
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -483,6 +538,53 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
 }
 pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     validate_spec(&s.spec)?;
+    if s.artifact
+        .sources
+        .iter()
+        .any(|source| !s.spec.scope.sources.contains(source))
+        || s.artifact.read_results.len() > 4
+        || s.artifact.read_results.iter().any(|read| {
+            read.records.iter().any(|record| {
+                record.validate().is_err()
+                    || !content_matches(record, &s.spec.scope.source_versions)
+                    || !read.command.sources.contains(&SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    })
+            })
+        })
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(packet) = &s.artifact.explain_packet {
+        if super::build_explain_packet(&s.spec, &s.artifact)?.as_ref() != Some(packet) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let expected = super::template_lines(packet);
+        if !s.artifact.explanations.is_empty()
+            && (s.artifact.explanations.len() != expected.len()
+                || s.artifact
+                    .explanations
+                    .iter()
+                    .zip(&expected)
+                    .any(|(actual, template)| {
+                        let mut normalized = actual.clone();
+                        normalized.origin = template.origin;
+                        normalized != *template
+                    }))
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+    } else if !s.artifact.explanations.is_empty() {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(prepare) = &s.artifact.prepare
+        && (s.spec.kind != WorkflowKind::Prepare
+            || *prepare
+                != super::build_prepare(&s.spec, &s.artifact, s.artifact.explain_packet.as_ref())?)
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
     if !s.valid_reservations()
         || s.revision == 0
         || s.revision >= MAX_REVISION
@@ -511,6 +613,36 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
         || s.host_failures.len() > 64
     {
         return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(Effect::ReleaseReservation {
+        receipt_id,
+        reservation_id,
+        disposition,
+        ..
+    }) = &s.pending
+    {
+        let matches = s
+            .reservations
+            .iter()
+            .filter(|r| {
+                r.receipt_id.as_ref() == Some(receipt_id)
+                    && (reservation_id.is_empty() || r.id == *reservation_id)
+            })
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if *disposition == ReservationDisposition::VerifiedUnused
+            && s.traces.iter().any(|t| {
+                t.request.reservation_id == matches[0].id
+                    && (t.observation.is_some()
+                        || t.observed_local != 0
+                        || t.observed_cloud != 0
+                        || t.verified_unused != matches[0].maximum)
+            })
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
     }
     Ok(())
 }
@@ -572,6 +704,12 @@ pub fn advance_run(
             observed_at_ms: now,
         });
         match s.pending.as_ref() {
+            Some(Effect::MeasureInput { input_ref, .. }) => {
+                let input_ref = input_ref.clone();
+                s.pending = None;
+                s.fail_inference(input_ref, "sdk_input_measurement_failed", false)?;
+                return Ok(s.finish());
+            }
             Some(Effect::InvokeSdk { .. }) => RuntimeEvent::SdkFailed {
                 effect_id,
                 error: SdkFailure::Unknown,
@@ -644,21 +782,56 @@ pub fn advance_run(
             s.terminal_after_cleanup = Some(s.status);
         }
         s.reservation_receipt = Some(receipt_id.clone());
-        s.pending = Some(Effect::ReleaseReservation {
-            id: s.id(),
-            receipt_id: receipt_id.clone(),
-        });
+        s.pending =
+            Some(s.release_effect(receipt_id.clone(), ReservationDisposition::VerifiedUnused));
         return Ok(s.finish());
     }
     if let RuntimeEvent::CleanupFinished { effect_id, success } = event {
         if !s.cleanup_pending() || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str()) {
             return Err(ErrorCode::InvalidState.into());
         }
-        let releases_unused = matches!(s.pending, Some(Effect::ReleaseReservation { .. }));
+        let release = match &s.pending {
+            Some(Effect::ReleaseReservation {
+                receipt_id,
+                reservation_id,
+                disposition,
+                ..
+            }) => Some((receipt_id.clone(), reservation_id.clone(), *disposition)),
+            _ => None,
+        };
         s.pending = None;
         if success {
-            if releases_unused {
-                s.settle_reservation(0, 0, s.ledger.reserved);
+            if let Some((receipt_id, reservation_id, disposition)) = &release {
+                let r = s
+                    .reservations
+                    .iter_mut()
+                    .find(|r| {
+                        r.receipt_id.as_ref() == Some(receipt_id)
+                            && (reservation_id.is_empty() || r.id == *reservation_id)
+                    })
+                    .ok_or(ErrorCode::InvalidState)?;
+                if *disposition == ReservationDisposition::VerifiedUnused {
+                    // No SDK effect was emitted, or the SDK supplied a verified
+                    // no-dispatch outcome. Store release ACK completes the proof.
+                    r.verified_unused += r.reserved + r.unknown;
+                    s.ledger.reserved -= r.reserved;
+                    s.ledger.unknown -= r.unknown;
+                    r.reserved = 0;
+                    r.unknown = 0;
+                } else {
+                    r.unknown += r.reserved;
+                    s.ledger.unknown += r.reserved;
+                    s.ledger.reserved -= r.reserved;
+                    r.reserved = 0;
+                }
+            } else if let Some(receipt) = s.reservation_receipt.clone() {
+                // Cancellation closes the Store permit, but an SDK that might
+                // have run remains charged UNKNOWN. Never refund on OS cancel.
+                s.cleanup_target = None;
+                s.pending =
+                    Some(s.release_effect(receipt, ReservationDisposition::UnknownConsumption));
+                s.status = RunStatus::Cancelling;
+                return Ok(s.finish());
             }
             s.cleanup_target = None;
             s.ledger.reserved = 0;
@@ -667,6 +840,20 @@ pub fn advance_run(
                 .terminal_after_cleanup
                 .take()
                 .unwrap_or(RunStatus::Cancelled);
+            if release.is_some() {
+                s.reservation_receipt = None;
+                s.permit_expires_at_ms = None;
+                if s.status == RunStatus::Failed && s.current_task() == Some(Task::Explain) {
+                    if now >= s.deadline() {
+                        s.status = RunStatus::Expired;
+                    } else if !s.authority_matches(authority, now) {
+                        s.status = RunStatus::Invalidated;
+                    } else {
+                        let reason = s.reason.clone().ok_or(ErrorCode::InvalidState)?;
+                        s.fail_inference(s.current_input_ref(Task::Explain), &reason, false)?;
+                    }
+                }
+            }
         } else {
             s.status = RunStatus::CleanupFailed;
         }
@@ -685,9 +872,16 @@ pub fn advance_run(
                 id,
                 target_effect_id: target_effect_id.clone(),
             },
-            Effect::ReleaseReservation { receipt_id, .. } => Effect::ReleaseReservation {
+            Effect::ReleaseReservation {
+                receipt_id,
+                reservation_id,
+                disposition,
+                ..
+            } => Effect::ReleaseReservation {
                 id,
                 receipt_id: receipt_id.clone(),
+                reservation_id: reservation_id.clone(),
+                disposition: *disposition,
             },
             _ => return Err(ErrorCode::InvalidState.into()),
         });
@@ -786,6 +980,13 @@ pub fn advance_run(
             let media = request.media.clone();
             let observed_identity_valid =
                 observation_matches(&request, &observation, provenance, now);
+            let output_admission = if request.surface == super::Surface::FirebaseWeb
+                && provenance == Provenance::OnDevice
+            {
+                super::input::output_admission(&request, &observation, &output, now)?
+            } else {
+                "output_verified"
+            };
             s.traces.push(InferenceTrace {
                 request: TraceRequest::from(request.as_ref()),
                 observation: Some(*observation),
@@ -836,6 +1037,10 @@ pub fn advance_run(
                 s.reason = Some("completed_after_execution_authority_ended".into());
                 return Ok(s.finish());
             }
+            if !super::input::admission_matches(&s, &request) {
+                s.fail_inference(input_ref, "input_not_admitted", true)?;
+                return Ok(s.finish());
+            }
             if !valid_counts
                 || !observed_identity_valid
                 || observed == 0
@@ -847,24 +1052,15 @@ pub fn advance_run(
                 s.fail_inference(input_ref, "unverifiable_or_incomplete_inference", true)?;
                 return Ok(s.finish());
             }
-            if request.surface == super::Surface::FirebaseWeb && provenance == Provenance::OnDevice
-            {
-                let bytes = match &output {
-                    serde_json::Value::String(raw) => raw.len(),
-                    value => serde_json::to_vec(value)
-                        .map_err(|_| ErrorCode::InternalError)?
-                        .len(),
-                };
-                // Prompt API has no physical output-token cap. This is a
-                // conservative post-generation byte admission, not a claim
-                // that the model stopped at an exact token count.
-                if bytes > request.envelope.output_tokens as usize {
-                    s.fail_inference(input_ref, "local_output_byte_limit_exceeded", true)?;
-                    return Ok(s.finish());
-                }
+            if output_admission != "output_verified" {
+                s.fail_inference(input_ref, output_admission, true)?;
+                return Ok(s.finish());
             }
             let allowed = if matches!(task, Task::Explain | Task::Prepare) {
-                s.artifact.sources.clone()
+                s.artifact.explain_packet.as_ref().map_or_else(
+                    || s.artifact.sources.clone(),
+                    |p| p.cards.iter().map(|c| c.source.clone()).collect(),
+                )
             } else {
                 s.spec.scope.sources.clone()
             };
@@ -934,6 +1130,28 @@ pub fn advance_run(
             }
             if !no_dispatch_verified {
                 s.ledger.unknown += s.ledger.reserved;
+            }
+            if no_dispatch_verified {
+                // SDK non-dispatch does not release the Store's permit. Wait
+                // for that cleanup ACK before returning capacity or publishing
+                // a deterministic explanation.
+                let receipt_id = s
+                    .reservation_receipt
+                    .clone()
+                    .ok_or(ErrorCode::InvalidState)?;
+                s.status = publication_veto.unwrap_or(RunStatus::Failed);
+                s.reason = Some(format!(
+                    "sdk_{}",
+                    serde_json::to_value(error)
+                        .map_err(|_| ErrorCode::InternalError)?
+                        .as_str()
+                        .ok_or(ErrorCode::InternalError)?
+                ));
+                s.omit_current(failed_input_ref);
+                s.terminal_after_cleanup = Some(s.status);
+                s.pending =
+                    Some(s.release_effect(receipt_id, ReservationDisposition::VerifiedUnused));
+                return Ok(s.finish());
             }
             s.settle_reservation(
                 0,
@@ -1010,6 +1228,19 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
             if !records.is_empty() {
+                if records.iter().any(|record| {
+                    !content_matches(record, &s.spec.scope.source_versions)
+                        || s.spec.records.iter().any(|old| {
+                            old.original.id == record.original.id
+                                && (old.original != record.original
+                                    || (old.content.is_some() && record.content.is_none()))
+                        })
+                }) {
+                    s.pending = None;
+                    s.status = RunStatus::Failed;
+                    s.reason = Some("content_snapshot_mismatch".into());
+                    return Ok(s.finish());
+                }
                 let dependencies = records
                     .iter()
                     .map(|r| SourceRef {
@@ -1065,6 +1296,31 @@ pub fn advance_run(
                 s.next_effect();
                 return Ok(s.finish());
             };
+            if matches!(task, Task::Explain | Task::Prepare) {
+                s.artifact.explain_packet = super::build_explain_packet(&s.spec, &s.artifact)?;
+            }
+            // The registered literal policy has no free-form model wording.
+            // Returning a Core-approved string to an SDK only to echo it adds
+            // cost and cannot establish model quality. Render the current
+            // packet directly, including the zero-focus case.
+            if task == Task::Explain
+                && let Some(packet) = &s.artifact.explain_packet
+            {
+                let sources = packet
+                    .cards
+                    .iter()
+                    .map(|c| c.source.clone())
+                    .collect::<Vec<_>>();
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &sources,
+                    "literal_projection",
+                )?);
+                s.artifact.explanations = super::template_lines(packet);
+                s.step_index += 1;
+                s.next_effect();
+                return Ok(s.finish());
+            }
             let mut p = s
                 .spec
                 .policies
@@ -1085,6 +1341,9 @@ pub fn advance_run(
             p.remaining_stage_attempts = p.remaining_stage_attempts.min(stage_limit);
             let selection = select_policy(&p);
             if selection.status != PolicyStatus::Ready && task == Task::Explain {
+                if let Some(packet) = &s.artifact.explain_packet {
+                    s.artifact.explanations = super::template_lines(packet);
+                }
                 let reason = serde_json::to_value(selection.reason)
                     .map_err(|_| ErrorCode::InternalError)?
                     .as_str()
@@ -1178,30 +1437,89 @@ pub fn advance_run(
                     return Ok(s.finish());
                 }
             };
-            let model = p.model_profile.as_ref().ok_or(ErrorCode::InvalidState)?;
-            let intent = ReservationIntent {
+            let mode = selection.mode.ok_or(ErrorCode::InvalidState)?;
+            let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
-                owner_id: s.spec.owner_id.clone(),
+                effect_id: s.id(),
                 step_index: s.step_index,
-                task,
-                mode: selection.mode.ok_or(ErrorCode::InvalidState)?,
                 lease_generation: s.spec.lease.generation,
                 scope_digest: s.spec.scope.digest.clone(),
                 epoch: s.spec.scope.epoch,
                 source_versions: s.spec.scope.source_versions.clone(),
-                sdk_version: p.host.sdk_version.clone(),
                 surface: p.host.surface,
-                model_profile_id: model.id.clone(),
-                model_config_digest: model.config_digest.clone(),
+                sdk_version: p.host.sdk_version.clone(),
+                model_profile: p.model_profile.clone().ok_or(ErrorCode::InvalidState)?,
                 transport_id: p.transport_id.clone(),
-                payload_sha256: payload.sha256,
-                media_sha256: super::request::media_digest(&super::media::step_media(
-                    &s.spec,
-                    task,
-                    s.step_index,
-                ))?,
+                mode,
+                task,
+                dispatched_at_ms: now,
                 deadline_ms: s.deadline(),
+                media: super::media::step_media(&s.spec, task, s.step_index),
+                reservation_id: "unreserved".into(),
+                payload,
                 envelope: p.input.clone(),
+            };
+            s.input_request = None;
+            s.input_measurements.clear();
+            s.pending = Some(Effect::MeasureInput {
+                id: s.id(),
+                task,
+                mode,
+                input_ref: s.current_input_ref(task),
+                request: Box::new(request),
+            });
+            s.selection = Some(selection);
+            s.status = RunStatus::AwaitingInputMeasurement;
+        }
+        RuntimeEvent::InputMeasured {
+            effect_id,
+            measurements,
+        } => {
+            if measurements.len() > 2 {
+                return Err(ErrorCode::InvalidField.into());
+            }
+            let Some(Effect::MeasureInput {
+                id,
+                request,
+                input_ref,
+                ..
+            }) = &s.pending
+            else {
+                return Err(ErrorCode::InvalidState.into());
+            };
+            if *id != effect_id {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let request = request.clone();
+            let input_ref = input_ref.clone();
+            let admission = super::admit_input(state, expected, now, authority, &measurements)?;
+            s.input_request = Some(request.clone());
+            s.input_measurements = measurements;
+            s.pending = None;
+            if !admission.permitted {
+                s.fail_inference(input_ref, admission.reason, false)?;
+                return Ok(s.finish());
+            }
+            let selection = s.selection.as_ref().ok_or(ErrorCode::InvalidState)?.clone();
+            let intent = ReservationIntent {
+                run_id: request.run_id.clone(),
+                owner_id: s.spec.owner_id.clone(),
+                step_index: request.step_index,
+                task: request.task,
+                mode: request.mode,
+                lease_generation: request.lease_generation,
+                scope_digest: request.scope_digest.clone(),
+                epoch: request.epoch,
+                source_versions: request.source_versions.clone(),
+                sdk_version: request.sdk_version.clone(),
+                surface: request.surface,
+                model_profile_id: request.model_profile.id.clone(),
+                model_config_digest: request.model_profile.config_digest.clone(),
+                transport_id: request.transport_id.clone(),
+                payload_sha256: request.payload.sha256.clone(),
+                media_sha256: super::request::media_digest(&request.media)?,
+                deadline_ms: request.deadline_ms,
+                envelope: request.envelope.clone(),
             };
             let expires = now.saturating_add(30_000).min(s.deadline());
             s.ledger.reserved = selection.reserved_attempts;
@@ -1219,9 +1537,26 @@ pub fn advance_run(
                 permit_expires_at_ms: expires,
                 intent: Box::new(intent),
             });
-            s.selection = Some(selection);
             s.permit_expires_at_ms = Some(expires);
             s.status = RunStatus::AwaitingReservation;
+        }
+        RuntimeEvent::InputMeasurementFailed { effect_id, error } => {
+            let Some(Effect::MeasureInput { id, input_ref, .. }) = &s.pending else {
+                return Err(ErrorCode::InvalidState.into());
+            };
+            if *id != effect_id {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let input_ref = input_ref.clone();
+            let reason = format!(
+                "sdk_input_measurement_{}",
+                serde_json::to_value(error)
+                    .map_err(|_| ErrorCode::InternalError)?
+                    .as_str()
+                    .ok_or(ErrorCode::InternalError)?
+            );
+            s.pending = None;
+            s.fail_inference(input_ref, &reason, false)?;
         }
         RuntimeEvent::ReservationCommitted {
             effect_id,
@@ -1301,6 +1636,11 @@ pub fn advance_run(
             {
                 return Err(ErrorCode::InvalidState.into());
             }
+            if !super::input::admission_matches(&s, &request) {
+                s.reason = Some("input_not_admitted".into());
+                s.stop(RunStatus::Failed);
+                return Ok(s.finish());
+            }
             let input_ref = request
                 .media
                 .as_ref()
@@ -1310,6 +1650,7 @@ pub fn advance_run(
             s.status = RunStatus::InFlight;
             s.pending = Some(Effect::InvokeSdk {
                 id: s.id(),
+                input_verified: true,
                 task,
                 mode,
                 input_ref,
@@ -1319,7 +1660,7 @@ pub fn advance_run(
                 scope_digest: s.spec.scope.digest.clone(),
                 epoch: s.spec.scope.epoch,
                 source_revision: s.spec.scope.source_revision,
-                context: Box::new(s.artifact.clone()),
+                context: Box::new(s.artifact.publishable()),
                 request: Box::new(request),
             });
         }
@@ -1370,6 +1711,35 @@ pub fn prepare_effect(
     }
     if state.cleanup_pending() || state.terminal() {
         return Ok(state.clone().finish());
+    }
+    if let Some(Effect::InvokeSdk { request, .. }) = &state.pending {
+        let admission =
+            super::admit_input(state, expected, now, authority, &state.input_measurements)?;
+        if !super::input::admission_matches(state, request) || !admission.permitted {
+            let mut s = state.clone();
+            s.revision += 1;
+            s.last_now_ms = now;
+            s.reason = Some(
+                if !super::input::admission_matches(state, request) {
+                    "input_not_admitted"
+                } else {
+                    admission.reason
+                }
+                .into(),
+            );
+            s.stop(
+                if now >= state.deadline()
+                    || state
+                        .permit_expires_at_ms
+                        .is_none_or(|expiry| now >= expiry)
+                {
+                    RunStatus::Expired
+                } else {
+                    RunStatus::Invalidated
+                },
+            );
+            return Ok(s.finish());
+        }
     }
     if matches!(state.pending, Some(Effect::InvokeSdk { .. }))
         && state
@@ -1427,4 +1797,20 @@ pub fn restore_run(
         s.reason = None;
     }
     Ok(s.finish())
+}
+
+/// Hide a cached view before asynchronous journal/authority revalidation. This
+/// changes no protected state, journal revision, accounting or outbox.
+pub fn withhold_view(state: &RunState) -> CoreResult<RuntimeView> {
+    validate_state(state)?;
+    let mut view = state.clone().finish().view;
+    view.status = RunStatus::Invalidated;
+    view.reason = Some("freshness_unverified".into());
+    view.artifact = None;
+    view.verified_at_ms = None;
+    view.can_continue = false;
+    view.can_cancel = false;
+    view.can_retry_cleanup = false;
+    view.can_reconcile = false;
+    Ok(view)
 }

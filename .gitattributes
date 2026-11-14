@@ -1,2 +1,3 @@
 *.pdf binary
 adapters/android/sdk/gradlew.bat text eol=crlf
+adapters/android/proof/gradlew.bat text eol=crlf

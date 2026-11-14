@@ -11,6 +11,7 @@ PY
 case "$(uname -s)" in Darwin) host=darwin-x86_64;; Linux) host=linux-x86_64;; *) exit 1;; esac
 compiler="$ndk/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android26-clang"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$compiler"
+python3 -I scripts/core/prepare_android_proof.py device-inputs
 cargo build -p memoed-native --target aarch64-linux-android --locked
 "$compiler" -std=c11 -Wall -Wextra -Werror -fPIC -shared adapters/android/memoed_jni.c target/aarch64-linux-android/debug/libmemoed_native.a -ldl -llog -lm -Wl,--version-script=adapters/android/exports.map -o target/aarch64-linux-android/debug/libmemoed_jni.so
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-readelf" -h target/aarch64-linux-android/debug/libmemoed_jni.so
@@ -22,4 +23,5 @@ for library,symbol in [('libmemoed_jni.so','Java_example_memoed_MemoedCore_proce
  assert symbol in names,(library,symbol)
  print(library,symbol,'exported')
 PYTHON
-echo 'Android arm64 API26 Rust library + JNI shared library built; device execution NOT_RUN'
+python3 -I scripts/core/prepare_android_proof.py device-manifest
+echo 'Android arm64 API26 Rust library + JNI shared library built and source-bound; device execution NOT_RUN'

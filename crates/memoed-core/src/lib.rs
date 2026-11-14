@@ -1,6 +1,7 @@
 //! Deterministic decisions over host-owned, trusted snapshots. No I/O or persistence.
 #![forbid(unsafe_code)]
 pub mod audio;
+pub mod content;
 pub mod domain;
 pub mod runtime;
 
@@ -50,6 +51,25 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    TextContent {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        #[serde(rename = "sourceKind")]
+        source_kind: SourceKind,
+        #[serde(rename = "contentRevision")]
+        content_revision: u64,
+        purpose: content::ContentPurpose,
+        text: String,
+        #[serde(default)]
+        range: Option<content::TextRange>,
+    },
+    ContentManifest {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        #[serde(rename = "sourceKind")]
+        source_kind: SourceKind,
+        content: content::SourceContent,
+    },
     RuntimeBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -91,6 +111,11 @@ pub enum Request {
         #[serde(rename = "nowMs")]
         now_ms: u64,
         authority: runtime::Authority,
+    },
+    RuntimeWithholdView {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<runtime::RunState>,
     },
     RuntimeInputAdmission {
         #[serde(rename = "schemaVersion")]
@@ -151,7 +176,10 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    TextContent(content::TextContent),
+    ContentManifest(content::ContentManifest),
     Runtime(Box<runtime::RuntimeResult>),
+    RuntimeView(Box<runtime::RuntimeView>),
     RuntimePolicy(runtime::PolicyDecision),
     InputAdmission(runtime::InputAdmission),
     Audio(AudioReport),
@@ -190,11 +218,14 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::RuntimeBegin { schema_version, .. }
+        Request::TextContent { schema_version, .. }
+        | Request::ContentManifest { schema_version, .. }
+        | Request::RuntimeBegin { schema_version, .. }
         | Request::RuntimeStart { schema_version, .. }
         | Request::RuntimeAdvance { schema_version, .. }
         | Request::RuntimePrepareEffect { schema_version, .. }
         | Request::RuntimeRestore { schema_version, .. }
+        | Request::RuntimeWithholdView { schema_version, .. }
         | Request::RuntimePolicy { schema_version, .. }
         | Request::RuntimeInputAdmission { schema_version, .. }
         | Request::AudioGate { schema_version, .. }
@@ -208,6 +239,26 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::TextContent {
+            source_kind,
+            content_revision,
+            purpose,
+            text,
+            range,
+            ..
+        } => content::text_content(
+            &source_kind,
+            content_revision,
+            purpose,
+            &text,
+            range.as_ref(),
+        )
+        .map(Decision::TextContent),
+        Request::ContentManifest {
+            source_kind,
+            content,
+            ..
+        } => content::content_manifest(&source_kind, &content).map(Decision::ContentManifest),
         Request::RuntimeBegin {
             spec,
             configuration,
@@ -241,6 +292,9 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             ..
         } => runtime::restore_run(&state, expected_revision, now_ms, &authority)
             .map(|r| Decision::Runtime(Box::new(r))),
+        Request::RuntimeWithholdView { state, .. } => {
+            runtime::withhold_view(&state).map(|v| Decision::RuntimeView(Box::new(v)))
+        }
         Request::RuntimeInputAdmission {
             state,
             expected_revision,

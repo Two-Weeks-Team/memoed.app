@@ -22,7 +22,10 @@ internal static class RuntimeConformance
                 saved = result; return Task.FromResult(true);
             }
         }
-        public Task<bool> ClaimAsync(string id) { lock (gate) return Task.FromResult(claims.Add(id)); }
+        public Task<bool> ClaimAsync(string id, long expected) { lock (gate) {
+            var state=saved==null?null:JsonNode.Parse(saved)!["state"];
+            return Task.FromResult(state?["revision"]?.GetValue<long>()==expected && state["pending"]?["id"]?.GetValue<string>()==id && claims.Add(id));
+        } }
         public Task RecordOutcomeAsync(string effect, string result) {
             var e = JsonNode.Parse(effect)!;
             lock (gate) { completed[(e["id"]!.GetValue<string>(),e["kind"]!.GetValue<string>())] = result; Outcomes++; }
@@ -53,17 +56,15 @@ internal static class RuntimeConformance
                 case "reserve_attempts":
                     if (lostAck) throw new InvalidOperationException("ACK_LOST");
                     result["type"] = "reservation_committed"; result["receiptId"] = "synthetic-" + id; break;
+                case "measure_input":
+                    var measuredRequest = e["request"]!;var profile=measuredRequest["modelProfile"]!;
+                    var measurement=new JsonObject { ["method"]="firebase_cloud_count_tokens",["sdkVersion"]=measuredRequest["sdkVersion"]!.DeepClone(),
+                        ["modelId"]=profile["cloudModel"]!.DeepClone(),["modelConfigDigest"]=profile["configDigest"]!.DeepClone(),
+                        ["payloadSha256"]=measuredRequest["payload"]!["sha256"]!.DeepClone(),["mediaSha256"]=null,["totalTokens"]=inputTokens ?? 1,
+                        ["startedAtMs"]=1100,["finishedAtMs"]=1100,["completeEnvelope"]=true,["responseSha256"]=new string('a',64) };
+                    result["type"]="input_measured";result["measurements"]=new JsonArray(measurement);break;
                 case "invoke_sdk":
                     var request = e["request"]!;
-                    if(inputTokens is int tokens) {
-                        var profile=request["modelProfile"]!;
-                        var measurement=new JsonObject { ["method"]="firebase_cloud_count_tokens",["sdkVersion"]=request["sdkVersion"]!.DeepClone(),
-                            ["modelId"]=profile["cloudModel"]!.DeepClone(),["modelConfigDigest"]=profile["configDigest"]!.DeepClone(),
-                            ["payloadSha256"]=request["payload"]!["sha256"]!.DeepClone(),["mediaSha256"]=null,["totalTokens"]=tokens,
-                            ["startedAtMs"]=1100,["finishedAtMs"]=1100,["completeEnvelope"]=true,["responseSha256"]=new string('a',64) };
-                        var admission=JsonNode.Parse(await context.CheckInput(new JsonArray(measurement).ToJsonString()))!;
-                        if(!admission["permitted"]!.GetValue<bool>()) { result["type"]="sdk_failed";result["error"]="input_rejected";result["noDispatchVerified"]=true;return result.ToJsonString(); }
-                    }
                     Interlocked.Increment(ref Calls); Entered.TrySetResult();
                     if (holdSdk) await Task.Delay(Timeout.Infinite, cancellation);
                     var output = e["task"]!.GetValue<string>() == "plan"
@@ -76,7 +77,7 @@ internal static class RuntimeConformance
                         ["startedAtMs"] = request["dispatchedAtMs"]!.DeepClone(), ["finishedAtMs"] = 1100, ["traceId"] = id, ["usage"] = null };
                     break;
                 case "commit_artifact": result["type"] = "host_completed"; result["success"] = true; result["receiptId"] = "synthetic-commit"; result["records"] = new JsonArray(); break;
-                case "cancel_operation": result["type"] = "cleanup_finished"; result["success"] = true; break;
+                case "cancel_operation": case "release_reservation": result["type"] = "cleanup_finished"; result["success"] = true; break;
                 default: throw new InvalidOperationException("UNEXPECTED_EFFECT");
             }
             return result.ToJsonString();
@@ -103,7 +104,7 @@ internal static class RuntimeConformance
             }
             else
             {
-                Check(state["status"]!.GetValue<string>() == "completed"); Check(ports.Calls == 2); Check(journal.Outcomes == 7);
+                Check(state["status"]!.GetValue<string>() == "completed"); Check(ports.Calls == 2); Check(journal.Outcomes == 9);
                 var restored = new MemoedRuntime(Core, ports, journal, () => 1100);
                 await restored.RestoreAsync("synthetic-goal-1"); await restored.RunAsync(); Check(ports.Calls == 2);
                 ports.ObservedAt = 100000;
@@ -121,22 +122,22 @@ internal static class RuntimeConformance
             var runtime=new MemoedRuntime(Core,ports,journal,()=>1100);await runtime.StartAsync(spec,config);
             var view=JsonNode.Parse((await runtime.RunAsync())!)!;
             Check(view["status"]!.GetValue<string>()==(tokens==1?"completed":"failed"));
-            Check(ports.Calls==(tokens==1?2:0));Check(journal.Outcomes==(tokens==1?9:4));
+            Check(ports.Calls==(tokens==1?2:0));Check(journal.Outcomes==(tokens==1?9:2));
         }
         {
             var ports = new Ports(); var journal = new Journal();
             var runtime = new MemoedRuntime(Core, ports, journal, () => 1100);
-            await runtime.StartAsync(spec, config); await runtime.StepAsync(); await runtime.StepAsync(); journal.CrashOnCompletion = true;
+            await runtime.StartAsync(spec, config); await runtime.StepAsync(); await runtime.StepAsync(); await runtime.StepAsync(); journal.CrashOnCompletion = true;
             try { await runtime.StepAsync(); throw new InvalidOperationException("CRASH_NOT_INJECTED"); }
             catch (InvalidOperationException e) when (e.Message == "SIMULATED_PROCESS_EXIT") { }
             var recovered = new MemoedRuntime(Core, ports, journal, () => 1100);
             await recovered.RestoreAsync("synthetic-goal-1");
             Check(JsonNode.Parse((await recovered.RunAsync())!)!["status"]!.GetValue<string>() == "completed");
-            Check(ports.Calls == 2); Check(journal.Outcomes == 7);
+            Check(ports.Calls == 2); Check(journal.Outcomes == 9);
         }
         var expiredPorts = new Ports(); var expiredJournal = new Journal();
         var original = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 1100);
-        await original.StartAsync(spec, config); await original.StepAsync(); await original.StepAsync();
+        await original.StartAsync(spec, config); await original.StepAsync(); await original.StepAsync(); await original.StepAsync();
         var expired = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 47000);
         await expired.RestoreAsync("synthetic-goal-1");
         Check(JsonNode.Parse((await expired.RunAsync())!)!["status"]!.GetValue<string>() == "expired"); Check(expiredPorts.Calls == 0);
@@ -146,6 +147,6 @@ internal static class RuntimeConformance
         await blockedPorts.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); await cancelling.CancelAsync(); await running;
         var cancelled = JsonNode.Parse((await cancelling.SnapshotAsync())!)!["state"]!;
         Check(cancelled["status"]!.GetValue<string>() == "cancelled"); Check(cancelled["ledger"]!["unknown"]!.GetValue<int>() == 1); Check(blockedPorts.Calls == 1);
-        Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
+        Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, recorded outcome crash recovery, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
     }
 }

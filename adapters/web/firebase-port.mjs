@@ -30,14 +30,22 @@ export async function measureChromeInput(request,{signal}={}) {
   return {totalTokens,contextWindow:session.contextWindow};
  }finally{session.destroy();}
 }
+/** Same managed tokenizer, returned text as a user message without a response
+ * constraint. Role/context overhead makes this a conservative output bound;
+ * it is not provider usage or a physical generation cap. */
+export async function measureChromeOutput(request,rawOutput,{signal}={}) {
+ return measureChromeInput({...request,media:null,payload:{content:{prompt:rawOutput,schema:undefined}}},{signal});
+}
 export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date.now,
- localGuard=async()=>false,authorizeInput=async()=>({permitted:false}),measureLocalInput=measureChromeInput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
- return async function invoke(effect,{signal,checkInput}={}) {
-  const fail=(error,noDispatchVerified)=>({type:'sdk_failed',effectId:effect.id,error,noDispatchVerified});
+ localGuard=async()=>false,measureLocalInput=measureChromeInput,measureLocalOutput=measureChromeOutput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
+ return async function execute(effect,{signal}={}) {
+  const measuring=effect.kind==='measure_input';
+  const fail=(error,noDispatchVerified)=>measuring?{type:'input_measurement_failed',effectId:effect.id,error}:{type:'sdk_failed',effectId:effect.id,error,noDispatchVerified};
   const r=effect.request;
-  if(effect.kind!=='invoke_sdk'||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
-  let invoked=false;
+  if(!['invoke_sdk','measure_input'].includes(effect.kind)||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
+  let invoked=false,bounded=null;
   try{
+   if(!measuring&&effect.inputVerified!==true)return fail('input_rejected',true);
    if(clock()>=r.deadlineMs||signal?.aborted)return fail('deadline',true);
    const content=r.payload.content;
    if(await digest(encoder.encode(JSON.stringify(ordered(content))))!==r.payload.sha256)return fail('invalid_response',true);
@@ -55,12 +63,13 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    const approximateWire=encoder.encode(JSON.stringify({contents:[{role:'user',parts}],generationConfig:config})).length;
    if(approximateWire>Math.min(10*1024*1024,r.envelope.serializedBytes))return fail('invalid_response',true);
    const left=r.deadlineMs-clock();if(left<=0)return fail('deadline',true);
-   const bounded=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(left)]);
+   bounded=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(left)]);
    const mode=firebaseAi.InferenceMode[r.mode.toUpperCase()];if(!mode)return fail('unsupported',true);
    const model=firebaseAi.getGenerativeModel(await createAi(r),{
     mode,inCloudParams:{model:r.modelProfile.cloudModel,generationConfig:config},
     onDeviceParams:{createOptions:localCreateOptions(bounded),promptOptions:{responseConstraint:content.schema,signal:bounded}}
    });
+   if(measuring){
    const measurements=[];
    const measurement=async(method,modelId,operation)=>{
     const startedAtMs=clock(),response=await operation(),finishedAtMs=clock();
@@ -75,8 +84,8 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    if(r.mode!=='only_in_cloud')await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
    if(r.mode!=='only_on_device')await measurement('firebase_cloud_count_tokens',r.modelProfile.cloudModel,
     ()=>model.countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
-   const admission=await (checkInput??authorizeInput)(measurements);
-   if(!admission?.permitted)return fail('input_rejected',true);
+   return {type:'input_measured',effectId:effect.id,measurements};
+   }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const startedAtMs=clock();await onDispatch(effect);invoked=true;
    const result=await model.generateContent(parts,{signal:bounded});
@@ -87,13 +96,22 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    const rawReason=response.candidates?.[0]?.finishReason;
    const finishReason=rawReason==='STOP'||(local&&rawReason===undefined)?'stop':rawReason==='MAX_TOKENS'?'max_tokens':rawReason==='SAFETY'||response.promptFeedback?.blockReason?'safety':'other';
    let rawOutput='';try{rawOutput=response.text();}catch{}
+   let outputTokenUpperBound=null;
+   if(local){
+    try{
+     const started=clock(),measurement=await measureLocalOutput(r,rawOutput,{signal:bounded}),finished=clock();
+     if(Number.isSafeInteger(measurement.totalTokens)&&measurement.totalTokens>0)outputTokenUpperBound={method:'chrome_prompt_measure_output_upper',
+      rawSha256:await digest(encoder.encode(rawOutput)),payloadSha256:r.payload.sha256,modelConfigDigest:r.modelProfile.configDigest,
+      totalTokens:measurement.totalTokens,startedAtMs:started,finishedAtMs:finished,responseSha256:await digest(encoder.encode(JSON.stringify(ordered(measurement))))};
+    }catch{} // Retain the completed SDK result; Core withholds unmeasured output.
+   }
    const usage=response.usageMetadata;
    return {type:'sdk_returned',effectId:effect.id,request:r,provenance:local?'on_device':cloud?'in_cloud':'unknown',
     observedLocal:observed.localDispatches??(local?1:0),observedCloud:observed.cloudDispatches??(cloud?1:0),verifiedUnused:observed.verifiedUnused??0,finishReason,rawOutput,
     observation:{sdkVersion,modelId:local?r.modelProfile.localModel:r.modelProfile.cloudModel,returnedModelId:response.modelVersion??null,
      startedAtMs,finishedAtMs,traceId:observed.traceId??effect.id,
-     rawSha256:observed.rawSha256??null,
+     rawSha256:observed.rawSha256??null,outputTokenUpperBound,
      usage:usage?{inputTokens:usage.promptTokenCount??null,outputTokens:usage.candidatesTokenCount??null,thinkingTokens:usage.thoughtsTokenCount??null,cachedTokens:usage.cachedContentTokenCount??null}:null}};
-  }catch(error){return fail(classify(error,signal),!invoked);}
+  }catch(error){return fail(classify(error,bounded??signal),!invoked);}
  };
 }

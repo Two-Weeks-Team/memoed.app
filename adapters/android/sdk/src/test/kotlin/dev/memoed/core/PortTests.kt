@@ -31,4 +31,9 @@ class PortTests {
         val calls=AtomicInteger();val result=invoke(e,calls)
         assertEquals(0,calls.get());assertEquals("deadline",result.getString("error"))
     }
+    @Test fun missingRustAdmissionCannotInitializeFirebase() = runBlocking {
+        val e=effect();e.put("inputVerified",false)
+        val calls=AtomicInteger();val result=invoke(e,calls)
+        assertEquals(0,calls.get());assertEquals("input_rejected",result.getString("error"));assertTrue(result.getBoolean("noDispatchVerified"))
+    }
 }

@@ -69,6 +69,8 @@ pub struct Authority {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunSpec {
+    #[serde(default)]
+    pub locale: super::Locale,
     pub run_id: String,
     pub owner_id: String,
     pub kind: WorkflowKind,
@@ -95,6 +97,7 @@ pub struct RunSpec {
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     AwaitingAuthority,
+    AwaitingInputMeasurement,
     AwaitingReservation,
     InFlight,
     AwaitingHost,
@@ -132,6 +135,13 @@ pub enum Effect {
     RefreshAuthority {
         id: String,
     },
+    MeasureInput {
+        id: String,
+        task: Task,
+        mode: InferenceMode,
+        input_ref: String,
+        request: Box<RequestIdentity>,
+    },
     ReserveAttempts {
         id: String,
         attempts: u16,
@@ -141,6 +151,7 @@ pub enum Effect {
     },
     InvokeSdk {
         id: String,
+        input_verified: bool,
         task: Task,
         mode: InferenceMode,
         input_ref: String,
@@ -185,12 +196,24 @@ pub enum Effect {
     ReleaseReservation {
         id: String,
         receipt_id: String,
+        #[serde(default)]
+        reservation_id: String,
+        #[serde(default)]
+        disposition: ReservationDisposition,
     },
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReservationDisposition {
+    VerifiedUnused,
+    #[default]
+    UnknownConsumption,
 }
 impl Effect {
     pub fn id(&self) -> &str {
         match self {
             Self::RefreshAuthority { id }
+            | Self::MeasureInput { id, .. }
             | Self::ReadTool { id, .. }
             | Self::ReserveAttempts { id, .. }
             | Self::InvokeSdk { id, .. }
@@ -212,6 +235,14 @@ impl Effect {
     deny_unknown_fields
 )]
 pub enum RuntimeEvent {
+    InputMeasured {
+        effect_id: String,
+        measurements: Vec<super::InputMeasurement>,
+    },
+    InputMeasurementFailed {
+        effect_id: String,
+        error: SdkFailure,
+    },
     EffectFailed {
         effect_id: String,
         error: HostFailure,
@@ -329,6 +360,10 @@ pub struct RunState {
     pub last_server_sequence: u64,
     pub reservations: Vec<ReservationRecord>,
     pub host_failures: Vec<HostFailureRecord>,
+    #[serde(default)]
+    pub input_request: Option<Box<RequestIdentity>>,
+    #[serde(default)]
+    pub input_measurements: Vec<super::InputMeasurement>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -429,6 +464,27 @@ pub struct InferenceObservation {
     pub raw_sha256: Option<String>,
     #[serde(default)]
     pub returned_model_id: Option<String>,
+    #[serde(default)]
+    pub output_token_upper_bound: Option<OutputTokenUpperBound>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputMeasurementMethod {
+    ChromePromptMeasureOutputUpper,
+}
+/// A tokenizer observation of returned text, not provider usage or a physical
+/// generation cap. The Prompt API user-message measurement includes role overhead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputTokenUpperBound {
+    pub method: OutputMeasurementMethod,
+    pub raw_sha256: String,
+    pub payload_sha256: String,
+    pub model_config_digest: String,
+    pub total_tokens: u64,
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub response_sha256: String,
 }
 /// Provider token categories are retained verbatim. No absent field is zero;
 /// overlapping output/thinking categories must be reconciled before pricing.

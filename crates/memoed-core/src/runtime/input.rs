@@ -3,6 +3,65 @@
 use super::{Authority, Effect, InferenceMode, RunState};
 use crate::{CoreResult, ErrorCode, MAX_REVISION};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub(super) fn output_admission(
+    request: &super::RequestIdentity,
+    observation: &super::InferenceObservation,
+    output: &serde_json::Value,
+    now: u64,
+) -> CoreResult<&'static str> {
+    let Some(bound) = &observation.output_token_upper_bound else {
+        return Ok("local_output_tokens_unverified");
+    };
+    let raw = match output {
+        serde_json::Value::String(raw) => raw.as_bytes().to_vec(),
+        value => serde_json::to_vec(value).map_err(|_| ErrorCode::InternalError)?,
+    };
+    let digest = Sha256::digest(&raw)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if bound.raw_sha256 != digest
+        || bound.payload_sha256 != request.payload.sha256
+        || bound.model_config_digest != request.model_profile.config_digest
+        || bound.total_tokens == 0
+        || bound.total_tokens > MAX_REVISION
+        || bound.started_at_ms < observation.finished_at_ms
+        || bound.started_at_ms > bound.finished_at_ms
+        || bound.finished_at_ms > now
+        || bound.finished_at_ms >= request.deadline_ms
+        || now - bound.finished_at_ms > 30_000
+        || bound.response_sha256.len() != 64
+        || !bound.response_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok("local_output_tokens_unverified");
+    }
+    let maximum = request
+        .envelope
+        .output_tokens
+        .min(request.model_profile.output_token_limit)
+        .min(super::policy::app_task_limits(request.task).1);
+    Ok(if bound.total_tokens > u64::from(maximum) {
+        "output_token_limit_exceeded"
+    } else {
+        "output_verified"
+    })
+}
+
+pub(super) fn admission_matches(state: &RunState, request: &super::RequestIdentity) -> bool {
+    let Some(measured) = &state.input_request else {
+        return false;
+    };
+    if state.input_measurements.is_empty() {
+        return false;
+    }
+    let mut bound = measured.as_ref().clone();
+    bound.effect_id = request.effect_id.clone();
+    bound.dispatched_at_ms = request.dispatched_at_ms;
+    bound.reservation_id = request.reservation_id.clone();
+    bound == *request
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,8 +110,9 @@ pub fn admit_input(
     if now > MAX_REVISION || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
-    let Some(Effect::InvokeSdk { request, .. }) = &state.pending else {
-        return Err(ErrorCode::InvalidState.into());
+    let request = match &state.pending {
+        Some(Effect::InvokeSdk { request, .. } | Effect::MeasureInput { request, .. }) => request,
+        _ => return Err(ErrorCode::InvalidState.into()),
     };
     let maximum = request
         .envelope
@@ -71,9 +131,10 @@ pub fn admit_input(
     };
     if now >= state.deadline()
         || now >= request.deadline_ms
-        || state
-            .permit_expires_at_ms
-            .is_none_or(|expires| now >= expires)
+        || (matches!(state.pending, Some(Effect::InvokeSdk { .. }))
+            && state
+                .permit_expires_at_ms
+                .is_none_or(|expires| now >= expires))
     {
         return Ok(decision("execution_expired"));
     }
@@ -132,7 +193,11 @@ pub fn admit_input(
                 .all(|c| c.is_ascii_hexdigit())
             || measurement.total_tokens == 0
             || measurement.total_tokens > MAX_REVISION
-            || measurement.started_at_ms < request.dispatched_at_ms
+            || measurement.started_at_ms
+                < state
+                    .input_request
+                    .as_ref()
+                    .map_or(request.dispatched_at_ms, |r| r.dispatched_at_ms)
             || measurement.started_at_ms > measurement.finished_at_ms
             || measurement.finished_at_ms > now
             || now - measurement.finished_at_ms > 30_000

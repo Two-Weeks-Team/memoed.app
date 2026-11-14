@@ -5534,5 +5534,230 @@
         "code": "invalid_json"
       }
     }
+  },
+  {
+    "id": "content-manifest-independent-sha256",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "content_manifest",
+      "sourceKind": "note",
+      "content": {
+        "purpose": "reference",
+        "schemaVersion": 1,
+        "contentRevision": 1,
+        "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+        "body": "합성 참고 글입니다.",
+        "method": "original_text",
+        "methodVersion": "utf8-v1",
+        "anchor": {
+          "kind": "text",
+          "startByte": 0,
+          "endByte": 27
+        }
+      }
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "contentDigest": "114c98455b94b0101095e847773771ad2f85334f94ea0d5b3b6341fe0c33d1fd",
+        "payloadSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+        "evidenceId": "5c6206e7e02ba5aa7772ef96e13d1c6af92a5201646553480eeed5dca34e2e34"
+      }
+    }
+  },
+  {
+    "id": "content-manifest-rejects-body-hash-mismatch",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "content_manifest",
+      "sourceKind": "note",
+      "content": {
+        "purpose": "reference",
+        "schemaVersion": 1,
+        "contentRevision": 1,
+        "originalSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "body": "합성 참고 글입니다.",
+        "method": "original_text",
+        "methodVersion": "utf8-v1",
+        "anchor": {
+          "kind": "text",
+          "startByte": 0,
+          "endByte": 27
+        }
+      }
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": false,
+      "error": {
+        "code": "invalid_field"
+      }
+    }
+  },
+  {
+    "id": "content-store-authentic-revision",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "apply",
+      "record": {
+        "original": {
+          "id": "content-source",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 1,
+        "deleted": false,
+        "interpretation": null,
+        "correction": null,
+        "visit": null
+      },
+      "originalId": "content-source",
+      "expectedRevision": 1,
+      "event": {
+        "type": "store_content",
+        "content": {
+          "purpose": "reference",
+          "schemaVersion": 1,
+          "contentRevision": 1,
+          "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+          "body": "합성 참고 글입니다.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 27
+          }
+        }
+      }
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "original": {
+          "id": "content-source",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 2,
+        "deleted": false,
+        "interpretation": null,
+        "correction": null,
+        "visit": null,
+        "content": {
+          "purpose": "reference",
+          "schemaVersion": 1,
+          "contentRevision": 1,
+          "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+          "body": "합성 참고 글입니다.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 27
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "content-delete-removes-body",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "apply",
+      "record": {
+        "original": {
+          "id": "content-source",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 2,
+        "deleted": false,
+        "interpretation": null,
+        "correction": null,
+        "visit": null,
+        "content": {
+          "purpose": "reference",
+          "schemaVersion": 1,
+          "contentRevision": 1,
+          "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+          "body": "합성 참고 글입니다.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 27
+          }
+        }
+      },
+      "originalId": "content-source",
+      "expectedRevision": 2,
+      "event": {
+        "type": "delete"
+      }
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "original": {
+          "id": "content-source",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 3,
+        "deleted": true,
+        "interpretation": null,
+        "correction": null,
+        "visit": null
+      }
+    }
+  },
+  {
+    "id": "core-selected-utf8-original-excerpt",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "text_content",
+      "sourceKind": "web",
+      "contentRevision": 1,
+      "purpose": "reference",
+      "text": "합성 원문입니다.",
+      "range": {
+        "startByte": 0,
+        "endByte": 6
+      }
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "content": {
+          "schemaVersion": 1,
+          "purpose": "reference",
+          "contentRevision": 1,
+          "originalSha256": "1a1435d03fed5694b2babe7c89eb90d9e7ff98437c044c92bfa985a1bbc23f86",
+          "body": "합성",
+          "method": "original_text_excerpt",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 6
+          }
+        },
+        "manifest": {
+          "contentDigest": "e3bb1040cd8bdea70e042b7d3a6493da6527426d3d5ec704dfaed30b08c9c774",
+          "payloadSha256": "bb07fb7499eafc9729ad426730be4f8559fb03667bd137ed86e537b4eb8a5596",
+          "evidenceId": "64abe32cc4d18ecd804952e598e72cc84734c308cc384bb24b752f1f0e36cb12"
+        },
+        "originalBytes": 23,
+        "coveredBytes": 6,
+        "truncated": true
+      }
+    }
   }
 ]

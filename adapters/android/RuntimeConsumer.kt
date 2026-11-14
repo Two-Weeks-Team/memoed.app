@@ -21,7 +21,10 @@ private class SyntheticJournal : MemoedJournal {
         }
         saved = result; true
     }
-    override suspend fun claim(effectId: String): Boolean = mutex.withLock { claims.add(effectId) }
+    override suspend fun claim(effectId: String, expectedRevision: Long): Boolean = mutex.withLock {
+        val state=saved?.let { JSONObject(it).getJSONObject("state") } ?: return@withLock false
+        state.getLong("revision")==expectedRevision && state.optJSONObject("pending")?.optString("id")==effectId && claims.add(effectId)
+    }
     override suspend fun recordOutcome(effect: String, event: String) { mutex.withLock {
         val e = JSONObject(effect)
         completed[e.getString("id") to e.getString("kind")] = event
@@ -46,17 +49,16 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                 if (lostAck) error("ACK_LOST")
                 event.put("type", "reservation_committed").put("receiptId", "synthetic-" + e.getString("id"))
             }
+            "measure_input" -> {
+                val request=e.getJSONObject("request");val profile=request.getJSONObject("modelProfile")
+                val measurement=JSONObject().put("method","firebase_cloud_count_tokens").put("sdkVersion",request.getString("sdkVersion"))
+                    .put("modelId",profile.getString("cloudModel")).put("modelConfigDigest",profile.getString("configDigest"))
+                    .put("payloadSha256",request.getJSONObject("payload").getString("sha256")).put("mediaSha256",JSONObject.NULL)
+                    .put("totalTokens",inputTokens ?: 1).put("startedAtMs",1100).put("finishedAtMs",1100).put("completeEnvelope",true).put("responseSha256","a".repeat(64))
+                event.put("type","input_measured").put("measurements",JSONArray().put(measurement))
+            }
             "invoke_sdk" -> {
                 val request = e.getJSONObject("request")
-                if(inputTokens != null) {
-                    val profile=request.getJSONObject("modelProfile")
-                    val measurement=JSONObject().put("method","firebase_cloud_count_tokens").put("sdkVersion",request.getString("sdkVersion"))
-                        .put("modelId",profile.getString("cloudModel")).put("modelConfigDigest",profile.getString("configDigest"))
-                        .put("payloadSha256",request.getJSONObject("payload").getString("sha256")).put("mediaSha256",JSONObject.NULL)
-                        .put("totalTokens",inputTokens).put("startedAtMs",1100).put("finishedAtMs",1100).put("completeEnvelope",true).put("responseSha256","a".repeat(64))
-                    if(!JSONObject(context.checkInput(JSONArray().put(measurement).toString())).getBoolean("permitted"))
-                        return event.put("type","sdk_failed").put("error","input_rejected").put("noDispatchVerified",true).toString()
-                }
                 calls.incrementAndGet(); entered.complete(Unit)
                 if (holdSdk) awaitCancellation()
                 val output = if (e.getString("task") == "plan") JSONObject().put("type", "plan").put("steps", JSONArray())
@@ -67,7 +69,7 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                         .put("startedAtMs", request.getLong("dispatchedAtMs")).put("finishedAtMs", 1100).put("traceId", e.getString("id")).put("usage", JSONObject.NULL))
             }
             "commit_artifact" -> event.put("type", "host_completed").put("success", true).put("receiptId", "synthetic-commit").put("records", JSONArray())
-            "cancel_operation" -> event.put("type", "cleanup_finished").put("success", true)
+            "cancel_operation", "release_reservation" -> event.put("type", "cleanup_finished").put("success", true)
             else -> error("UNEXPECTED_EFFECT")
         }
         return event.toString()
@@ -88,7 +90,7 @@ fun main(args: Array<String>) = runBlocking {
             if (lost) {
                 check(state.getString("reason") == "host_reservation_unknown");check(state.getJSONObject("ledger").getInt("unknown") == 1);check(ports.calls.get() == 0)
             } else {
-                check(state.getString("status") == "completed");check(ports.calls.get() == 2);check(journal.outcomes.size == 7)
+                check(state.getString("status") == "completed");check(ports.calls.get() == 2);check(journal.outcomes.size == 9)
                 val restored = MemoedRuntime(core, ports, journal, portScope) { 1100 };restored.restore("synthetic-goal-1");restored.run();check(ports.calls.get() == 2)
                 ports.observedAt = 100000
                 val fresh = MemoedRuntime(core, ports, journal, portScope) { 100000 }
@@ -106,22 +108,22 @@ fun main(args: Array<String>) = runBlocking {
             runtime.start(fixture.getJSONObject("spec").toString(),fixture.getJSONObject("configuration").toString())
             val view=JSONObject(runtime.run()!!)
             check(view.getString("status")==if(tokens==1) "completed" else "failed")
-            check(ports.calls.get()==if(tokens==1) 2 else 0);check(journal.outcomes.size==if(tokens==1) 9 else 4)
+            check(ports.calls.get()==if(tokens==1) 2 else 0);check(journal.outcomes.size==if(tokens==1) 9 else 2)
         }
         run {
             val journal = SyntheticJournal(); val ports = SyntheticPorts()
             val runtime = MemoedRuntime(core, ports, journal, portScope) { 1100 }
             runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
-            runtime.step(); runtime.step(); journal.crashOnCompletion = true
+            runtime.step(); runtime.step(); runtime.step(); journal.crashOnCompletion = true
             try { runtime.step(); error("CRASH_NOT_INJECTED") } catch (e: IllegalStateException) { check(e.message == "SIMULATED_PROCESS_EXIT") }
             val recovered = MemoedRuntime(core, ports, journal, portScope) { 1100 }
             recovered.restore("synthetic-goal-1")
             check(JSONObject(recovered.run()!!).getString("status") == "completed")
-            check(ports.calls.get() == 2); check(journal.outcomes.size == 7)
+            check(ports.calls.get() == 2); check(journal.outcomes.size == 9)
         }
         val journal = SyntheticJournal(); val ports = SyntheticPorts()
         val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }
-        original.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString());original.step();original.step()
+        original.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString());original.step();original.step();original.step()
         val restored = MemoedRuntime(core, ports, journal, portScope) { 47000 };restored.restore("synthetic-goal-1")
         check(JSONObject(restored.run()!!).getString("status") == "expired");check(ports.calls.get() == 0)
         val blocked = SyntheticPorts(holdSdk = true);val cancelJournal = SyntheticJournal()
@@ -130,6 +132,6 @@ fun main(args: Array<String>) = runBlocking {
         val job = async { cancelling.run() };blocked.entered.await();cancelling.cancel();job.await()
         val cancelled = JSONObject(cancelling.snapshot()!!).getJSONObject("state")
         check(cancelled.getString("status") == "cancelled");check(cancelled.getJSONObject("ledger").getInt("unknown") == 1);check(blocked.calls.get() == 1)
-        println("Kotlin coroutines + actual Rust JNI: full task, lost ACK, restore/no replay, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
+        println("Kotlin coroutines + actual Rust JNI: full task, lost ACK, restore/no replay, recorded outcome crash recovery, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }
 }

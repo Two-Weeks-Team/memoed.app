@@ -15,6 +15,10 @@ pub use request::*;
 pub mod configuration;
 pub use configuration::*;
 mod answers;
+pub mod explain;
+pub use explain::*;
+pub mod prepare;
+pub use prepare::*;
 
 pub mod input;
 pub use input::*;

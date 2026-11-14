@@ -39,18 +39,22 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    const snapshot=await authority(),expected=loaded.state.revision;
    return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
-  refresh(){return queue(async()=>{
+  async refresh(){await queue(async()=>{
    if(!current)throw new Error('RUN_NOT_STARTED');
-   const snapshot=await authority(),expected=current.state.revision;
-   return accept(core({schemaVersion:1,operation:'runtime_restore',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
-  });},
+   const hidden=core({schemaVersion:1,operation:'runtime_withhold_view',state:current.state});
+   if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
+   current.view=copy(hidden.result);onView(copy(current.view));
+   const identity=current.state.spec,loaded=await journal.load(identity.runId);
+   if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
+   if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
+   const snapshot=await authority(),expected=loaded.state.revision;
+   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
+  });return api.run();},
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
    const snapshot=await authority(),expected=current.state.revision;
    const response=core({schemaVersion:1,operation:'runtime_input_admission',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,measurements:copy(measurement)});
    if(!response?.ok)throw new Error(response?.error?.code??'INVALID_CORE_RESPONSE');
-   await journal.recordOutcome({id:current.state.pending.id,kind:'measure_input'},
-    {type:'input_measured',effectId:current.state.pending.id,measurements:copy(measurement),admission:copy(response.result)});
    return copy(response.result);
   });},
   send(event){return queue(()=>advance(copy(event)));},
@@ -67,7 +71,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
     if(prepared.result.state.revision!==expected)await accept(prepared,expected);
     const effect=prepared.result.effect;if(!effect)return null;
-    if(operations.has(effect.id)||!await journal.claim(effect.id))return {claimed:false};
+    if(operations.has(effect.id)||!await journal.claim(effect.id,prepared.result.state.revision))return {claimed:false};
     const controller=new AbortController();operations.set(effect.id,controller);
     if(effect.kind==='cancel_operation')operations.get(effect.targetEffectId)?.abort();
     // Start outside the state lock; UI cancellation may advance while I/O waits.
@@ -89,7 +93,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    return true;
   },
   async run(){for(let i=0;i<64;i++){if(!current?.state.pending||!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
-  async cancel(){await api.send({type:'cancel'});await api.step();return api.view;}
+  async cancel(){await api.send({type:'cancel'});return api.run();}
  };
  return api;
 }

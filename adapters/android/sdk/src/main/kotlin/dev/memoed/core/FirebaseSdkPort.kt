@@ -20,6 +20,7 @@ class MemoedFirebaseSdkPort(
     private val resolveMedia: suspend (String) -> ByteArray = { error("MEDIA_PORT_MISSING") },
     private val authorizeInput: suspend (String) -> String = { "{\"permitted\":false}" },
     private val beforeDispatch: suspend (String) -> Unit = {},
+    private val useLimitedUseAppCheckTokens: Boolean = false,
     private val sdkVersion: String = "18.2.0+ondevice16.0.0-beta08",
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -51,12 +52,20 @@ class MemoedFirebaseSdkPort(
             else -> error("UNSUPPORTED_SCHEMA")
         }
     }
-    suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput): String {
+    suspend fun measure(effect: String): String = execute(effect, true)
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput): String = execute(effect, false)
+    private suspend fun execute(effect: String, measuring: Boolean): String {
         val e = JSONObject(effect); val id = e.getString("id"); var invoked = false
-        fun fail(reason: String) = JSONObject().put("type", "sdk_failed").put("effectId", id).put("error", reason).put("noDispatchVerified", !invoked).toString()
+        fun fail(reason: String): String {
+            val result = JSONObject().put("type", if(measuring) "input_measurement_failed" else "sdk_failed").put("effectId", id).put("error", reason)
+            if(!measuring) result.put("noDispatchVerified", !invoked)
+            return result.toString()
+        }
         try {
             val r = e.getJSONObject("request")
-            if (e.getString("kind") != "invoke_sdk" || r.getString("surface") != "firebase_android" || r.getString("sdkVersion") != sdkVersion) return fail("unsupported")
+            if (e.getString("kind") != (if(measuring) "measure_input" else "invoke_sdk") || r.getString("surface") != "firebase_android" || r.getString("sdkVersion") != sdkVersion) return fail("unsupported")
+            if (!measuring && !e.optBoolean("inputVerified", false)) return fail("input_rejected")
             val payload = r.getJSONObject("payload"); val content = payload.getJSONObject("content"); val deadline = r.getLong("deadlineMs")
             fun left(): Long = (deadline - clock()).also { if (it <= 0) throw DeadlineClosed() }
             left(); currentCoroutineContext().ensureActive()
@@ -96,12 +105,13 @@ class MemoedFirebaseSdkPort(
                     "MINIMAL" -> ThinkingLevel.MINIMAL; "LOW" -> ThinkingLevel.LOW; "MEDIUM" -> ThinkingLevel.MEDIUM; "HIGH" -> ThinkingLevel.HIGH; else -> return fail("unsupported")
                 }).build()
             }.build()
-            val ai = FirebaseAI.getInstance(app(), GenerativeBackend.googleAI())
+            val ai = FirebaseAI.getInstance(app(), GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens)
             val model = ai.generativeModel(modelName = r.getJSONObject("modelProfile").getString("cloudModel"), generationConfig = config,
                 requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(mode, maxOutputTokens = content.getInt("maxOutputTokens")))
             val input = listOf(parts.build())
-            val measurements = JSONArray()
             val profile = r.getJSONObject("modelProfile")
+            if(measuring) {
+            val measurements = JSONArray()
             suspend fun measure(route: InferenceMode, method: String, modelId: String) {
                 val measureModel = ai.generativeModel(modelName = profile.getString("cloudModel"), generationConfig = config,
                     requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(route, maxOutputTokens = content.getInt("maxOutputTokens")))
@@ -114,7 +124,8 @@ class MemoedFirebaseSdkPort(
             }
             if(selected != "only_in_cloud") measure(InferenceMode.ONLY_ON_DEVICE,"firebase_android_on_device_count_tokens",profile.getString("localModel"))
             if(selected != "only_on_device") measure(InferenceMode.ONLY_IN_CLOUD,"firebase_cloud_count_tokens",profile.getString("cloudModel"))
-            if(!JSONObject(inputAdmission(measurements.toString())).optBoolean("permitted",false)) return fail("input_rejected")
+                return JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measurements).toString()
+            }
             beforeDispatch(effect);val started = clock();val remaining = left();invoked = true
             val response = withTimeout(remaining) { model.generateContent(input) }
             val finished = clock();val local = response.inferenceSource == InferenceSource.ON_DEVICE;val cloud = response.inferenceSource == InferenceSource.IN_CLOUD

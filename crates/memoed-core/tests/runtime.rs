@@ -147,16 +147,62 @@ fn android_raw_images_are_not_advertised_as_a_ready_local_port() {
     assert_ne!(result["result"]["status"], "ready");
 }
 #[test]
-fn chrome_local_output_has_a_conservative_byte_admission_when_sdk_usage_is_absent() {
+fn chrome_local_output_requires_bound_tokenizer_evidence_when_sdk_usage_is_absent() {
     let r = in_flight();
     let raw = format!("{{\"type\":\"plan\",\"steps\":[]}}{}", " ".repeat(300));
-    let next = advance(&r["result"]["state"], success_event(&r, json!(raw)), 1300);
+    let mut event = success_event(&r, json!(raw));
+    event["observation"]["outputTokenUpperBound"] = Value::Null;
+    let next = advance(&r["result"]["state"], event, 1300);
     assert_eq!(next["result"]["state"]["status"], "failed");
     assert_eq!(
         next["result"]["state"]["reason"],
-        "local_output_byte_limit_exceeded"
+        "local_output_tokens_unverified"
     );
     assert_eq!(next["result"]["state"]["ledger"]["committed"], 1);
+}
+#[test]
+fn valid_local_plan_bytes_are_not_mistaken_for_generated_tokens() {
+    let mut spec = scoped_spec();
+    spec["spec"]["scope"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"originalId":"source-c","revision":1}));
+    spec["spec"]["scope"]["sourceVersions"].as_array_mut().unwrap().push(json!({"sourceId":"source-c","contentRevision":1,"rowRevision":1,"contentDigest":"content-c","tombstoneGeneration":0}));
+    spec["spec"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(synthetic_record("source-c"));
+    let r = flight_from_spec(spec);
+    let step = json!({"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1},{"originalId":"source-b","revision":1},{"originalId":"source-c","revision":1}]});
+    let output = json!({"type":"plan","steps":[step.clone(),step.clone(),step.clone(),step]});
+    assert!(serde_json::to_vec(&output).unwrap().len() > 512);
+    let next = advance(&r["result"]["state"], success_event(&r, output), 1300);
+    assert_eq!(next["result"]["effect"]["kind"], "read_tool");
+}
+#[test]
+fn local_output_measurement_binds_returned_text_configuration_time_and_token_limit() {
+    for (field, value) in [
+        ("rawSha256", json!("wrong")),
+        ("payloadSha256", json!("foreign")),
+        ("modelConfigDigest", json!("foreign")),
+        ("finishedAtMs", json!(1301)),
+        ("totalTokens", json!(257)),
+    ] {
+        let r = in_flight();
+        let mut event = success_event(&r, json!({"type":"plan","steps":[]}));
+        event["observation"]["outputTokenUpperBound"][field] = value;
+        let result = advance(&r["result"]["state"], event, 1300);
+        assert_eq!(
+            result["result"]["state"]["reason"],
+            if field == "totalTokens" {
+                "output_token_limit_exceeded"
+            } else {
+                "local_output_tokens_unverified"
+            }
+        );
+        assert_eq!(result["result"]["state"]["ledger"]["committed"], 1);
+        assert!(result["result"]["view"]["artifact"].is_null());
+    }
 }
 #[test]
 fn structured_task_envelope_and_unverified_sdk_fail_closed() {
@@ -186,13 +232,46 @@ fn start_spec() -> Value {
     }})
 }
 fn advance(state: &Value, event: Value, now: u64) -> Value {
-    run(
+    let result = run(
         &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,
         "expectedRevision":state["revision"],"nowMs":now,
         "authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,
             "sourceRevision":7,"cloudAi":state["spec"]["scope"]["cloudAi"],"sync":state["spec"]["scope"]["sync"],"share":state["spec"]["scope"]["share"],
             "deleted":false,"observedAtMs":now,"leaseGeneration":1,"serverSequence":10,"sourceVersions":state["spec"]["scope"]["sourceVersions"]},"event":event}),
-    )
+    );
+    // Most lifecycle helpers assume a measured request. The dedicated raw-API
+    // regressions below separately exercise omission, rejection and stale data.
+    if result["result"]["effect"]["kind"] == "measure_input" {
+        let r = &result["result"]["effect"]["request"];
+        let mode = r["mode"].as_str().unwrap();
+        let mut measurements = Vec::new();
+        for cloud in [false, true] {
+            if (cloud && mode == "only_on_device") || (!cloud && mode == "only_in_cloud") {
+                continue;
+            }
+            let media_hash = if r["media"].is_null() {
+                Value::Null
+            } else {
+                use sha2::{Digest, Sha256};
+                json!(
+                    Sha256::digest(serde_json::to_vec(&r["media"]).unwrap())
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                )
+            };
+            measurements.push(json!({"method":if cloud {"firebase_cloud_count_tokens"} else if r["surface"]=="firebase_android" {"firebase_android_on_device_count_tokens"} else {"chrome_prompt_measure_context"},
+                "payloadSha256":r["payload"]["sha256"],"mediaSha256":media_hash,"sdkVersion":r["sdkVersion"],
+                "modelId":r["modelProfile"][if cloud {"cloudModel"} else {"localModel"}],"modelConfigDigest":r["modelProfile"]["configDigest"],
+                "totalTokens":1,"startedAtMs":now,"finishedAtMs":now,"completeEnvelope":true,"responseSha256":"a".repeat(64)}));
+        }
+        return advance(
+            &result["result"]["state"],
+            json!({"type":"input_measured","effectId":result["result"]["effect"]["id"],"measurements":measurements}),
+            now,
+        );
+    }
+    result
 }
 #[test]
 fn workflow_starts_with_authority_not_a_model_call() {
@@ -200,6 +279,76 @@ fn workflow_starts_with_authority_not_a_model_call() {
     assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
     assert_eq!(r["result"]["state"]["revision"], 1);
     assert_eq!(r["result"]["state"]["ledger"]["reserved"], 0);
+}
+#[test]
+fn actual_input_measurement_is_a_rust_owned_effect_before_any_reservation_or_generation() {
+    let r = run(&start_spec());
+    let mut req = input_admission_request(&r["result"]["state"], 12, 1100);
+    req.as_object_mut().unwrap().remove("measurements");
+    req["operation"] = json!("runtime_advance");
+    req["event"] = json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]});
+    let measured = run(&req);
+    assert_eq!(measured["result"]["effect"]["kind"], "measure_input");
+    assert_eq!(measured["result"]["state"]["ledger"]["reserved"], 0);
+    assert_eq!(measured["result"]["state"]["ledger"]["logicalCalls"], 0);
+    let bypass = advance(
+        &measured["result"]["state"],
+        success_event(&measured, json!({"type":"plan","steps":[]})),
+        1200,
+    );
+    assert_eq!(bypass["error"]["code"], "invalid_state");
+}
+#[test]
+fn sdk_completion_and_restore_cannot_bypass_the_stored_input_admission() {
+    let r = in_flight();
+    let mut state = r["result"]["state"].clone();
+    state["inputRequest"] = Value::Null;
+    state["inputMeasurements"] = json!([]);
+    let next = advance(
+        &state,
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    assert_eq!(next["result"]["state"]["reason"], "input_not_admitted");
+    assert_eq!(next["result"]["state"]["ledger"]["committed"], 1);
+    assert!(next["result"]["view"]["artifact"].is_null());
+    let mut request = input_admission_request(&state, 12, 1300);
+    request.as_object_mut().unwrap().remove("measurements");
+    request["operation"] = json!("runtime_prepare_effect");
+    let next = run(&request);
+    assert_ne!(next["result"]["effect"]["kind"], "invoke_sdk");
+    assert_eq!(next["result"]["state"]["reason"], "input_not_admitted");
+}
+
+#[test]
+fn rejected_measurement_is_retained_without_reserving_or_calling_a_model() {
+    let r = run(&start_spec());
+    let mut request = input_admission_request(&r["result"]["state"], 12, 1100);
+    request.as_object_mut().unwrap().remove("measurements");
+    request["operation"] = json!("runtime_advance");
+    request["event"] = json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]});
+    let r = run(&request);
+    let mut measured = input_admission_request(&r["result"]["state"], 1025, 1300);
+    let mut local = measured["measurements"][0].clone();
+    local["method"] = json!("chrome_prompt_measure_context");
+    local["modelId"] = json!("chrome-managed");
+    measured["measurements"].as_array_mut().unwrap().push(local);
+    request["state"] = r["result"]["state"].clone();
+    request["expectedRevision"] = r["result"]["state"]["revision"].clone();
+    request["nowMs"] = json!(1300);
+    request["authority"]["observedAtMs"] = json!(1300);
+    request["event"] = json!({"type":"input_measured","effectId":r["result"]["effect"]["id"],"measurements":measured["measurements"]});
+    let denied = run(&request);
+    assert_eq!(
+        denied["result"]["state"]["reason"],
+        "input_token_limit_exceeded"
+    );
+    assert_eq!(denied["result"]["state"]["ledger"]["reserved"], 0);
+    assert_eq!(denied["result"]["state"]["ledger"]["logicalCalls"], 0);
+    assert_eq!(
+        denied["result"]["state"]["inputMeasurements"][0]["totalTokens"],
+        1025
+    );
 }
 fn reserved_flow() -> Value {
     let r = run(&start_spec());
@@ -363,6 +512,71 @@ fn cancelling_a_pending_reservation_cleans_the_operation_and_releases_a_late_own
     );
     assert_eq!(foreign["error"]["code"], "invalid_state");
 }
+#[test]
+fn verified_no_dispatch_releases_the_store_reservation_before_refund_or_template() {
+    for explain in [false, true] {
+        let r = if explain {
+            explaining_known_source(true)
+        } else {
+            in_flight()
+        };
+        let now = r["result"]["effect"]["request"]["dispatchedAtMs"]
+            .as_u64()
+            .unwrap()
+            + 100;
+        let failed = advance(
+            &r["result"]["state"],
+            json!({"type":"sdk_failed","effectId":r["result"]["effect"]["id"],"error":"app_check","noDispatchVerified":true}),
+            now,
+        );
+        assert_eq!(failed["result"]["effect"]["kind"], "release_reservation");
+        assert_eq!(failed["result"]["state"]["ledger"]["reserved"], 1);
+        assert_eq!(failed["result"]["state"]["ledger"]["unknown"], 0);
+        assert_eq!(failed["result"]["view"]["cleanupRequired"], true);
+        let released = advance(
+            &failed["result"]["state"],
+            json!({"type":"cleanup_finished","effectId":failed["result"]["effect"]["id"],"success":true}),
+            now + 100,
+        );
+        assert_eq!(released["result"]["state"]["ledger"]["reserved"], 0);
+        assert_eq!(
+            released["result"]["state"]["reservations"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["verifiedUnused"],
+            1
+        );
+        if explain {
+            assert_eq!(released["result"]["effect"]["kind"], "commit_artifact");
+        } else {
+            assert_eq!(released["result"]["state"]["status"], "failed");
+        }
+    }
+}
+#[test]
+fn cancelling_an_sdk_outbox_closes_its_store_permit_without_refunding_unknown_consumption() {
+    let r = in_flight();
+    let r = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let released = advance(
+        &r["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+        1400,
+    );
+    assert_eq!(released["result"]["effect"]["kind"], "release_reservation");
+    assert_eq!(
+        released["result"]["effect"]["disposition"],
+        "unknown_consumption"
+    );
+    let done = advance(
+        &released["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":released["result"]["effect"]["id"],"success":true}),
+        1500,
+    );
+    assert_eq!(done["result"]["state"]["status"], "cancelled");
+    assert_eq!(done["result"]["state"]["ledger"]["unknown"], 1);
+    assert!(done["result"]["state"]["reservationReceipt"].is_null());
+}
 
 fn in_flight() -> Value {
     let r = reserved_flow();
@@ -373,9 +587,21 @@ fn in_flight() -> Value {
     )
 }
 fn success_event(result: &Value, output: Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let raw = match &output {
+        Value::String(raw) => raw.as_bytes().to_vec(),
+        value => serde_json::to_vec(value).unwrap(),
+    };
+    let raw_sha = Sha256::digest(&raw)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     json!({"type":"sdk_completed","effectId":result["result"]["effect"]["id"],
         "request":result["result"]["effect"]["request"],
-        "observation":{"sdkVersion":"13.3.0","modelId":"chrome-managed","startedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"finishedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"usage":null,"traceId":"sdk-trace-1"},
+        "observation":{"sdkVersion":"13.3.0","modelId":"chrome-managed","startedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"finishedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"usage":null,"traceId":"sdk-trace-1",
+          "outputTokenUpperBound":{"method":"chrome_prompt_measure_output_upper","rawSha256":raw_sha,"payloadSha256":result["result"]["effect"]["request"]["payload"]["sha256"],
+          "modelConfigDigest":result["result"]["effect"]["request"]["modelProfile"]["configDigest"],"totalTokens":1,
+          "startedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"finishedAtMs":result["result"]["effect"]["request"]["dispatchedAtMs"],"responseSha256":"a".repeat(64)}},
         "provenance":"on_device","observedLocal":1,"observedCloud":0,"verifiedUnused":0,
         "finishReason":"stop","output":output})
 }
@@ -586,6 +812,12 @@ fn cleanup_failure_remains_visible_and_explicit_retry_never_restarts_inference()
         &r["result"]["state"],
         json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
         50000,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "release_reservation");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+        50100,
     );
     assert_eq!(r["result"]["view"]["cleanupRequired"], false);
     assert_eq!(r["result"]["state"]["status"], "cancelled");
@@ -956,6 +1188,41 @@ fn truncated_capture_chunks_offer_explicit_partial_continuation() {
     assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
 }
 #[test]
+fn a_capture_input_over_the_measured_limit_can_be_explicitly_omitted_without_spending_an_attempt() {
+    use sha2::{Digest, Sha256};
+    let r = run(&capture_spec());
+    let mut req = input_admission_request(&r["result"]["state"], 1, 1100);
+    req["operation"] = json!("runtime_advance");
+    req.as_object_mut().unwrap().remove("measurements");
+    req["event"] = json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]});
+    let measured = run(&req);
+    let state = &measured["result"]["state"];
+    let mut req = input_admission_request(state, 99999, 1300);
+    req["measurements"][0]["mediaSha256"] = json!(
+        Sha256::digest(serde_json::to_vec(&state["pending"]["request"]["media"]).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let observations = req.as_object_mut().unwrap().remove("measurements").unwrap();
+    req["operation"] = json!("runtime_advance");
+    req["event"] = json!({"type":"input_measured","effectId":state["pending"]["id"],"measurements":observations});
+    let rejected = run(&req);
+    assert_eq!(
+        rejected["result"]["state"]["reason"],
+        "input_token_limit_exceeded"
+    );
+    assert_eq!(rejected["result"]["view"]["canContinue"], true);
+    let next = advance(
+        &rejected["result"]["state"],
+        json!({"type":"continue_partial"}),
+        1400,
+    );
+    assert_eq!(next["result"]["state"]["stepIndex"], 1);
+    assert_eq!(next["result"]["state"]["ledger"]["logicalCalls"], 0);
+    assert_eq!(next["result"]["state"]["ledger"]["reserved"], 0);
+}
+#[test]
 fn partial_continuation_cannot_retry_a_text_model_or_extend_an_expired_lease() {
     let r = in_flight();
     let r = advance(
@@ -1000,6 +1267,12 @@ fn cancelling_preserves_the_uncertain_request_and_reconciliation_never_runs_a_mo
         1400,
     );
     let reservation_id = c["result"]["state"]["reservations"][0]["id"].clone();
+    assert_eq!(c["result"]["effect"]["kind"], "release_reservation");
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1500,
+    );
     let c = advance(
         &c["result"]["state"],
         json!({"type":"reconcile_reservation","reservationId":reservation_id,
@@ -1419,7 +1692,7 @@ fn cancelling_a_host_sync_also_requires_the_real_operation_cleanup_ack() {
 #[test]
 fn malformed_provider_json_is_a_consumed_failed_result_not_a_transport_replay() {
     let r = in_flight();
-    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
+    let mut e = success_event(&r, json!("{truncated-json"));
     e["type"] = json!("sdk_returned");
     e.as_object_mut().unwrap().remove("output");
     e["rawOutput"] = json!("{truncated-json");
@@ -1865,4 +2138,323 @@ fn budget_template_uses_only_actually_read_current_user_confirmations() {
     assert_eq!(answer["modelOutputRejected"], false);
     assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
     assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+}
+
+fn with_bound_content(mut spec: Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let body = "강문에서 읽은 참고 글입니다.";
+    let digest = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let content = json!({"schemaVersion":1,"purpose":"own_record","contentRevision":1,"originalSha256":digest,"body":body,"method":"original_text","methodVersion":"utf8-v1","anchor":{"kind":"text","startByte":0,"endByte":body.len()}});
+    let manifest = run(
+        &json!({"schemaVersion":1,"operation":"content_manifest","sourceKind":"note","content":content}),
+    );
+    spec["spec"]["records"][0]["content"] = content;
+    spec["spec"]["scope"]["sourceVersions"][0]["contentDigest"] =
+        manifest["result"]["contentDigest"].clone();
+    spec
+}
+#[test]
+fn source_content_is_bound_to_the_scopes_content_revision_and_digest_before_any_call() {
+    let mut spec = with_bound_content(scoped_spec());
+    assert_eq!(run(&spec)["ok"], true);
+    spec["spec"]["scope"]["sourceVersions"][0]["contentDigest"] = json!("opaque-content-a");
+    assert_eq!(
+        run(&spec)["ok"],
+        false,
+        "mismatched actual content cannot enter a run"
+    );
+}
+#[test]
+fn actual_store_read_cannot_replace_body_under_the_same_snapshot_digest() {
+    let spec = with_bound_content(scoped_spec());
+    let expected = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let mut changed = with_bound_content(scoped_spec())["spec"]["records"][0].clone();
+    changed["content"]["methodVersion"] = json!("utf8-v2");
+    let bad = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[changed]}),
+        1400,
+    );
+    assert_eq!(
+        bad["result"]["state"]["reason"],
+        "content_snapshot_mismatch"
+    );
+    let good = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[expected]}),
+        1400,
+    );
+    assert_eq!(good["result"]["effect"]["kind"], "refresh_authority");
+}
+
+fn explaining_content() -> Value {
+    let spec = with_bound_content(scoped_spec());
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    )
+}
+#[test]
+fn actual_content_reaches_a_bounded_packet_and_deterministic_canonical_lines() {
+    let r = explaining_content();
+    let packet = &r["result"]["state"]["artifact"]["explainPacket"];
+    assert_eq!(packet["schemaVersion"], 1);
+    assert_eq!(packet["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        packet["cards"][0]["evidence"]["text"],
+        "강문에서 읽은 참고 글입니다."
+    );
+    assert_eq!(packet["cards"][0]["source"]["originalId"], "source-a");
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+    let body = packet["cards"][0]["allowedBody"].as_str().unwrap();
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["explanations"][0]["canonical"],
+        format!("C1|{body}|E1")
+    );
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["explanations"][0]["origin"],
+        "deterministic_template"
+    );
+}
+#[test]
+fn canonical_line_validation_rejects_invented_literals_and_out_of_packet_citations() {
+    use memoed_core::runtime::{ExplainLine, ExplainPacket, validate_lines};
+    let r = explaining_content();
+    let packet: ExplainPacket =
+        serde_json::from_value(r["result"]["state"]["artifact"]["explainPacket"].clone()).unwrap();
+    for lines in [
+        json!([{"cardId":"C1","body":"I visited Paris on 2027-01-01.","evidenceIds":["E1"]}]),
+        json!([{"cardId":"C1","body":"자료입니다.","evidenceIds":["E999"]}]),
+    ] {
+        let lines: Vec<ExplainLine> = serde_json::from_value(lines).unwrap();
+        assert!(validate_lines(&packet, &lines).is_err());
+    }
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["explanations"][0]["origin"],
+        "deterministic_template"
+    );
+}
+
+#[test]
+fn prepare_constructs_typed_items_from_actual_reads_without_an_extra_generation() {
+    let mut spec = with_bound_content(scoped_spec());
+    spec["spec"]["kind"] = json!("prepare");
+    spec["spec"]["records"][0]["interpretation"] = json!({"placeId":"gangmun","sdk":"synthetic","model":"synthetic","observedAt":"2026-11-14T00:00:00Z"});
+    spec["spec"]["records"][0]["visit"] = json!({"placeId":"gangmun","period":"2026-11-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    let item = &r["result"]["effect"]["artifact"]["prepare"]["items"][0];
+    assert_eq!(item["kind"], "experience");
+    assert_eq!(item["coverage"], "content_excerpt");
+    assert_eq!(item["dependsOn"]["contentRevision"], 1);
+    assert_eq!(item["source"]["originalId"], "source-a");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+    assert!(
+        !r["result"]["effect"]["artifact"]["prepare"]
+            .to_string()
+            .contains("source-b")
+    );
+}
+#[test]
+fn restored_explanation_packets_cannot_change_a_current_read_excerpt() {
+    let r = explaining_content();
+    let mut state = r["result"]["state"].clone();
+    state["artifact"]["explainPacket"]["cards"][0]["allowedBody"] = json!("Invented record.");
+    let next = advance(&state, json!({"type":"cancel"}), 1700);
+    assert_eq!(
+        next["ok"], false,
+        "tampered current decision packet cannot survive restoration"
+    );
+}
+#[test]
+fn chrome_local_images_are_blocked_until_the_actual_measurement_port_supports_them() {
+    let mut p = policy()["policy"].clone();
+    p["mode"] = json!("only_on_device");
+    p["task"] = json!("vision");
+    p["input"]["imageCount"] = json!(1);
+    p["input"]["imageMimeTypes"] = json!(["image/png"]);
+    p["modelProfile"]["modalities"] = json!(["text", "image"]);
+    bind_policy(&mut p);
+    let result = run(&json!({"schemaVersion":1,"operation":"runtime_policy","policy":p}));
+    assert_eq!(result["result"]["reason"], "local_input_unsupported");
+}
+fn packet_for_body(body: &str) -> Value {
+    use memoed_core::{
+        Record,
+        runtime::{
+            ReadCommand, ReadResult, ReadTool, RunSpec, RuntimeArtifact, build_explain_packet,
+        },
+    };
+    use sha2::{Digest, Sha256};
+    let mut spec = with_bound_content(scoped_spec());
+    let c = &mut spec["spec"]["records"][0]["content"];
+    c["body"] = json!(body);
+    c["originalSha256"] = json!(
+        Sha256::digest(body.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    c["anchor"]["endByte"] = json!(body.len());
+    let record: Record = serde_json::from_value(spec["spec"]["records"][0].clone()).unwrap();
+    let spec: RunSpec = serde_json::from_value(spec["spec"].clone()).unwrap();
+    let source = spec.scope.sources[0].clone();
+    let artifact = RuntimeArtifact {
+        sources: vec![source.clone()],
+        read_results: vec![ReadResult {
+            command: ReadCommand {
+                tool: ReadTool::GetEvidence,
+                sources: vec![source],
+            },
+            records: vec![record],
+            receipt_id: "synthetic-read".into(),
+        }],
+        ..Default::default()
+    };
+    serde_json::to_value(build_explain_packet(&spec, &artifact).unwrap().unwrap()).unwrap()
+}
+#[test]
+fn contact_redaction_preserves_the_selected_excerpt_instead_of_discarding_its_source() {
+    for body in [
+        "[메모] 합성 강문 기록입니다.",
+        "숙소 010-1234-5678 로 예약 확인.",
+        "합성 참고 글 hana@example.test 문의.",
+    ] {
+        let packet = packet_for_body(body);
+        let evidence = &packet["cards"][0]["evidence"];
+        assert!(
+            evidence.is_object(),
+            "normal content must survive as a redacted excerpt"
+        );
+        let shown = packet.to_string();
+        assert!(!shown.contains("010-1234-5678"));
+        assert!(!shown.contains("hana@example.test"));
+    }
+    let body = format!("{} https://example.test/", "합성 깨끗한 문장 ".repeat(30));
+    assert!(packet_for_body(&body)["cards"][0]["evidence"].is_object());
+}
+#[test]
+fn literal_content_projection_does_not_reserve_a_paid_echo_generation() {
+    let spec = with_bound_content(scoped_spec());
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["explanations"][0]["origin"],
+        "deterministic_template"
+    );
+}
+#[test]
+fn prepare_metadata_fallback_uses_the_requested_locale() {
+    let mut spec = scoped_spec();
+    spec["spec"]["kind"] = json!("prepare");
+    spec["spec"]["locale"] = json!("ko");
+    let record = spec["spec"]["records"][0].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-1","records":[record]}),
+        1400,
+    );
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["prepare"]["items"][0]["body"],
+        "방문 미확인 참고 자료"
+    );
+}
+#[test]
+fn publication_keeps_full_source_bodies_in_protected_state_and_emits_only_the_display_projection() {
+    let r = explaining_content();
+    let artifact = &r["result"]["effect"]["artifact"];
+    assert!(
+        artifact["readResults"][0]["records"][0]
+            .get("content")
+            .is_none(),
+        "commit payload must not duplicate the original body"
+    );
+    assert!(
+        r["result"]["state"]["artifact"]["readResults"][0]["records"][0]["content"].is_object()
+    );
+    let done = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"commit-1","records":[]}),
+        1600,
+    );
+    assert!(
+        done["result"]["view"]["artifact"]["readResults"][0]["records"][0]
+            .get("content")
+            .is_none()
+    );
+    assert!(
+        done["result"]["state"]["artifact"]["readResults"][0]["records"][0]["content"].is_object()
+    );
 }

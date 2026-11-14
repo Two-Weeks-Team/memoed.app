@@ -14,11 +14,14 @@ public struct MemoedAppleSdkPort: Sendable {
     private let media: MediaResolver
     private let authorizeInput: @Sendable (Data) async throws -> Data
     private let beforeDispatch: @Sendable () async throws -> Void
+    private let useLimitedUseAppCheckTokens: Bool
     public init(app: @escaping AppProvider,
                 media: @escaping MediaResolver = { _ in throw MemoedApplePortError.unsupported },
                 authorizeInput: @escaping @Sendable (Data) async throws -> Data = { _ in Data("{\"permitted\":false}".utf8) },
-                beforeDispatch: @escaping @Sendable () async throws -> Void = {}) {
+                beforeDispatch: @escaping @Sendable () async throws -> Void = {},
+                useLimitedUseAppCheckTokens: Bool = false) {
         self.app = app; self.media = media; self.authorizeInput = authorizeInput; self.beforeDispatch = beforeDispatch
+        self.useLimitedUseAppCheckTokens = useLimitedUseAppCheckTokens
     }
     private func object(_ data: Data) throws -> [String: Any] {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MemoedApplePortError.invalidPayload }
@@ -51,17 +54,21 @@ public struct MemoedAppleSdkPort: Sendable {
         default: throw MemoedApplePortError.invalidPayload
         }
     }
-    public func invoke(effect: Data, inputAdmission: InputAuthorizer? = nil) async throws -> Data {
+    public func measure(effect: Data) async throws -> Data { try await execute(effect: effect, measuring: true) }
+    public func invoke(effect: Data, inputAdmission: InputAuthorizer? = nil) async throws -> Data { try await execute(effect: effect, measuring: false) }
+    private func execute(effect: Data, measuring: Bool) async throws -> Data {
         let e = try object(effect)
         guard let id = e["id"] as? String else { throw MemoedApplePortError.invalidPayload }
         var invoked = false
         func failure(_ error: String) throws -> Data {
-            try encode(["type": "sdk_failed", "effectId": id, "error": error, "noDispatchVerified": !invoked])
+            if measuring { return try encode(["type":"input_measurement_failed", "effectId":id, "error":error]) }
+            return try encode(["type": "sdk_failed", "effectId": id, "error": error, "noDispatchVerified": !invoked])
         }
         do {
-            guard e["kind"] as? String == "invoke_sdk", let r = e["request"] as? [String: Any],
+            guard e["kind"] as? String == (measuring ? "measure_input" : "invoke_sdk"), let r = e["request"] as? [String: Any],
                   r["surface"] as? String == "firebase_apple", r["sdkVersion"] as? String == "13.2.0",
                   r["mode"] as? String == "only_in_cloud" else { return try failure("unsupported") }
+            guard measuring || e["inputVerified"] as? Bool == true else { return try failure("input_rejected") }
             guard let payload = r["payload"] as? [String: Any], let content = payload["content"] as? [String: Any],
                   sha(try encode(content)) == payload["sha256"] as? String,
                   let prompt = content["prompt"] as? String, let rawSchema = content["schema"] as? [String: Any],
@@ -97,10 +104,11 @@ public struct MemoedAppleSdkPort: Sendable {
             default: return try failure("unsupported")
             }
             let config = try GenerationConfig(maxOutputTokens: maxTokens, responseMIMEType: "application/json", responseSchema: schema(rawSchema), thinkingConfig: thinking)
-            let ai = try await FirebaseAI.firebaseAI(app: app(), backend: .googleAI())
+            let ai = try await FirebaseAI.firebaseAI(app: app(), backend: .googleAI(), useLimitedUseAppCheckTokens: useLimitedUseAppCheckTokens)
             let left = try remaining()
             let model = ai.generativeModel(modelName: modelID, generationConfig: config, requestOptions: RequestOptions(timeout: Double(left) / 1000))
             let contents = [ModelContent(role: "user", parts: parts)]
+            if measuring {
             let measuredStart = UInt64(Date().timeIntervalSince1970 * 1000)
             let count = try await withThrowingTaskGroup(of: CountTokensResponse.self) { group in
                 group.addTask { try await model.countTokens(contents) }
@@ -114,7 +122,8 @@ public struct MemoedAppleSdkPort: Sendable {
                 "sdkVersion": "13.2.0", "modelId": modelID, "modelConfigDigest": profile["configDigest"]!,
                 "totalTokens": count.totalTokens, "startedAtMs": measuredStart, "finishedAtMs": measuredEnd,
                 "completeEnvelope": true, "responseSha256": sha(try encode(["totalTokens": count.totalTokens]))]
-            guard try object(await (inputAdmission ?? authorizeInput)(encode([measurement])))["permitted"] as? Bool == true else { return try failure("input_rejected") }
+                return try encode(["type":"input_measured", "effectId":id, "measurements":[measurement]])
+            }
             try await beforeDispatch()
             _ = try remaining()
             let started = UInt64(Date().timeIntervalSince1970 * 1000)

@@ -124,6 +124,8 @@ pub struct Record {
     pub interpretation: Option<Interpretation>,
     pub correction: Option<PlaceCorrection>,
     pub visit: Option<Visit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<crate::content::SourceContent>,
 }
 impl Record {
     pub fn new(original: Original) -> CoreResult<Self> {
@@ -136,9 +138,16 @@ impl Record {
             interpretation: None,
             correction: None,
             visit: None,
+            content: None,
         })
     }
     pub fn validate(&self) -> CoreResult<()> {
+        if let Some(content) = &self.content {
+            if self.deleted {
+                return Err(ErrorCode::Deleted.into());
+            }
+            crate::content::content_manifest(&self.original.kind, content)?;
+        }
         id(&self.original.id)?;
         at(&self.original.captured_at)?;
         if self.revision == 0 || self.revision > MAX_REVISION {
@@ -181,6 +190,12 @@ impl Record {
             (c.place_id.as_deref(), PlaceBasis::UserCorrection)
         } else if let Some(i) = &self.interpretation {
             (i.place_id.as_deref(), PlaceBasis::Interpretation)
+        } else if let Some(v) = &self
+            .visit
+            .as_ref()
+            .filter(|v| v.status == VisitStatus::Confirmed)
+        {
+            (Some(v.place_id.as_str()), PlaceBasis::UserConfirmation)
         } else {
             (None, PlaceBasis::Unknown)
         }
@@ -199,6 +214,9 @@ impl Record {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
+    StoreContent {
+        content: crate::content::SourceContent,
+    },
     Interpret {
         #[serde(rename = "placeId")]
         place_id: Option<String>,
@@ -243,6 +261,18 @@ pub fn apply(
     }
     let mut next = record.clone();
     match event {
+        Event::StoreContent { content } => {
+            if content.content_revision
+                != record
+                    .content
+                    .as_ref()
+                    .map_or(1, |c| c.content_revision.saturating_add(1))
+            {
+                return Err(ErrorCode::StaleRevision.into());
+            }
+            next.content = Some(content);
+            next.interpretation = None;
+        }
         Event::Interpret {
             place_id,
             sdk,
@@ -301,6 +331,7 @@ pub fn apply(
         Event::WithdrawVisit {} => withdraw(&mut next),
         Event::Delete {} => {
             next.deleted = true;
+            next.content = None;
             withdraw(&mut next);
         }
     }
@@ -317,6 +348,7 @@ fn withdraw(record: &mut Record) {
 #[serde(rename_all = "snake_case")]
 pub enum PlaceBasis {
     UserCorrection,
+    UserConfirmation,
     Interpretation,
     Unknown,
 }

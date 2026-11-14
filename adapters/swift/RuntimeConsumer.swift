@@ -17,7 +17,12 @@ private actor SyntheticJournal: MemoedJournal {
         }
         saved = result; return true
     }
-    func claim(effectID: String) -> Bool { claims.insert(effectID).inserted }
+    func claim(effectID: String, expectedRevision: UInt64) throws -> Bool {
+        guard let saved, let state=try object(saved)["state"] as? [String:Any],
+              state["revision"] as? UInt64 == expectedRevision,
+              (state["pending"] as? [String:Any])?["id"] as? String == effectID else { return false }
+        return claims.insert(effectID).inserted
+    }
     func recordOutcome(effect: Data, event: Data) throws {
         let e = try object(effect)
         completed[(e["id"] as! String) + "|" + (e["kind"] as! String)] = event
@@ -48,17 +53,16 @@ private actor SyntheticPorts: MemoedPorts {
         case "reserve_attempts":
             if lostReservation { throw MemoedRuntimeError.missingRun }
             return try encode(["type": "reservation_committed", "effectId": id, "receiptId": "synthetic-" + id])
+        case "measure_input":
+            let request = e["request"] as! [String: Any]
+            let profile = request["modelProfile"] as! [String: Any], payload = request["payload"] as! [String: Any]
+            let measurement: [String: Any] = ["method":"firebase_cloud_count_tokens", "sdkVersion":request["sdkVersion"]!,
+                "modelId":profile["cloudModel"]!, "modelConfigDigest":profile["configDigest"]!, "payloadSha256":payload["sha256"]!,
+                "mediaSha256":NSNull(), "totalTokens":inputTokens ?? 1, "startedAtMs":1100, "finishedAtMs":1100,
+                "completeEnvelope":true, "responseSha256":String(repeating:"a", count:64)]
+            return try encode(["type":"input_measured", "effectId":id, "measurements":[measurement]])
         case "invoke_sdk":
             let request = e["request"] as! [String: Any]
-            if let inputTokens {
-                let profile = request["modelProfile"] as! [String: Any], payload = request["payload"] as! [String: Any]
-                let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "sdkVersion": request["sdkVersion"]!,
-                    "modelId": profile["cloudModel"]!, "modelConfigDigest": profile["configDigest"]!, "payloadSha256": payload["sha256"]!,
-                    "mediaSha256": NSNull(), "totalTokens": inputTokens, "startedAtMs": 1100, "finishedAtMs": 1100,
-                    "completeEnvelope": true, "responseSha256": String(repeating: "a", count: 64)]
-                let admission = try object(await context.checkInput(encode([measurement])))
-                if admission["permitted"] as? Bool != true { return try encode(["type": "sdk_failed", "effectId": id, "error": "input_rejected", "noDispatchVerified": true]) }
-            }
             calls += 1
             let output: [String: Any] = e["task"] as? String == "plan"
                 ? ["type": "plan", "steps": []]
@@ -70,7 +74,7 @@ private actor SyntheticPorts: MemoedPorts {
                                                "startedAtMs": request["dispatchedAtMs"]!, "finishedAtMs": 1100,
                                                "traceId": id, "usage": NSNull()]])
         case "commit_artifact": return try encode(["type": "host_completed", "effectId": id, "success": true, "receiptId": id, "records": []])
-        case "cancel_operation": return try encode(["type": "cleanup_finished", "effectId": id, "success": true])
+        case "cancel_operation", "release_reservation": return try encode(["type": "cleanup_finished", "effectId": id, "success": true])
         default: throw MemoedRuntimeError.invalidJSON
         }
     }
@@ -93,7 +97,7 @@ private actor SyntheticPorts: MemoedPorts {
             } else {
                 precondition(state["status"] as? String == "completed")
                 let calls = await ports.sdkCalls(); precondition(calls == 2)
-                let count = await journal.outcomeCount(); precondition(count == 7)
+                let count = await journal.outcomeCount(); precondition(count == 9)
                 let restored = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
                 try await restored.restore(runID: "synthetic-goal-1")
                 _ = try await restored.run()
@@ -118,13 +122,13 @@ private actor SyntheticPorts: MemoedPorts {
             let view = try object(await runtime.run()!)
             precondition(view["status"] as? String == (tokens == 1 ? "completed" : "failed"))
             let calls = await ports.sdkCalls(); precondition(calls == (tokens == 1 ? 2 : 0))
-            let count = await journal.outcomeCount(); precondition(count == (tokens == 1 ? 9 : 4))
+            let count = await journal.outcomeCount(); precondition(count == (tokens == 1 ? 9 : 2))
         }
         do {
             let ports = SyntheticPorts(), journal = SyntheticJournal()
             let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
             _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
-            _ = try await runtime.step(); _ = try await runtime.step()
+            _ = try await runtime.step(); _ = try await runtime.step(); _ = try await runtime.step()
             await journal.crashNextCompletion()
             do { _ = try await runtime.step(); fatalError("Crash was not injected") } catch MemoedRuntimeError.busy { }
             let restored = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
@@ -132,7 +136,7 @@ private actor SyntheticPorts: MemoedPorts {
             let view = try object(await restored.run()!)
             precondition(view["status"] as? String == "completed")
             let calls = await ports.sdkCalls(); precondition(calls == 2)
-            let count = await journal.outcomeCount(); precondition(count == 7)
+            let count = await journal.outcomeCount(); precondition(count == 9)
         }
         let ports = SyntheticPorts(), journal = SyntheticJournal(rejectCommit: true)
         let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
@@ -141,6 +145,6 @@ private actor SyntheticPorts: MemoedPorts {
             fatalError("CAS conflict accepted")
         } catch MemoedRuntimeError.stateConflict { }
         let calls = await ports.sdkCalls(); precondition(calls == 0)
-        print("Swift actor + actual Rust dylib: full task, lost ACK, restore/no replay, CAS rejection PASS (synthetic ports)")
+        print("Swift actor + actual Rust dylib: full task, lost ACK, restore/no replay, recorded outcome crash recovery, CAS rejection PASS (synthetic ports)")
     }
 }

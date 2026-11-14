@@ -137,8 +137,12 @@ pub(super) fn build_payload(
         .iter()
         .find(|p| p.task == task)
         .ok_or(ErrorCode::InvalidState)?;
+    let packet_sources = artifact
+        .explain_packet
+        .as_ref()
+        .map(|p| p.cards.iter().map(|c| c.source.clone()).collect::<Vec<_>>());
     let allowed = if matches!(task, Task::Explain | Task::Prepare) {
-        &artifact.sources
+        packet_sources.as_ref().unwrap_or(&artifact.sources)
     } else {
         &spec.scope.sources
     };
@@ -153,6 +157,14 @@ pub(super) fn build_payload(
                 && allowed.iter().any(|source| {
                     source.original_id == record.original.id && source.revision == record.revision
                 })
+        })
+        .map(|record| {
+            let mut metadata = serde_json::to_value(record).expect("serializable record");
+            metadata
+                .as_object_mut()
+                .expect("record object")
+                .remove("content");
+            metadata
         })
         .collect::<Vec<_>>();
     let mut input = json!({"inputRef":input_ref,"contextRef":spec.input_ref});
@@ -170,6 +182,11 @@ pub(super) fn build_payload(
     }
     let mut output_schema = schema(task);
     bind_schema(&mut output_schema, allowed, input_ref);
+    if matches!(task, Task::Explain | Task::Prepare) && artifact.explain_packet.is_some() {
+        // Literal packets are rendered by Rust and never sent to an SDK. In
+        // particular, a zero-focus packet cannot generate an empty enum schema.
+        return Err(ErrorCode::InvalidState.into());
+    }
     if task == Task::Plan {
         output_schema["properties"]["steps"]["maxItems"] =
             json!(if allowed.is_empty() { 0 } else { 4 });

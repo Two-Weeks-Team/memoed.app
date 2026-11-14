@@ -76,12 +76,23 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
     if(result?.state?.spec?.ownerId!==ownerId||result.state.spec.runId!==runId||result.state.revision!==row.revision)throw new Error('INVALID_JOURNAL_STATE');
     return result;
    },
-   claim(id){
+   async claim(id,expected){
     effectID(id);
-    return transaction(['claims'],'readwrite',(tx,done)=>{
-     const r=tx.objectStore('claims').add(true,[ownerId,runId,id]);
-     r.onsuccess=()=>done(true);
-     r.onerror=event=>{if(r.error?.name==='ConstraintError'){event.preventDefault();event.stopPropagation();done(false);}};
+    if(!Number.isSafeInteger(expected)||expected<1)throw new Error('INVALID_CLAIM_REVISION');
+    const row=await get('runs',runKey);if(!row||row.revision!==expected)return false;
+    const saved=await unseal(row.envelope,'run',row.revision);
+    if(saved?.state?.revision!==expected||saved.state.spec?.ownerId!==ownerId||saved.state.spec.runId!==runId||saved.state.pending?.id!==id)return false;
+    // Crypto completes before opening the transaction. The run revision is
+    // rechecked atomically with claim insertion, so a cancelled outbox cannot
+    // be claimed after the cancellation's state CAS has committed.
+    return transaction(['runs','claims'],'readwrite',(tx,done)=>{
+     const read=tx.objectStore('runs').get(runKey);
+     read.onsuccess=()=>{
+      if(read.result?.revision!==expected){done(false);return;}
+      const r=tx.objectStore('claims').add(true,[ownerId,runId,id]);
+      r.onsuccess=()=>done(true);
+      r.onerror=event=>{if(r.error?.name==='ConstraintError'){event.preventDefault();event.stopPropagation();done(false);}};
+     };
     });
    },
    async recordOutcome(effect,event){
@@ -96,10 +107,10 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
    async loadOutcome(id,kind){
     effectID(id);
     const rows=await transaction(['outcomes'],'readonly',(tx,done)=>{const r=tx.objectStore('outcomes').index('ownerRun').getAll(runKey);r.onsuccess=()=>done(r.result);});
-    for(const row of rows){
+    for(const row of rows.reverse()){
      if(row.effectId!==id)continue;
      const saved=await unseal(row.envelope,'outcome',id);
-     if(saved.effect?.id===id&&saved.effect.kind===kind&&saved.event?.effectId===id)return saved.event;
+     if(saved.effect?.id===id&&saved.effect.kind===kind&&saved.event?.effectId===id&&!Object.hasOwn(saved.event,'admission'))return saved.event;
     }
     return null;
    },

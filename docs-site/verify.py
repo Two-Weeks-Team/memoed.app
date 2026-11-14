@@ -15,6 +15,15 @@ for name, digest in manifest['assets'].items():
         raise SystemExit('Asset hash mismatch: ' + name)
 for p in ROOT.iterdir():
     text = p.read_bytes().decode('utf-8', errors='replace')
+    if p.name == 'memoed_wasm_bg.wasm':
+        # LLVM concatenates these public credential-detector prefixes in rodata.
+        # Mask only that complete, exact table in the scan view, never the file
+        # or a general token pattern. Credentials elsewhere remain detectable.
+        detector_table = ''.join(('AIza', 'github_pat_', 'ghp_', 'gho_', 'ghu_',
+            'ghs_', 'ghr_', 'glpat-', 'sk_live_', 'sk_test_', 'rk_live_',
+            'rk_test_', 'pk_live_', 'pk_test_', 'sk-', 'xoxb-', 'xoxp-',
+            'xoxa-', 'xoxr-', 'xoxs-', 'ya29.', 'APA91b'))
+        text = text.replace(detector_table, ' ' * len(detector_table))
     if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', text):
         raise SystemExit('Credential-shaped content: ' + p.name)
     if any(marker in text for marker in ('/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):

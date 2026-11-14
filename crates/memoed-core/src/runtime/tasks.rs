@@ -78,6 +78,8 @@ pub enum TaskOutput {
     },
     Explain {
         claim: RuntimeAnswerClaim,
+        #[serde(default)]
+        cards: Vec<super::ExplainLine>,
     },
     Transcript {
         input_ref: String,
@@ -101,6 +103,12 @@ pub enum TaskOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeArtifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare: Option<super::PrepareArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain_packet: Option<super::ExplainPacket>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explanations: Vec<super::CheckedExplanation>,
     pub answer: Option<RuntimeAnswer>,
     pub transcripts: Vec<TranscriptCandidate>,
     pub drafts: Vec<MemoDraft>,
@@ -110,6 +118,20 @@ pub struct RuntimeArtifact {
     pub read_results: Vec<ReadResult>,
     #[serde(default)]
     pub omissions: Vec<OmittedStep>,
+}
+impl RuntimeArtifact {
+    /// Original bodies are protected read/restore state, not part of a derived
+    /// collection, SDK context or public view. The bounded packet carries the
+    /// display excerpt and exact anchor instead of duplicating the original.
+    pub fn publishable(&self) -> Self {
+        let mut result = self.clone();
+        for read in &mut result.read_results {
+            for record in &mut read.records {
+                record.content = None;
+            }
+        }
+        result
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -169,7 +191,7 @@ fn numeric_literals(text: &str) -> Vec<&str> {
         })
         .collect()
 }
-fn sentence_count(text: &str) -> usize {
+pub(super) fn sentence_count(text: &str) -> usize {
     let chars = text.chars().collect::<Vec<_>>();
     let mut count = 0;
     let mut content = false;
@@ -211,11 +233,21 @@ pub fn validate_output(
             }
             return Ok(steps);
         }
-        (Task::Explain | Task::Prepare, TaskOutput::Explain { claim }) => {
+        (Task::Explain | Task::Prepare, TaskOutput::Explain { claim, cards }) => {
             if !refs(&claim.sources, allowed) {
                 return Err(invalid());
             }
-            artifact.answer = Some(super::answers::validate_answer(records, allowed, claim)?);
+            let answer = super::answers::validate_answer(records, allowed, claim)?;
+            if let Some(packet) = &artifact.explain_packet {
+                artifact.explanations = if answer.model_output_rejected {
+                    super::template_lines(packet)
+                } else {
+                    super::validate_lines(packet, &cards)?
+                };
+            } else if !cards.is_empty() {
+                return Err(invalid());
+            }
+            artifact.answer = Some(answer);
         }
         (
             Task::PttAsr | Task::CaptureAsr,

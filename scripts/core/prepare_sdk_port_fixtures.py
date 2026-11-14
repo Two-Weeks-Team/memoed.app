@@ -1,5 +1,6 @@
 """Generate current Core SDK effects for account-free official port guard tests."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -23,8 +24,14 @@ def main():
         request['configuration']['host'].update(platform=platform,surface=surface,sdkVersion=version)
         result=core(request)
         authority=dict(ownerId=spec['ownerId'],scopeDigest=spec['scope']['digest'],epoch=1,sourceRevision=1,cloudAi=True,sync=False,share=False,deleted=False,observedAtMs=now,leaseGeneration=1,serverSequence=1,sourceVersions=[])
-        for event_type in ['authority_refreshed','reservation_committed']:
+        for event_type in ['authority_refreshed','input_measured','reservation_committed']:
             event=dict(type=event_type,effectId=result['effect']['id'])
+            if event_type=='input_measured':
+                r=result['effect']['request']
+                event['measurements']=[dict(method='firebase_cloud_count_tokens',payloadSha256=r['payload']['sha256'],mediaSha256=None,
+                    sdkVersion=r['sdkVersion'],modelId=r['modelProfile']['cloudModel'],modelConfigDigest=r['modelProfile']['configDigest'],
+                    totalTokens=1,startedAtMs=now,finishedAtMs=now,completeEnvelope=True,responseSha256='a'*64)]
+                (args.output / (platform+'-measure.json')).write_text(json.dumps(result['effect'],ensure_ascii=False,indent=2)+'\n')
             if event_type=='reservation_committed':event['receiptId']='synthetic-port-guard'
             result=core(dict(schemaVersion=1,operation='runtime_advance',state=result['state'],expectedRevision=result['state']['revision'],nowMs=now,authority=authority,event=event))
         if result['effect']['kind']!='invoke_sdk':raise RuntimeError('Missing actual Core SDK effect')

@@ -1,3 +1,4 @@
+import {syntheticTokenMeasurement} from './synthetic_token_measurement.mjs';
 /** Independent lifecycle invariants across actual CLI and WASM. SDK/Store ports
  * are synthetic; this campaign performs no provider calls or account access. */
 import assert from 'node:assert/strict';
@@ -38,12 +39,13 @@ async function scenario(seed,core){
  const enteredPromise=new Promise(resolve=>{entered=resolve;});
  const claims=new Set(),outcomes=[],history=[];
  const checked=request=>{const result=core(request);if(result.ok){invariants(result.result);history.push(result.result.view);}return result;};
- const journal={loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>(row.effect?.id??row.id)===id&&(row.effect?.kind??row.kind)===kind)?.event??null),load:async()=>structuredClone(saved),commit:async(expected,next)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(next);return true;},claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>outcomes.push({id:effect.id,kind:effect.kind,event})};
+ const journal={loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>(row.effect?.id??row.id)===id&&(row.effect?.kind??row.kind)===kind)?.event??null),load:async()=>structuredClone(saved),commit:async(expected,next)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(next);return true;},claim:async(id,expected)=>{if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>outcomes.push({id:effect.id,kind:effect.kind,event})};
  const ports={authority:async()=>({ownerId:spec.ownerId,scopeDigest:spec.scope.digest,epoch:kind==='revoked-before-dispatch'&&runtime?.state.pending?.kind==='invoke_sdk'?2:1,
   sourceRevision:1,cloudAi:spec.scope.cloudAi,sync:false,share:false,deleted:false,observedAtMs:now,leaseGeneration:1,serverSequence:1,sourceVersions:[]}),
  execute:async(effect)=>{
   now+=10;
   switch(effect.kind){
+   case 'measure_input':return syntheticTokenMeasurement(effect,now);
    case 'refresh_authority':return {type:'authority_refreshed',effectId:effect.id};
    case 'reserve_attempts':if(kind==='reservation-ack-lost')throw new Error('ACK_LOST');if(kind==='expired-before-dispatch')now=47000;return {type:'reservation_committed',effectId:effect.id,receiptId:'synthetic-'+effect.id};
    case 'invoke_sdk':{
@@ -86,6 +88,6 @@ for(let seed=1;seed<=count;seed++){
 }
 const raw=results.map(r=>JSON.stringify(r)).join('\n')+'\n';await writeFile(directory+'/results.jsonl',raw);
 const sha=v=>createHash('sha256').update(v).digest('hex');
-const sourceHashes={};for(const file of ['Cargo.lock','adapters/web/runtime.mjs','target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),'adapters/web/pkg/memoed_wasm_bg.wasm'])sourceHashes[file]=sha(await readFile(root+file));
+const sourceHashes={};for(const file of ['Cargo.lock','adapters/web/runtime.mjs','scripts/core/synthetic_token_measurement.mjs','target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),'adapters/web/pkg/memoed_wasm_bg.wasm'])sourceHashes[file]=sha(await readFile(root+file));
 const summary={sourceHead:execFileSync('git',['rev-parse','HEAD'],{cwd:root}).toString().trim(),trackedDiffSha256:sha(execFileSync('git',['diff','--binary','HEAD'],{cwd:root})),sourceHashes,runnerSha256:sha(await readFile(fileURLToPath(import.meta.url))),startedAt,finishedAt:new Date().toISOString(),seeds:count,uniqueSyntheticInputs:count,executions:count*2,transports:['actual CLI','actual WASM'],providerCalls:0,authority:'synthetic',failures,resultsSha256:sha(raw),cases:Object.fromEntries(kinds.map(k=>[k,results.filter(r=>r.kind===k).length]))};
 await writeFile(directory+'/summary.json',JSON.stringify(summary,null,2)+'\n');console.log(JSON.stringify(summary));if(failures)process.exitCode=1;

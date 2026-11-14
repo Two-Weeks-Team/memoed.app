@@ -4,7 +4,7 @@ import Foundation
 /// survives crashes; an uncertain claimed operation requires reconciliation.
 public protocol MemoedJournal: Sendable {
     func commit(expectedRevision: UInt64, result: Data) async throws -> Bool
-    func claim(effectID: String) async throws -> Bool
+    func claim(effectID: String, expectedRevision: UInt64) async throws -> Bool
     func recordOutcome(effect: Data, event: Data) async throws
     func load(runID: String) async throws -> Data?
     func loadOutcome(effectID: String, kind: String) async throws -> Data?
@@ -104,23 +104,34 @@ public actor MemoedRuntime {
                                          "nowMs": clock(), "authority": object(authority)])), expected: expected, allowUnchanged: true)
     }
     public func refresh() async throws -> Data {
+        let view = try await refreshState()
+        return try await run() ?? view
+    }
+    private func refreshState() async throws -> Data {
         await lock(); defer { unlock() }
         guard let current else { throw MemoedRuntimeError.notStarted }
-        let expected = try revision(), authority = try await freshAuthority()
+        var hiddenResult = try object(current)
+        let hiddenResponse = try object(core(bytes(["schemaVersion":1,"operation":"runtime_withhold_view","state":hiddenResult["state"] as Any])))
+        guard hiddenResponse["ok"] as? Bool == true, let hidden = hiddenResponse["result"] as? [String:Any] else { throw MemoedRuntimeError.invalidCoreResponse }
+        hiddenResult["view"]=hidden;self.current=try bytes(hiddenResult);onView(try bytes(hidden))
+        let previous = try object(current)["state"] as! [String: Any], identity = previous["spec"] as! [String: Any]
+        guard let runID = identity["runId"] as? String, let saved = try await journal.load(runID: runID),
+              let state = try object(saved)["state"] as? [String: Any], let spec = state["spec"] as? [String: Any],
+              spec["runId"] as? String == runID, spec["ownerId"] as? String == identity["ownerId"] as? String,
+              let expected = state["revision"] as? UInt64, expected >= (previous["revision"] as! UInt64) else { throw MemoedRuntimeError.stateConflict }
+        let authority = try await freshAuthority()
         return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_restore",
-                                           "state": object(current)["state"] as Any, "expectedRevision": expected,
+                                           "state": state, "expectedRevision": expected,
                                            "nowMs": clock(), "authority": object(authority)])), expected: expected, allowUnchanged: true)
     }
     public func checkInput(measurement: Data) async throws -> Data {
         await lock(); defer { unlock() }
         guard let current, let state = try object(current)["state"] as? [String: Any],
-              let pending = state["pending"] as? [String: Any], let id = pending["id"] as? String else { throw MemoedRuntimeError.notStarted }
+              state["pending"] is [String: Any] else { throw MemoedRuntimeError.notStarted }
         let authority = try await freshAuthority()
         let root = try object(core(bytes(["schemaVersion": 1, "operation": "runtime_input_admission", "state": state,
                                           "expectedRevision": revision(), "nowMs": clock(), "authority": object(authority), "measurements": JSONSerialization.jsonObject(with: measurement)])))
         guard root["ok"] as? Bool == true, let admission = root["result"] else { throw MemoedRuntimeError.invalidCoreResponse }
-        try await journal.recordOutcome(effect: bytes(["id": id, "kind": "measure_input"]),
-                                         event: bytes(["type": "input_measured", "effectId": id, "measurements": JSONSerialization.jsonObject(with: measurement), "admission": admission]))
         return try bytes(admission)
     }
     public func snapshot() -> Data? { current }
@@ -165,7 +176,8 @@ public actor MemoedRuntime {
         if state["revision"] as? UInt64 != expected { _ = try await accept(response, expected: expected) }
         guard let effect = result["effect"] as? [String: Any],
               let id = effect["id"] as? String else { return nil }
-        guard operations[id] == nil, try await journal.claim(effectID: id) else { return nil }
+        guard let claimRevision = state["revision"] as? UInt64,
+              operations[id] == nil, try await journal.claim(effectID: id, expectedRevision: claimRevision) else { return nil }
         if effect["kind"] as? String == "cancel_operation", let target = effect["targetEffectId"] as? String {
             operations[target]?.cancel()
         }
@@ -207,7 +219,6 @@ public actor MemoedRuntime {
     }
     @discardableResult public func cancel() async throws -> Data? {
         _ = try await send(event: bytes(["type": "cancel"]))
-        _ = try await step()
-        return try view()
+        return try await run()
     }
 }

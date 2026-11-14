@@ -279,7 +279,9 @@ fn local_input(p: &PolicyInput) -> bool {
         // The pinned port has no verified Bitmap conversion/tokenizer binding.
         // Upstream image support alone does not register this host capability.
         Surface::FirebaseAndroid => i.input_token_upper_bound <= 4000 && i.image_count == 0,
-        Surface::FirebaseWeb => i.input_token_upper_bound <= 9216 && i.image_count <= 1,
+        // The current official-SDK port measures text only. Raw image grammar
+        // support upstream does not prove a complete multimodal token envelope.
+        Surface::FirebaseWeb => i.input_token_upper_bound <= 9216 && i.image_count == 0,
         _ => false,
     }
 }

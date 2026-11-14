@@ -1,3 +1,4 @@
+import {syntheticTokenMeasurement} from '../synthetic_token_measurement.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';import {readFileSync} from 'node:fs';
 import {createMemoedRuntime} from '../../../adapters/web/runtime.mjs';
@@ -9,7 +10,7 @@ function journal() {
  return {outcomes,load:async()=>structuredClone(saved),
   loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>row.effect.id===id&&row.effect.kind===kind)?.event??null),
   commit:async(expected,result)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(result);return true;},
-  claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},
+  claim:async(id,expected)=>{if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);return true;},
   recordOutcome:async(effect,event)=>{outcomes.push({effect:structuredClone(effect),event:structuredClone(event)});}};
 }
 function setup(overrides={}) {
@@ -20,6 +21,7 @@ function setup(overrides={}) {
   execute:async(effect)=>{
    clock+=10;
    switch(effect.kind){
+    case 'measure_input':return syntheticTokenMeasurement(effect,clock);
     case 'refresh_authority':return {type:'authority_refreshed',effectId:effect.id};
     case 'reserve_attempts':return {type:'reservation_committed',effectId:effect.id,receiptId:'receipt-'+effect.id};
     case 'invoke_sdk':sdkCalls++;return {type:'sdk_completed',effectId:effect.id,request:effect.request,
@@ -37,11 +39,11 @@ function setup(overrides={}) {
 test('one shared task completes through actual Rust with a thin host and a durable-claim port',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
  assert.equal(h.r.view.status,'completed');assert.equal(h.r.state.artifact.answer.status,'insufficient_evidence');
- assert.equal(h.r.state.ledger.logicalCalls,2);assert.equal(h.sdkCalls,2);assert.equal(h.j.outcomes.length,7);
+ assert.equal(h.r.state.ledger.logicalCalls,2);assert.equal(h.sdkCalls,2);assert.equal(h.j.outcomes.length,9);
  await assert.rejects(h.r.start(fixture.spec,fixture.configuration),/RUN_ALREADY_STARTED/);
 });
 test('a crash after durable SDK completion recovers that event once without invoking the SDK again',async()=>{
- const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.step();await h.r.step();
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.step();await h.r.step();await h.r.step();
  const commit=h.j.commit;let crashed=false;
  h.j.commit=async(expected,result)=>{if(!crashed&&result.state.ledger.committed===1){crashed=true;throw new Error('SIMULATED_PROCESS_EXIT');}return commit(expected,result);};
  await assert.rejects(h.r.step(),/SIMULATED_PROCESS_EXIT/);assert.equal(h.sdkCalls,1);
@@ -50,6 +52,21 @@ test('a crash after durable SDK completion recovers that event once without invo
  assert.equal(recovered.view.status,'completed');assert.equal(h.sdkCalls,2);
  assert.equal(recovered.state.ledger.committed,2);assert.equal(recovered.state.ledger.unknown,0);
  assert.equal(h.j.outcomes.filter(row=>row.effect.kind==='invoke_sdk').length,2);
+});
+test('read-only input diagnostics never collide with a recorded measurement recovered after a crash',async()=>{
+ const h=setup(),execute=h.ports.execute;
+ h.ports.execute=async(effect,context)=>{
+  if(effect.kind==='measure_input')assert.equal((await context.checkInput(syntheticTokenMeasurement(effect,h.now).measurements)).permitted,true);
+  return execute(effect,context);
+ };
+ await h.r.start(fixture.spec,fixture.configuration);await h.r.step();
+ const commit=h.j.commit;let crashed=false;
+ h.j.commit=async(expected,result)=>{if(!crashed&&result.effect?.kind==='reserve_attempts'){crashed=true;throw new Error('SIMULATED_PROCESS_EXIT');}return commit(expected,result);};
+ await assert.rejects(h.r.step(),/SIMULATED_PROCESS_EXIT/);
+ const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>h.now});
+ await restored.restore(fixture.spec.runId);await restored.run();
+ assert.equal(restored.view.status,'completed');assert.equal(h.sdkCalls,2);
+ assert(h.j.outcomes.every(row=>!Object.hasOwn(row.event,'admission')));
 });
 test('a late reservation ACK after UI cancellation is released through the core without an SDK call',async()=>{
  let entered,release;const ready=new Promise(resolve=>{entered=resolve;});
@@ -62,7 +79,7 @@ test('a late reservation ACK after UI cancellation is released through the core 
  await h.r.start(fixture.spec,fixture.configuration);const running=h.r.run();await ready;
  await h.r.cancel();assert.equal(h.r.view.status,'cancelled');release();await running;
  assert.equal(h.sdkCalls,0);assert.equal(releases,1);assert.equal(h.r.view.status,'cancelled');
- assert.equal(h.r.state.ledger.unknown,1);assert.equal(h.r.state.ledger.logicalCalls,0);
+ assert.equal(h.r.state.ledger.unknown,0);assert.equal(h.r.state.reservations[0].verifiedUnused,1);assert.equal(h.r.state.ledger.logicalCalls,0);
 });
 test('a thrown reservation outcome remains UNKNOWN in the actual core',async()=>{
  const h=setup();const execute=h.ports.execute;
@@ -82,6 +99,17 @@ test('concurrent pumps cannot execute the same SDK effect twice',async()=>{
  await Promise.all([h.r.run(),h.r.run()]);
  assert.equal(h.r.view.status,'completed');assert.equal(h.r.state.ledger.logicalCalls,2);assert.equal(h.sdkCalls,2);
 });
+test('a separate stale pump cannot claim or execute an SDK outbox after cancellation committed',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.step();await h.r.step();await h.r.step();
+ const target=h.r.state.pending.id,claim=h.j.claim;let reached,resume;
+ const ready=new Promise(resolve=>{reached=resolve;});const gate=new Promise(resolve=>{resume=resolve;});
+ h.j.claim=async(id,revision)=>{if(id===target){reached();await gate;}return claim(id,revision);};
+ const stale=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>h.now});await stale.restore(fixture.spec.runId);
+ const stepping=stale.step().catch(error=>error.message);await ready;
+ await h.r.cancel();assert.equal(h.r.view.status,'cancelled');resume();await stepping;
+ assert.equal(h.sdkCalls,0,'the latest cancelled outbox must be checked atomically with its durable claim');
+ await stale.refresh();assert.equal(stale.view.status,'cancelled','refresh must reread the newer committed run');
+});
 
 test('UI cancellation keeps a late SDK completion in the journal and never publishes it',async()=>{
  let release,entered;const enteredPromise=new Promise(resolve=>{entered=resolve;});
@@ -99,7 +127,7 @@ test('UI cancellation keeps a late SDK completion in the journal and never publi
 });
 test('restoring an unclaimed SDK effect after its deadline performs no model request',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);
- await h.r.step();await h.r.step();assert.equal(h.r.state.pending.kind,'invoke_sdk');
+ await h.r.step();await h.r.step();await h.r.step();assert.equal(h.r.state.pending.kind,'invoke_sdk');
  const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>47000});
  await restored.restore(fixture.spec.runId);await restored.run();
  assert.equal(h.sdkCalls,0);assert.equal(restored.view.status,'expired');
@@ -139,23 +167,55 @@ test('a temporary authority outage hides a cached result and fresh revalidation 
  h.ports.authority=read;await h.r.refresh();
  assert.equal(h.r.view.status,'completed');assert(h.r.view.artifact);assert.equal(h.sdkCalls,2);
 });
-test('execution context carries counted input through Rust and retains its protected admission outcome',async()=>{
+test('a journal reload failure hides the cached artifact until a successful fresh reload',async()=>{
+ const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+ const load=h.j.load;h.j.load=async()=>{throw new Error('STORAGE_OFFLINE');};
+ await assert.rejects(h.r.refresh(),/STORAGE_OFFLINE/);
+ assert.equal(h.r.view.artifact,null);assert.equal(h.r.view.reason,'freshness_unverified');
+ h.j.load=load;await h.r.refresh();assert.equal(h.r.view.status,'completed');assert(h.r.view.artifact);assert.equal(h.sdkCalls,2);
+});
+test('foreground authority revocation immediately pumps cancellation of the active SDK operation',async()=>{
+ const h=setup(),execute=h.ports.execute,read=h.ports.authority;let entered,signal;
+ const ready=new Promise(resolve=>{entered=resolve;});
+ h.ports.execute=(effect,context)=>{if(effect.kind==='invoke_sdk'){signal=context.signal;entered();return new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(new Error('ABORTED')),{once:true});});}return execute(effect,context);};
+ await h.r.start(fixture.spec,fixture.configuration);const running=h.r.run();await ready;
+ h.ports.authority=async()=>({...await read(),epoch:2});await h.r.refresh();
+ assert.equal(signal.aborted,true);await running;assert.equal(h.r.view.status,'invalidated');assert.equal(h.r.view.artifact,null);
+});
+test('Rust-owned measurement events gate reservation and SDK generation',async()=>{
  for(const count of [1,99999]){
   const h=setup(),execute=h.ports.execute;
-  h.ports.execute=async(effect,context)=>{
-   if(effect.kind==='invoke_sdk'){
-    const r=effect.request,now=(await h.ports.authority()).observedAtMs;
-    const decision=await context.checkInput([{method:'firebase_cloud_count_tokens',sdkVersion:r.sdkVersion,
-     modelId:r.modelProfile.cloudModel,modelConfigDigest:r.modelProfile.configDigest,payloadSha256:r.payload.sha256,
-     mediaSha256:null,totalTokens:count,startedAtMs:now,finishedAtMs:now,completeEnvelope:true,responseSha256:'a'.repeat(64)}]);
-    if(!decision.permitted)return {type:'sdk_failed',effectId:effect.id,error:'input_rejected',noDispatchVerified:true};
-   }
-   return execute(effect,context);
-  };
+  h.ports.execute=async(effect,context)=>effect.kind==='measure_input'?syntheticTokenMeasurement(effect,h.now,count):execute(effect,context);
   await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
   const measured=h.j.outcomes.filter(o=>o.event.type==='input_measured');
   if(count===1){assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);assert.equal(measured.length,2);}
-  else{assert.equal(h.r.state.reason,'sdk_input_rejected');assert.equal(h.sdkCalls,0);assert.equal(h.r.state.ledger.unknown,0);assert.equal(measured.length,1);}
+  else{assert.equal(h.r.state.reason,'input_token_limit_exceeded');assert.equal(h.sdkCalls,0);assert.equal(h.r.state.ledger.unknown,0);assert.equal(h.r.state.reservations.length,0);assert.equal(measured.length,1);}
   assert.equal(measured[0].event.measurements[0].totalTokens,count);
+ }
+});
+
+test('content recall and typed preparation flow through the shared facade with Rust-owned source decisions',async()=>{
+ const content=JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-content.json',import.meta.url),'utf8'));
+ for(const kind of ['text_goal','prepare']) {
+  const spec=structuredClone(content.spec);spec.kind=kind;
+  const h=setup(),execute=h.ports.execute,read=h.ports.authority;let generations=0,revoked=false;
+  h.ports.authority=async()=>({...await read(),epoch:revoked?2:1,sourceVersions:spec.scope.sourceVersions});
+  h.ports.execute=async(effect,context)=>{
+   if(effect.kind==='read_tool')return {type:'host_completed',effectId:effect.id,success:true,receiptId:'synthetic-body-read',records:spec.records.filter(r=>effect.command.sources.some(s=>s.originalId===r.original.id))};
+   if(effect.kind!=='invoke_sdk')return execute(effect,context);
+   generations++;h.advanceClock(10);
+   const packet=effect.context.explainPacket;
+   // This explicit SDK fixture returns candidates only. Classification, body
+   // admission, source scope, preparation and publication all remain in Rust.
+   const output=effect.task==='plan'?{type:'plan',steps:[{tool:'get_evidence',sources:spec.scope.sources}]}:
+    {type:'explain',claim:{placeId:'gangmun',visited:true,sources:[spec.scope.sources[0]]},cards:packet.cards.filter(c=>c.focus).map(c=>({cardId:c.id,body:c.allowedBody,evidenceIds:[c.evidence.id]}))};
+   return {type:'sdk_completed',effectId:effect.id,request:effect.request,provenance:'in_cloud',observedLocal:0,observedCloud:1,verifiedUnused:0,finishReason:'stop',output,
+    observation:{sdkVersion:'13.3.0',modelId:'gemini-3.5-flash-lite',startedAtMs:effect.request.dispatchedAtMs,finishedAtMs:h.now,traceId:effect.id,usage:null}};
+  };
+  await h.r.start(spec,content.configuration);await h.r.run();assert.equal(h.r.view.status,'completed');
+  if(kind==='text_goal') {assert.equal(generations,1);assert.equal(h.r.view.artifact.explanations.length,3);assert(h.r.view.artifact.explanations.every(line=>line.origin==='deterministic_template'));}
+  else {assert.equal(generations,1);assert.deepEqual(h.r.view.artifact.prepare.items.map(i=>i.kind),['experience','reference','plan']);assert.equal(h.r.view.artifact.prepare.items[2].holdReason,'plan_not_completed');}
+  const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>h.now});await restored.restore(spec.runId);assert.equal(restored.view.status,'completed');
+  const before=generations;revoked=true;await restored.refresh();assert.equal(restored.view.status,'invalidated');assert.equal(restored.view.artifact,null);assert.equal(generations,before);
  }
 });

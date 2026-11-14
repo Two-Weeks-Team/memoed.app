@@ -8,7 +8,7 @@ import org.json.JSONObject
 /** Atomic Store + outbox contract; claims must survive process restarts. */
 interface MemoedJournal {
     suspend fun commit(expectedRevision: Long, result: String): Boolean
-    suspend fun claim(effectId: String): Boolean
+    suspend fun claim(effectId: String, expectedRevision: Long): Boolean
     suspend fun recordOutcome(effect: String, event: String)
     suspend fun load(runId: String): String?
     suspend fun loadOutcome(effectId: String, kind: String): String?
@@ -32,12 +32,10 @@ class MemoedRuntime(
     private val operations = mutableMapOf<String, Deferred<String>>()
     suspend fun checkInput(measurement: String): String = mutex.withLock {
         val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
-        val id=state.getJSONObject("pending").getString("id");val snapshot=authority()
+        val snapshot=authority()
         val measured=org.json.JSONArray(measurement)
         val admission=response(JSONObject().put("schemaVersion",1).put("operation","runtime_input_admission")
             .put("state",state).put("expectedRevision",state.getLong("revision")).put("nowMs",clock()).put("authority",snapshot).put("measurements",measured))
-        journal.recordOutcome(JSONObject().put("id",id).put("kind","measure_input").toString(),
-            JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measured).put("admission",admission).toString())
         admission.toString()
     }
     suspend fun snapshot(): String? = mutex.withLock { current?.toString() }
@@ -76,8 +74,19 @@ class MemoedRuntime(
             .put("state",value.getJSONObject("state")).put("expectedRevision",expected)
             .put("nowMs",clock()).put("authority",snapshot)),expected,true)
     }
-    suspend fun refresh(): String = mutex.withLock {
-        val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
+    suspend fun refresh(): String {
+        val view=refreshState()
+        return run() ?: view
+    }
+    private suspend fun refreshState(): String = mutex.withLock {
+        val previous=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
+        val hidden=response(JSONObject().put("schemaVersion",1).put("operation","runtime_withhold_view").put("state",previous))
+        current!!.put("view",hidden);onView(hidden.toString())
+        val identity=previous.getJSONObject("spec")
+        val loaded=journal.load(identity.getString("runId")) ?: error("RUN_NOT_FOUND")
+        val state=JSONObject(loaded).getJSONObject("state");val spec=state.getJSONObject("spec")
+        check(spec.getString("runId")==identity.getString("runId") && spec.getString("ownerId")==identity.getString("ownerId")) { "RUN_ID_MISMATCH" }
+        check(state.getLong("revision")>=previous.getLong("revision")) { "JOURNAL_REVISION_ROLLBACK" }
         val expected=state.getLong("revision");val snapshot=authority()
         accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
             .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)),expected,true)
@@ -111,7 +120,7 @@ class MemoedRuntime(
             if (checked.getJSONObject("state").getLong("revision") != expected) accept(checked, expected)
             val effect = checked.optJSONObject("effect") ?: return@withLock null
             val id = effect.getString("id")
-            if (operations.containsKey(id) || !journal.claim(id)) return@withLock null
+            if (operations.containsKey(id) || !journal.claim(id,checked.getJSONObject("state").getLong("revision"))) return@withLock null
             if (effect.getString("kind") == "cancel_operation") operations[effect.getString("targetEffectId")]?.cancel()
             val encoded = effect.toString()
             val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded, MemoedExecutionContext { checkInput(it) }) }
@@ -137,7 +146,6 @@ class MemoedRuntime(
     }
     suspend fun cancel(): String? {
         send(JSONObject().put("type", "cancel").toString())
-        step()
-        return view()
+        return run()
     }
 }

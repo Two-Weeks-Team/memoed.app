@@ -36,4 +36,9 @@ private actor Counter { var count=0; func increment() { count += 1 } }
         let calls=Counter(),result=try await invoke(e,calls:calls),count=await calls.count
         XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,"deadline")
     }
+    func testMissingRustAdmissionCannotInitializeFirebase() async throws {
+        var e=try effect();e["inputVerified"]=false
+        let calls=Counter(),result=try await invoke(e,calls:calls),count=await calls.count
+        XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,"input_rejected")
+    }
 }

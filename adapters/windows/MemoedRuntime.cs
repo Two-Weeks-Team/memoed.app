@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 public interface IMemoedJournal
 {
     Task<bool> CommitAsync(long expectedRevision, string result);
-    Task<bool> ClaimAsync(string effectId);
+    Task<bool> ClaimAsync(string effectId, long expectedRevision);
     Task RecordOutcomeAsync(string effect, string result);
     Task<string?> LoadAsync(string runId);
     Task<string?> LoadOutcomeAsync(string effectId, string kind);
@@ -52,11 +52,9 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         try
         {
             var state=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
-            var id=state["pending"]!["id"]!.GetValue<string>();var authority=await AuthorityAsync();var measured=JsonNode.Parse(measurement)!.AsArray();
+            var authority=await AuthorityAsync();var measured=JsonNode.Parse(measurement)!.AsArray();
             var admission=Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_input_admission",["state"]=Clone(state),
                 ["expectedRevision"]=state["revision"]!.GetValue<long>(),["nowMs"]=Now,["authority"]=authority,["measurements"]=measured });
-            await journal.RecordOutcomeAsync(new JsonObject { ["id"]=id,["kind"]="measure_input" }.ToJsonString(),
-                new JsonObject { ["type"]="input_measured",["effectId"]=id,["measurements"]=Clone(measured),["admission"]=Clone(admission) }.ToJsonString());
             return admission.ToJsonString();
         }
         finally { serial.Release(); }
@@ -97,10 +95,22 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     }
     public async Task<string> RefreshAsync()
     {
+        var view=await RefreshStateAsync();
+        return await RunAsync() ?? view;
+    }
+    private async Task<string> RefreshStateAsync()
+    {
         await serial.WaitAsync();
         try
         {
-            var state=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
+            var previous=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
+            var hidden=Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_withhold_view",["state"]=Clone(previous) });
+            current!["view"]=hidden.DeepClone();onView?.Invoke(hidden.ToJsonString());
+            var identity=previous["spec"]!;
+            var loaded=Object(await journal.LoadAsync(identity["runId"]!.GetValue<string>()) ?? throw new InvalidOperationException("RUN_NOT_FOUND"));
+            var state=loaded["state"]!;
+            if(state["spec"]!["runId"]!.GetValue<string>()!=identity["runId"]!.GetValue<string>() || state["spec"]!["ownerId"]!.GetValue<string>()!=identity["ownerId"]!.GetValue<string>()) throw new InvalidOperationException("RUN_ID_MISMATCH");
+            if(state["revision"]!.GetValue<long>()<previous["revision"]!.GetValue<long>()) throw new InvalidOperationException("JOURNAL_REVISION_ROLLBACK");
             var expected=state["revision"]!.GetValue<long>();var authority=await AuthorityAsync();
             return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
                 ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected,true);
@@ -141,7 +151,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             if (prepared["state"]!["revision"]!.GetValue<long>() != expected) await AcceptAsync(prepared, expected);
             if (prepared["effect"] is not JsonObject pending) return false;
             effect = (JsonObject)pending.DeepClone(); id = effect["id"]!.GetValue<string>();
-            if (operations.ContainsKey(id) || !await journal.ClaimAsync(id)) return false;
+            if (operations.ContainsKey(id) || !await journal.ClaimAsync(id,prepared["state"]!["revision"]!.GetValue<long>())) return false;
             if (effect["kind"]!.GetValue<string>() == "cancel_operation" &&
                 operations.TryGetValue(effect["targetEffectId"]!.GetValue<string>(), out var target)) target.Cancel();
             var cancellation = new CancellationTokenSource(); operations[id] = cancellation;
@@ -168,7 +178,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     }
     public async Task<string?> CancelAsync()
     {
-        await SendAsync(new JsonObject { ["type"] = "cancel" }.ToJsonString()); await StepAsync();
-        return await ViewAsync();
+        await SendAsync(new JsonObject { ["type"] = "cancel" }.ToJsonString());
+        return await RunAsync();
     }
 }
