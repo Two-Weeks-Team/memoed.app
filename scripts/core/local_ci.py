@@ -101,6 +101,7 @@ def mac_commands(output):
       dict(name='native-build',argv=['cargo','build','-p','memoed-native','-p','memoed-cli','--locked']),
       dict(name='native-cli-vectors',argv=[py,'scripts/core/check_consumers.py']),
       dict(name='source-store-recovery',argv=[py,'scripts/core/check_source_flow.py']),
+      dict(name='source-transfer-files',argv=[py,'scripts/core/check_source_transfer.py']),
       dict(name='domain-flow',argv=[py,'scripts/core/example_flow.py']),
       dict(name='swift-c-jni',argv=['bash','scripts/core/check_native_examples.sh']),
       dict(name='kotlin-jni',argv=['bash','scripts/core/check_kotlin.sh']),

@@ -91,3 +91,23 @@ fn an_original_on_another_device_never_creates_a_local_copy_request_or_ready_tra
     assert_eq!(r["result"]["reason"], "original_unavailable");
     assert_eq!(r["result"]["originalCopies"], json!([]));
 }
+#[test]
+fn a_large_text_selection_is_rejected_before_it_can_exhaust_the_state_transport_envelope() {
+    let mut i = intent();
+    let template = i["collections"][0].clone();
+    i["collections"] = (0..8)
+        .map(|n| {
+            let mut c = template.clone();
+            c["id"] = json!(format!("c{n}"));
+            c["body"] = json!("a".repeat(32768));
+            c
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let r = call(i, vec![source()]);
+    assert_eq!(
+        r["ok"], false,
+        "large text must be bounded before journal growth"
+    );
+    assert_eq!(r["error"]["code"], "output_too_large");
+}

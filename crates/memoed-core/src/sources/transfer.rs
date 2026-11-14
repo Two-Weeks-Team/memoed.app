@@ -66,6 +66,37 @@ pub struct TransferOriginal {
     pub source: SourceVersionRef,
     pub original_sha256: String,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedOriginalMetadata>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedOriginalMetadata {
+    pub sha256: String,
+    pub bytes: u64,
+    pub mime: String,
+    pub metadata_policy: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedOriginalCopy {
+    pub source: SourceVersionRef,
+    pub original_sha256: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub mime: String,
+    pub metadata_policy: String,
+    pub handle: String,
+}
+impl PreparedOriginalCopy {
+    pub fn metadata(&self) -> PreparedOriginalMetadata {
+        PreparedOriginalMetadata {
+            sha256: self.sha256.clone(),
+            bytes: self.bytes,
+            mime: self.mime.clone(),
+            metadata_policy: self.metadata_policy.clone(),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,6 +114,7 @@ pub struct TransferPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OriginalCopyRequest {
     pub source: SourceVersionRef,
+    pub kind: crate::SourceKind,
     pub original: OriginalDescriptor,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,10 +234,12 @@ pub fn transfer_preview(
                 source: reference.clone(),
                 original_sha256: original.sha256.clone(),
                 bytes: original.bytes,
+                prepared: None,
             });
             if original.availability == OriginalAvailability::Local {
                 original_copies.push(OriginalCopyRequest {
                     source: reference,
+                    kind: s.kind.clone(),
                     original: original.clone(),
                 });
             } else {
@@ -261,7 +295,7 @@ pub fn transfer_preview(
     };
     let payload_json = serde_json::to_string(&payload).map_err(|_| ErrorCode::InternalError)?;
     let payload_bytes = payload_json.len();
-    if payload_bytes > 1024 * 1024 {
+    if payload_bytes > 256 * 1024 {
         return Err(ErrorCode::OutputTooLarge.into());
     }
     Ok(TransferPreview {

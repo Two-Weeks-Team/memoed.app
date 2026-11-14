@@ -54,6 +54,54 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    SourceTransferBegin {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: sources::TransferRunSpec,
+    },
+    SourceTransferWithholdView {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::TransferState>,
+    },
+    SourceTransferPrepareEffect {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::TransferState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::TransferAuthority,
+    },
+    SourceTransferRestore {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::TransferState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::TransferAuthority,
+    },
+    SourceTransferAdvance {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<sources::TransferState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: sources::TransferAuthority,
+        event: sources::TransferEvent,
+    },
+
     SourceTransferPreview {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -304,6 +352,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    SourceTransfer(Box<sources::TransferResult>),
+    SourceTransferView(sources::TransferView),
     SourceTransferPreview(sources::TransferPreview),
     SourceSearch(sources::SourceSearchResult),
     Source(Box<sources::SourceResult>),
@@ -354,7 +404,12 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::SourceTransferPreview { schema_version, .. }
+        Request::SourceTransferBegin { schema_version, .. }
+        | Request::SourceTransferAdvance { schema_version, .. }
+        | Request::SourceTransferPrepareEffect { schema_version, .. }
+        | Request::SourceTransferRestore { schema_version, .. }
+        | Request::SourceTransferWithholdView { schema_version, .. }
+        | Request::SourceTransferPreview { schema_version, .. }
         | Request::SourceSearch { schema_version, .. }
         | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
@@ -389,6 +444,54 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::SourceTransferBegin { spec, .. } => {
+            sources::begin_transfer(spec).map(|r| Decision::SourceTransfer(Box::new(r)))
+        }
+        Request::SourceTransferWithholdView { state, .. } => {
+            sources::withhold_transfer_view(&state).map(Decision::SourceTransferView)
+        }
+        Request::SourceTransferAdvance {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            event,
+            ..
+        } => sources::advance_transfer(
+            *state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            authority,
+            event,
+        )
+        .map(|r| Decision::SourceTransfer(Box::new(r))),
+        Request::SourceTransferPrepareEffect {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => sources::prepare_transfer_effect(
+            *state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            authority,
+        )
+        .map(|r| Decision::SourceTransfer(Box::new(r))),
+        Request::SourceTransferRestore {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => sources::restore_transfer(*state, expected_revision, now_ms, &clock_domain, authority)
+            .map(|r| Decision::SourceTransfer(Box::new(r))),
+
         Request::SourceTransferPreview {
             intent, sources, ..
         } => sources::transfer_preview(intent, sources).map(Decision::SourceTransferPreview),
