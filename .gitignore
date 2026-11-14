@@ -34,3 +34,5 @@ test-results/
 preview/review/run-*/
 *.tsbuildinfo
 firebase-debug.log
+# Original public documentation HTML is retained locally; publish article extracts and hashes.
+docs/research/intake/2026-11-13-sprint1/raw/*.html

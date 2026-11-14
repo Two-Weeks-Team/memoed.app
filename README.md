@@ -14,6 +14,7 @@ Memoed separates what you experienced from what you read, links answers to their
 | [Decisions](docs/decisions/README.md) | Alternatives, selected contracts and open questions |
 | [Implementation](docs/implementation/README.md) | Schemas, modules, reproducible builds and integration boundaries |
 | [Experiments](ios-lab/README.md) | Synthetic device studies, observed results and limitations |
+| [Firebase workflows](scripts/firebase-live/README.md) | Guarded real SDK calls, persistence/correction workflows and Sprint 1 evidence |
 | [Validation](docs/validation/README.md) | Counterexamples, evaluation protocols and reproducible checks |
 | [Submission](docs/submission/README.md) | Requirements, English materials and judge access |
 
@@ -22,6 +23,8 @@ Memoed separates what you experienced from what you read, links answers to their
 This repository contains research, design contracts and reproducible experiments. Experimental observations identify their actual SDK, model, device and input. Synthetic checks and planned acceptance targets are distinct from working product integrations.
 
 The [product plan](docs/product/plan.md) and [73-page PDF](output/pdf/Memoed_Product_Plan.pdf) define the cross-platform experience, current technology contracts and acceptance gates. [Requirements coverage](docs/validation/product-coverage.md) and [UX acceptance](docs/validation/product-ux.md) distinguish documented designs from product execution. The interactive preview remains a separate deliverable; complete native applications for all target platforms are not yet verified.
+
+[Sprint 1 Firebase results](docs/validation/firebase-live/2026-11-13/README.md) record real cloud calls and synthetic data flowing through Authentication, App Check, Storage, Firestore and Remote Config. The same report preserves failed English place recognition and the unusable local response on Aside Chromium, alongside successful on-device calls in Google Chrome; these results do not establish full product or platform readiness.
 
 ## Local validation
 
