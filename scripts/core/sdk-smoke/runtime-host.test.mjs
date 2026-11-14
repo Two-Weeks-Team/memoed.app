@@ -109,3 +109,23 @@ test('a temporary authority outage hides a cached result and fresh revalidation 
  h.ports.authority=read;await h.r.refresh();
  assert.equal(h.r.view.status,'completed');assert(h.r.view.artifact);assert.equal(h.sdkCalls,2);
 });
+test('execution context carries counted input through Rust and retains its protected admission outcome',async()=>{
+ for(const count of [1,99999]){
+  const h=setup(),execute=h.ports.execute;
+  h.ports.execute=async(effect,context)=>{
+   if(effect.kind==='invoke_sdk'){
+    const r=effect.request,now=(await h.ports.authority()).observedAtMs;
+    const decision=await context.checkInput([{method:'firebase_cloud_count_tokens',sdkVersion:r.sdkVersion,
+     modelId:r.modelProfile.cloudModel,modelConfigDigest:r.modelProfile.configDigest,payloadSha256:r.payload.sha256,
+     mediaSha256:null,totalTokens:count,startedAtMs:now,finishedAtMs:now,completeEnvelope:true,responseSha256:'a'.repeat(64)}]);
+    if(!decision.permitted)return {type:'sdk_failed',effectId:effect.id,error:'input_rejected',noDispatchVerified:true};
+   }
+   return execute(effect,context);
+  };
+  await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+  const measured=h.j.outcomes.filter(o=>o.event.type==='input_measured');
+  if(count===1){assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);assert.equal(measured.length,2);}
+  else{assert.equal(h.r.state.reason,'sdk_input_rejected');assert.equal(h.sdkCalls,0);assert.equal(h.r.state.ledger.unknown,0);assert.equal(measured.length,1);}
+  assert.equal(measured[0].event.measurements[0].totalTokens,count);
+ }
+});

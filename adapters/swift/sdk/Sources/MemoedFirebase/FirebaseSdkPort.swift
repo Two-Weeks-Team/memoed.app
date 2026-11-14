@@ -7,15 +7,18 @@ public enum MemoedApplePortError: Error { case unsupported, invalidPayload, dead
 /// Firebase Apple13.2 cloud-only port. OS27 hybrid previews are deliberately
 /// separate capability registrations. Instantiate only after Core admission.
 public struct MemoedAppleSdkPort: Sendable {
+    public typealias InputAuthorizer = @Sendable (Data) async throws -> Data
     public typealias MediaResolver = @Sendable (Data) async throws -> Data
     public typealias AppProvider = @Sendable () async throws -> FirebaseApp
     private let app: AppProvider
     private let media: MediaResolver
+    private let authorizeInput: @Sendable (Data) async throws -> Data
     private let beforeDispatch: @Sendable () async throws -> Void
     public init(app: @escaping AppProvider,
                 media: @escaping MediaResolver = { _ in throw MemoedApplePortError.unsupported },
+                authorizeInput: @escaping @Sendable (Data) async throws -> Data = { _ in Data("{\"permitted\":false}".utf8) },
                 beforeDispatch: @escaping @Sendable () async throws -> Void = {}) {
-        self.app = app; self.media = media; self.beforeDispatch = beforeDispatch
+        self.app = app; self.media = media; self.authorizeInput = authorizeInput; self.beforeDispatch = beforeDispatch
     }
     private func object(_ data: Data) throws -> [String: Any] {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MemoedApplePortError.invalidPayload }
@@ -48,7 +51,7 @@ public struct MemoedAppleSdkPort: Sendable {
         default: throw MemoedApplePortError.invalidPayload
         }
     }
-    public func invoke(effect: Data) async throws -> Data {
+    public func invoke(effect: Data, inputAdmission: InputAuthorizer? = nil) async throws -> Data {
         let e = try object(effect)
         guard let id = e["id"] as? String else { throw MemoedApplePortError.invalidPayload }
         var invoked = false
@@ -98,9 +101,24 @@ public struct MemoedAppleSdkPort: Sendable {
             let left = try remaining()
             let model = ai.generativeModel(modelName: modelID, generationConfig: config, requestOptions: RequestOptions(timeout: Double(left) / 1000))
             let contents = [ModelContent(role: "user", parts: parts)]
+            let measuredStart = UInt64(Date().timeIntervalSince1970 * 1000)
+            let count = try await withThrowingTaskGroup(of: CountTokensResponse.self) { group in
+                group.addTask { try await model.countTokens(contents) }
+                group.addTask { try await Task.sleep(nanoseconds: left * 1_000_000); throw MemoedApplePortError.deadline }
+                defer { group.cancelAll() }
+                return try await group.next()!
+            }
+            let measuredEnd = UInt64(Date().timeIntervalSince1970 * 1000)
+            let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "payloadSha256": payload["sha256"]!,
+                "mediaSha256": try (r["media"] as? [String: Any]).map { sha(try encode($0)) } as Any? ?? NSNull(),
+                "sdkVersion": "13.2.0", "modelId": modelID, "modelConfigDigest": profile["configDigest"]!,
+                "totalTokens": count.totalTokens, "startedAtMs": measuredStart, "finishedAtMs": measuredEnd,
+                "completeEnvelope": true, "responseSha256": sha(try encode(["totalTokens": count.totalTokens]))]
+            guard try object(await (inputAdmission ?? authorizeInput)(encode([measurement])))["permitted"] as? Bool == true else { return try failure("input_rejected") }
             try await beforeDispatch()
             _ = try remaining()
             let started = UInt64(Date().timeIntervalSince1970 * 1000)
+            let generationLeft = try remaining()
             invoked = true
             let response = try await withThrowingTaskGroup(of: GenerateContentResponse.self) { group in
                 group.addTask {
@@ -108,7 +126,7 @@ public struct MemoedAppleSdkPort: Sendable {
                     catch GenerateContentError.responseStoppedEarly(_, let response) { return response }
                     catch GenerateContentError.promptBlocked(let response) { return response }
                 }
-                group.addTask { try await Task.sleep(nanoseconds: left * 1_000_000); throw MemoedApplePortError.deadline }
+                group.addTask { try await Task.sleep(nanoseconds: generationLeft * 1_000_000); throw MemoedApplePortError.deadline }
                 defer { group.cancelAll() }
                 return try await group.next()!
             }

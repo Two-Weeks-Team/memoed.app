@@ -1,0 +1,142 @@
+//! Tokenizer observations are bound to the exact pending SDK request. A declared
+//! envelope/profile is a limit, not evidence that the actual prompt fits it.
+use super::{Authority, Effect, InferenceMode, RunState};
+use crate::{CoreResult, ErrorCode, MAX_REVISION};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenMeasurementMethod {
+    FirebaseCloudCountTokens,
+    ChromePromptMeasureContext,
+    FirebaseAndroidOnDeviceCountTokens,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputMeasurement {
+    pub method: TokenMeasurementMethod,
+    pub payload_sha256: String,
+    pub media_sha256: Option<String>,
+    pub sdk_version: String,
+    pub model_id: String,
+    pub model_config_digest: String,
+    pub total_tokens: u64,
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub complete_envelope: bool,
+    pub response_sha256: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputAdmission {
+    pub permitted: bool,
+    pub reason: &'static str,
+    pub maximum_input_tokens: u32,
+    pub measured_input_tokens: u64,
+}
+/// Read-only, immediately before generation. The Shell supplies an authentic
+/// tokenizer response and fresh authority. Neither this pure check nor a JSON
+/// snapshot provides authentication, atomic server reservation or crash storage.
+pub fn admit_input(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+    measurements: &[InputMeasurement],
+) -> CoreResult<InputAdmission> {
+    super::workflow::validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if now > MAX_REVISION || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    let Some(Effect::InvokeSdk { request, .. }) = &state.pending else {
+        return Err(ErrorCode::InvalidState.into());
+    };
+    let maximum = request
+        .envelope
+        .input_token_upper_bound
+        .min(request.model_profile.input_token_limit)
+        .min(super::policy::app_task_limits(request.task).0);
+    let decision = |reason| InputAdmission {
+        permitted: reason == "input_verified",
+        reason,
+        maximum_input_tokens: maximum,
+        measured_input_tokens: measurements
+            .iter()
+            .map(|m| m.total_tokens)
+            .max()
+            .unwrap_or(0),
+    };
+    if now >= state.deadline() || now >= request.deadline_ms {
+        return Ok(decision("execution_expired"));
+    }
+    if !state.authority_matches(authority, now) {
+        return Ok(decision("authority_changed"));
+    }
+    use TokenMeasurementMethod::{
+        ChromePromptMeasureContext, FirebaseAndroidOnDeviceCountTokens, FirebaseCloudCountTokens,
+    };
+    let local_method = if request.surface == super::Surface::FirebaseAndroid {
+        FirebaseAndroidOnDeviceCountTokens
+    } else {
+        ChromePromptMeasureContext
+    };
+    let required: &[TokenMeasurementMethod] = match request.mode {
+        InferenceMode::OnlyInCloud => &[FirebaseCloudCountTokens],
+        InferenceMode::OnlyOnDevice => std::slice::from_ref(&local_method),
+        _ => &[FirebaseCloudCountTokens, local_method.clone()],
+    };
+    if measurements.len() != required.len()
+        || required
+            .iter()
+            .any(|method| measurements.iter().filter(|m| &m.method == method).count() != 1)
+    {
+        return Ok(decision("measurement_route_unverified"));
+    }
+    for measurement in measurements {
+        let model = match measurement.method {
+            FirebaseCloudCountTokens => request.model_profile.cloud_model.as_deref(),
+            FirebaseAndroidOnDeviceCountTokens => {
+                if request.surface != super::Surface::FirebaseAndroid
+                    || request.sdk_version != "18.2.0+ondevice16.0.0-beta08"
+                {
+                    return Ok(decision("measurement_route_unverified"));
+                }
+                request.model_profile.local_model.as_deref()
+            }
+            ChromePromptMeasureContext => {
+                if request.surface != super::Surface::FirebaseWeb || request.sdk_version != "13.3.0"
+                {
+                    return Ok(decision("measurement_route_unverified"));
+                }
+                request.model_profile.local_model.as_deref()
+            }
+        };
+        if measurement.payload_sha256 != request.payload.sha256
+            || measurement.media_sha256 != super::request::media_digest(&request.media)?
+            || measurement.sdk_version != request.sdk_version
+            || Some(measurement.model_id.as_str()) != model
+            || measurement.model_config_digest != request.model_profile.config_digest
+            || !measurement.complete_envelope
+            || measurement.response_sha256.len() != 64
+            || !measurement
+                .response_sha256
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit())
+            || measurement.total_tokens == 0
+            || measurement.total_tokens > MAX_REVISION
+            || measurement.started_at_ms < request.dispatched_at_ms
+            || measurement.started_at_ms > measurement.finished_at_ms
+            || measurement.finished_at_ms > now
+            || now - measurement.finished_at_ms > 30_000
+        {
+            return Ok(decision("measurement_identity_mismatch"));
+        }
+        if measurement.total_tokens > u64::from(maximum) {
+            return Ok(decision("input_token_limit_exceeded"));
+        }
+    }
+    Ok(decision("input_verified"))
+}

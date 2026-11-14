@@ -10,13 +10,29 @@ function classify(error,signal){
  const status=error?.customErrorData?.status??error?.customData?.status;
  if(signal?.aborted||error?.name==='AbortError')return 'deadline';
  if(status===429)return 'rate_limited';if(status===401||status===403)return 'permission_denied';
- if(error?.code==='ai/unsupported')return 'unsupported';
+ if(error?.code==='ai/unsupported'||/^LOCAL_(MEASUREMENT|MEDIA)/.test(error?.message??''))return 'unsupported';
  if(error?.code==='ai/invalid-schema'||error?.code==='ai/request-error')return 'invalid_response';
  return 'unknown';
 }
+const localCreateOptions=signal=>({expectedInputs:[{type:'text',languages:['en']}],expectedOutputs:[{type:'text',languages:['en']}],signal});
+/** Official Chrome Prompt API only, same stateless messages/options as the
+ * pinned Firebase adapter. No generation or remote token-count fallback. */
+export async function measureChromeInput(request,{signal}={}) {
+ if(!globalThis.isSecureContext||!globalThis.navigator?.userAgentData?.brands?.some(b=>b.brand==='Google Chrome'&&Number(b.version)>=157)||typeof globalThis.LanguageModel!=='function')throw new Error('LOCAL_MEASUREMENT_UNAVAILABLE');
+ if(request.media?.audioSegments?.length||request.media?.frames?.length)throw new Error('LOCAL_MEDIA_MEASUREMENT_UNVERIFIED');
+ const options=localCreateOptions(signal);
+ if(await LanguageModel.availability(options)!=='available')throw new Error('LOCAL_MEASUREMENT_NOT_READY');
+ const session=await LanguageModel.create(options);
+ try{
+  if(typeof session.measureContextUsage!=='function'||session.contextUsage!==0)throw new Error('LOCAL_MEASUREMENT_UNAVAILABLE');
+  const totalTokens=await session.measureContextUsage([{role:'user',content:[{type:'text',value:request.payload.content.prompt}]}],{responseConstraint:request.payload.content.schema,signal});
+  if(!Number.isSafeInteger(totalTokens)||totalTokens<0||totalTokens>session.contextWindow)throw new Error('LOCAL_INPUT_TOO_LARGE');
+  return {totalTokens,contextWindow:session.contextWindow};
+ }finally{session.destroy();}
+}
 export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date.now,
- localGuard=async()=>false,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
- return async function invoke(effect,{signal}={}) {
+ localGuard=async()=>false,authorizeInput=async()=>({permitted:false}),measureLocalInput=measureChromeInput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
+ return async function invoke(effect,{signal,checkInput}={}) {
   const fail=(error,noDispatchVerified)=>({type:'sdk_failed',effectId:effect.id,error,noDispatchVerified});
   const r=effect.request;
   if(effect.kind!=='invoke_sdk'||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
@@ -43,8 +59,25 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    const mode=firebaseAi.InferenceMode[r.mode.toUpperCase()];if(!mode)return fail('unsupported',true);
    const model=firebaseAi.getGenerativeModel(await createAi(r),{
     mode,inCloudParams:{model:r.modelProfile.cloudModel,generationConfig:config},
-    onDeviceParams:{createOptions:{expectedInputs:[{type:'text',languages:['en']}],expectedOutputs:[{type:'text',languages:['en']}],signal:bounded},promptOptions:{responseConstraint:content.schema,signal:bounded}}
+    onDeviceParams:{createOptions:localCreateOptions(bounded),promptOptions:{responseConstraint:content.schema,signal:bounded}}
    });
+   const measurements=[];
+   const measurement=async(method,modelId,operation)=>{
+    const startedAtMs=clock(),response=await operation(),finishedAtMs=clock();
+    if(!Number.isSafeInteger(response.totalTokens)||response.totalTokens<0)throw new Error('INVALID_TOKEN_COUNT');
+    measurements.push({method,modelId,sdkVersion,modelConfigDigest:r.modelProfile.configDigest,
+     payloadSha256:r.payload.sha256,mediaSha256:r.media?await digest(encoder.encode(JSON.stringify(ordered(r.media)))):null,
+     totalTokens:response.totalTokens,startedAtMs,finishedAtMs,completeEnvelope:true,
+     responseSha256:await digest(encoder.encode(JSON.stringify(ordered(response))))});
+   };
+   // Local measurement never calls countTokens: the pinned hybrid SDK's
+   // countTokens method reaches cloud for PREFER, even if generation is local.
+   if(r.mode!=='only_in_cloud')await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
+   if(r.mode!=='only_on_device')await measurement('firebase_cloud_count_tokens',r.modelProfile.cloudModel,
+    ()=>model.countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
+   const admission=await (checkInput??authorizeInput)(measurements);
+   if(!admission?.permitted)return fail('input_rejected',true);
+   if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const startedAtMs=clock();await onDispatch(effect);invoked=true;
    const result=await model.generateContent(parts,{signal:bounded});
    const finishedAtMs=clock();const response=result.response;

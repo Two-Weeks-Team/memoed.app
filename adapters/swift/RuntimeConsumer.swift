@@ -21,14 +21,15 @@ private actor SyntheticPorts: MemoedPorts {
     var epoch = 1, observedAt = 1100
     func setAuthority(epoch: Int, observedAt: Int) { self.epoch = epoch; self.observedAt = observedAt }
     let lostReservation: Bool
-    init(lostReservation: Bool = false) { self.lostReservation = lostReservation }
+    let inputTokens: Int?
+    init(lostReservation: Bool = false, inputTokens: Int? = nil) { self.lostReservation = lostReservation; self.inputTokens = inputTokens }
     func authority() throws -> Data {
         try encode(["ownerId": "synthetic-owner", "scopeDigest": "synthetic-scope-1", "epoch": epoch,
                     "sourceRevision": 1, "cloudAi": true, "sync": false, "share": false,
                     "deleted": false, "observedAtMs": observedAt, "leaseGeneration": 1,
                     "serverSequence": 1, "sourceVersions": []] as [String: Any])
     }
-    func execute(effect: Data) throws -> Data {
+    func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
         let e = try object(effect), id = e["id"] as! String
         switch e["kind"] as! String {
         case "refresh_authority": return try encode(["type": "authority_refreshed", "effectId": id])
@@ -36,8 +37,17 @@ private actor SyntheticPorts: MemoedPorts {
             if lostReservation { throw MemoedRuntimeError.missingRun }
             return try encode(["type": "reservation_committed", "effectId": id, "receiptId": "synthetic-" + id])
         case "invoke_sdk":
-            calls += 1
             let request = e["request"] as! [String: Any]
+            if let inputTokens {
+                let profile = request["modelProfile"] as! [String: Any], payload = request["payload"] as! [String: Any]
+                let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "sdkVersion": request["sdkVersion"]!,
+                    "modelId": profile["cloudModel"]!, "modelConfigDigest": profile["configDigest"]!, "payloadSha256": payload["sha256"]!,
+                    "mediaSha256": NSNull(), "totalTokens": inputTokens, "startedAtMs": 1100, "finishedAtMs": 1100,
+                    "completeEnvelope": true, "responseSha256": String(repeating: "a", count: 64)]
+                let admission = try object(await context.checkInput(encode([measurement])))
+                if admission["permitted"] as? Bool != true { return try encode(["type": "sdk_failed", "effectId": id, "error": "input_rejected", "noDispatchVerified": true]) }
+            }
+            calls += 1
             let output: [String: Any] = e["task"] as? String == "plan"
                 ? ["type": "plan", "steps": []]
                 : ["type": "explain", "claim": ["placeId": NSNull(), "visited": false, "sources": []]]
@@ -88,6 +98,15 @@ private actor SyntheticPorts: MemoedPorts {
                 let stillTwo = await ports.sdkCalls(); precondition(stillTwo == 2)
 
             }
+        }
+        for tokens in [1, 99999] {
+            let ports = SyntheticPorts(inputTokens: tokens), journal = SyntheticJournal()
+            let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
+            _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
+            let view = try object(await runtime.run()!)
+            precondition(view["status"] as? String == (tokens == 1 ? "completed" : "failed"))
+            let calls = await ports.sdkCalls(); precondition(calls == (tokens == 1 ? 2 : 0))
+            let count = await journal.outcomeCount(); precondition(count == (tokens == 1 ? 9 : 4))
         }
         let ports = SyntheticPorts(), journal = SyntheticJournal(rejectCommit: true)
         let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })

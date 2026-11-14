@@ -12,9 +12,10 @@ interface MemoedJournal {
     suspend fun recordOutcome(effect: String, event: String)
     suspend fun load(runId: String): String?
 }
+data class MemoedExecutionContext(val checkInput: suspend (String) -> String)
 interface MemoedPorts {
     suspend fun authority(): String
-    suspend fun execute(effect: String): String
+    suspend fun execute(effect: String, context: MemoedExecutionContext): String
 }
 /** The host serializes transport only. Rust owns all task/routing decisions. */
 class MemoedRuntime(
@@ -28,6 +29,16 @@ class MemoedRuntime(
     private val mutex = Mutex()
     private var current: JSONObject? = null
     private val operations = mutableMapOf<String, Deferred<String>>()
+    suspend fun checkInput(measurement: String): String = mutex.withLock {
+        val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
+        val id=state.getJSONObject("pending").getString("id");val snapshot=authority()
+        val measured=org.json.JSONArray(measurement)
+        val admission=response(JSONObject().put("schemaVersion",1).put("operation","runtime_input_admission")
+            .put("state",state).put("expectedRevision",state.getLong("revision")).put("nowMs",clock()).put("authority",snapshot).put("measurements",measured))
+        journal.recordOutcome(JSONObject().put("id",id).put("kind","measure_input").toString(),
+            JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measured).put("admission",admission).toString())
+        admission.toString()
+    }
     suspend fun snapshot(): String? = mutex.withLock { current?.toString() }
     suspend fun view(): String? = mutex.withLock { current?.getJSONObject("view")?.toString() }
     private fun freshCopy(value: JSONObject) = JSONObject(value.toString())
@@ -93,7 +104,7 @@ class MemoedRuntime(
             if (operations.containsKey(id) || !journal.claim(id)) return@withLock null
             if (effect.getString("kind") == "cancel_operation") operations[effect.getString("targetEffectId")]?.cancel()
             val encoded = effect.toString()
-            val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded) }
+            val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded, MemoedExecutionContext { checkInput(it) }) }
             operations[id] = task; task.start()
             Started(id, encoded, task)
         } ?: return false

@@ -20,7 +20,7 @@ private class SyntheticJournal : MemoedJournal {
     override suspend fun recordOutcome(effect: String, event: String) { mutex.withLock { outcomes.add(event) } }
     override suspend fun load(runId: String): String? = mutex.withLock { saved }
 }
-private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false) : MemoedPorts {
+private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false, private val inputTokens: Int? = null) : MemoedPorts {
     val calls = AtomicInteger()
     var epoch = 1
     var observedAt = 1100L
@@ -28,7 +28,7 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
     override suspend fun authority() = JSONObject().put("ownerId", "synthetic-owner").put("scopeDigest", "synthetic-scope-1")
         .put("epoch", epoch).put("sourceRevision", 1).put("cloudAi", true).put("sync", false).put("share", false)
         .put("deleted", false).put("observedAtMs", observedAt).put("leaseGeneration", 1).put("serverSequence", 1).put("sourceVersions", JSONArray()).toString()
-    override suspend fun execute(effect: String): String {
+    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
         val e = JSONObject(effect); val event = JSONObject().put("effectId", e.getString("id"))
         when (e.getString("kind")) {
             "refresh_authority" -> event.put("type", "authority_refreshed")
@@ -37,9 +37,18 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                 event.put("type", "reservation_committed").put("receiptId", "synthetic-" + e.getString("id"))
             }
             "invoke_sdk" -> {
+                val request = e.getJSONObject("request")
+                if(inputTokens != null) {
+                    val profile=request.getJSONObject("modelProfile")
+                    val measurement=JSONObject().put("method","firebase_cloud_count_tokens").put("sdkVersion",request.getString("sdkVersion"))
+                        .put("modelId",profile.getString("cloudModel")).put("modelConfigDigest",profile.getString("configDigest"))
+                        .put("payloadSha256",request.getJSONObject("payload").getString("sha256")).put("mediaSha256",JSONObject.NULL)
+                        .put("totalTokens",inputTokens).put("startedAtMs",1100).put("finishedAtMs",1100).put("completeEnvelope",true).put("responseSha256","a".repeat(64))
+                    if(!JSONObject(context.checkInput(JSONArray().put(measurement).toString())).getBoolean("permitted"))
+                        return event.put("type","sdk_failed").put("error","input_rejected").put("noDispatchVerified",true).toString()
+                }
                 calls.incrementAndGet(); entered.complete(Unit)
                 if (holdSdk) awaitCancellation()
-                val request = e.getJSONObject("request")
                 val output = if (e.getString("task") == "plan") JSONObject().put("type", "plan").put("steps", JSONArray())
                     else JSONObject().put("type", "explain").put("claim", JSONObject().put("placeId", JSONObject.NULL).put("visited", false).put("sources", JSONArray()))
                 event.put("type", "sdk_completed").put("request", request).put("provenance", "in_cloud")
@@ -80,6 +89,14 @@ fun main(args: Array<String>) = runBlocking {
                 check(hidden.getString("status") == "invalidated"); check(hidden.isNull("artifact")); check(ports.calls.get() == 2)
 
             }
+        }
+        for(tokens in listOf(1,99999)) {
+            val journal=SyntheticJournal();val ports=SyntheticPorts(inputTokens=tokens)
+            val runtime=MemoedRuntime(core,ports,journal,portScope) { 1100 }
+            runtime.start(fixture.getJSONObject("spec").toString(),fixture.getJSONObject("configuration").toString())
+            val view=JSONObject(runtime.run()!!)
+            check(view.getString("status")==if(tokens==1) "completed" else "failed")
+            check(ports.calls.get()==if(tokens==1) 2 else 0);check(journal.outcomes.size==if(tokens==1) 9 else 4)
         }
         val journal = SyntheticJournal(); val ports = SyntheticPorts()
         val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }

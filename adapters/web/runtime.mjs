@@ -44,6 +44,15 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    const snapshot=await authority(),expected=current.state.revision;
    return accept(core({schemaVersion:1,operation:'runtime_restore',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected);
   });},
+  checkInput(measurement){return queue(async()=>{
+   if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
+   const snapshot=await authority(),expected=current.state.revision;
+   const response=core({schemaVersion:1,operation:'runtime_input_admission',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,measurements:copy(measurement)});
+   if(!response?.ok)throw new Error(response?.error?.code??'INVALID_CORE_RESPONSE');
+   await journal.recordOutcome({id:current.state.pending.id,kind:'measure_input'},
+    {type:'input_measured',effectId:current.state.pending.id,measurements:copy(measurement),admission:copy(response.result)});
+   return copy(response.result);
+  });},
   send(event){return queue(()=>advance(copy(event)));},
   async step(){
    const started=await queue(async()=>{
@@ -58,7 +67,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
     const controller=new AbortController();operations.set(effect.id,controller);
     if(effect.kind==='cancel_operation')operations.get(effect.targetEffectId)?.abort();
     // Start outside the state lock; UI cancellation may advance while I/O waits.
-    const completion=Promise.resolve().then(()=>ports.execute(copy(effect),{signal:controller.signal})).then(
+    const completion=Promise.resolve().then(()=>ports.execute(copy(effect),{signal:controller.signal,checkInput:api.checkInput})).then(
       event=>({event}),()=>({event:{type:'effect_failed',effectId:effect.id,error:'unknown'}}));
     return {claimed:true,effect:copy(effect),completion};
    });

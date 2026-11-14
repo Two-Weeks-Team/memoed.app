@@ -17,7 +17,7 @@ if identity['rustTreeSha256'] != module.tree_hash(module.source_hashes()):
     raise SystemExit('WASM source differs: rebuild with bash scripts/core/check_wasm.sh')
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 files = {name: HERE / 'site' / name for name in ('index.html', 'style.css', 'app.mjs')}
-files.update({name: ROOT / 'adapters/web' / name for name in ('memoed.mjs', 'runtime.mjs')})
+files.update({name: ROOT / 'adapters/web' / name for name in ('memoed.mjs', 'runtime.mjs', 'indexeddb-journal.mjs')})
 files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm')})
 files['example.json'] = ROOT / 'fixtures/core/runtime-begin.json'
 for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm'):

@@ -1466,3 +1466,110 @@ fn vision_text_retains_only_the_exact_selected_frame_anchors() {
     assert_eq!(transcript["frameRefs"][0]["acquiredEndMs"], 110);
     assert!(transcript["anchor"].is_null());
 }
+
+fn input_admission_request(state: &Value, count: u64, now: u64) -> Value {
+    let request = &state["pending"]["request"];
+    json!({"schemaVersion":1,"operation":"runtime_input_admission","state":state,
+        "expectedRevision":state["revision"],"nowMs":now,
+        "authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,"sourceRevision":7,
+            "cloudAi":true,"sync":false,"share":false,"deleted":false,"observedAtMs":now,
+            "leaseGeneration":1,"serverSequence":10,"sourceVersions":[]},
+        "measurements":[{"method":"firebase_cloud_count_tokens","payloadSha256":request["payload"]["sha256"],
+            "mediaSha256":state["reservations"][0]["intent"]["mediaSha256"],
+            "sdkVersion":request["sdkVersion"],"modelId":request["modelProfile"]["cloudModel"],
+            "modelConfigDigest":request["modelProfile"]["configDigest"],"totalTokens":count,
+            "startedAtMs":1200,"finishedAtMs":1250,"completeEnvelope":true,
+            "responseSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]})
+}
+fn input_admission(state: &Value, count: u64, now: u64) -> Value {
+    run(&input_admission_request(state, count, now))
+}
+fn cloud_flight() -> Value {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["mode"] = json!("only_in_cloud");
+        bind_policy(p);
+    }
+    flight_from_spec(spec)
+}
+#[test]
+fn actual_input_measurement_checks_full_payload_before_generation() {
+    let r = cloud_flight();
+    let measured = input_admission(&r["result"]["state"], 1024, 1300);
+    assert_eq!(measured["result"]["permitted"], true);
+    assert_eq!(measured["result"]["maximumInputTokens"], 1024);
+    let oversized = input_admission(&r["result"]["state"], 1025, 1300);
+    assert_eq!(oversized["result"]["permitted"], false);
+    assert_eq!(oversized["result"]["reason"], "input_token_limit_exceeded");
+}
+#[test]
+fn cloud_count_tokens_is_not_a_measurement_of_on_device_or_hybrid_input() {
+    let r = in_flight();
+    assert_eq!(
+        input_admission(&r["result"]["state"], 12, 1300)["result"]["reason"],
+        "measurement_route_unverified"
+    );
+}
+#[test]
+fn input_measurement_does_not_extend_deadlines_or_stale_authority() {
+    let r = cloud_flight();
+    assert_eq!(
+        input_admission(&r["result"]["state"], 12, 46000)["result"]["reason"],
+        "execution_expired"
+    );
+}
+
+#[test]
+fn hybrid_token_admission_requires_both_actual_route_measurements() {
+    let r = in_flight();
+    let mut request = input_admission_request(&r["result"]["state"], 12, 1300);
+    let mut local = request["measurements"][0].clone();
+    local["method"] = json!("chrome_prompt_measure_context");
+    local["modelId"] = json!("chrome-managed");
+    request["measurements"].as_array_mut().unwrap().push(local);
+    assert_eq!(run(&request)["result"]["permitted"], true);
+    request["measurements"][1]["totalTokens"] = json!(1025);
+    assert_eq!(
+        run(&request)["result"]["reason"],
+        "input_token_limit_exceeded"
+    );
+}
+#[test]
+fn input_token_admission_rejects_foreign_stale_future_and_incomplete_observations() {
+    let r = cloud_flight();
+    for (field, value) in [
+        ("payloadSha256", json!("wrong")),
+        ("mediaSha256", json!("wrong")),
+        ("sdkVersion", json!("future")),
+        ("modelId", json!("other-model")),
+        ("modelConfigDigest", json!("other-config")),
+        ("completeEnvelope", json!(false)),
+        ("startedAtMs", json!(1000)),
+        ("finishedAtMs", json!(1301)),
+        ("totalTokens", json!(0)),
+        ("responseSha256", json!("not-a-hash")),
+    ] {
+        let mut request = input_admission_request(&r["result"]["state"], 12, 1300);
+        request["measurements"][0][field] = value;
+        assert_eq!(run(&request)["result"]["permitted"], false, "{field}");
+    }
+    let mut request = input_admission_request(&r["result"]["state"], 12, 1300);
+    request["authority"]["epoch"] = json!(5);
+    assert_eq!(run(&request)["result"]["reason"], "authority_changed");
+}
+#[test]
+fn provider_usage_over_the_input_or_output_envelope_is_consumed_but_never_published() {
+    for (input, output) in [(1025, 1), (1, 257)] {
+        let r = in_flight();
+        let mut event = success_event(&r, json!({"type":"plan","steps":[]}));
+        event["observation"]["usage"] = json!({"inputTokens":input,"outputTokens":output,"thinkingTokens":null,"cachedTokens":null});
+        let completed = advance(&r["result"]["state"], event, 1300);
+        assert_eq!(completed["result"]["state"]["status"], "failed");
+        assert_eq!(completed["result"]["state"]["ledger"]["committed"], 1);
+        assert!(completed["result"]["view"]["artifact"].is_null());
+        assert_eq!(
+            completed["result"]["state"]["traces"][0]["observation"]["usage"]["inputTokens"],
+            input
+        );
+    }
+}

@@ -301,6 +301,7 @@ pub enum SdkFailure {
     Unavailable,
     PermissionDenied,
     InvalidResponse,
+    InputRejected,
     Deadline,
     Unsupported,
     Unknown,

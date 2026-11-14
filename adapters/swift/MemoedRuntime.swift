@@ -8,10 +8,13 @@ public protocol MemoedJournal: Sendable {
     func recordOutcome(effect: Data, event: Data) async throws
     func load(runID: String) async throws -> Data?
 }
+public struct MemoedExecutionContext: Sendable {
+    public let checkInput: @Sendable (Data) async throws -> Data
+}
 public protocol MemoedPorts: Sendable {
     func authority() async throws -> Data
     /// Official SDK/OS/Store effects only. Task decisions remain in Rust.
-    func execute(effect: Data) async throws -> Data
+    func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data
 }
 public enum MemoedRuntimeError: Error {
     case invalidJSON, invalidCoreResponse, alreadyStarted, notStarted, busy
@@ -105,6 +108,18 @@ public actor MemoedRuntime {
                                            "state": object(current)["state"] as Any, "expectedRevision": expected,
                                            "nowMs": clock(), "authority": object(authority)])), expected: expected)
     }
+    public func checkInput(measurement: Data) async throws -> Data {
+        await lock(); defer { unlock() }
+        guard let current, let state = try object(current)["state"] as? [String: Any],
+              let pending = state["pending"] as? [String: Any], let id = pending["id"] as? String else { throw MemoedRuntimeError.notStarted }
+        let authority = try await freshAuthority()
+        let root = try object(core(bytes(["schemaVersion": 1, "operation": "runtime_input_admission", "state": state,
+                                          "expectedRevision": revision(), "nowMs": clock(), "authority": object(authority), "measurements": JSONSerialization.jsonObject(with: measurement)])))
+        guard root["ok"] as? Bool == true, let admission = root["result"] else { throw MemoedRuntimeError.invalidCoreResponse }
+        try await journal.recordOutcome(effect: bytes(["id": id, "kind": "measure_input"]),
+                                         event: bytes(["type": "input_measured", "effectId": id, "measurements": JSONSerialization.jsonObject(with: measurement), "admission": admission]))
+        return try bytes(admission)
+    }
     public func snapshot() -> Data? { current }
     public func view() throws -> Data? {
         try current.map { try bytes(object($0)["view"] as Any) }
@@ -152,7 +167,8 @@ public actor MemoedRuntime {
             operations[target]?.cancel()
         }
         let data = try bytes(effect), ports = self.ports
-        let task = Task { try await ports.execute(effect: data) }
+        let context = MemoedExecutionContext(checkInput: { [self] measurements in try await self.checkInput(measurement: measurements) })
+        let task = Task { try await ports.execute(effect: data, context: context) }
         operations[id] = task
         return (id, data, task)
     }

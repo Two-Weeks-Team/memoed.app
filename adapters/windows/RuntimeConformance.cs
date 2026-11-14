@@ -22,7 +22,7 @@ internal static class RuntimeConformance
         public Task RecordOutcomeAsync(string effect, string result) { lock (gate) Outcomes++; return Task.CompletedTask; }
         public Task<string?> LoadAsync(string id) { lock (gate) return Task.FromResult(saved); }
     }
-    private sealed class Ports(bool lostAck = false, bool holdSdk = false) : IMemoedPorts
+    private sealed class Ports(bool lostAck = false, bool holdSdk = false, int? inputTokens = null) : IMemoedPorts
     {
         public int Calls;
         public int Epoch = 1;
@@ -34,7 +34,7 @@ internal static class RuntimeConformance
             ["deleted"] = false, ["observedAtMs"] = ObservedAt, ["leaseGeneration"] = 1,
             ["serverSequence"] = 1, ["sourceVersions"] = new JsonArray()
         }.ToJsonString());
-        public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation)
+        public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context)
         {
             var e = JsonNode.Parse(effect)!; var id = e["id"]!.GetValue<string>();
             var result = new JsonObject { ["effectId"] = id };
@@ -45,9 +45,18 @@ internal static class RuntimeConformance
                     if (lostAck) throw new InvalidOperationException("ACK_LOST");
                     result["type"] = "reservation_committed"; result["receiptId"] = "synthetic-" + id; break;
                 case "invoke_sdk":
+                    var request = e["request"]!;
+                    if(inputTokens is int tokens) {
+                        var profile=request["modelProfile"]!;
+                        var measurement=new JsonObject { ["method"]="firebase_cloud_count_tokens",["sdkVersion"]=request["sdkVersion"]!.DeepClone(),
+                            ["modelId"]=profile["cloudModel"]!.DeepClone(),["modelConfigDigest"]=profile["configDigest"]!.DeepClone(),
+                            ["payloadSha256"]=request["payload"]!["sha256"]!.DeepClone(),["mediaSha256"]=null,["totalTokens"]=tokens,
+                            ["startedAtMs"]=1100,["finishedAtMs"]=1100,["completeEnvelope"]=true,["responseSha256"]=new string('a',64) };
+                        var admission=JsonNode.Parse(await context.CheckInput(new JsonArray(measurement).ToJsonString()))!;
+                        if(!admission["permitted"]!.GetValue<bool>()) { result["type"]="sdk_failed";result["error"]="input_rejected";result["noDispatchVerified"]=true;return result.ToJsonString(); }
+                    }
                     Interlocked.Increment(ref Calls); Entered.TrySetResult();
                     if (holdSdk) await Task.Delay(Timeout.Infinite, cancellation);
-                    var request = e["request"]!;
                     var output = e["task"]!.GetValue<string>() == "plan"
                         ? new JsonObject { ["type"] = "plan", ["steps"] = new JsonArray() }
                         : new JsonObject { ["type"] = "explain", ["claim"] = new JsonObject { ["placeId"] = null, ["visited"] = false, ["sources"] = new JsonArray() } };
@@ -97,6 +106,13 @@ internal static class RuntimeConformance
                 Check(hidden["status"]!.GetValue<string>() == "invalidated"); Check(hidden["artifact"] == null); Check(ports.Calls == 2);
 
             }
+        }
+        foreach(var tokens in new[] { 1,99999 }) {
+            var ports=new Ports(inputTokens:tokens);var journal=new Journal();
+            var runtime=new MemoedRuntime(Core,ports,journal,()=>1100);await runtime.StartAsync(spec,config);
+            var view=JsonNode.Parse((await runtime.RunAsync())!)!;
+            Check(view["status"]!.GetValue<string>()==(tokens==1?"completed":"failed"));
+            Check(ports.Calls==(tokens==1?2:0));Check(journal.Outcomes==(tokens==1?9:4));
         }
         var expiredPorts = new Ports(); var expiredJournal = new Journal();
         var original = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 1100);

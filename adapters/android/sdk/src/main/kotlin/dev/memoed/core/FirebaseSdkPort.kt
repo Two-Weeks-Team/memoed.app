@@ -18,6 +18,7 @@ class MemoedFirebaseSdkPort(
     private val app: suspend () -> FirebaseApp,
     private val localGuard: suspend (String) -> Boolean = { false },
     private val resolveMedia: suspend (String) -> ByteArray = { error("MEDIA_PORT_MISSING") },
+    private val authorizeInput: suspend (String) -> String = { "{\"permitted\":false}" },
     private val beforeDispatch: suspend (String) -> Unit = {},
     private val sdkVersion: String = "18.2.0+ondevice16.0.0-beta08",
     private val clock: () -> Long = System::currentTimeMillis,
@@ -50,7 +51,7 @@ class MemoedFirebaseSdkPort(
             else -> error("UNSUPPORTED_SCHEMA")
         }
     }
-    suspend fun invoke(effect: String): String {
+    suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput): String {
         val e = JSONObject(effect); val id = e.getString("id"); var invoked = false
         fun fail(reason: String) = JSONObject().put("type", "sdk_failed").put("effectId", id).put("error", reason).put("noDispatchVerified", !invoked).toString()
         try {
@@ -98,13 +99,28 @@ class MemoedFirebaseSdkPort(
             val ai = FirebaseAI.getInstance(app(), GenerativeBackend.googleAI())
             val model = ai.generativeModel(modelName = r.getJSONObject("modelProfile").getString("cloudModel"), generationConfig = config,
                 requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(mode, maxOutputTokens = content.getInt("maxOutputTokens")))
+            val input = listOf(parts.build())
+            val measurements = JSONArray()
+            val profile = r.getJSONObject("modelProfile")
+            suspend fun measure(route: InferenceMode, method: String, modelId: String) {
+                val measureModel = ai.generativeModel(modelName = profile.getString("cloudModel"), generationConfig = config,
+                    requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(route, maxOutputTokens = content.getInt("maxOutputTokens")))
+                val started = clock(); val count = withTimeout(left()) { measureModel.countTokens(input) }; val finished = clock()
+                measurements.put(JSONObject().put("method",method).put("payloadSha256",payload.getString("sha256"))
+                    .put("mediaSha256",r.optJSONObject("media")?.let { sha(canonical(it).toByteArray(Charsets.UTF_8)) } ?: JSONObject.NULL)
+                    .put("sdkVersion",sdkVersion).put("modelId",modelId).put("modelConfigDigest",profile.getString("configDigest"))
+                    .put("totalTokens",count.totalTokens).put("startedAtMs",started).put("finishedAtMs",finished).put("completeEnvelope",true)
+                    .put("responseSha256",sha(canonical(JSONObject().put("totalTokens",count.totalTokens)).toByteArray(Charsets.UTF_8))))
+            }
+            if(selected != "only_in_cloud") measure(InferenceMode.ONLY_ON_DEVICE,"firebase_android_on_device_count_tokens",profile.getString("localModel"))
+            if(selected != "only_on_device") measure(InferenceMode.ONLY_IN_CLOUD,"firebase_cloud_count_tokens",profile.getString("cloudModel"))
+            if(!JSONObject(inputAdmission(measurements.toString())).optBoolean("permitted",false)) return fail("input_rejected")
             beforeDispatch(effect);val started = clock();val remaining = left();invoked = true
-            val response = withTimeout(remaining) { model.generateContent(listOf(parts.build())) }
+            val response = withTimeout(remaining) { model.generateContent(input) }
             val finished = clock();val local = response.inferenceSource == InferenceSource.ON_DEVICE;val cloud = response.inferenceSource == InferenceSource.IN_CLOUD
             val usage = response.usageMetadata?.let { u -> JSONObject().put("inputTokens", u.promptTokenCount).put("outputTokens", u.candidatesTokenCount ?: JSONObject.NULL).put("thinkingTokens", u.thoughtsTokenCount).put("cachedTokens", u.cachedContentTokenCount) } ?: JSONObject.NULL
             val reason = response.candidates.firstOrNull()?.finishReason
             val finish = when { reason == FinishReason.STOP -> "stop"; local && reason == null -> "stop"; reason == FinishReason.MAX_TOKENS -> "max_tokens"; reason == FinishReason.SAFETY -> "safety"; else -> "other" }
-            val profile = r.getJSONObject("modelProfile")
             return JSONObject().put("type", "sdk_returned").put("effectId", id).put("request", r).put("provenance", if(local) "on_device" else if(cloud) "in_cloud" else "unknown")
                 .put("observedLocal", if(local) 1 else 0).put("observedCloud", if(cloud) 1 else 0).put("verifiedUnused", 0).put("finishReason", finish).put("rawOutput", response.text ?: "")
                 .put("observation", JSONObject().put("sdkVersion", sdkVersion).put("modelId", if(local) profile.getString("localModel") else profile.getString("cloudModel"))

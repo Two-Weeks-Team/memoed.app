@@ -92,6 +92,17 @@ pub enum Request {
         now_ms: u64,
         authority: runtime::Authority,
     },
+    RuntimeInputAdmission {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<runtime::RunState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        authority: runtime::Authority,
+        measurements: Vec<runtime::InputMeasurement>,
+    },
     RuntimePolicy {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -142,6 +153,7 @@ pub enum Request {
 pub enum Decision {
     Runtime(Box<runtime::RuntimeResult>),
     RuntimePolicy(runtime::PolicyDecision),
+    InputAdmission(runtime::InputAdmission),
     Audio(AudioReport),
     Record(Box<Record>),
     Projection(Projection),
@@ -184,6 +196,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         | Request::RuntimePrepareEffect { schema_version, .. }
         | Request::RuntimeRestore { schema_version, .. }
         | Request::RuntimePolicy { schema_version, .. }
+        | Request::RuntimeInputAdmission { schema_version, .. }
         | Request::AudioGate { schema_version, .. }
         | Request::Create { schema_version, .. }
         | Request::Apply { schema_version, .. }
@@ -228,6 +241,15 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             ..
         } => runtime::restore_run(&state, expected_revision, now_ms, &authority)
             .map(|r| Decision::Runtime(Box::new(r))),
+        Request::RuntimeInputAdmission {
+            state,
+            expected_revision,
+            now_ms,
+            authority,
+            measurements,
+            ..
+        } => runtime::admit_input(&state, expected_revision, now_ms, &authority, &measurements)
+            .map(Decision::InputAdmission),
         Request::RuntimePolicy { policy, .. } => {
             Ok(Decision::RuntimePolicy(runtime::select_policy(&policy)))
         }

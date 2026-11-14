@@ -46,6 +46,12 @@ fn observation_matches(
             .flatten()
             .all(valid_number)
                 && !matches!((u.cached_tokens, u.input_tokens), (Some(c), Some(i)) if c > i)
+                && u.input_tokens.is_none_or(|n| {
+                    n <= u64::from(r.envelope.input_token_upper_bound)
+                        .min(u64::from(r.model_profile.input_token_limit))
+                })
+                && u.output_tokens
+                    .is_none_or(|n| n <= u64::from(r.envelope.output_tokens))
         })
 }
 pub(super) fn step_tasks(s: &RunSpec) -> Vec<Task> {
@@ -173,7 +179,7 @@ impl RunState {
             .and_then(|m| m.audio_segments.first().map(|a| a.id.clone()))
             .unwrap_or_else(|| self.spec.input_ref.clone())
     }
-    fn authority_matches(&self, a: &Authority, now: u64) -> bool {
+    pub(super) fn authority_matches(&self, a: &Authority, now: u64) -> bool {
         self.source_authority_matches(a, now)
             && a.lease_generation == self.spec.lease.generation
             && now < self.spec.lease.expires_at_ms
@@ -422,7 +428,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
     }
     Ok(state.finish())
 }
-fn validate_state(s: &RunState) -> CoreResult<()> {
+pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     validate_spec(&s.spec)?;
     if !s.valid_reservations()
         || s.revision == 0

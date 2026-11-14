@@ -7,10 +7,11 @@ public interface IMemoedJournal
     Task RecordOutcomeAsync(string effect, string result);
     Task<string?> LoadAsync(string runId);
 }
+public sealed record MemoedExecutionContext(Func<string,Task<string>> CheckInput);
 public interface IMemoedPorts
 {
     Task<string> AuthorityAsync();
-    Task<string> ExecuteAsync(string effect, CancellationToken cancellation);
+    Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context);
 }
 /// <summary>Transport/outbox pump; Rust owns workflows, routing and recovery.</summary>
 public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
@@ -42,6 +43,21 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         if (!await journal.CommitAsync(expected, next.ToJsonString())) throw new InvalidOperationException("STATE_CAS_CONFLICT");
         current = (JsonObject)next.DeepClone();
         var view=next["view"]!.ToJsonString();onView?.Invoke(view);return view;
+    }
+    public async Task<string> CheckInputAsync(string measurement)
+    {
+        await serial.WaitAsync();
+        try
+        {
+            var state=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
+            var id=state["pending"]!["id"]!.GetValue<string>();var authority=await AuthorityAsync();var measured=JsonNode.Parse(measurement)!.AsArray();
+            var admission=Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_input_admission",["state"]=Clone(state),
+                ["expectedRevision"]=state["revision"]!.GetValue<long>(),["nowMs"]=Now,["authority"]=authority,["measurements"]=measured });
+            await journal.RecordOutcomeAsync(new JsonObject { ["id"]=id,["kind"]="measure_input" }.ToJsonString(),
+                new JsonObject { ["type"]="input_measured",["effectId"]=id,["measurements"]=Clone(measured),["admission"]=Clone(admission) }.ToJsonString());
+            return admission.ToJsonString();
+        }
+        finally { serial.Release(); }
     }
     public async Task<string?> SnapshotAsync()
     {
@@ -121,7 +137,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             if (effect["kind"]!.GetValue<string>() == "cancel_operation" &&
                 operations.TryGetValue(effect["targetEffectId"]!.GetValue<string>(), out var target)) target.Cancel();
             var cancellation = new CancellationTokenSource(); operations[id] = cancellation;
-            completion = Task.Run(() => ports.ExecuteAsync(effect.ToJsonString(), cancellation.Token));
+            completion = Task.Run(() => ports.ExecuteAsync(effect.ToJsonString(), cancellation.Token, new MemoedExecutionContext(CheckInputAsync)));
         }
         finally { serial.Release(); }
         string @event;
