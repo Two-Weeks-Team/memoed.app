@@ -86,6 +86,45 @@ pub struct DispatchBound {
     pub cloud_maximum: u16,
     /// Host evidence for this exact SDK/config/transport, not a universal SDK promise.
     pub evidence_id: String,
+    #[serde(default)]
+    pub binding: Option<DispatchBinding>,
+}
+/// Evidence names an exact caller contract; it is supplied by the authenticated
+/// host, never by model output. It is not provider-internal billing attestation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DispatchBinding {
+    pub platform: Platform,
+    pub surface: Surface,
+    pub sdk_version: String,
+    pub mode: InferenceMode,
+    pub task: Task,
+    pub features: Vec<Feature>,
+    pub transport_id: String,
+    pub model_profile_id: String,
+    pub model_config_digest: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modality {
+    Text,
+    Image,
+    Audio,
+    Video,
+    Document,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelProfile {
+    pub id: String,
+    pub cloud_model: Option<String>,
+    pub local_model: Option<String>,
+    pub config_digest: String,
+    pub evidence_id: String,
+    pub input_token_limit: u32,
+    pub output_token_limit: u32,
+    pub modalities: Vec<Modality>,
+    pub features: Vec<Feature>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,6 +134,10 @@ pub struct PolicyInput {
     pub cloud_allowed: bool,
     pub local_allowed: bool,
     pub task: Task,
+    #[serde(default)]
+    pub transport_id: String,
+    #[serde(default)]
+    pub model_profile: Option<ModelProfile>,
     pub features: Vec<Feature>,
     pub input: InputEnvelope,
     pub dispatch_bound: Option<DispatchBound>,
@@ -134,6 +177,8 @@ pub enum PolicyReason {
     DispatchBoundUnverified,
     AttemptBudgetExhausted,
     ExplicitCompanionRequired,
+    ModelProfileUnverified,
+    ModelProfileUnsupported,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -172,7 +217,7 @@ fn known_contract(h: &HostCapabilities) -> bool {
             | (
                 Platform::Ios | Platform::Macos,
                 Surface::FirebaseApple,
-                "13.1.1"
+                "13.1.1" | "13.2.0"
             )
     )
 }
@@ -222,6 +267,43 @@ fn local_input(p: &PolicyInput) -> bool {
         Surface::FirebaseWeb => i.input_token_upper_bound <= 9216 && i.image_count <= 1,
         _ => false,
     }
+}
+fn identity(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+fn model_supports(p: &PolicyInput, m: &ModelProfile, route: Route) -> bool {
+    [&m.id, &m.config_digest, &m.evidence_id, &p.transport_id]
+        .into_iter()
+        .all(|s| identity(s))
+        && (route == Route::LocalOnly || m.cloud_model.as_deref().is_some_and(identity))
+        && (route == Route::CloudOnly || m.local_model.as_deref().is_some_and(identity))
+        && m.input_token_limit >= p.input.input_token_upper_bound
+        && m.output_token_limit >= p.input.output_tokens
+        && m.modalities.len() <= 5
+        && !m
+            .modalities
+            .iter()
+            .enumerate()
+            .any(|(i, v)| m.modalities[..i].contains(v))
+        && m.features.len() <= 10
+        && !m
+            .features
+            .iter()
+            .enumerate()
+            .any(|(i, v)| m.features[..i].contains(v))
+        && p.features.iter().all(|f| m.features.contains(f))
+        && [
+            (true, Modality::Text),
+            (p.input.image_count > 0, Modality::Image),
+            (p.input.audio_ms > 0, Modality::Audio),
+            (p.input.video_ms > 0, Modality::Video),
+            (p.input.document_count > 0, Modality::Document),
+        ]
+        .into_iter()
+        .all(|(needed, modality)| !needed || m.modalities.contains(&modality))
 }
 /// Pure route eligibility. The runtime must still verify scope, model profile, live
 /// authority, deadline and an atomic host reservation before issuing an SDK effect.
@@ -305,10 +387,39 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
             return d;
         }
     };
+    let Some(profile) = &p.model_profile else {
+        return PolicyDecision::blocked(ModelProfileUnverified);
+    };
+    if !model_supports(p, profile, route) {
+        return PolicyDecision::blocked(ModelProfileUnsupported);
+    }
     let Some(bound) = &p.dispatch_bound else {
         return PolicyDecision::blocked(DispatchBoundUnverified);
     };
-    if bound.maximum == 0
+    let Some(binding) = &bound.binding else {
+        return PolicyDecision::blocked(DispatchBoundUnverified);
+    };
+    if binding.platform != p.host.platform
+        || binding.surface != p.host.surface
+        || binding.sdk_version != p.host.sdk_version
+        || binding.mode != mode
+        || binding.task != p.task
+        || binding.features != p.features
+        || binding.transport_id != p.transport_id
+        || binding.model_profile_id != profile.id
+        || binding.model_config_digest != profile.config_digest
+    {
+        return PolicyDecision::blocked(DispatchBoundUnverified);
+    }
+    // The pinned Web PREFER_IN_CLOUD path can dispatch cloud, then local on
+    // an eligible error. A host attestation cannot undercut that source bound.
+    // These are client dispatches, not provider-internal physical inference.
+    let minimum = if p.host.surface == Surface::FirebaseWeb && mode == PreferInCloud {
+        2
+    } else {
+        1
+    };
+    if bound.maximum < minimum
         || bound.cloud_maximum > bound.maximum
         || bound.maximum > 14
         || bound.evidence_id.is_empty()

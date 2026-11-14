@@ -24,6 +24,7 @@ pub struct ReadCommand {
 pub struct TranscriptCandidate {
     pub input_ref: String,
     pub text: String,
+    pub anchor: Option<super::MediaSegment>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,6 +75,25 @@ pub struct RuntimeArtifact {
     pub drafts: Vec<MemoDraft>,
     pub sources: Vec<SourceRef>,
     pub proposed_place_id: Option<String>,
+    #[serde(default)]
+    pub read_results: Vec<ReadResult>,
+    #[serde(default)]
+    pub omissions: Vec<OmittedStep>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OmittedStep {
+    pub task: Task,
+    pub step_index: u16,
+    pub input_ref: String,
+    pub reason: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadResult {
+    pub command: ReadCommand,
+    pub records: Vec<Record>,
+    pub receipt_id: String,
 }
 fn id(s: &str) -> bool {
     !s.is_empty()
@@ -154,6 +174,7 @@ pub fn validate_output(
             artifact.transcripts.push(TranscriptCandidate {
                 input_ref: target,
                 text,
+                anchor: None,
             });
         }
         (
@@ -173,6 +194,7 @@ pub fn validate_output(
             artifact.transcripts.push(TranscriptCandidate {
                 input_ref: target,
                 text,
+                anchor: None,
             });
         }
         (

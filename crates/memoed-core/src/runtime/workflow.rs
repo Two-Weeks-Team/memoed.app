@@ -1,288 +1,10 @@
-//! Host-executed effects; authenticated current snapshots and durable CAS are required.
-use super::{InferenceMode, PolicyDecision, PolicyInput, PolicyStatus, Task, select_policy};
-use super::{ReadCommand, RuntimeArtifact, TaskOutput, validate_output};
-use crate::{CoreResult, ErrorCode, MAX_REVISION, Record, SourceRef, validate_dependencies};
-use serde::{Deserialize, Serialize};
+//! Pure transitions; all effects remain data for the thin Shell.
+use super::types::*;
+use super::{
+    OmittedStep, PolicyStatus, ReadResult, RuntimeArtifact, Task, select_policy, validate_output,
+};
+use crate::{CoreResult, ErrorCode, MAX_REVISION, SourceRef, validate_dependencies};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowKind {
-    TextGoal,
-    PttGoal,
-    Capture,
-    Extract,
-    Search,
-    Prepare,
-    Ingest,
-    Sync,
-    Export,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Scope {
-    pub digest: String,
-    pub epoch: u64,
-    pub source_revision: u64,
-    pub cloud_ai: bool,
-    pub sync: bool,
-    pub share: bool,
-    #[serde(default)]
-    pub sources: Vec<SourceRef>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Authority {
-    pub owner_id: String,
-    pub scope_digest: String,
-    pub epoch: u64,
-    pub source_revision: u64,
-    pub cloud_ai: bool,
-    pub sync: bool,
-    pub share: bool,
-    pub deleted: bool,
-    pub observed_at_ms: u64,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunSpec {
-    pub run_id: String,
-    pub owner_id: String,
-    pub kind: WorkflowKind,
-    pub scope: Scope,
-    pub now_ms: u64,
-    pub deadline_ms: u64,
-    pub stop_at_ms: u64,
-    pub input_ref: String,
-    pub policies: Vec<PolicyInput>,
-    #[serde(default)]
-    pub records: Vec<Record>,
-    #[serde(default)]
-    pub audio_chunks: u8,
-    #[serde(default)]
-    pub include_vision: bool,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStatus {
-    AwaitingAuthority,
-    AwaitingReservation,
-    InFlight,
-    AwaitingHost,
-    Completed,
-    Deferred,
-    Failed,
-    Expired,
-    Invalidated,
-    Cancelling,
-    Cancelled,
-    CleanupFailed,
-    PrivacyViolation,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Ledger {
-    pub limit: u16,
-    pub reserved: u16,
-    pub committed: u16,
-    pub unknown: u16,
-    pub cloud_reserved: u16,
-    pub observed_local: u16,
-    pub observed_cloud: u16,
-    pub logical_calls: u16,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum Effect {
-    RefreshAuthority {
-        id: String,
-    },
-    ReserveAttempts {
-        id: String,
-        attempts: u16,
-        cloud_attempts: u16,
-        permit_expires_at_ms: u64,
-    },
-    InvokeSdk {
-        id: String,
-        task: Task,
-        mode: InferenceMode,
-        input_ref: String,
-        deadline_ms: u64,
-        stop_at_ms: u64,
-        reservation_receipt: String,
-        scope_digest: String,
-        epoch: u64,
-        source_revision: u64,
-        context: Box<RuntimeArtifact>,
-    },
-    SearchSources {
-        id: String,
-        input_ref: String,
-    },
-    StoreOriginal {
-        id: String,
-        input_ref: String,
-    },
-    Synchronize {
-        id: String,
-        input_ref: String,
-    },
-    Export {
-        id: String,
-        input_ref: String,
-    },
-    CommitArtifact {
-        id: String,
-        input_ref: String,
-        artifact: Box<RuntimeArtifact>,
-    },
-    ReadTool {
-        id: String,
-        command: ReadCommand,
-    },
-    CancelOperation {
-        id: String,
-        target_effect_id: String,
-    },
-    ReleaseReservation {
-        id: String,
-        receipt_id: String,
-    },
-}
-impl Effect {
-    pub fn id(&self) -> &str {
-        match self {
-            Self::RefreshAuthority { id }
-            | Self::ReadTool { id, .. }
-            | Self::ReserveAttempts { id, .. }
-            | Self::InvokeSdk { id, .. }
-            | Self::SearchSources { id, .. }
-            | Self::StoreOriginal { id, .. }
-            | Self::Synchronize { id, .. }
-            | Self::Export { id, .. }
-            | Self::CommitArtifact { id, .. }
-            | Self::CancelOperation { id, .. }
-            | Self::ReleaseReservation { id, .. } => id,
-        }
-    }
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum RuntimeEvent {
-    SdkCompleted {
-        effect_id: String,
-        provenance: Provenance,
-        observed_local: u16,
-        observed_cloud: u16,
-        verified_unused: u16,
-        finish_reason: FinishReason,
-        output: TaskOutput,
-    },
-    SdkFailed {
-        effect_id: String,
-        error: SdkFailure,
-        no_dispatch_verified: bool,
-    },
-    HostCompleted {
-        effect_id: String,
-        success: bool,
-        receipt_id: String,
-        records: Vec<Record>,
-    },
-    AuthorityRefreshed {
-        effect_id: String,
-    },
-    ReservationCommitted {
-        effect_id: String,
-        receipt_id: String,
-    },
-    ReservationRejected {
-        effect_id: String,
-    },
-    Cancel,
-    Tick,
-    RetryCleanup,
-    CleanupFinished {
-        effect_id: String,
-        success: bool,
-    },
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Provenance {
-    OnDevice,
-    InCloud,
-    Unknown,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FinishReason {
-    Stop,
-    MaxTokens,
-    Safety,
-    Other,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SdkFailure {
-    RateLimited,
-    Safety,
-    Network,
-    AppCheck,
-    Unavailable,
-    PermissionDenied,
-    InvalidResponse,
-    Deadline,
-    Unsupported,
-    Unknown,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunState {
-    pub spec: RunSpec,
-    pub revision: u64,
-    pub last_now_ms: u64,
-    pub status: RunStatus,
-    pub ledger: Ledger,
-    pub step_index: u16,
-    pub pending: Option<Effect>,
-    pub selection: Option<PolicyDecision>,
-    pub permit_expires_at_ms: Option<u64>,
-    pub reservation_receipt: Option<String>,
-    pub terminal_after_cleanup: Option<RunStatus>,
-    pub reason: Option<String>,
-    pub artifact: RuntimeArtifact,
-    pub read_queue: Vec<ReadCommand>,
-    pub read_count: u8,
-    pub cleanup_target: Option<Effect>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RuntimeView {
-    pub run_id: String,
-    pub status: RunStatus,
-    pub revision: u64,
-    pub remaining_attempts: u16,
-    pub cleanup_required: bool,
-    pub reason: Option<String>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RuntimeResult {
-    pub state: RunState,
-    pub effect: Option<Effect>,
-    pub view: RuntimeView,
-}
 fn field(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -291,6 +13,40 @@ fn field(s: &str) -> bool {
 }
 fn valid_number(v: u64) -> bool {
     v <= MAX_REVISION
+}
+fn observation_matches(
+    r: &RequestIdentity,
+    o: &InferenceObservation,
+    p: Provenance,
+    now: u64,
+) -> bool {
+    let model = match p {
+        Provenance::OnDevice => r.model_profile.local_model.as_deref(),
+        Provenance::InCloud => r.model_profile.cloud_model.as_deref(),
+        Provenance::Unknown => None,
+    };
+    model == Some(o.model_id.as_str())
+        && o.sdk_version == r.sdk_version
+        && field(&o.trace_id)
+        && r.dispatched_at_ms <= o.started_at_ms
+        && o.started_at_ms <= o.finished_at_ms
+        && o.finished_at_ms <= now
+        && o.finished_at_ms < r.deadline_ms
+        && o.raw_sha256
+            .as_ref()
+            .is_none_or(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && o.usage.as_ref().is_none_or(|u| {
+            [
+                u.input_tokens,
+                u.output_tokens,
+                u.thinking_tokens,
+                u.cached_tokens,
+            ]
+            .into_iter()
+            .flatten()
+            .all(valid_number)
+                && !matches!((u.cached_tokens, u.input_tokens), (Some(c), Some(i)) if c > i)
+        })
 }
 fn step_tasks(s: &RunSpec) -> Vec<Task> {
     match s.kind {
@@ -318,6 +74,13 @@ fn goal_limit(kind: WorkflowKind) -> u16 {
     }
 }
 fn validate_spec(s: &RunSpec) -> CoreResult<()> {
+    super::media::validate_media(s)?;
+    if s.input_text
+        .as_ref()
+        .is_some_and(|v| v.len() > 32_768 || v.trim().is_empty())
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
     if ![&s.run_id, &s.owner_id, &s.scope.digest, &s.input_ref]
         .iter()
         .all(|s| field(s))
@@ -331,6 +94,10 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
         .into_iter()
         .all(valid_number)
         || s.scope.source_revision == 0
+        || s.lease.generation == 0
+        || !valid_number(s.lease.generation)
+        || !valid_number(s.lease.expires_at_ms)
+        || !valid_number(s.scope.server_sequence)
         || s.policies.len() > 8
         || s.audio_chunks > 12
         || (s.kind != WorkflowKind::Capture && (s.audio_chunks != 0 || s.include_vision))
@@ -350,6 +117,27 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     if !s.scope.sources.is_empty() {
         validate_dependencies(&s.records, &s.scope.sources)?;
     }
+    if s.scope.source_versions.len() != s.scope.sources.len()
+        || s.scope.source_versions.iter().enumerate().any(|(i, v)| {
+            !field(&v.source_id)
+                || !field(&v.content_digest)
+                || v.content_revision == 0
+                || v.row_revision == 0
+                || ![v.content_revision, v.row_revision, v.tombstone_generation]
+                    .into_iter()
+                    .all(valid_number)
+                || v.tombstone_generation != 0
+                || !s.scope.sources.contains(&SourceRef {
+                    original_id: v.source_id.clone(),
+                    revision: v.row_revision,
+                })
+                || s.scope.source_versions[..i]
+                    .iter()
+                    .any(|p| p.source_id == v.source_id)
+        })
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
     Ok(())
 }
 impl RunState {
@@ -357,7 +145,10 @@ impl RunState {
         format!("{}:{}", self.spec.run_id, self.revision)
     }
     fn deadline(&self) -> u64 {
-        self.spec.deadline_ms.min(self.spec.stop_at_ms)
+        self.spec
+            .deadline_ms
+            .min(self.spec.stop_at_ms)
+            .min(self.spec.lease.expires_at_ms)
     }
     fn remaining(&self) -> u16 {
         self.ledger
@@ -369,6 +160,11 @@ impl RunState {
             .get(usize::from(self.step_index))
             .copied()
     }
+    fn current_input_ref(&self, task: Task) -> String {
+        super::media::step_media(&self.spec, task, self.step_index)
+            .and_then(|m| m.audio_segments.first().map(|a| a.id.clone()))
+            .unwrap_or_else(|| self.spec.input_ref.clone())
+    }
     fn authority_matches(&self, a: &Authority, now: u64) -> bool {
         a.owner_id == self.spec.owner_id
             && a.scope_digest == self.spec.scope.digest
@@ -377,6 +173,11 @@ impl RunState {
             && a.cloud_ai == self.spec.scope.cloud_ai
             && a.sync == self.spec.scope.sync
             && a.share == self.spec.scope.share
+            && a.lease_generation == self.spec.lease.generation
+            && now < self.spec.lease.expires_at_ms
+            && a.server_sequence >= self.last_server_sequence
+            && valid_number(a.server_sequence)
+            && a.source_versions == self.spec.scope.source_versions
             && !a.deleted
             && a.observed_at_ms <= now
             && now - a.observed_at_ms <= 30_000
@@ -391,6 +192,7 @@ impl RunState {
         matches!(
             self.status,
             RunStatus::Completed
+                | RunStatus::Partial
                 | RunStatus::Deferred
                 | RunStatus::Failed
                 | RunStatus::Expired
@@ -399,6 +201,38 @@ impl RunState {
                 | RunStatus::CleanupFailed
                 | RunStatus::PrivacyViolation
         )
+    }
+    fn can_continue(&self) -> bool {
+        self.spec.kind == WorkflowKind::Capture
+            && matches!(self.status, RunStatus::Failed | RunStatus::Deferred)
+            && self.cleanup_target.is_none()
+            && self.pending.is_none()
+            && self.current_task().is_some()
+            && self.reason.as_deref().is_some_and(|r| {
+                r.starts_with("sdk_")
+                    || matches!(
+                        r,
+                        "invalid_task_output"
+                            | "attempt_budget_exhausted"
+                            | "local_preparation_required"
+                    )
+            })
+    }
+    fn omit_current(&mut self, input_ref: String) {
+        if let (Some(task), Some(reason)) = (self.current_task(), &self.reason)
+            && !self
+                .artifact
+                .omissions
+                .iter()
+                .any(|o| o.step_index == self.step_index)
+        {
+            self.artifact.omissions.push(OmittedStep {
+                task,
+                step_index: self.step_index,
+                input_ref,
+                reason: reason.clone(),
+            });
+        }
     }
     fn finish(mut self) -> RuntimeResult {
         if self.cleanup_pending() {
@@ -411,6 +245,7 @@ impl RunState {
             remaining_attempts: self.remaining(),
             cleanup_required: self.cleanup_pending() || self.cleanup_target.is_some(),
             reason: self.reason.clone(),
+            can_continue: self.can_continue(),
         };
         RuntimeResult {
             effect: self.pending.clone(),
@@ -422,6 +257,19 @@ impl RunState {
         self.terminal_after_cleanup = Some(terminal);
         if let Some(Effect::InvokeSdk { id, .. }) = &self.pending {
             let target = id.clone();
+            if let Some(Effect::InvokeSdk { request, .. }) = &self.pending {
+                self.traces.push(InferenceTrace {
+                    request: *request.clone(),
+                    observation: None,
+                    provenance: Provenance::Unknown,
+                    observed_local: 0,
+                    observed_cloud: 0,
+                    verified_unused: 0,
+                    finish_reason: None,
+                    error: Some(SdkFailure::Unknown),
+                });
+            }
+            self.settle_reservation(0, 0, 0);
             self.ledger.unknown += self.ledger.reserved;
             self.ledger.reserved = 0;
             self.ledger.cloud_reserved = 0;
@@ -438,6 +286,7 @@ impl RunState {
             });
         } else if self.ledger.reserved > 0 {
             // Host reservation outcome not yet reconciled; never silently reuse it.
+            self.settle_reservation(0, 0, 0);
             self.ledger.unknown += self.ledger.reserved;
             self.ledger.reserved = 0;
             self.ledger.cloud_reserved = 0;
@@ -485,6 +334,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
     validate_spec(&spec)?;
     let limit = goal_limit(spec.kind);
     let now = spec.now_ms;
+    let last_server_sequence = spec.scope.server_sequence;
     let mut state = RunState {
         spec,
         revision: 1,
@@ -511,6 +361,9 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         read_queue: vec![],
         read_count: 0,
         cleanup_target: None,
+        traces: vec![],
+        last_server_sequence,
+        reservations: vec![],
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -526,7 +379,8 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
 }
 fn validate_state(s: &RunState) -> CoreResult<()> {
     validate_spec(&s.spec)?;
-    if s.revision == 0
+    if !s.valid_reservations()
+        || s.revision == 0
         || s.revision >= MAX_REVISION
         || s.last_now_ms < s.spec.now_ms
         || s.pending
@@ -546,6 +400,10 @@ fn validate_state(s: &RunState) -> CoreResult<()> {
         || s.ledger.cloud_reserved > s.ledger.reserved
         || usize::from(s.step_index) > step_tasks(&s.spec).len()
         || s.reservation_receipt.as_deref().is_some_and(|v| !field(v))
+        || s.traces.len() > 14
+        || !valid_number(s.last_server_sequence)
+        || s.last_server_sequence < s.spec.scope.server_sequence
+        || s.reservations.len() > 14
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -569,12 +427,35 @@ pub fn advance_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
+    if let RuntimeEvent::ReconcileReservation {
+        reservation_id,
+        receipt_id,
+        observed_local,
+        observed_cloud,
+        verified_unused,
+    } = event
+    {
+        s.reconcile(
+            authority,
+            &reservation_id,
+            &receipt_id,
+            [observed_local, observed_cloud, verified_unused],
+            now,
+        )?;
+        let mut result = s.finish();
+        result.effect = None;
+        return Ok(result);
+    }
     if let RuntimeEvent::CleanupFinished { effect_id, success } = event {
         if !s.cleanup_pending() || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str()) {
             return Err(ErrorCode::InvalidState.into());
         }
+        let releases_unused = matches!(s.pending, Some(Effect::ReleaseReservation { .. }));
         s.pending = None;
         if success {
+            if releases_unused {
+                s.settle_reservation(0, 0, s.ledger.reserved);
+            }
             s.cleanup_target = None;
             s.ledger.reserved = 0;
             s.ledger.cloud_reserved = 0;
@@ -609,11 +490,39 @@ pub fn advance_run(
         s.status = RunStatus::Cancelling;
         return Ok(s.finish());
     }
+    if matches!(event, RuntimeEvent::ContinuePartial) {
+        if !s.can_continue() {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if now >= s.spec.lease.expires_at_ms || !s.authority_matches(authority, now) {
+            s.stop(RunStatus::Invalidated);
+        } else if now >= s.deadline() {
+            s.stop(RunStatus::Expired);
+        } else {
+            let input_ref = super::media::step_media(
+                &s.spec,
+                s.current_task().ok_or(ErrorCode::InvalidState)?,
+                s.step_index,
+            )
+            .and_then(|m| m.audio_segments.first().map(|a| a.id.clone()))
+            .unwrap_or_else(|| s.spec.input_ref.clone());
+            s.omit_current(input_ref);
+            s.step_index += 1;
+            s.reason = None;
+            s.last_server_sequence = authority.server_sequence;
+            s.next_effect();
+        }
+        return Ok(s.finish());
+    }
     if s.cleanup_pending() || s.terminal() {
         return Err(ErrorCode::InvalidState.into());
     }
     if matches!(event, RuntimeEvent::Cancel) {
         s.stop(RunStatus::Cancelled);
+        return Ok(s.finish());
+    }
+    if now >= s.spec.lease.expires_at_ms {
+        s.stop(RunStatus::Invalidated);
         return Ok(s.finish());
     }
     if now >= s.deadline() {
@@ -624,6 +533,7 @@ pub fn advance_run(
         s.stop(RunStatus::Invalidated);
         return Ok(s.finish());
     }
+    s.last_server_sequence = authority.server_sequence;
     match event {
         RuntimeEvent::SdkCompleted {
             effect_id,
@@ -633,18 +543,46 @@ pub fn advance_run(
             verified_unused,
             finish_reason,
             output,
+            request,
+            observation,
         } => {
-            if !matches!(&s.pending,Some(Effect::InvokeSdk{id,..}) if id==&effect_id) {
+            if !matches!(&s.pending,Some(Effect::InvokeSdk{id,request: expected,..}) if id==&effect_id && expected == &request)
+            {
                 return Err(ErrorCode::InvalidState.into());
             }
+            let input_ref = match &s.pending {
+                Some(Effect::InvokeSdk { input_ref, .. }) => input_ref.clone(),
+                _ => return Err(ErrorCode::InvalidState.into()),
+            };
+            let media = request.media.clone();
+            let observed_identity_valid =
+                observation_matches(&request, &observation, provenance, now);
+            s.traces.push(InferenceTrace {
+                request: *request,
+                observation: Some(*observation),
+                provenance,
+                observed_local,
+                observed_cloud,
+                verified_unused,
+                finish_reason: Some(finish_reason),
+                error: None,
+            });
             let task = s.current_task().ok_or(ErrorCode::InvalidState)?;
             let reserved = s.ledger.reserved;
             let cloud_reserved = s.ledger.cloud_reserved;
             let total =
                 u32::from(observed_local) + u32::from(observed_cloud) + u32::from(verified_unused);
             let valid_counts = total <= u32::from(reserved);
-            let observed = (u32::from(observed_local) + u32::from(observed_cloud))
-                .min(u32::from(reserved)) as u16;
+            s.settle_reservation(
+                observed_local,
+                observed_cloud,
+                if valid_counts { verified_unused } else { 0 },
+            );
+            let observed = if valid_counts {
+                observed_local + observed_cloud
+            } else {
+                0
+            };
             s.ledger.committed += observed;
             s.ledger.unknown +=
                 reserved - observed - if valid_counts { verified_unused } else { 0 };
@@ -665,6 +603,7 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
             if !valid_counts
+                || !observed_identity_valid
                 || observed == 0
                 || provenance == Provenance::Unknown
                 || (provenance == Provenance::OnDevice && observed_local == 0)
@@ -675,18 +614,31 @@ pub fn advance_run(
                 s.reason = Some("unverifiable_or_incomplete_inference".into());
                 return Ok(s.finish());
             }
+            let allowed = if matches!(task, Task::Explain | Task::Prepare) {
+                s.artifact.sources.clone()
+            } else {
+                s.spec.scope.sources.clone()
+            };
             match validate_output(
                 task,
                 output,
-                &s.spec.input_ref,
-                &s.spec.scope.sources,
+                &input_ref,
+                &allowed,
                 &s.spec.records,
                 &mut s.artifact,
             ) {
-                Ok(reads) => s.read_queue = reads,
+                Ok(reads) => {
+                    s.read_queue = reads;
+                    if matches!(task, Task::PttAsr | Task::CaptureAsr)
+                        && let Some(last) = s.artifact.transcripts.last_mut()
+                    {
+                        last.anchor = media.and_then(|m| m.audio_segments.into_iter().next());
+                    }
+                }
                 Err(_) => {
                     s.status = RunStatus::Failed;
                     s.reason = Some("invalid_task_output".into());
+                    s.omit_current(input_ref);
                     return Ok(s.finish());
                 }
             }
@@ -701,9 +653,39 @@ pub fn advance_run(
             if !matches!(&s.pending,Some(Effect::InvokeSdk{id,..}) if id==&effect_id) {
                 return Err(ErrorCode::InvalidState.into());
             }
+            let mut failed_input_ref = s.spec.input_ref.clone();
+            if let Some(Effect::InvokeSdk {
+                request, input_ref, ..
+            }) = &s.pending
+            {
+                failed_input_ref = input_ref.clone();
+                s.traces.push(InferenceTrace {
+                    request: *request.clone(),
+                    observation: None,
+                    provenance: Provenance::Unknown,
+                    observed_local: 0,
+                    observed_cloud: 0,
+                    verified_unused: if no_dispatch_verified {
+                        s.ledger.reserved
+                    } else {
+                        0
+                    },
+                    finish_reason: None,
+                    error: Some(error),
+                });
+            }
             if !no_dispatch_verified {
                 s.ledger.unknown += s.ledger.reserved;
             }
+            s.settle_reservation(
+                0,
+                0,
+                if no_dispatch_verified {
+                    s.ledger.reserved
+                } else {
+                    0
+                },
+            );
             s.ledger.reserved = 0;
             s.ledger.cloud_reserved = 0;
             s.reservation_receipt = None;
@@ -716,6 +698,7 @@ pub fn advance_run(
                     .as_str()
                     .ok_or(ErrorCode::InternalError)?
             ));
+            s.omit_current(failed_input_ref);
         }
         RuntimeEvent::HostCompleted {
             effect_id,
@@ -745,9 +728,13 @@ pub fn advance_run(
                 s.reason = Some("host_effect_failed".into());
                 return Ok(s.finish());
             }
+            let allowed = match &s.pending {
+                Some(Effect::ReadTool { command, .. }) => &command.sources,
+                _ => &s.spec.scope.sources,
+            };
             if records.len() > 128
                 || records.iter().enumerate().any(|(i, r)| {
-                    !s.spec.scope.sources.contains(&SourceRef {
+                    !allowed.contains(&SourceRef {
                         original_id: r.original.id.clone(),
                         revision: r.revision,
                     }) || records[..i].iter().any(|q| q.original.id == r.original.id)
@@ -773,11 +760,37 @@ pub fn advance_run(
                     return Ok(s.finish());
                 }
             }
-            if matches!(&s.pending, Some(Effect::ReadTool { .. })) {
+            if let Some(Effect::ReadTool { command, .. }) = &s.pending {
+                for record in &records {
+                    let source = SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    };
+                    if !s.artifact.sources.contains(&source) {
+                        s.artifact.sources.push(source);
+                    }
+                    if let Some(old) = s
+                        .spec
+                        .records
+                        .iter_mut()
+                        .find(|r| r.original.id == record.original.id)
+                    {
+                        *old = record.clone();
+                    }
+                }
+                s.artifact.read_results.push(ReadResult {
+                    command: command.clone(),
+                    records,
+                    receipt_id,
+                });
                 s.next_effect();
             } else {
                 s.pending = None;
-                s.status = RunStatus::Completed;
+                s.status = if s.artifact.omissions.is_empty() {
+                    RunStatus::Completed
+                } else {
+                    RunStatus::Partial
+                };
             }
         }
         RuntimeEvent::AuthorityRefreshed { effect_id } => {
@@ -812,9 +825,28 @@ pub fn advance_run(
                 s.pending = None;
                 return Ok(s.finish());
             }
+            if super::request::build_payload(
+                &s.spec,
+                &s.artifact,
+                task,
+                s.step_index,
+                &s.current_input_ref(task),
+            )
+            .is_err()
+            {
+                s.status = RunStatus::Deferred;
+                s.reason = Some("request_envelope_exceeded".into());
+                s.pending = None;
+                return Ok(s.finish());
+            }
             let expires = now.saturating_add(30_000).min(s.deadline());
             s.ledger.reserved = selection.reserved_attempts;
             s.ledger.cloud_reserved = selection.reserved_cloud_attempts;
+            s.new_reservation(
+                s.id(),
+                selection.reserved_attempts,
+                selection.reserved_cloud_attempts,
+            );
             s.pending = Some(Effect::ReserveAttempts {
                 id: s.id(),
                 attempts: selection.reserved_attempts,
@@ -835,6 +867,13 @@ pub fn advance_run(
                 return Err(ErrorCode::InvalidState.into());
             }
             s.reservation_receipt = Some(receipt_id.clone());
+            let reservation = s
+                .reservations
+                .iter_mut()
+                .find(|r| r.reserved > 0)
+                .ok_or(ErrorCode::InvalidState)?;
+            reservation.receipt_id = Some(receipt_id.clone());
+            let reservation_id = reservation.id.clone();
             if now >= s.permit_expires_at_ms.ok_or(ErrorCode::InvalidState)? {
                 s.stop(RunStatus::Expired);
                 return Ok(s.finish());
@@ -845,26 +884,68 @@ pub fn advance_run(
                 .as_ref()
                 .and_then(|p| p.mode)
                 .ok_or(ErrorCode::InvalidState)?;
+            let policy = s
+                .spec
+                .policies
+                .iter()
+                .find(|p| p.task == task)
+                .ok_or(ErrorCode::InvalidState)?;
+            let request = RequestIdentity {
+                run_id: s.spec.run_id.clone(),
+                effect_id: s.id(),
+                step_index: s.step_index,
+                lease_generation: s.spec.lease.generation,
+                scope_digest: s.spec.scope.digest.clone(),
+                epoch: s.spec.scope.epoch,
+                source_versions: s.spec.scope.source_versions.clone(),
+                surface: policy.host.surface,
+                sdk_version: policy.host.sdk_version.clone(),
+                model_profile: policy
+                    .model_profile
+                    .clone()
+                    .ok_or(ErrorCode::InvalidState)?,
+                transport_id: policy.transport_id.clone(),
+                mode,
+                task,
+                dispatched_at_ms: now,
+                deadline_ms: s.deadline(),
+                media: super::media::step_media(&s.spec, task, s.step_index),
+                reservation_id,
+                payload: super::request::build_payload(
+                    &s.spec,
+                    &s.artifact,
+                    task,
+                    s.step_index,
+                    &s.current_input_ref(task),
+                )?,
+            };
+            let input_ref = request
+                .media
+                .as_ref()
+                .and_then(|m| m.audio_segments.first())
+                .map_or_else(|| s.spec.input_ref.clone(), |a| a.id.clone());
             s.ledger.logical_calls += 1;
             s.status = RunStatus::InFlight;
             s.pending = Some(Effect::InvokeSdk {
                 id: s.id(),
                 task,
                 mode,
-                input_ref: s.spec.input_ref.clone(),
-                deadline_ms: s.spec.deadline_ms,
+                input_ref,
+                deadline_ms: s.deadline(),
                 stop_at_ms: s.spec.stop_at_ms,
                 reservation_receipt: receipt_id,
                 scope_digest: s.spec.scope.digest.clone(),
                 epoch: s.spec.scope.epoch,
                 source_revision: s.spec.scope.source_revision,
                 context: Box::new(s.artifact.clone()),
+                request: Box::new(request),
             });
         }
         RuntimeEvent::ReservationRejected { effect_id } => {
             if !matches!(&s.pending,Some(Effect::ReserveAttempts{id,..}) if id==&effect_id) {
                 return Err(ErrorCode::InvalidState.into());
             }
+            s.settle_reservation(0, 0, s.ledger.reserved);
             s.ledger.reserved = 0;
             s.ledger.cloud_reserved = 0;
             s.pending = None;
@@ -878,6 +959,8 @@ pub fn advance_run(
         }
         RuntimeEvent::Cancel
         | RuntimeEvent::RetryCleanup
+        | RuntimeEvent::ContinuePartial
+        | RuntimeEvent::ReconcileReservation { .. }
         | RuntimeEvent::CleanupFinished { .. } => {
             return Err(ErrorCode::InvalidState.into());
         }
