@@ -137,15 +137,37 @@ pub(super) fn build_payload(
         .iter()
         .find(|p| p.task == task)
         .ok_or(ErrorCode::InvalidState)?;
-    let input = json!({"inputRef":input_ref,"contextRef":spec.input_ref,"query":spec.input_text,
-        "allowedSources":spec.scope.sources,"actualReadResults":artifact.read_results,
-        "transcripts":artifact.transcripts,"omissions":artifact.omissions,
-        "userCorrectionsAndRecords":spec.records});
     let allowed = if matches!(task, Task::Explain | Task::Prepare) {
         &artifact.sources
     } else {
         &spec.scope.sources
     };
+    // Consent scope is an upper bound, not permission to attach every record to
+    // every model call. Speech/frame extraction needs no unrelated recall data.
+    let media_only = matches!(task, Task::PttAsr | Task::CaptureAsr | Task::Vision);
+    let records = spec
+        .records
+        .iter()
+        .filter(|record| {
+            !media_only
+                && allowed.iter().any(|source| {
+                    source.original_id == record.original.id && source.revision == record.revision
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut input = json!({"inputRef":input_ref,"contextRef":spec.input_ref});
+    if !media_only {
+        input["query"] = json!(spec.input_text);
+        input["allowedSources"] = json!(allowed);
+        input["userCorrectionsAndRecords"] = json!(records);
+        input["transcripts"] = json!(artifact.transcripts);
+        input["omissions"] = json!(artifact.omissions);
+        if matches!(task, Task::Explain | Task::Prepare) {
+            input["actualReadResults"] = json!(artifact.read_results);
+        }
+    } else if task == Task::Vision {
+        input["allowedSources"] = json!(allowed);
+    }
     let mut output_schema = schema(task);
     bind_schema(&mut output_schema, allowed, input_ref);
     if task == Task::Plan {

@@ -130,6 +130,35 @@ fn android_local_envelope_is_not_web_envelope() {
     assert_eq!(run(&p)["result"]["reason"], "local_input_unsupported");
 }
 #[test]
+fn android_raw_images_are_not_advertised_as_a_ready_local_port() {
+    let mut p = policy();
+    let p = &mut p["policy"];
+    p["host"]["platform"] = json!("android");
+    p["host"]["surface"] = json!("firebase_android");
+    p["host"]["sdkVersion"] = json!("18.2.0+ondevice16.0.0-beta08");
+    p["mode"] = json!("only_on_device");
+    p["task"] = json!("vision");
+    p["input"]["imageCount"] = json!(1);
+    p["input"]["imageMimeTypes"] = json!(["image/png"]);
+    p["modelProfile"]["modalities"] = json!(["text", "image"]);
+    bind_policy(p);
+    let result = run(&json!({"schemaVersion":1,"operation":"runtime_policy","policy":p}));
+    assert_eq!(result["result"]["reason"], "local_input_unsupported");
+    assert_ne!(result["result"]["status"], "ready");
+}
+#[test]
+fn chrome_local_output_has_a_conservative_byte_admission_when_sdk_usage_is_absent() {
+    let r = in_flight();
+    let raw = format!("{{\"type\":\"plan\",\"steps\":[]}}{}", " ".repeat(300));
+    let next = advance(&r["result"]["state"], success_event(&r, json!(raw)), 1300);
+    assert_eq!(next["result"]["state"]["status"], "failed");
+    assert_eq!(
+        next["result"]["state"]["reason"],
+        "local_output_byte_limit_exceeded"
+    );
+    assert_eq!(next["result"]["state"]["ledger"]["committed"], 1);
+}
+#[test]
 fn structured_task_envelope_and_unverified_sdk_fail_closed() {
     let mut p = policy();
     p["policy"]["input"]["outputTokens"] = json!(513);
@@ -304,6 +333,35 @@ fn workflow_cancellation_keeps_unknown_consumption_and_requires_cleanup_ack() {
         50000,
     );
     assert_eq!(v["result"]["state"]["status"], "cleanup_failed");
+}
+#[test]
+fn cancelling_a_pending_reservation_cleans_the_operation_and_releases_a_late_owned_receipt() {
+    let r = reserved_flow();
+    let reservation_effect = r["result"]["effect"]["id"].clone();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation");
+    assert_eq!(c["result"]["effect"]["targetEffectId"], reservation_effect);
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1300,
+    );
+    assert_eq!(c["result"]["state"]["status"], "cancelled");
+    let late = advance(
+        &c["result"]["state"],
+        json!({"type":"reservation_committed","effectId":reservation_effect,"receiptId":"late-owned-receipt"}),
+        1400,
+    );
+    assert_eq!(late["result"]["effect"]["kind"], "release_reservation");
+    assert_eq!(late["result"]["effect"]["receiptId"], "late-owned-receipt");
+    assert_eq!(late["result"]["state"]["ledger"]["logicalCalls"], 0);
+    assert_eq!(late["result"]["state"]["ledger"]["unknown"], 1);
+    let foreign = advance(
+        &c["result"]["state"],
+        json!({"type":"reservation_committed","effectId":"foreign:2","receiptId":"foreign"}),
+        1400,
+    );
+    assert_eq!(foreign["error"]["code"], "invalid_state");
 }
 
 fn in_flight() -> Value {
@@ -628,6 +686,42 @@ fn sdk_result_identity_and_usage_are_preserved_without_inventing_missing_usage()
         "invalid_state"
     );
 }
+#[test]
+fn a_completed_sdk_response_after_revocation_retains_accounting_without_publishing_or_cancelling_it()
+ {
+    for late in [false, true] {
+        let r = in_flight();
+        let state = &r["result"]["state"];
+        let now = if late { 47_000 } else { 1300 };
+        let mut event = success_event(&r, json!({"type":"plan","steps":[]}));
+        event["provenance"] = json!("in_cloud");
+        event["observedLocal"] = json!(0);
+        event["observedCloud"] = json!(1);
+        event["observation"]["modelId"] = json!("gemini-3.5-flash-lite");
+        event["observation"]["usage"] =
+            json!({"inputTokens":900,"outputTokens":40,"thinkingTokens":null,"cachedTokens":null});
+        let mut request = input_admission_request(state, 12, now);
+        request.as_object_mut().unwrap().remove("measurements");
+        request["operation"] = json!("runtime_advance");
+        request["event"] = event;
+        if !late {
+            request["authority"]["cloudAi"] = json!(false);
+        }
+        let next = run(&request);
+        assert!(next["result"]["effect"].is_null(), "{next}");
+        assert_eq!(
+            next["result"]["state"]["status"],
+            if late { "expired" } else { "invalidated" }
+        );
+        assert_eq!(next["result"]["state"]["ledger"]["committed"], 1);
+        assert_eq!(next["result"]["state"]["ledger"]["unknown"], 0);
+        assert_eq!(
+            next["result"]["state"]["traces"][0]["observation"]["usage"]["inputTokens"],
+            900
+        );
+        assert!(next["result"]["view"]["artifact"].is_null());
+    }
+}
 
 fn scoped_spec() -> Value {
     let mut spec = start_spec();
@@ -702,6 +796,14 @@ fn actual_tool_results_reach_the_next_sdk_request_and_constrain_citations() {
         &r["result"]["state"],
         json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-2"}),
         1600,
+    );
+    let prompt = r["result"]["effect"]["request"]["payload"]["content"]["prompt"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("source-a"));
+    assert!(
+        !prompt.contains("source-b"),
+        "Explain must not transmit unread scoped records"
     );
     let r = advance(
         &r["result"]["state"],
@@ -1280,7 +1382,7 @@ fn a_failed_host_reservation_is_unknown_and_cannot_be_refunded_as_a_rejection() 
     assert_eq!(r["result"]["state"]["ledger"]["unknown"], 1);
     assert_eq!(r["result"]["state"]["reason"], "host_reservation_unknown");
     assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 0);
-    assert!(r["result"]["effect"].is_null());
+    assert_eq!(r["result"]["effect"]["kind"], "cancel_operation");
 }
 #[test]
 fn authority_failure_defers_without_a_model_or_reservation() {

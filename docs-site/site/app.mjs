@@ -22,7 +22,7 @@ function trace(text){const li=document.createElement('li');li.textContent=text;$
 function reset(){epoch++;runtime=null;running=false;syntheticClock=1000;$('#effect-trace').replaceChildren();trace('Ready · synthetic ports');$('#flow-output').textContent='{}';$('#flow-status').textContent=core?'Ready':'Loading WASM…';$('#run-flow').disabled=!core;$('#cancel-flow').disabled=true;}
 function createDemo(){
  let saved=null;const claims=new Set(),outcomes=[];
- const journal={load:async()=>structuredClone(saved),commit:async(expected,result)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(result);return true;},claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>{outcomes.push({effect,event});}};
+ const journal={loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>(row.effect?.id??row.id)===id&&(row.effect?.kind??row.kind)===kind)?.event??null),load:async()=>structuredClone(saved),commit:async(expected,result)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(result);return true;},claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>{outcomes.push({effect,event});}};
  const authority=async()=>({ownerId:fixture.spec.ownerId,scopeDigest:fixture.spec.scope.digest,epoch:1,sourceRevision:1,cloudAi:true,sync:false,share:false,deleted:false,observedAtMs:syntheticClock,leaseGeneration:1,serverSequence:1,sourceVersions:[]});
  const ports={authority,execute:async(effect,{signal})=>{
   trace(effect.kind+(effect.task?' · '+effect.task:''));syntheticClock+=10;

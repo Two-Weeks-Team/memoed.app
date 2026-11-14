@@ -199,6 +199,22 @@ impl RunState {
             && a.observed_at_ms <= now
             && now - a.observed_at_ms <= 30_000
     }
+    fn artifact_authority_matches(&self, a: &Authority, now: u64) -> bool {
+        // Enabling an unrelated purpose is not revoking this artifact. Keep
+        // opaque scope/epoch/source guards: an unexplained epoch change cannot
+        // safely be inferred to be a harmless purpose change.
+        let mut relevant = a.clone();
+        if self.spec.kind != WorkflowKind::Sync {
+            relevant.sync = self.spec.scope.sync;
+        }
+        if self.spec.kind != WorkflowKind::Export {
+            relevant.share = self.spec.scope.share;
+        }
+        if !self.spec.scope.cloud_ai && relevant.cloud_ai {
+            relevant.cloud_ai = false;
+        }
+        self.source_authority_matches(&relevant, now)
+    }
     fn cleanup_pending(&self) -> bool {
         matches!(
             self.pending,
@@ -307,7 +323,20 @@ impl RunState {
     }
     fn stop(&mut self, terminal: RunStatus) {
         self.terminal_after_cleanup = Some(terminal);
-        if let Some(Effect::InvokeSdk { id, .. }) = &self.pending {
+        if let Some(Effect::ReserveAttempts { id, .. }) = &self.pending
+            && self.reservation_receipt.is_none()
+        {
+            let target = id.clone();
+            self.settle_reservation(0, 0, 0);
+            self.ledger.unknown += self.ledger.reserved;
+            self.ledger.reserved = 0;
+            self.ledger.cloud_reserved = 0;
+            self.status = RunStatus::Cancelling;
+            self.pending = Some(Effect::CancelOperation {
+                id: self.id(),
+                target_effect_id: target,
+            });
+        } else if let Some(Effect::InvokeSdk { id, .. }) = &self.pending {
             let target = id.clone();
             if let Some(Effect::InvokeSdk { request, .. }) = &self.pending {
                 self.traces.push(InferenceTrace {
@@ -594,6 +623,33 @@ pub fn advance_run(
         result.effect = None;
         return Ok(result);
     }
+    // A cancelled/failed reservation can ACK after operation cleanup. Its
+    // original owned intent remains in the ledger; never turn it into SDK work.
+    if let RuntimeEvent::ReservationCommitted {
+        effect_id,
+        receipt_id,
+    } = &event
+        && (s.terminal() || s.cleanup_pending())
+    {
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let reservation = s
+            .reservations
+            .iter_mut()
+            .find(|r| r.id == *effect_id && r.receipt_id.is_none() && r.unknown > 0)
+            .ok_or(ErrorCode::InvalidState)?;
+        reservation.receipt_id = Some(receipt_id.clone());
+        if s.terminal_after_cleanup.is_none() {
+            s.terminal_after_cleanup = Some(s.status);
+        }
+        s.reservation_receipt = Some(receipt_id.clone());
+        s.pending = Some(Effect::ReleaseReservation {
+            id: s.id(),
+            receipt_id: receipt_id.clone(),
+        });
+        return Ok(s.finish());
+    }
     if let RuntimeEvent::CleanupFinished { effect_id, success } = event {
         if !s.cleanup_pending() || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str()) {
             return Err(ErrorCode::InvalidState.into());
@@ -669,19 +725,44 @@ pub fn advance_run(
         s.stop(RunStatus::Cancelled);
         return Ok(s.finish());
     }
-    if now >= s.spec.lease.expires_at_ms {
-        s.stop(RunStatus::Invalidated);
-        return Ok(s.finish());
+    if let RuntimeEvent::ReservationCommitted {
+        effect_id,
+        receipt_id,
+    } = &event
+        && matches!(&s.pending, Some(Effect::ReserveAttempts { id, .. }) if id == effect_id)
+    {
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.reservation_receipt = Some(receipt_id.clone());
+        s.reservations
+            .iter_mut()
+            .find(|r| r.id == *effect_id)
+            .ok_or(ErrorCode::InvalidState)?
+            .receipt_id = Some(receipt_id.clone());
     }
-    if now >= s.deadline() {
-        s.stop(RunStatus::Expired);
-        return Ok(s.finish());
+    let publication_veto = if now >= s.spec.lease.expires_at_ms {
+        Some(RunStatus::Invalidated)
+    } else if now >= s.deadline() {
+        Some(RunStatus::Expired)
+    } else if !s.authority_matches(authority, now) {
+        Some(RunStatus::Invalidated)
+    } else {
+        None
+    };
+    if let Some(terminal) = publication_veto {
+        // A matching completed operation is no longer cancellable. Retain its
+        // observed consumption/identity before withholding all result content.
+        if !matches!(
+            event,
+            RuntimeEvent::SdkCompleted { .. } | RuntimeEvent::SdkFailed { .. }
+        ) {
+            s.stop(terminal);
+            return Ok(s.finish());
+        }
+    } else {
+        s.last_server_sequence = authority.server_sequence;
     }
-    if !s.authority_matches(authority, now) {
-        s.stop(RunStatus::Invalidated);
-        return Ok(s.finish());
-    }
-    s.last_server_sequence = authority.server_sequence;
     match event {
         RuntimeEvent::SdkCompleted {
             effect_id,
@@ -750,6 +831,11 @@ pub fn advance_run(
                 s.reason = Some("unexpected_cloud_inference".into());
                 return Ok(s.finish());
             }
+            if let Some(terminal) = publication_veto {
+                s.status = terminal;
+                s.reason = Some("completed_after_execution_authority_ended".into());
+                return Ok(s.finish());
+            }
             if !valid_counts
                 || !observed_identity_valid
                 || observed == 0
@@ -760,6 +846,22 @@ pub fn advance_run(
             {
                 s.fail_inference(input_ref, "unverifiable_or_incomplete_inference", true)?;
                 return Ok(s.finish());
+            }
+            if request.surface == super::Surface::FirebaseWeb && provenance == Provenance::OnDevice
+            {
+                let bytes = match &output {
+                    serde_json::Value::String(raw) => raw.len(),
+                    value => serde_json::to_vec(value)
+                        .map_err(|_| ErrorCode::InternalError)?
+                        .len(),
+                };
+                // Prompt API has no physical output-token cap. This is a
+                // conservative post-generation byte admission, not a claim
+                // that the model stopped at an exact token count.
+                if bytes > request.envelope.output_tokens as usize {
+                    s.fail_inference(input_ref, "local_output_byte_limit_exceeded", true)?;
+                    return Ok(s.finish());
+                }
             }
             let allowed = if matches!(task, Task::Explain | Task::Prepare) {
                 s.artifact.sources.clone()
@@ -855,6 +957,10 @@ pub fn advance_run(
                     .ok_or(ErrorCode::InternalError)?
             ));
             s.permit_expires_at_ms = None;
+            if let Some(terminal) = publication_veto {
+                s.status = terminal;
+                return Ok(s.finish());
+            }
             let reason = s.reason.clone().ok_or(ErrorCode::InvalidState)?;
             s.fail_inference(failed_input_ref, &reason, false)?;
         }
@@ -1308,7 +1414,7 @@ pub fn restore_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
-    if !state.source_authority_matches(authority, now) {
+    if !state.artifact_authority_matches(authority, now) {
         s.status = RunStatus::Invalidated;
         s.reason = Some("artifact_authority_changed".into());
     } else {

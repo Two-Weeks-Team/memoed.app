@@ -8,18 +8,27 @@ internal static class RuntimeConformance
         private readonly object gate = new();
         private string? saved;
         private readonly HashSet<string> claims = [];
+        private readonly Dictionary<(string,string),string> completed = new();
         public int Outcomes;
+        public bool CrashOnCompletion;
         public Task<bool> CommitAsync(long expected, string result)
         {
             lock (gate)
             {
                 var revision = saved == null ? 0 : JsonNode.Parse(saved)!["state"]!["revision"]!.GetValue<long>();
                 if (revision != expected) return Task.FromResult(false);
+                if (CrashOnCompletion && JsonNode.Parse(result)!["state"]!["ledger"]!["committed"]!.GetValue<int>() == 1)
+                { CrashOnCompletion = false; throw new InvalidOperationException("SIMULATED_PROCESS_EXIT"); }
                 saved = result; return Task.FromResult(true);
             }
         }
         public Task<bool> ClaimAsync(string id) { lock (gate) return Task.FromResult(claims.Add(id)); }
-        public Task RecordOutcomeAsync(string effect, string result) { lock (gate) Outcomes++; return Task.CompletedTask; }
+        public Task RecordOutcomeAsync(string effect, string result) {
+            var e = JsonNode.Parse(effect)!;
+            lock (gate) { completed[(e["id"]!.GetValue<string>(),e["kind"]!.GetValue<string>())] = result; Outcomes++; }
+            return Task.CompletedTask;
+        }
+        public Task<string?> LoadOutcomeAsync(string id, string kind) { lock (gate) return Task.FromResult(completed.GetValueOrDefault((id,kind))); }
         public Task<string?> LoadAsync(string id) { lock (gate) return Task.FromResult(saved); }
     }
     private sealed class Ports(bool lostAck = false, bool holdSdk = false, int? inputTokens = null) : IMemoedPorts
@@ -113,6 +122,17 @@ internal static class RuntimeConformance
             var view=JsonNode.Parse((await runtime.RunAsync())!)!;
             Check(view["status"]!.GetValue<string>()==(tokens==1?"completed":"failed"));
             Check(ports.Calls==(tokens==1?2:0));Check(journal.Outcomes==(tokens==1?9:4));
+        }
+        {
+            var ports = new Ports(); var journal = new Journal();
+            var runtime = new MemoedRuntime(Core, ports, journal, () => 1100);
+            await runtime.StartAsync(spec, config); await runtime.StepAsync(); await runtime.StepAsync(); journal.CrashOnCompletion = true;
+            try { await runtime.StepAsync(); throw new InvalidOperationException("CRASH_NOT_INJECTED"); }
+            catch (InvalidOperationException e) when (e.Message == "SIMULATED_PROCESS_EXIT") { }
+            var recovered = new MemoedRuntime(Core, ports, journal, () => 1100);
+            await recovered.RestoreAsync("synthetic-goal-1");
+            Check(JsonNode.Parse((await recovered.RunAsync())!)!["status"]!.GetValue<string>() == "completed");
+            Check(ports.Calls == 2); Check(journal.Outcomes == 7);
         }
         var expiredPorts = new Ports(); var expiredJournal = new Journal();
         var original = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 1100);

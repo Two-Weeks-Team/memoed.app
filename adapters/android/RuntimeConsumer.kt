@@ -12,12 +12,22 @@ private class SyntheticJournal : MemoedJournal {
     private var saved: String? = null
     private val claims = mutableSetOf<String>()
     val outcomes = mutableListOf<String>()
+    private val completed = mutableMapOf<Pair<String, String>, String>()
+    var crashOnCompletion = false
     override suspend fun commit(expectedRevision: Long, result: String): Boolean = mutex.withLock {
         if ((saved?.let { JSONObject(it).getJSONObject("state").getLong("revision") } ?: 0L) != expectedRevision) return@withLock false
+        if (crashOnCompletion && JSONObject(result).getJSONObject("state").getJSONObject("ledger").getInt("committed") == 1) {
+            crashOnCompletion = false; error("SIMULATED_PROCESS_EXIT")
+        }
         saved = result; true
     }
     override suspend fun claim(effectId: String): Boolean = mutex.withLock { claims.add(effectId) }
-    override suspend fun recordOutcome(effect: String, event: String) { mutex.withLock { outcomes.add(event) } }
+    override suspend fun recordOutcome(effect: String, event: String) { mutex.withLock {
+        val e = JSONObject(effect)
+        completed[e.getString("id") to e.getString("kind")] = event
+        outcomes.add(event)
+    } }
+    override suspend fun loadOutcome(effectId: String, kind: String): String? = mutex.withLock { completed[effectId to kind] }
     override suspend fun load(runId: String): String? = mutex.withLock { saved }
 }
 private class SyntheticPorts(private val lostAck: Boolean = false, private val holdSdk: Boolean = false, private val inputTokens: Int? = null) : MemoedPorts {
@@ -97,6 +107,17 @@ fun main(args: Array<String>) = runBlocking {
             val view=JSONObject(runtime.run()!!)
             check(view.getString("status")==if(tokens==1) "completed" else "failed")
             check(ports.calls.get()==if(tokens==1) 2 else 0);check(journal.outcomes.size==if(tokens==1) 9 else 4)
+        }
+        run {
+            val journal = SyntheticJournal(); val ports = SyntheticPorts()
+            val runtime = MemoedRuntime(core, ports, journal, portScope) { 1100 }
+            runtime.start(fixture.getJSONObject("spec").toString(), fixture.getJSONObject("configuration").toString())
+            runtime.step(); runtime.step(); journal.crashOnCompletion = true
+            try { runtime.step(); error("CRASH_NOT_INJECTED") } catch (e: IllegalStateException) { check(e.message == "SIMULATED_PROCESS_EXIT") }
+            val recovered = MemoedRuntime(core, ports, journal, portScope) { 1100 }
+            recovered.restore("synthetic-goal-1")
+            check(JSONObject(recovered.run()!!).getString("status") == "completed")
+            check(ports.calls.get() == 2); check(journal.outcomes.size == 7)
         }
         val journal = SyntheticJournal(); val ports = SyntheticPorts()
         val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }

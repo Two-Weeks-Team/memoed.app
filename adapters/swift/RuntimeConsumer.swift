@@ -4,17 +4,29 @@ private func encode(_ value: Any) throws -> Data { try JSONSerialization.data(wi
 private func object(_ data: Data) throws -> [String: Any] { try JSONSerialization.jsonObject(with: data) as! [String: Any] }
 private actor SyntheticJournal: MemoedJournal {
     var saved: Data?, claims = Set<String>(), outcomes = [Data]()
+    var completed = [String: Data]()
     var rejectCommit = false
+    var crashOnCompletion = false
     init(rejectCommit: Bool = false) { self.rejectCommit = rejectCommit }
     func commit(expectedRevision: UInt64, result: Data) throws -> Bool {
         let revision = try saved.map { (try object($0)["state"] as! [String: Any])["revision"] as! UInt64 } ?? 0
         guard !rejectCommit, revision == expectedRevision else { return false }
+        let state = try object(result)["state"] as! [String: Any]
+        if crashOnCompletion && (state["ledger"] as! [String: Any])["committed"] as? Int == 1 {
+            crashOnCompletion = false; throw MemoedRuntimeError.busy
+        }
         saved = result; return true
     }
     func claim(effectID: String) -> Bool { claims.insert(effectID).inserted }
-    func recordOutcome(effect: Data, event: Data) { outcomes.append(event) }
+    func recordOutcome(effect: Data, event: Data) throws {
+        let e = try object(effect)
+        completed[(e["id"] as! String) + "|" + (e["kind"] as! String)] = event
+        outcomes.append(event)
+    }
+    func loadOutcome(effectID: String, kind: String) -> Data? { completed[effectID + "|" + kind] }
     func load(runID: String) -> Data? { saved }
     func outcomeCount() -> Int { outcomes.count }
+    func crashNextCompletion() { crashOnCompletion = true }
 }
 private actor SyntheticPorts: MemoedPorts {
     var calls = 0
@@ -107,6 +119,20 @@ private actor SyntheticPorts: MemoedPorts {
             precondition(view["status"] as? String == (tokens == 1 ? "completed" : "failed"))
             let calls = await ports.sdkCalls(); precondition(calls == (tokens == 1 ? 2 : 0))
             let count = await journal.outcomeCount(); precondition(count == (tokens == 1 ? 9 : 4))
+        }
+        do {
+            let ports = SyntheticPorts(), journal = SyntheticJournal()
+            let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
+            _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
+            _ = try await runtime.step(); _ = try await runtime.step()
+            await journal.crashNextCompletion()
+            do { _ = try await runtime.step(); fatalError("Crash was not injected") } catch MemoedRuntimeError.busy { }
+            let restored = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })
+            _ = try await restored.restore(runID: "synthetic-goal-1")
+            let view = try object(await restored.run()!)
+            precondition(view["status"] as? String == "completed")
+            let calls = await ports.sdkCalls(); precondition(calls == 2)
+            let count = await journal.outcomeCount(); precondition(count == 7)
         }
         let ports = SyntheticPorts(), journal = SyntheticJournal(rejectCommit: true)
         let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1100 })

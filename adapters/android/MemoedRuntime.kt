@@ -11,6 +11,7 @@ interface MemoedJournal {
     suspend fun claim(effectId: String): Boolean
     suspend fun recordOutcome(effect: String, event: String)
     suspend fun load(runId: String): String?
+    suspend fun loadOutcome(effectId: String, kind: String): String?
 }
 data class MemoedExecutionContext(val checkInput: suspend (String) -> String)
 interface MemoedPorts {
@@ -53,8 +54,9 @@ class MemoedRuntime(
         check(response.optBoolean("ok")) { response.optJSONObject("error")?.optString("code") ?: "INVALID_CORE_RESPONSE" }
         return response.getJSONObject("result")
     }
-    private suspend fun accept(result: JSONObject, expected: Long): String {
-        check(journal.commit(expected, result.toString())) { "STATE_CAS_CONFLICT" }
+    private suspend fun accept(result: JSONObject, expected: Long, allowUnchanged: Boolean = false): String {
+        if (!(allowUnchanged && result.getJSONObject("state").getLong("revision") == expected))
+            check(journal.commit(expected, result.toString())) { "STATE_CAS_CONFLICT" }
         current = freshCopy(result)
         val view=result.getJSONObject("view").toString();onView(view);return view
     }
@@ -72,13 +74,13 @@ class MemoedRuntime(
         val snapshot=authority()
         accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
             .put("state",value.getJSONObject("state")).put("expectedRevision",expected)
-            .put("nowMs",clock()).put("authority",snapshot)),expected)
+            .put("nowMs",clock()).put("authority",snapshot)),expected,true)
     }
     suspend fun refresh(): String = mutex.withLock {
         val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
         val expected=state.getLong("revision");val snapshot=authority()
         accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
-            .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)),expected)
+            .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)),expected,true)
     }
     private suspend fun advance(event: JSONObject): String {
         val state = current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
@@ -91,6 +93,14 @@ class MemoedRuntime(
     suspend fun send(event: String): String = mutex.withLock { advance(JSONObject(event)) }
     private data class Started(val id: String, val effect: String, val task: Deferred<String>)
     suspend fun step(): Boolean {
+        val recovered = mutex.withLock {
+            val effect = current?.getJSONObject("state")?.optJSONObject("pending") ?: return@withLock false
+            val id = effect.getString("id")
+            if (operations.containsKey(id)) return@withLock false
+            val event = journal.loadOutcome(id, effect.getString("kind")) ?: return@withLock false
+            advance(JSONObject(event)); true
+        }
+        if (recovered) return true
         val started = mutex.withLock {
             val state = current?.getJSONObject("state") ?: return@withLock null
             if (state.isNull("pending")) return@withLock null
@@ -116,7 +126,7 @@ class MemoedRuntime(
             journal.recordOutcome(started.effect, event)
             mutex.withLock {
                 operations.remove(started.id)
-                if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == started.id) advance(JSONObject(event))
+                if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == started.id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
             }
         }
         return true

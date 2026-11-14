@@ -5,16 +5,16 @@
  * late/unknown outcomes. An in-memory journal is only a synthetic example.
  */
 export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()=>{}}) {
- for(const name of ['commit','claim','recordOutcome'])if(typeof journal?.[name]!=='function')throw new TypeError('MISSING_JOURNAL_'+name);
+ for(const name of ['commit','claim','recordOutcome','loadOutcome'])if(typeof journal?.[name]!=='function')throw new TypeError('MISSING_JOURNAL_'+name);
  let current=null,serial=Promise.resolve();const operations=new Map();
  const copy=value=>structuredClone(value);
  const queue=action=>{const next=serial.then(action);serial=next.catch(()=>{});return next;};
  const invalidAuthority=()=>({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
  async function authority(){try{return await ports.authority();}catch{return invalidAuthority();}}
- async function accept(response,expected){
+ async function accept(response,expected,allowUnchanged=false){
   if(!response?.ok)throw Object.assign(new Error(response?.error?.code??'INVALID_CORE_RESPONSE'),{code:response?.error?.code});
   const result=response.result;
-  if(!await journal.commit(expected,copy(result)))throw new Error('STATE_CAS_CONFLICT');
+  if(!(allowUnchanged&&result.state.revision===expected)&&!await journal.commit(expected,copy(result)))throw new Error('STATE_CAS_CONFLICT');
   current=copy(result);onView(copy(current.view));return copy(current.view);
  }
  async function advance(event){
@@ -37,12 +37,12 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
    if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
    const snapshot=await authority(),expected=loaded.state.revision;
-   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected);
+   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
   refresh(){return queue(async()=>{
    if(!current)throw new Error('RUN_NOT_STARTED');
    const snapshot=await authority(),expected=current.state.revision;
-   return accept(core({schemaVersion:1,operation:'runtime_restore',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected);
+   return accept(core({schemaVersion:1,operation:'runtime_restore',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
@@ -57,6 +57,10 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
   async step(){
    const started=await queue(async()=>{
     if(!current?.state.pending)return null;
+    const pending=current.state.pending;
+    if(operations.has(pending.id))return {claimed:false};
+    const recorded=await journal.loadOutcome(pending.id,pending.kind);
+    if(recorded){await advance(copy(recorded));return {recovered:true};}
     const expected=current.state.revision;
     const snapshot=await authority();
     const prepared=core({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
@@ -71,6 +75,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
       event=>({event}),()=>({event:{type:'effect_failed',effectId:effect.id,error:'unknown'}}));
     return {claimed:true,effect:copy(effect),completion};
    });
+   if(started?.recovered)return true;
    if(!started||!started.claimed)return false;
    const {event}=await started.completion;
    await journal.recordOutcome(started.effect,copy(event));
@@ -78,7 +83,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    await queue(async()=>{
     // A late result is retained in the durable journal for reconciliation; it
     // cannot overwrite cancelled/invalidated state or cause another SDK call.
-    if(current?.state.pending?.id!==started.effect.id)return;
+    if(current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
     await advance(event);
    });
    return true;

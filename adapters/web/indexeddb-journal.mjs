@@ -93,6 +93,16 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
     const rows=await transaction(['outcomes'],'readonly',(tx,done)=>{const r=tx.objectStore('outcomes').index('ownerRun').getAll(runKey);r.onsuccess=()=>done(r.result);});
     return Promise.all(rows.map(row=>unseal(row.envelope,'outcome',row.effectId)));
    },
+   async loadOutcome(id,kind){
+    effectID(id);
+    const rows=await transaction(['outcomes'],'readonly',(tx,done)=>{const r=tx.objectStore('outcomes').index('ownerRun').getAll(runKey);r.onsuccess=()=>done(r.result);});
+    for(const row of rows){
+     if(row.effectId!==id)continue;
+     const saved=await unseal(row.envelope,'outcome',id);
+     if(saved.effect?.id===id&&saved.effect.kind===kind&&saved.event?.effectId===id)return saved.event;
+    }
+    return null;
+   },
    close(){closed=true;db.close();}
   };
  }catch(error){db.close();throw error;}

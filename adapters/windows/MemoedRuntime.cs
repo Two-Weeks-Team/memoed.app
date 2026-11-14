@@ -6,6 +6,7 @@ public interface IMemoedJournal
     Task<bool> ClaimAsync(string effectId);
     Task RecordOutcomeAsync(string effect, string result);
     Task<string?> LoadAsync(string runId);
+    Task<string?> LoadOutcomeAsync(string effectId, string kind);
 }
 public sealed record MemoedExecutionContext(Func<string,Task<string>> CheckInput);
 public interface IMemoedPorts
@@ -38,9 +39,10 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             ["deleted"] = true, ["observedAtMs"] = Now, ["leaseGeneration"] = 0,
             ["serverSequence"] = 0, ["sourceVersions"] = new JsonArray() }; }
     }
-    private async Task<string> AcceptAsync(JsonObject next, long expected)
+    private async Task<string> AcceptAsync(JsonObject next, long expected, bool allowUnchanged = false)
     {
-        if (!await journal.CommitAsync(expected, next.ToJsonString())) throw new InvalidOperationException("STATE_CAS_CONFLICT");
+        if (!(allowUnchanged && next["state"]!["revision"]!.GetValue<long>() == expected) &&
+            !await journal.CommitAsync(expected, next.ToJsonString())) throw new InvalidOperationException("STATE_CAS_CONFLICT");
         current = (JsonObject)next.DeepClone();
         var view=next["view"]!.ToJsonString();onView?.Invoke(view);return view;
     }
@@ -89,7 +91,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             var expected=loaded["state"]!["revision"]!.GetValue<long>();
             var authority=await AuthorityAsync();
             return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
-                ["state"]=Clone(loaded["state"]),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected);
+                ["state"]=Clone(loaded["state"]),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected,true);
         }
         finally { serial.Release(); }
     }
@@ -101,7 +103,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             var state=current?["state"] ?? throw new InvalidOperationException("RUN_NOT_STARTED");
             var expected=state["revision"]!.GetValue<long>();var authority=await AuthorityAsync();
             return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
-                ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected);
+                ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected,true);
         }
         finally { serial.Release(); }
     }
@@ -126,6 +128,12 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         {
             if (current?["state"]?["pending"] == null) return false;
             var state = current["state"]!;
+            var previous = state["pending"]!;
+            var previousId = previous["id"]!.GetValue<string>();
+            if (!operations.ContainsKey(previousId) && await journal.LoadOutcomeAsync(previousId, previous["kind"]!.GetValue<string>()) is string recorded)
+            {
+                await AdvanceAsync(Object(recorded)); return true;
+            }
             var expected = state["revision"]!.GetValue<long>();
             var authority = await AuthorityAsync();
             var prepared = Process(new JsonObject { ["schemaVersion"] = 1, ["operation"] = "runtime_prepare_effect",
@@ -148,7 +156,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         try
         {
             operations.Remove(id, out var cancellation); cancellation?.Dispose();
-            if (current?["state"]?["pending"]?["id"]?.GetValue<string>() == id) await AdvanceAsync(Object(@event));
+            if (current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
         }
         finally { serial.Release(); }
         return true;

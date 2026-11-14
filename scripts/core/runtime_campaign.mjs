@@ -38,7 +38,7 @@ async function scenario(seed,core){
  const enteredPromise=new Promise(resolve=>{entered=resolve;});
  const claims=new Set(),outcomes=[],history=[];
  const checked=request=>{const result=core(request);if(result.ok){invariants(result.result);history.push(result.result.view);}return result;};
- const journal={load:async()=>structuredClone(saved),commit:async(expected,next)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(next);return true;},claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>outcomes.push({id:effect.id,event})};
+ const journal={loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>(row.effect?.id??row.id)===id&&(row.effect?.kind??row.kind)===kind)?.event??null),load:async()=>structuredClone(saved),commit:async(expected,next)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(next);return true;},claim:async id=>{if(claims.has(id))return false;claims.add(id);return true;},recordOutcome:async(effect,event)=>outcomes.push({id:effect.id,kind:effect.kind,event})};
  const ports={authority:async()=>({ownerId:spec.ownerId,scopeDigest:spec.scope.digest,epoch:kind==='revoked-before-dispatch'&&runtime?.state.pending?.kind==='invoke_sdk'?2:1,
   sourceRevision:1,cloudAi:spec.scope.cloudAi,sync:false,share:false,deleted:false,observedAtMs:now,leaseGeneration:1,serverSequence:1,sourceVersions:[]}),
  execute:async(effect)=>{
