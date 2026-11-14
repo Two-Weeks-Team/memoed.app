@@ -25,6 +25,7 @@ fn checked(
             AnswerOrigin::CheckedCandidate
         },
         model_output_rejected: rejected,
+        generation_reason: None,
     })
 }
 pub(super) fn validate_answer(
@@ -145,5 +146,35 @@ pub(super) fn validate_answer(
             AnswerOrigin::CheckedCandidate
         },
         model_output_rejected: rejected,
+        generation_reason: None,
     })
+}
+
+/// A skipped optional model step is not a rejected model response. Current
+/// source projections still govern every confirmation and citation.
+pub(super) fn template_answer(
+    records: &[Record],
+    read: &[SourceRef],
+    why: &str,
+) -> CoreResult<RuntimeAnswer> {
+    let mut answer = validate_answer(
+        records,
+        read,
+        RuntimeAnswerClaim {
+            place_id: super::NullablePlace(None),
+            visited: false,
+            sources: vec![],
+        },
+    )?;
+    answer.origin = AnswerOrigin::DeterministicTemplate;
+    answer.model_output_rejected = false;
+    answer.generation_reason = Some(why.into());
+    if answer
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("model_"))
+    {
+        answer.reason = Some("current_evidence_template".into());
+    }
+    Ok(answer)
 }

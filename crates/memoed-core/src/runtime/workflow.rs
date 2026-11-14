@@ -955,6 +955,28 @@ pub fn advance_run(
             };
             p.remaining_stage_attempts = p.remaining_stage_attempts.min(stage_limit);
             let selection = select_policy(&p);
+            if selection.status != PolicyStatus::Ready && task == Task::Explain {
+                let reason = serde_json::to_value(selection.reason)
+                    .map_err(|_| ErrorCode::InternalError)?
+                    .as_str()
+                    .ok_or(ErrorCode::InternalError)?
+                    .to_owned();
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &s.artifact.sources,
+                    &reason,
+                )?);
+                s.artifact.omissions.push(OmittedStep {
+                    task,
+                    step_index: s.step_index,
+                    input_ref: s.current_input_ref(task),
+                    reason: format!("explain_{reason}"),
+                });
+                s.selection = Some(selection);
+                s.step_index += 1;
+                s.next_effect();
+                return Ok(s.finish());
+            }
             if selection.status != PolicyStatus::Ready {
                 s.status = RunStatus::Deferred;
                 s.reason = Some(
@@ -968,14 +990,17 @@ pub fn advance_run(
                 s.pending = None;
                 return Ok(s.finish());
             }
-            // Admit the complete remaining route before spending on its first
-            // stage. A verified hybrid fallback bound is not a license to use
-            // all Goal attempts and strand a mandatory later stage.
+            // Admit mandatory remaining inference before any paid step. Explain
+            // has a deterministic current-evidence alternative (§12.1); it never
+            // forces another inference call or a Goal budget reset.
             let mut required = 0u32;
             for future_task in step_tasks(&s.spec)
                 .into_iter()
                 .skip(usize::from(s.step_index))
             {
+                if future_task == Task::Explain {
+                    continue;
+                }
                 let mut future = s
                     .spec
                     .policies

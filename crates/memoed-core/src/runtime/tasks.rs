@@ -56,6 +56,8 @@ pub struct RuntimeAnswer {
     pub reason: Option<String>,
     pub origin: AnswerOrigin,
     pub model_output_rejected: bool,
+    #[serde(default)]
+    pub generation_reason: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

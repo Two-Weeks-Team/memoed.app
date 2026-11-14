@@ -1005,11 +1005,11 @@ fn latest_apple_132_contract_is_cloud_only_after_exact_sdk_compile() {
 
 #[test]
 fn whole_goal_route_bounds_are_checked_before_the_first_paid_reservation() {
-    let mut spec = start_spec();
+    let mut spec = ptt_budget_spec();
     let p = &mut spec["spec"]["policies"][0];
     p["mode"] = json!("prefer_in_cloud");
-    p["remainingStageAttempts"] = json!(2);
-    p["dispatchBound"]["maximum"] = json!(2);
+    p["remainingStageAttempts"] = json!(3);
+    p["dispatchBound"]["maximum"] = json!(3);
     bind_policy(p);
     let started = run(&spec);
     let r = advance(
@@ -1026,8 +1026,8 @@ fn whole_goal_route_bounds_are_checked_before_the_first_paid_reservation() {
 
 #[test]
 fn a_later_unverified_route_prevents_a_partial_paid_goal() {
-    let mut spec = start_spec();
-    spec["spec"]["policies"][1]["dispatchBound"] = Value::Null;
+    let mut spec = ptt_budget_spec();
+    spec["spec"]["policies"][0]["dispatchBound"] = Value::Null;
     let started = run(&spec);
     let r = advance(
         &started["result"]["state"],
@@ -1572,4 +1572,106 @@ fn provider_usage_over_the_input_or_output_envelope_is_consumed_but_never_publis
             input
         );
     }
+}
+
+fn ptt_budget_spec() -> Value {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("ptt_goal");
+    spec["spec"]["media"] = json!({"contextRef":"query-1","clockDomain":"synthetic-monotonic",
+        "acquisitionStartMs":0,"acquisitionEndMs":1000,"frames":[],"audioSegments":[
+            {"id":"query-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+             "mimeType":"audio/wav","startMs":0,"endMs":1000,"serializedBytes":500}]});
+    let mut asr = policy()["policy"].clone();
+    asr["task"] = json!("ptt_asr");
+    asr["input"]["audioMs"] = json!(1000);
+    asr["mode"] = json!("only_in_cloud");
+    bind_policy(&mut asr);
+    spec["spec"]["policies"].as_array_mut().unwrap().push(asr);
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["remainingGoalAttempts"] = json!(3);
+    }
+    spec
+}
+#[test]
+fn fallback_can_use_the_goal_budget_then_finish_with_a_template_without_another_sdk_call() {
+    let mut spec = start_spec();
+    let p = &mut spec["spec"]["policies"][0];
+    p["mode"] = json!("prefer_in_cloud");
+    p["remainingStageAttempts"] = json!(2);
+    p["dispatchBound"]["maximum"] = json!(2);
+    bind_policy(p);
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["kind"], "invoke_sdk");
+    let mut event = success_event(&r, json!({"type":"plan","steps":[]}));
+    event["observedLocal"] = json!(1);
+    event["observedCloud"] = json!(1);
+    let r = advance(&r["result"]["state"], event, 1300);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    assert_eq!(
+        r["result"]["state"]["artifact"]["answer"]["origin"],
+        "deterministic_template"
+    );
+    assert_eq!(
+        r["result"]["state"]["artifact"]["answer"]["modelOutputRejected"],
+        false
+    );
+    assert_eq!(
+        r["result"]["state"]["artifact"]["answer"]["generationReason"],
+        "attempt_budget_exhausted"
+    );
+    let done = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"template-commit","records":[]}),
+        1500,
+    );
+    assert_eq!(done["result"]["view"]["status"], "partial");
+    assert_eq!(done["result"]["state"]["ledger"]["logicalCalls"], 1);
+    assert_eq!(done["result"]["state"]["ledger"]["committed"], 2);
+    assert!(done["result"]["effect"].is_null());
+}
+#[test]
+fn budget_template_uses_only_actually_read_current_user_confirmations() {
+    let mut spec = scoped_spec();
+    spec["spec"]["records"][0]["interpretation"] = json!({"placeId":"gangmun","sdk":"synthetic","model":"fixture","observedAt":"2026-11-14T00:00:00Z"});
+    spec["spec"]["records"][0]["visit"] = json!({"placeId":"gangmun","period":"2025-08-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+    let record = spec["spec"]["records"][0].clone();
+    let p = &mut spec["spec"]["policies"][0];
+    p["mode"] = json!("prefer_in_cloud");
+    p["remainingStageAttempts"] = json!(2);
+    p["dispatchBound"]["maximum"] = json!(2);
+    bind_policy(p);
+    let r = flight_from_spec(spec);
+    let mut event = success_event(
+        &r,
+        json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"source-a","revision":1}]}]}),
+    );
+    event["observedLocal"] = json!(1);
+    event["observedCloud"] = json!(1);
+    let r = advance(&r["result"]["state"], event, 1300);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"read-current-a","records":[record]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    );
+    let answer = &r["result"]["state"]["artifact"]["answer"];
+    assert_eq!(answer["visited"], true);
+    assert_eq!(answer["placeId"], "gangmun");
+    assert_eq!(
+        answer["sources"],
+        json!([{"originalId":"source-a","revision":1}])
+    );
+    assert_eq!(answer["origin"], "deterministic_template");
+    assert_eq!(answer["modelOutputRejected"], false);
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
 }
