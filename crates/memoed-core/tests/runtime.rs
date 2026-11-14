@@ -1,0 +1,439 @@
+use memoed_core::process_json;
+use serde_json::{Value, json};
+
+fn policy() -> Value {
+    json!({"schemaVersion":1,"operation":"runtime_policy","policy":{
+        "host":{"platform":"chrome","surface":"firebase_web","sdkVersion":"13.3.0",
+            "localApi":true,"localReady":true,"secureContext":true,"userActivation":true,
+            "noCloudGuardVerified":true,"cloudApi":true,"appCheckReady":true},
+        "mode":"prefer_on_device","cloudAllowed":true,"localAllowed":true,
+        "task":"plan","features":[],
+        "input":{"inputTokenUpperBound":1024,"outputTokens":256,"imageCount":0,
+            "audioMs":0,"videoMs":0,"documentCount":0,"serializedBytes":1024},
+        "dispatchBound":{"maximum":1,"cloudMaximum":1,"evidenceId":"verified-web-nonstream-v1"},
+        "remainingGoalAttempts":2,"remainingStageAttempts":1
+    }})
+}
+fn run(input: &Value) -> Value {
+    serde_json::from_slice(&process_json(&serde_json::to_vec(input).unwrap())).unwrap()
+}
+#[test]
+fn policy_preserves_official_hybrid_as_one_sdk_call() {
+    let v = run(&policy());
+    assert_eq!(v["result"]["status"], "ready");
+    assert_eq!(v["result"]["mode"], "prefer_on_device");
+    assert_eq!(v["result"]["route"], "official_hybrid");
+    assert_eq!(v["result"]["reservedAttempts"], 1);
+}
+#[test]
+fn cloud_refusal_never_returns_prefer_or_cloud_route() {
+    let mut p = policy();
+    p["policy"]["cloudAllowed"] = json!(false);
+    let v = run(&p);
+    assert_eq!(v["result"]["mode"], "only_on_device");
+    assert_eq!(v["result"]["reservedCloudAttempts"], 0);
+    p["policy"]["host"]["localApi"] = json!(false);
+    let v = run(&p);
+    assert_eq!(v["result"]["status"], "blocked");
+    assert!(v["result"]["mode"].is_null());
+}
+#[test]
+fn unknown_bound_and_exhausted_budget_do_not_dispatch() {
+    let mut p = policy();
+    p["policy"]["dispatchBound"] = Value::Null;
+    assert_eq!(run(&p)["result"]["reason"], "dispatch_bound_unverified");
+    p = policy();
+    p["policy"]["remainingStageAttempts"] = json!(0);
+    assert_eq!(run(&p)["result"]["reason"], "attempt_budget_exhausted");
+}
+#[test]
+fn local_only_requires_verified_no_cloud_guard() {
+    let mut p = policy();
+    p["policy"]["mode"] = json!("only_on_device");
+    p["policy"]["host"]["noCloudGuardVerified"] = json!(false);
+    assert_eq!(run(&p)["result"]["reason"], "no_cloud_guard_unverified");
+}
+#[test]
+fn no_native_windows_firebase_sdk_is_invented() {
+    let mut p = policy();
+    p["policy"]["host"]["platform"] = json!("windows");
+    assert_eq!(run(&p)["result"]["status"], "needs_companion");
+    p["policy"]["cloudAllowed"] = json!(false);
+    assert_eq!(run(&p)["result"]["status"], "blocked");
+}
+#[test]
+fn removed_apple_hybrid_surface_is_not_reported_supported() {
+    let mut p = policy();
+    p["policy"]["host"]["platform"] = json!("ios");
+    p["policy"]["host"]["surface"] = json!("firebase_apple");
+    p["policy"]["host"]["sdkVersion"] = json!("13.1.1");
+    let v = run(&p);
+    assert_eq!(v["result"]["mode"], "only_in_cloud");
+    p["policy"]["mode"] = json!("only_on_device");
+    assert_eq!(run(&p)["result"]["reason"], "local_unavailable");
+}
+#[test]
+fn unsafe_local_features_require_explicit_cloud_selection_or_block() {
+    for feature in ["chat", "function_calling", "url_context"] {
+        let mut p = policy();
+        p["policy"]["features"] = json!([feature]);
+        assert_eq!(run(&p)["result"]["mode"], "only_in_cloud");
+        p["policy"]["cloudAllowed"] = json!(false);
+        assert_eq!(run(&p)["result"]["status"], "blocked");
+    }
+}
+#[test]
+fn android_local_envelope_is_not_web_envelope() {
+    let mut p = policy();
+    p["policy"]["host"]["platform"] = json!("android");
+    p["policy"]["host"]["surface"] = json!("firebase_android");
+    p["policy"]["host"]["sdkVersion"] = json!("18.2.0+ondevice16.0.0-beta08");
+    p["policy"]["input"]["inputTokenUpperBound"] = json!(4096);
+    assert_eq!(run(&p)["result"]["mode"], "only_in_cloud");
+    p["policy"]["mode"] = json!("only_on_device");
+    assert_eq!(run(&p)["result"]["reason"], "local_input_unsupported");
+}
+#[test]
+fn structured_task_envelope_and_unverified_sdk_fail_closed() {
+    let mut p = policy();
+    p["policy"]["input"]["outputTokens"] = json!(513);
+    assert_eq!(run(&p)["result"]["reason"], "task_envelope_exceeded");
+    p = policy();
+    p["policy"]["host"]["sdkVersion"] = json!("future");
+    assert_eq!(run(&p)["result"]["reason"], "sdk_contract_unverified");
+}
+
+fn explain_policy() -> Value {
+    let mut p = policy()["policy"].clone();
+    p["task"] = json!("explain");
+    p["input"]["inputTokenUpperBound"] = json!(1024);
+    p
+}
+fn start_spec() -> Value {
+    json!({"schemaVersion":1,"operation":"runtime_start","spec":{
+        "runId":"run-1","ownerId":"owner-1","kind":"text_goal",
+        "scope":{"digest":"digest-1","epoch":4,"sourceRevision":7,
+            "cloudAi":true,"sync":false,"share":false},
+        "nowMs":1000,"deadlineMs":46000,"stopAtMs":90000,
+        "policies":[policy()["policy"].clone(),explain_policy()],"inputRef":"query-1"
+    }})
+}
+fn advance(state: &Value, event: Value, now: u64) -> Value {
+    run(
+        &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,
+        "expectedRevision":state["revision"],"nowMs":now,
+        "authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,
+            "sourceRevision":7,"cloudAi":state["spec"]["scope"]["cloudAi"],"sync":state["spec"]["scope"]["sync"],"share":state["spec"]["scope"]["share"],
+            "deleted":false,"observedAtMs":now},"event":event}),
+    )
+}
+#[test]
+fn workflow_starts_with_authority_not_a_model_call() {
+    let r = run(&start_spec());
+    assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
+    assert_eq!(r["result"]["state"]["revision"], 1);
+    assert_eq!(r["result"]["state"]["ledger"]["reserved"], 0);
+}
+fn reserved_flow() -> Value {
+    let r = run(&start_spec());
+    let s = &r["result"]["state"];
+    advance(
+        s,
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    )
+}
+#[test]
+fn workflow_reserves_atomically_before_sdk_dispatch() {
+    let r = reserved_flow();
+    assert_eq!(r["result"]["effect"]["kind"], "reserve_attempts");
+    assert_eq!(r["result"]["effect"]["attempts"], 1);
+    assert_eq!(r["result"]["state"]["ledger"]["reserved"], 1);
+    let s = &r["result"]["state"];
+    let v = advance(
+        s,
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    );
+    assert_eq!(v["result"]["effect"]["kind"], "invoke_sdk");
+    assert_eq!(v["result"]["state"]["status"], "in_flight");
+}
+#[test]
+fn workflow_rejects_wrong_effect_stale_revision_and_changed_scope() {
+    let r = run(&start_spec());
+    let s = &r["result"]["state"];
+    let bad = advance(
+        s,
+        json!({"type":"authority_refreshed","effectId":"foreign-effect"}),
+        1100,
+    );
+    assert_eq!(bad["error"]["code"], "invalid_state");
+    let mut req = json!({"schemaVersion":1,"operation":"runtime_advance","state":s,
+        "expectedRevision":0,"nowMs":1100,"authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,"sourceRevision":7,"cloudAi":true,"sync":false,"share":false,"deleted":false,"observedAtMs":1100},
+        "event":{"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}});
+    assert_eq!(run(&req)["error"]["code"], "stale_revision");
+    req["expectedRevision"] = json!(1);
+    req["authority"]["epoch"] = json!(5);
+    let v = run(&req);
+    assert_eq!(v["result"]["state"]["status"], "invalidated");
+    assert!(v["result"]["effect"].is_null());
+}
+#[test]
+fn workflow_does_not_dispatch_after_deadline_or_permit_expiry() {
+    let r = reserved_flow();
+    let s = &r["result"]["state"];
+    let v = advance(
+        s,
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        32000,
+    );
+    assert_eq!(v["result"]["state"]["status"], "expired");
+    assert_ne!(v["result"]["effect"]["kind"], "invoke_sdk");
+}
+#[test]
+fn workflow_cancellation_keeps_unknown_consumption_and_requires_cleanup_ack() {
+    let r = reserved_flow();
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    );
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    assert_eq!(c["result"]["state"]["status"], "cancelling");
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation");
+    assert_eq!(c["result"]["state"]["ledger"]["unknown"], 1);
+    let v = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":false}),
+        50000,
+    );
+    assert_eq!(v["result"]["state"]["status"], "cleanup_failed");
+}
+
+fn in_flight() -> Value {
+    let r = reserved_flow();
+    advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    )
+}
+fn success_event(result: &Value, output: Value) -> Value {
+    json!({"type":"sdk_completed","effectId":result["result"]["effect"]["id"],
+        "provenance":"on_device","observedLocal":1,"observedCloud":0,"verifiedUnused":0,
+        "finishReason":"stop","output":output})
+}
+#[test]
+fn complete_text_flow_is_orchestrated_in_rust_and_commits_only_checked_answer() {
+    let r = in_flight();
+    let plan = success_event(&r, json!({"type":"plan","steps":[]}));
+    let r = advance(&r["result"]["state"], plan, 1300);
+    assert_eq!(r["result"]["effect"]["kind"], "refresh_authority");
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 1);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-2"}),
+        1500,
+    );
+    assert_eq!(r["result"]["effect"]["task"], "explain");
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"explain","claim":{"placeId":"gangmun","visited":false,"sources":[]}}),
+        ),
+        1600,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    assert_eq!(
+        r["result"]["effect"]["artifact"]["answer"]["status"],
+        "insufficient_evidence"
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"commit-1","records":[]}),
+        1700,
+    );
+    assert_eq!(r["result"]["state"]["status"], "completed");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 2);
+    assert!(r["result"]["effect"].is_null());
+}
+#[test]
+fn sdk_generation_failure_does_not_create_an_application_fallback_call() {
+    for error in [
+        "rate_limited",
+        "safety",
+        "network",
+        "app_check",
+        "unavailable",
+    ] {
+        let r = in_flight();
+        let s = &r["result"]["state"];
+        let v = advance(
+            s,
+            json!({"type":"sdk_failed","effectId":r["result"]["effect"]["id"],"error":error,"noDispatchVerified":false}),
+            1300,
+        );
+        assert_eq!(v["result"]["state"]["status"], "failed");
+        assert_eq!(v["result"]["state"]["ledger"]["unknown"], 1);
+        assert_eq!(v["result"]["state"]["ledger"]["logicalCalls"], 1);
+        assert!(v["result"]["effect"].is_null());
+    }
+}
+#[test]
+fn privacy_violation_and_unverifiable_provenance_cannot_publish_output() {
+    let mut spec = start_spec();
+    spec["spec"]["scope"]["cloudAi"] = json!(false);
+    let r = run(&spec);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    );
+    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
+    e["provenance"] = json!("in_cloud");
+    e["observedCloud"] = json!(1);
+    e["observedLocal"] = json!(0);
+    let v = advance(&r["result"]["state"], e, 1300);
+    assert_eq!(v["result"]["state"]["status"], "privacy_violation");
+    assert!(v["result"]["effect"].is_null());
+    let r = in_flight();
+    let mut e = success_event(&r, json!({"type":"plan","steps":[]}));
+    e["provenance"] = json!("unknown");
+    let v = advance(&r["result"]["state"], e, 1300);
+    assert_eq!(v["result"]["state"]["status"], "failed");
+    assert!(v["result"]["effect"].is_null());
+}
+#[test]
+fn provider_plan_cannot_request_unknown_source_or_arbitrary_tool() {
+    let r = in_flight();
+    let e = success_event(
+        &r,
+        json!({"type":"plan","steps":[{"tool":"get_evidence","sources":[{"originalId":"foreign-source","revision":1}]}]}),
+    );
+    let v = advance(&r["result"]["state"], e, 1300);
+    assert_eq!(v["result"]["state"]["status"], "failed");
+    assert_eq!(v["result"]["state"]["reason"], "invalid_task_output");
+    let e = success_event(
+        &r,
+        json!({"type":"plan","steps":[{"tool":"send_email","sources":[]}]}),
+    );
+    assert_eq!(
+        advance(&r["result"]["state"], e, 1300)["error"]["code"],
+        "invalid_json"
+    );
+}
+
+#[test]
+fn sdk_effect_carries_prior_rust_validated_context_for_next_step() {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("ptt_goal");
+    let mut asr = policy()["policy"].clone();
+    asr["task"] = json!("ptt_asr");
+    asr["input"]["audioMs"] = json!(1000);
+    asr["mode"] = json!("only_in_cloud");
+    spec["spec"]["policies"].as_array_mut().unwrap().push(asr);
+    let r = run(&spec);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"asr-1"}),
+        1200,
+    );
+    let mut e = success_event(
+        &r,
+        json!({"type":"transcript","inputRef":"query-1","text":"Find my saved beach references."}),
+    );
+    e["provenance"] = json!("in_cloud");
+    e["observedLocal"] = json!(0);
+    e["observedCloud"] = json!(1);
+    let r = advance(&r["result"]["state"], e, 1300);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"plan-1"}),
+        1500,
+    );
+    assert_eq!(
+        r["result"]["effect"]["context"]["transcripts"][0]["text"],
+        "Find my saved beach references."
+    );
+}
+#[test]
+fn corrupt_snapshot_counters_and_pending_ids_are_rejected_without_panicking() {
+    let r = reserved_flow();
+    let mut s = r["result"]["state"].clone();
+    s["ledger"]["logicalCalls"] = json!(65535);
+    assert_eq!(
+        advance(
+            &s,
+            json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"r-1"}),
+            1200
+        )["error"]["code"],
+        "invalid_state"
+    );
+    let mut s = r["result"]["state"].clone();
+    s["pending"]["id"] = json!("forged-other-run");
+    assert_eq!(
+        advance(
+            &s,
+            json!({"type":"reservation_committed","effectId":"forged-other-run","receiptId":"r-1"}),
+            1200
+        )["error"]["code"],
+        "invalid_state"
+    );
+}
+
+#[test]
+fn cleanup_failure_remains_visible_and_explicit_retry_never_restarts_inference() {
+    let r = in_flight();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":false}),
+        1400,
+    );
+    assert_eq!(f["result"]["view"]["cleanupRequired"], true);
+    assert!(f["result"]["effect"].is_null());
+    let r = advance(&f["result"]["state"], json!({"type":"retry_cleanup"}), 1500);
+    assert_eq!(r["result"]["effect"]["kind"], "cancel_operation");
+    assert_eq!(r["result"]["state"]["ledger"]["logicalCalls"], 1);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+        50000,
+    );
+    assert_eq!(r["result"]["view"]["cleanupRequired"], false);
+    assert_eq!(r["result"]["state"]["status"], "cancelled");
+    assert_eq!(r["result"]["state"]["ledger"]["unknown"], 1);
+}
+#[test]
+fn a_noop_tick_does_not_reissue_an_sdk_effect() {
+    let r = in_flight();
+    let t = advance(&r["result"]["state"], json!({"type":"tick"}), 1300);
+    assert_eq!(t["result"]["state"]["status"], "in_flight");
+    assert!(t["result"]["effect"].is_null());
+    assert_eq!(
+        t["result"]["state"]["pending"]["id"],
+        r["result"]["effect"]["id"]
+    );
+    assert_eq!(t["result"]["state"]["ledger"]["logicalCalls"], 1);
+}

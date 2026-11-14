@@ -1,0 +1,343 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    Ios,
+    Android,
+    Macos,
+    Windows,
+    Chrome,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    FirebaseWeb,
+    FirebaseAndroid,
+    FirebaseApple,
+    Unavailable,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceMode {
+    PreferOnDevice,
+    OnlyOnDevice,
+    PreferInCloud,
+    OnlyInCloud,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    Plan,
+    Explain,
+    PttAsr,
+    CaptureAsr,
+    Vision,
+    Memo,
+    Extract,
+    Prepare,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    Chat,
+    Streaming,
+    FunctionCalling,
+    CodeExecution,
+    GroundingSearch,
+    GroundingMaps,
+    UrlContext,
+    Live,
+    ServerTemplate,
+    CountTokens,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostCapabilities {
+    pub platform: Platform,
+    pub surface: Surface,
+    pub sdk_version: String,
+    pub local_api: bool,
+    pub local_ready: bool,
+    pub secure_context: bool,
+    pub user_activation: bool,
+    pub no_cloud_guard_verified: bool,
+    pub cloud_api: bool,
+    pub app_check_ready: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputEnvelope {
+    /// A verified conservative upper bound; this is not a countTokens observation.
+    pub input_token_upper_bound: u32,
+    pub output_tokens: u32,
+    pub image_count: u16,
+    pub audio_ms: u32,
+    pub video_ms: u32,
+    pub document_count: u16,
+    pub serialized_bytes: u64,
+    #[serde(default)]
+    pub image_mime_types: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DispatchBound {
+    pub maximum: u16,
+    pub cloud_maximum: u16,
+    /// Host evidence for this exact SDK/config/transport, not a universal SDK promise.
+    pub evidence_id: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyInput {
+    pub host: HostCapabilities,
+    pub mode: InferenceMode,
+    pub cloud_allowed: bool,
+    pub local_allowed: bool,
+    pub task: Task,
+    pub features: Vec<Feature>,
+    pub input: InputEnvelope,
+    pub dispatch_bound: Option<DispatchBound>,
+    pub remaining_goal_attempts: u16,
+    pub remaining_stage_attempts: u16,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyStatus {
+    Ready,
+    Blocked,
+    NeedsDeviceSetup,
+    NeedsCompanion,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    NoInference,
+    LocalOnly,
+    CloudOnly,
+    OfficialHybrid,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyReason {
+    Eligible,
+    InvalidConfiguration,
+    TaskEnvelopeExceeded,
+    SdkContractUnverified,
+    LocalUnavailable,
+    LocalInputUnsupported,
+    NoCloudGuardUnverified,
+    LocalPreparationRequired,
+    CloudNotAllowed,
+    CloudUnavailable,
+    AppCheckRequired,
+    DispatchBoundUnverified,
+    AttemptBudgetExhausted,
+    ExplicitCompanionRequired,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyDecision {
+    pub status: PolicyStatus,
+    pub reason: PolicyReason,
+    pub route: Route,
+    pub mode: Option<InferenceMode>,
+    pub reserved_attempts: u16,
+    pub reserved_cloud_attempts: u16,
+    /// Routing eligibility never authorizes a side effect on its own.
+    pub requires_dispatch_permit: bool,
+}
+impl PolicyDecision {
+    fn blocked(reason: PolicyReason) -> Self {
+        Self {
+            status: PolicyStatus::Blocked,
+            reason,
+            route: Route::NoInference,
+            mode: None,
+            reserved_attempts: 0,
+            reserved_cloud_attempts: 0,
+            requires_dispatch_permit: true,
+        }
+    }
+}
+fn known_contract(h: &HostCapabilities) -> bool {
+    matches!(
+        (h.platform, h.surface, h.sdk_version.as_str()),
+        (Platform::Chrome, Surface::FirebaseWeb, "13.3.0")
+            | (
+                Platform::Android,
+                Surface::FirebaseAndroid,
+                "18.2.0+ondevice16.0.0-beta08"
+            )
+            | (
+                Platform::Ios | Platform::Macos,
+                Surface::FirebaseApple,
+                "13.1.1"
+            )
+    )
+}
+fn task_envelope(p: &PolicyInput) -> bool {
+    let i = &p.input;
+    let (tokens, output, audio, images) = match p.task {
+        Task::Plan => (4096, 512, 0, 0),
+        Task::Explain => (2048, 256, 0, 0),
+        Task::PttAsr => (4096, 1024, 30_000, 0),
+        Task::CaptureAsr => (4096, 512, 10_000, 0),
+        Task::Vision => (8192, 1024, 0, 3),
+        Task::Memo | Task::Extract | Task::Prepare => (4096, 1024, 0, 0),
+    };
+    i.input_token_upper_bound > 0
+        && i.input_token_upper_bound <= tokens
+        && i.output_tokens > 0
+        && i.output_tokens <= output
+        && i.audio_ms <= audio
+        && i.image_count <= images
+        && i.video_ms == 0
+        && i.document_count == 0
+        && i.serialized_bytes > 0
+        && i.serialized_bytes <= 10 * 1024 * 1024
+        && i.image_mime_types.len() <= 3
+        && (!matches!(p.task, Task::PttAsr | Task::CaptureAsr) || i.audio_ms > 0)
+        && (p.task != Task::Vision || i.image_count > 0)
+}
+fn local_input(p: &PolicyInput) -> bool {
+    let i = &p.input;
+    if i.audio_ms > 0
+        || i.video_ms > 0
+        || i.document_count > 0
+        || p.features.iter().any(|f| !matches!(f, Feature::Streaming))
+    {
+        return false;
+    }
+    if i.image_count > 0
+        && (i.image_mime_types.len() != usize::from(i.image_count)
+            || i.image_mime_types
+                .iter()
+                .any(|s| s != "image/jpeg" && s != "image/png"))
+    {
+        return false;
+    }
+    match p.host.surface {
+        Surface::FirebaseAndroid => i.input_token_upper_bound <= 4000 && i.image_count <= 1,
+        Surface::FirebaseWeb => i.input_token_upper_bound <= 9216 && i.image_count <= 1,
+        _ => false,
+    }
+}
+/// Pure route eligibility. The runtime must still verify scope, model profile, live
+/// authority, deadline and an atomic host reservation before issuing an SDK effect.
+pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
+    use InferenceMode::*;
+    use PolicyReason::*;
+    if p.features.len() > 10
+        || p.features
+            .iter()
+            .enumerate()
+            .any(|(n, f)| p.features[..n].contains(f))
+    {
+        return PolicyDecision::blocked(InvalidConfiguration);
+    }
+    if !task_envelope(p) {
+        return PolicyDecision::blocked(TaskEnvelopeExceeded);
+    }
+    if p.host.platform == Platform::Windows {
+        let mut d = PolicyDecision::blocked(ExplicitCompanionRequired);
+        if p.cloud_allowed && p.mode != OnlyOnDevice {
+            d.status = PolicyStatus::NeedsCompanion;
+        }
+        return d;
+    }
+    if !known_contract(&p.host) {
+        return PolicyDecision::blocked(SdkContractUnverified);
+    }
+    let local_available = p.local_allowed
+        && p.host.local_api
+        && matches!(
+            p.host.surface,
+            Surface::FirebaseWeb | Surface::FirebaseAndroid
+        );
+    let input_supported = local_input(p);
+    let local_route = || {
+        if !local_available {
+            return Err(LocalUnavailable);
+        }
+        if !input_supported {
+            return Err(LocalInputUnsupported);
+        }
+        if !p.host.no_cloud_guard_verified {
+            return Err(NoCloudGuardUnverified);
+        }
+        if p.host.surface == Surface::FirebaseWeb
+            && (!p.host.secure_context || !p.host.user_activation)
+        {
+            return Err(LocalPreparationRequired);
+        }
+        if !p.host.local_ready {
+            return Err(LocalPreparationRequired);
+        }
+        Ok((OnlyOnDevice, Route::LocalOnly))
+    };
+    let cloud_route = || {
+        if !p.cloud_allowed {
+            return Err(CloudNotAllowed);
+        }
+        if !p.host.cloud_api {
+            return Err(CloudUnavailable);
+        }
+        if !p.host.app_check_ready {
+            return Err(AppCheckRequired);
+        }
+        Ok((OnlyInCloud, Route::CloudOnly))
+    };
+    let selected = match p.mode {
+        OnlyOnDevice => local_route(),
+        OnlyInCloud => cloud_route(),
+        PreferOnDevice | PreferInCloud if !p.cloud_allowed => local_route(),
+        PreferOnDevice | PreferInCloud if !local_available || !input_supported => cloud_route(),
+        PreferOnDevice | PreferInCloud => cloud_route().map(|_| (p.mode, Route::OfficialHybrid)),
+    };
+    let (mode, route) = match selected {
+        Ok(v) => v,
+        Err(reason) => {
+            let mut d = PolicyDecision::blocked(reason);
+            if reason == LocalPreparationRequired {
+                d.status = PolicyStatus::NeedsDeviceSetup;
+            }
+            return d;
+        }
+    };
+    let Some(bound) = &p.dispatch_bound else {
+        return PolicyDecision::blocked(DispatchBoundUnverified);
+    };
+    if bound.maximum == 0
+        || bound.cloud_maximum > bound.maximum
+        || bound.maximum > 14
+        || bound.evidence_id.is_empty()
+        || bound.evidence_id.len() > 128
+        || bound
+            .evidence_id
+            .bytes()
+            .any(|b| !(b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
+    {
+        return PolicyDecision::blocked(DispatchBoundUnverified);
+    }
+    let cloud = if route == Route::LocalOnly {
+        0
+    } else {
+        bound.cloud_maximum
+    };
+    if route != Route::LocalOnly && cloud == 0 {
+        return PolicyDecision::blocked(DispatchBoundUnverified);
+    }
+    if bound.maximum > p.remaining_goal_attempts || bound.maximum > p.remaining_stage_attempts {
+        return PolicyDecision::blocked(AttemptBudgetExhausted);
+    }
+    PolicyDecision {
+        status: PolicyStatus::Ready,
+        reason: Eligible,
+        route,
+        mode: Some(mode),
+        reserved_attempts: bound.maximum,
+        reserved_cloud_attempts: cloud,
+        requires_dispatch_permit: true,
+    }
+}

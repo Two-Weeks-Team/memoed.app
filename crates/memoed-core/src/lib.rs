@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod audio;
 pub mod domain;
+pub mod runtime;
 
 pub use audio::{AudioReport, audio_gate};
 pub use domain::*;
@@ -49,6 +50,27 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RuntimeStart {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: runtime::RunSpec,
+    },
+    RuntimeAdvance {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<runtime::RunState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        authority: runtime::Authority,
+        event: runtime::RuntimeEvent,
+    },
+    RuntimePolicy {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        policy: runtime::PolicyInput,
+    },
     AudioGate {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -92,6 +114,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    Runtime(Box<runtime::RuntimeResult>),
+    RuntimePolicy(runtime::PolicyDecision),
     Audio(AudioReport),
     Record(Box<Record>),
     Projection(Projection),
@@ -128,7 +152,10 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::AudioGate { schema_version, .. }
+        Request::RuntimeStart { schema_version, .. }
+        | Request::RuntimeAdvance { schema_version, .. }
+        | Request::RuntimePolicy { schema_version, .. }
+        | Request::AudioGate { schema_version, .. }
         | Request::Create { schema_version, .. }
         | Request::Apply { schema_version, .. }
         | Request::Project { schema_version, .. }
@@ -139,6 +166,21 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::RuntimeStart { spec, .. } => {
+            runtime::start_run(spec).map(|r| Decision::Runtime(Box::new(r)))
+        }
+        Request::RuntimeAdvance {
+            state,
+            expected_revision,
+            now_ms,
+            authority,
+            event,
+            ..
+        } => runtime::advance_run(&state, expected_revision, now_ms, &authority, event)
+            .map(|r| Decision::Runtime(Box::new(r))),
+        Request::RuntimePolicy { policy, .. } => {
+            Ok(Decision::RuntimePolicy(runtime::select_policy(&policy)))
+        }
         Request::AudioGate { wav, .. } => audio_gate(&wav).map(Decision::Audio),
         Request::Create { original, .. } => {
             Record::new(original).map(|record| Decision::Record(Box::new(record)))
