@@ -15,6 +15,7 @@ files = {name: ROOT / 'scripts/core/browser-journal' / name for name in ('index.
 files.update({name: ROOT / 'adapters/web' / name for name in ('indexeddb-journal.mjs', 'runtime.mjs', 'memoed.mjs')})
 files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm')})
 files['fixture.json'] = ROOT / 'fixtures/core/runtime-begin.json'
+files['collection.json'] = ROOT / 'fixtures/core/collection.json'
 for name, source in files.items():
     shutil.copyfile(source, args.output / name)
 manifest = {'sourceHead': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),

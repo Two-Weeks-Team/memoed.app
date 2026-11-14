@@ -1,6 +1,7 @@
 //! Deterministic decisions over host-owned, trusted snapshots. No I/O or persistence.
 #![forbid(unsafe_code)]
 pub mod audio;
+pub mod collection;
 pub mod content;
 pub mod domain;
 pub mod runtime;
@@ -51,6 +52,55 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    CollectionBegin {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        spec: collection::CollectionSpec,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+    },
+    CollectionPrepareEffect {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<collection::CollectionState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: collection::CaptureAuthority,
+    },
+    CollectionWithholdView {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<collection::CollectionState>,
+    },
+    CollectionRestore {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<collection::CollectionState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: collection::CaptureAuthority,
+    },
+    CollectionAdvance {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        state: Box<collection::CollectionState>,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: u64,
+        #[serde(rename = "nowMs")]
+        now_ms: u64,
+        #[serde(rename = "clockDomain")]
+        clock_domain: String,
+        authority: collection::CaptureAuthority,
+        event: collection::CollectionEvent,
+    },
     TextContent {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -176,6 +226,8 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    Collection(Box<collection::CollectionResult>),
+    CollectionView(collection::CollectionView),
     TextContent(content::TextContent),
     ContentManifest(content::ContentManifest),
     Runtime(Box<runtime::RuntimeResult>),
@@ -218,7 +270,12 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::TextContent { schema_version, .. }
+        Request::CollectionBegin { schema_version, .. }
+        | Request::CollectionAdvance { schema_version, .. }
+        | Request::CollectionRestore { schema_version, .. }
+        | Request::CollectionPrepareEffect { schema_version, .. }
+        | Request::CollectionWithholdView { schema_version, .. }
+        | Request::TextContent { schema_version, .. }
         | Request::ContentManifest { schema_version, .. }
         | Request::RuntimeBegin { schema_version, .. }
         | Request::RuntimeStart { schema_version, .. }
@@ -239,6 +296,60 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::CollectionPrepareEffect {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => collection::prepare_collection_effect(
+            &state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            &authority,
+        )
+        .map(|v| Decision::Collection(Box::new(v))),
+        Request::CollectionWithholdView { state, .. } => {
+            collection::withhold_collection_view(&state).map(Decision::CollectionView)
+        }
+        Request::CollectionBegin {
+            spec, clock_domain, ..
+        } => collection::begin_collection(spec, &clock_domain)
+            .map(|v| Decision::Collection(Box::new(v))),
+        Request::CollectionRestore {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            ..
+        } => collection::restore_collection(
+            &state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            &authority,
+        )
+        .map(|v| Decision::Collection(Box::new(v))),
+        Request::CollectionAdvance {
+            state,
+            expected_revision,
+            now_ms,
+            clock_domain,
+            authority,
+            event,
+            ..
+        } => collection::advance_collection(
+            &state,
+            expected_revision,
+            now_ms,
+            &clock_domain,
+            &authority,
+            event,
+        )
+        .map(|v| Decision::Collection(Box::new(v))),
         Request::TextContent {
             source_kind,
             content_revision,

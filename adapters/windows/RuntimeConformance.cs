@@ -34,6 +34,18 @@ internal static class RuntimeConformance
         public Task<string?> LoadOutcomeAsync(string id, string kind) { lock (gate) return Task.FromResult(completed.GetValueOrDefault((id,kind))); }
         public Task<string?> LoadAsync(string id) { lock (gate) return Task.FromResult(saved); }
     }
+    private sealed class CollectionPorts(JsonNode fixture):IMemoedPorts {
+        public int Commands;
+        public Task<string> AuthorityAsync()=>Task.FromResult(fixture["authority"]!.ToJsonString());
+        public Task<string> ExecuteAsync(string effect,CancellationToken cancellation,MemoedExecutionContext context) {
+            var e=JsonNode.Parse(effect)!;var kind=e["kind"]!.GetValue<string>();Commands++;
+            Check(new[]{"start_acquisition","capture_frame","stop_acquisition","store_context"}.Contains(kind));
+            var result=new JsonObject{["effectId"]=e["id"]!.DeepClone()};
+            if(kind=="capture_frame") {result["type"]="frame_received";result["asset"]=fixture["frameAsset"]!.DeepClone();}
+            else {result["type"]="command_completed";result["success"]=true;result["receiptId"]="synthetic-os-or-store-receipt";}
+            return Task.FromResult(result.ToJsonString());
+        }
+    }
     private sealed class Ports(bool lostAck = false, bool holdSdk = false, int? inputTokens = null) : IMemoedPorts
     {
         public int Calls;
@@ -149,6 +161,20 @@ internal static class RuntimeConformance
         await blockedPorts.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); await cancelling.CancelAsync(); await running;
         var cancelled = JsonNode.Parse((await cancelling.SnapshotAsync())!)!["state"]!;
         Check(cancelled["status"]!.GetValue<string>() == "cancelled"); Check(cancelled["ledger"]!["unknown"]!.GetValue<int>() == 1); Check(blockedPorts.Calls == 1);
+        {
+            var f=JsonNode.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixturePath)!,"collection.json")))!;
+            var journal=new Journal();var ports=new CollectionPorts(f);
+            bool clockRejected=false;try{_=new MemoedRuntime(Core,ports,new Journal(),engine:MemoedEngine.Collection,clockDomain:"host-monotonic");}catch(ArgumentException){clockRejected=true;}Check(clockRejected);
+            var r=new MemoedRuntime(Core,ports,journal,()=>2300,engine:MemoedEngine.Collection,clockDomain:"host-monotonic");
+            await r.StartAsync(f["spec"]!.ToJsonString());await r.RunAsync();Check(ports.Commands==0);
+            await r.SendAsync("{\"type\":\"tick\"}");await r.RunAsync();
+            await r.SendAsync("{\"type\":\"request_frame\",\"targetId\":\"synthetic-window\"}");await r.RunAsync();
+            await r.SendAsync("{\"type\":\"release\"}");var view=JsonNode.Parse((await r.RunAsync())!)!;
+            Check(view["phase"]!.GetValue<string>()=="saved" && view["imageCount"]!.GetValue<int>()==1);
+            var restored=new MemoedRuntime(Core,ports,journal,()=>3000,engine:MemoedEngine.Collection,clockDomain:"host-monotonic");
+            await restored.RestoreAsync("synthetic-collection");await restored.RunAsync();Check(ports.Commands==4);
+            Console.WriteLine("C# shared collection pump + actual host library: no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0; host is not Windows proof");
+        }
         Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, recorded outcome crash recovery, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
     }
 }

@@ -15,17 +15,25 @@ public interface IMemoedPorts
     Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context);
 }
 /// <summary>Transport/outbox pump; Rust owns workflows, routing and recovery.</summary>
+public enum MemoedEngine { Workflow,Collection }
 public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
-                                 IMemoedJournal journal, Func<long>? clock = null, Action<string>? onView = null)
+                                 IMemoedJournal journal, Func<long>? clock = null, Action<string>? onView = null, MemoedEngine engine=MemoedEngine.Workflow,string? clockDomain=null)
 {
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly Dictionary<string, CancellationTokenSource> operations = new();
     private JsonObject? current;
-    private long Now => clock?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private readonly string? collectionClockDomain = engine==MemoedEngine.Collection ? clockDomain ?? throw new ArgumentException("COLLECTION_CLOCK_DOMAIN_REQUIRED",nameof(clockDomain)) : null;
+    private readonly Func<long> readClock = clock ?? (engine==MemoedEngine.Collection ? throw new ArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED",nameof(clock)) : () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    private long Now => readClock();
     private static JsonObject Object(string text) => JsonNode.Parse(text)?.AsObject() ?? throw new InvalidOperationException("INVALID_JSON");
     private static JsonNode? Clone(JsonNode? value) => value?.DeepClone();
     private JsonObject Process(JsonObject request)
     {
+        if(engine==MemoedEngine.Collection) {
+            var operation=request["operation"]!.GetValue<string>().Replace("runtime_","collection_");
+            request["operation"]=operation;request.Remove("configuration");
+            if(operation!="collection_withhold_view")request["clockDomain"]=collectionClockDomain;
+        }
         var response = Object(core(request.ToJsonString()));
         if (response["ok"]?.GetValue<bool>() != true)
             throw new InvalidOperationException(response["error"]?["code"]?.GetValue<string>() ?? "INVALID_CORE_RESPONSE");
@@ -34,7 +42,9 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     private async Task<JsonObject> AuthorityAsync()
     {
         try { return Object(await ports.AuthorityAsync()); }
-        catch { return new JsonObject { ["ownerId"] = "", ["scopeDigest"] = "", ["epoch"] = 0,
+        catch {
+            if(engine==MemoedEngine.Collection)return new JsonObject{["ownerId"]="",["scopeDigest"]="",["permissionEpoch"]=0,["targets"]=new JsonArray(),["audioAllowed"]=false,["imagesAllowed"]=false,["eventsAllowed"]=false,["observedAtMs"]=Now,["revoked"]=true};
+            return new JsonObject { ["ownerId"] = "", ["scopeDigest"] = "", ["epoch"] = 0,
             ["sourceRevision"] = 0, ["cloudAi"] = false, ["sync"] = false, ["share"] = false,
             ["deleted"] = true, ["observedAtMs"] = Now, ["leaseGeneration"] = 0,
             ["serverSequence"] = 0, ["sourceVersions"] = new JsonArray() }; }
@@ -67,7 +77,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     {
         await serial.WaitAsync();try { return current?["view"]?.ToJsonString(); }finally { serial.Release(); }
     }
-    public async Task<string> StartAsync(string spec, string configuration)
+    public async Task<string> StartAsync(string spec, string configuration = "{}")
     {
         await serial.WaitAsync();
         try
@@ -166,7 +176,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         try
         {
             operations.Remove(id, out var cancellation); cancellation?.Dispose();
-            if (current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
+            if (engine==MemoedEngine.Collection || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
         }
         finally { serial.Release(); }
         return true;

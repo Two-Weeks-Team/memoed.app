@@ -1,0 +1,47 @@
+{
+  "spec": {
+    "runId": "synthetic-collection",
+    "ownerId": "synthetic-owner",
+    "clockDomain": "host-monotonic",
+    "pressedAtMs": 1000,
+    "stopAtMs": 200000,
+    "scopeDigest": "synthetic-capture-scope",
+    "permissionEpoch": 1,
+    "targets": [
+      "synthetic-window"
+    ],
+    "audioAllowed": true,
+    "imagesAllowed": true,
+    "eventsAllowed": true
+  },
+  "authority": {
+    "ownerId": "synthetic-owner",
+    "scopeDigest": "synthetic-capture-scope",
+    "permissionEpoch": 1,
+    "targets": [
+      "synthetic-window"
+    ],
+    "audioAllowed": true,
+    "imagesAllowed": true,
+    "eventsAllowed": true,
+    "observedAtMs": 2300,
+    "revoked": false
+  },
+  "frameAsset": {
+    "assetId": "synthetic-frame",
+    "handle": "protected-synthetic-frame",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 1024,
+    "mimeType": "image/png",
+    "timing": {
+      "rawClockDomain": "synthetic-os-frames",
+      "rawTicks": "2300000000",
+      "rawUnit": "ns",
+      "mappingId": "synthetic-attested-map",
+      "mappedClockDomain": "host-monotonic",
+      "verified": true,
+      "lowerMs": 2300,
+      "upperMs": 2300
+    }
+  }
+}

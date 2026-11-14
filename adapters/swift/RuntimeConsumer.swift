@@ -81,6 +81,19 @@ private actor SyntheticPorts: MemoedPorts {
     }
     func sdkCalls() -> Int { calls }
 }
+private actor SyntheticCollectionPorts: MemoedPorts {
+    let fixture: Data
+    private var executed=0
+    init(_ fixture:Data) {self.fixture=fixture}
+    func authority() throws -> Data {try encode(object(fixture)["authority"]!)}
+    func count()->Int {executed}
+    func execute(effect:Data,context:MemoedExecutionContext) throws -> Data {
+        let e=try object(effect);let kind=e["kind"] as! String;executed+=1
+        guard ["start_acquisition","capture_frame","stop_acquisition","store_context"].contains(kind) else {throw MemoedRuntimeError.invalidCoreResponse}
+        if kind=="capture_frame" {return try encode(["type":"frame_received","effectId":e["id"]!,"asset":object(fixture)["frameAsset"]!])}
+        return try encode(["type":"command_completed","effectId":e["id"]!,"success":true,"receiptId":"synthetic-os-or-store-receipt"])
+    }
+}
 @main struct RuntimeConsumer {
     static func main() async throws {
         let fixture = try object(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
@@ -148,6 +161,24 @@ private actor SyntheticPorts: MemoedPorts {
             fatalError("CAS conflict accepted")
         } catch MemoedRuntimeError.stateConflict { }
         let calls = await ports.sdkCalls(); precondition(calls == 0)
+        do {
+            let collectionURL=URL(fileURLWithPath:CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("collection.json")
+            let data=try Data(contentsOf:collectionURL);let f=try object(data)
+            let journal=SyntheticJournal();let ports=SyntheticCollectionPorts(data)
+            let missingClock=MemoedRuntime(core:MemoedNative.process,ports:ports,journal:SyntheticJournal(),engine:.collection,clockDomain:"host-monotonic")
+            do {_=try await missingClock.start(spec:encode(f["spec"]!));fatalError("COLLECTION_MISSING_CLOCK_ACCEPTED")}catch{}
+            let r=MemoedRuntime(core:MemoedNative.process,ports:ports,journal:journal,engine:.collection,clockDomain:"host-monotonic",clock:{2300})
+            _=try await r.start(spec:encode(f["spec"]!));_=try await r.run()
+            let before=await ports.count();precondition(before==0)
+            _=try await r.send(event:encode(["type":"tick"]));_=try await r.run()
+            _=try await r.send(event:encode(["type":"request_frame","targetId":"synthetic-window"]));_=try await r.run()
+            _=try await r.send(event:encode(["type":"release"]));let view=try object(await r.run()!)
+            precondition(view["phase"] as? String=="saved" && view["imageCount"] as? Int==1)
+            let restored=MemoedRuntime(core:MemoedNative.process,ports:ports,journal:journal,engine:.collection,clockDomain:"host-monotonic",clock:{3000})
+            _=try await restored.restore(runID:"synthetic-collection");_=try await restored.run()
+            let count=await ports.count();precondition(count==4)
+            print("Swift shared collection pump + actual Rust: hold/no early OS, one frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
+        }
         print("Swift actor + actual Rust dylib: full task, lost ACK, restore/no replay, recorded outcome crash recovery, CAS rejection PASS (synthetic ports)")
     }
 }

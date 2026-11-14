@@ -149,3 +149,100 @@ document.querySelector('#run-race').onclick=async()=>{
   await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(settings.database);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(new Error('OWNED_RACE_DATABASE_BUSY'));});
  }
 };
+
+// Actual WASM and encrypted IndexedDB, explicitly synthetic OS/Store ports.
+document.querySelector('#run-collection').onclick=async()=>{
+ result.textContent='Running ContextSet flow…';
+ const settings={database:'memoed-context-proof-'+crypto.randomUUID(),ownerId:'synthetic-owner',runId:'synthetic-context-'+crypto.randomUUID()};
+ const journals=[],executed=[];let report;
+ try {
+  const [{openMemoedJournal},{createMemoedCollection},{createMemoedCore},wasm,f]=await Promise.all([
+   import('./indexeddb-journal.mjs'),import('./runtime.mjs'),import('./memoed.mjs'),import('./memoed_wasm.js'),fetch('./collection.json').then(r=>r.json())]);
+  await wasm.default();let now=1000,releaseFrame,entered;
+  const began=new Promise(resolve=>{entered=resolve;});
+  const ports={authority:async()=>({...f.authority,observedAtMs:now}),execute:async effect=>{
+   executed.push(effect);
+   if(effect.kind==='capture_frame'){entered();return new Promise(resolve=>{releaseFrame=()=>resolve({type:'frame_received',effectId:effect.id,asset:f.frameAsset});});}
+   if(!['start_acquisition','stop_acquisition','store_context'].includes(effect.kind))throw new Error('UNEXPECTED_CONTEXT_EFFECT');
+   return {type:'command_completed',effectId:effect.id,success:true,receiptId:'synthetic-os-or-store-'+effect.id};
+  }};
+  const open=async()=>{const j=await openMemoedJournal(settings);journals.push(j);return j;};
+  let journal=await open();
+  const create=j=>createMemoedCollection({core:createMemoedCore({process_bytes:wasm.process_bytes}),ports,journal:j,clock:()=>now,clockDomain:f.spec.clockDomain});
+  const runtime=create(journal);
+  await runtime.start({...f.spec,runId:settings.runId});await runtime.run();
+  if(executed.length!==0)throw new Error('EARLY_ACQUISITION');
+  now=2000;await runtime.send({type:'tick'});await runtime.run();
+  now=2200;await runtime.send({type:'request_frame',targetId:'synthetic-window'});const frame=runtime.step();await began;
+  now=2500;await runtime.send({type:'release'});if(runtime.view.collecting)throw new Error('GATE_STILL_OPEN');
+  now=2600;releaseFrame();await frame;
+  if(runtime.state.images.length!==1)throw new Error('IN_WINDOW_LATE_FRAME_LOST');
+  await runtime.run();if(runtime.view.phase!=='saved'||runtime.view.imageCount!==1||!runtime.state.storeReceipt)throw new Error('STORE_NOT_ACKNOWLEDGED');
+  const before=executed.length;const raw=await journal.outcomes();
+  if(before!==4||raw.length!==4)throw new Error('UNEXPECTED_CONTEXT_EFFECT_OR_OUTCOME_COUNT');
+  journal.close();journal=await open();now=5000;
+  const restored=create(journal);await restored.restore(settings.runId);await restored.run();
+  if(restored.view.phase!=='saved'||executed.length!==before||restored.state.images.length!==1||(await journal.outcomes()).length!==4)throw new Error('RELOAD_REPLAY_OR_SOURCE_LOSS');
+  report={status:'COLLECTION_PASS',providerCalls:0,authority:'synthetic OS/Store; actual WASM/IndexedDB only',effects:executed.map(e=>e.kind),durableOutcomes:4,restoredView:restored.view,rawAcquisitionTiming:restored.state.images[0].asset.timing};
+ } catch(error){report={status:'FAIL',error:String(error),effects:executed.map(e=>e.kind)};}
+ finally {
+  for(const j of journals)j.close();
+  try {await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(settings.database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('OWNED_CONTEXT_DATABASE_BUSY'));});report.cleanup=true;}
+  catch(error){report={...report,status:'FAIL',cleanup:false,cleanupError:String(error)};}
+  result.textContent=JSON.stringify(report,null,2);
+ }
+};
+
+// The clock origin below is read afresh from the real browser on every load.
+// The OS/Store ports remain explicit synthetic ports; no sensor or provider I/O.
+const contextClockKey='memoed-owned-real-clock-restart';
+async function realClockContext(settings) {
+ const [{openMemoedJournal},{createMemoedCollection},{createMemoedCore},wasm,f]=await Promise.all([
+  import('./indexeddb-journal.mjs'),import('./runtime.mjs'),import('./memoed.mjs'),import('./memoed_wasm.js'),fetch('./collection.json').then(r=>r.json())]);
+ await wasm.default();const clock=()=>Math.floor(performance.now()),clockDomain='browser-performance:'+Math.floor(performance.timeOrigin);
+ const journal=await openMemoedJournal(settings),effects=[];
+ const ports={authority:async()=>({...f.authority,observedAtMs:clock()}),execute:async effect=>{
+  effects.push(effect);
+  if(effect.kind==='capture_frame'){
+   const at=clock();return {type:'frame_received',effectId:effect.id,asset:{...f.frameAsset,timing:{rawClockDomain:clockDomain,rawTicks:String(at),rawUnit:'ms',mappingId:'synthetic-event-same-clock',mappedClockDomain:clockDomain,verified:true,lowerMs:at,upperMs:at}}};
+  }
+  if(!['start_acquisition','stop_acquisition','store_context'].includes(effect.kind))throw new Error('UNEXPECTED_REAL_CLOCK_EFFECT');
+  return {type:'command_completed',effectId:effect.id,success:true,receiptId:'synthetic-clock-receipt-'+effect.id};
+ }};
+ const runtime=createMemoedCollection({core:createMemoedCore({process_bytes:wasm.process_bytes}),ports,journal,clock,clockDomain});
+ return {runtime,journal,effects,clock,clockDomain,spec:{...f.spec,runId:settings.runId,clockDomain,pressedAtMs:clock(),stopAtMs:clock()+121000}};
+}
+document.querySelector('#save-clock').onclick=async()=>{
+ result.textContent='Arming a synthetic context using the real browser clock…';let h;
+ try {
+  if(sessionStorage.getItem(contextClockKey))throw new Error('RESTORE_OWNED_CLOCK_FIXTURE_FIRST');
+  const settings={database:'memoed-clock-origin-'+crypto.randomUUID(),ownerId:'synthetic-owner',runId:'synthetic-clock-'+crypto.randomUUID()};
+  h=await realClockContext(settings);await h.runtime.start(h.spec);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,h.runtime.view.wakeAtMs-h.clock())+1));
+  await h.runtime.send({type:'tick'});await h.runtime.run();
+  if(h.runtime.view.phase!=='active')throw new Error('REAL_CLOCK_HOLD_NOT_ACTIVATED');
+  await h.runtime.send({type:'request_frame',targetId:'synthetic-window'});await h.runtime.run();
+  if(h.runtime.state.images.length!==1)throw new Error('SYNTHETIC_FRAME_NOT_RECORDED');
+  sessionStorage.setItem(contextClockKey,JSON.stringify({...settings,oldClockDomain:h.clockDomain,originalTiming:h.runtime.state.images[0].asset.timing}));
+  result.textContent=JSON.stringify({status:'CLOCK_FIXTURE_SAVED',actualMonotonicHold:true,syntheticOS:true,phase:h.runtime.view.phase,ownedSourceCount:1,providerCalls:0,instruction:'Reload this page, then restore the real-clock fixture.'},null,2);
+ }catch(error){result.textContent=JSON.stringify({status:'FAIL',error:String(error)});}
+ finally{h?.journal.close();}
+};
+document.querySelector('#restore-clock').onclick=async()=>{
+ result.textContent='Restoring after a real browser clock-origin change…';let h,settings,report;
+ try {
+  settings=JSON.parse(sessionStorage.getItem(contextClockKey));if(!settings)throw new Error('NO_OWNED_CLOCK_FIXTURE');
+  h=await realClockContext(settings);
+  if(h.clockDomain===settings.oldClockDomain)throw new Error('RELOAD_REQUIRED_FOR_NEW_CLOCK_ORIGIN');
+  await h.runtime.restore(settings.runId);await h.runtime.run();
+  if(h.runtime.view.phase!=='saved'||h.runtime.view.collecting||h.runtime.state.spec.clockDomain!==settings.oldClockDomain||h.runtime.view.clockDomain!==h.clockDomain)throw new Error('CLOCK_ORIGIN_RECOVERY_FAILED');
+  if(JSON.stringify(h.runtime.state.images[0].asset.timing)!==JSON.stringify(settings.originalTiming))throw new Error('ORIGINAL_TIMING_WAS_REWRITTEN');
+  if(h.effects.some(e=>['start_acquisition','capture_frame'].includes(e.kind)))throw new Error('ACQUISITION_RESTARTED');
+  report={status:'CLOCK_ORIGIN_RESTART_PASS',actualClockOriginChanged:true,originalAcquisitionTimingPreserved:true,acquisitionRestarted:false,effectsAfterReload:h.effects.map(e=>e.kind),providerCalls:0,authority:'synthetic OS/Store; actual performance clock, page reload, WASM and IndexedDB'};
+ }catch(error){report={status:'FAIL',error:String(error)};}
+ finally {
+  h?.journal.close();
+  if(settings){try{await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(settings.database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('OWNED_CLOCK_DATABASE_BUSY'));});sessionStorage.removeItem(contextClockKey);report.cleanup=true;}catch(error){report={...report,status:'FAIL',cleanup:false,cleanupError:String(error)};}}
+  result.textContent=JSON.stringify(report,null,2);
+ }
+};

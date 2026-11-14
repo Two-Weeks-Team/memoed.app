@@ -78,6 +78,17 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
         return event.toString()
     }
 }
+private class SyntheticCollectionPorts(private val fixture:JSONObject):MemoedPorts {
+    var commands=0
+    override suspend fun authority()=fixture.getJSONObject("authority").toString()
+    override suspend fun execute(effect:String,context:MemoedExecutionContext):String {
+        val e=JSONObject(effect);val kind=e.getString("kind");commands++
+        check(kind in listOf("start_acquisition","capture_frame","stop_acquisition","store_context"))
+        val event=JSONObject().put("effectId",e.getString("id"))
+        if(kind=="capture_frame")return event.put("type","frame_received").put("asset",fixture.getJSONObject("frameAsset")).toString()
+        return event.put("type","command_completed").put("success",true).put("receiptId","synthetic-os-or-store-receipt").toString()
+    }
+}
 fun main(args: Array<String>) = runBlocking {
     val fixture = JSONObject(File(args.single()).readText())
     val core: (String) -> String = { MemoedCore.process(it.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8) }
@@ -151,6 +162,20 @@ fun main(args: Array<String>) = runBlocking {
             check("sdk_completed" in journal.recordedTypes())
             check(JSONObject(runtime.run()!!).getString("status") == "completed")
             check(ports.calls.get() == 2);check(journal.recordedTypes().count { it == "sdk_completed" } == 2)
+        }
+        run {
+            val f=JSONObject(File(File(args.single()).parentFile,"collection.json").readText())
+            val journal=SyntheticJournal();val ports=SyntheticCollectionPorts(f)
+            check(runCatching {MemoedRuntime(core,ports,SyntheticJournal(),portScope,engine=MemoedEngine.COLLECTION,clockDomain="host-monotonic")}.exceptionOrNull() is IllegalArgumentException) {"COLLECTION_MISSING_CLOCK_ACCEPTED"}
+            val r=MemoedRuntime(core,ports,journal,portScope,engine=MemoedEngine.COLLECTION,clockDomain="host-monotonic",clock={2300})
+            r.start(f.getJSONObject("spec").toString());r.run();check(ports.commands==0)
+            r.send("""{"type":"tick"}""");r.run()
+            r.send("""{"type":"request_frame","targetId":"synthetic-window"}""");r.run()
+            r.send("""{"type":"release"}""");val view=JSONObject(r.run()!!)
+            check(view.getString("phase")=="saved" && view.getInt("imageCount")==1)
+            val restored=MemoedRuntime(core,ports,journal,portScope,engine=MemoedEngine.COLLECTION,clockDomain="host-monotonic",clock={3000})
+            restored.restore("synthetic-collection");restored.run();check(ports.commands==4)
+            println("Kotlin shared collection pump + actual JNI: hold/no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
         }
         println("Kotlin coroutines + actual Rust JNI: full task, strict no-op Tick, lost ACK, restore/no replay, recorded outcome crash recovery, UI waiter cancellation/late observer, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }

@@ -4,12 +4,24 @@
  * recordOutcome must retain the completion before state publication, including
  * late/unknown outcomes. An in-memory journal is only a synthetic example.
  */
-export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()=>{}}) {
+export function createMemoedRuntime({core,ports,journal,clock:providedClock,onView=()=>{},engine='workflow',clockDomain}) {
+ const clock=providedClock??Date.now;
+ if(!['workflow','collection'].includes(engine))throw new TypeError('INVALID_CORE_ENGINE');
+ if(engine==='collection'&&typeof providedClock!=='function')throw new TypeError('COLLECTION_MONOTONIC_CLOCK_REQUIRED');
+ if(engine==='collection'&&(typeof clockDomain!=='string'||!clockDomain))throw new TypeError('COLLECTION_CLOCK_DOMAIN_REQUIRED');
+ const invoke=request=>{
+  if(engine==='collection'){
+   request={...request,operation:request.operation.replace(/^runtime_/, 'collection_')};
+   delete request.configuration;
+   if(request.operation!=='collection_withhold_view')request.clockDomain=clockDomain;
+  }
+  return core(request);
+ };
  for(const name of ['commit','claim','recordOutcome','loadOutcome'])if(typeof journal?.[name]!=='function')throw new TypeError('MISSING_JOURNAL_'+name);
  let current=null,serial=Promise.resolve();const operations=new Map();
  const copy=value=>structuredClone(value);
  const queue=action=>{const next=serial.then(action);serial=next.catch(()=>{});return next;};
- const invalidAuthority=()=>({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
+ const invalidAuthority=()=>engine==='collection'?({ownerId:'',scopeDigest:'',permissionEpoch:0,targets:[],audioAllowed:false,imagesAllowed:false,eventsAllowed:false,observedAtMs:clock(),revoked:true}):({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
  async function authority(){try{return await ports.authority();}catch{return invalidAuthority();}}
  async function accept(response,expected,allowUnchanged=false){
   if(!response?.ok)throw Object.assign(new Error(response?.error?.code??'INVALID_CORE_RESPONSE'),{code:response?.error?.code});
@@ -21,14 +33,14 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
   if(!current)throw new Error('RUN_NOT_STARTED');
   const expected=current.state.revision;
   const snapshot=await authority();
-  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected,true);
+  return accept(invoke({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected,true);
  }
  const api={
   get state(){return copy(current?.state??null);},
   get view(){return copy(current?.view??null);},
   start(spec,configuration){return queue(async()=>{
    if(current)throw new Error('RUN_ALREADY_STARTED');
-   return accept(core({schemaVersion:1,operation:'runtime_begin',spec,configuration}),0);
+   return accept(invoke({schemaVersion:1,operation:'runtime_begin',spec,configuration}),0);
   });},
   /** Loading preserves journal ownership. Previously claimed effects are never
    * automatically replayed; the Store port must reconcile an uncertain outbox. */
@@ -37,23 +49,23 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
    if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
    const snapshot=await authority(),expected=loaded.state.revision;
-   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
+   return accept(invoke({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
   async refresh(){await queue(async()=>{
    if(!current)throw new Error('RUN_NOT_STARTED');
-   const hidden=core({schemaVersion:1,operation:'runtime_withhold_view',state:current.state});
+   const hidden=invoke({schemaVersion:1,operation:'runtime_withhold_view',state:current.state});
    if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
    current.view=copy(hidden.result);onView(copy(current.view));
    const identity=current.state.spec,loaded=await journal.load(identity.runId);
    if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
    if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
    const snapshot=await authority(),expected=loaded.state.revision;
-   return accept(core({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
+   return accept(invoke({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });return api.run();},
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
    const snapshot=await authority(),expected=current.state.revision;
-   const response=core({schemaVersion:1,operation:'runtime_input_admission',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,measurements:copy(measurement)});
+   const response=invoke({schemaVersion:1,operation:'runtime_input_admission',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,measurements:copy(measurement)});
    if(!response?.ok)throw new Error(response?.error?.code??'INVALID_CORE_RESPONSE');
    return copy(response.result);
   });},
@@ -67,7 +79,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
     if(recorded){await advance(copy(recorded));return {recovered:true};}
     const expected=current.state.revision;
     const snapshot=await authority();
-    const prepared=core({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
+    const prepared=invoke({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
     if(prepared.result.state.revision!==expected)await accept(prepared,expected);
     const effect=prepared.result.effect;if(!effect)return null;
@@ -87,7 +99,7 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    await queue(async()=>{
     // A late result is retained in the durable journal for reconciliation; it
     // cannot overwrite cancelled/invalidated state or cause another SDK call.
-    if(current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
+    if(engine!=='collection'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
     await advance(event);
    });
    return true;
@@ -96,4 +108,10 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
   async cancel(){await api.send({type:'cancel'});return api.run();}
  };
  return api;
+}
+
+/** ContextSet uses the same atomic outbox pump; all acquisition policy is Rust. */
+export function createMemoedCollection(options) {
+ if(typeof options?.clock!=='function')throw new TypeError('COLLECTION_MONOTONIC_CLOCK_REQUIRED');
+ return createMemoedRuntime({...options,engine:'collection'});
 }

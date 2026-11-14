@@ -19,16 +19,21 @@ public protocol MemoedPorts: Sendable {
 }
 public enum MemoedRuntimeError: Error {
     case invalidJSON, invalidCoreResponse, alreadyStarted, notStarted, busy
-    case stateConflict, missingRun, pumpLimit
+    case stateConflict, missingRun, pumpLimit, monotonicClockRequired
 }
 
 /// Identical JSON protocol on iOS/macOS. Inject memoed_process_v1 as `core`;
 /// no model parsing, routing, workflow selection or retry is implemented here.
+public enum MemoedEngine: Sendable { case workflow, collection }
+
 public actor MemoedRuntime {
     public typealias Core = @Sendable (Data) throws -> Data
+    private let collectionClockDomain: String?
+    private let engine: MemoedEngine
     private let core: Core
     private let ports: any MemoedPorts
     private let journal: any MemoedJournal
+    private let hasRequiredClock: Bool
     private let clock: @Sendable () -> UInt64
     private let onView: @Sendable (Data) -> Void
     private var current: Data?
@@ -38,9 +43,15 @@ public actor MemoedRuntime {
 
     public init(core: @escaping Core, ports: any MemoedPorts,
                 journal: any MemoedJournal,
-                clock: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+                engine: MemoedEngine = .workflow,
+                clockDomain: String? = nil,
+                clock: (@Sendable () -> UInt64)? = nil,
                 onView: @escaping @Sendable (Data) -> Void = { _ in }) {
-        self.core = core; self.ports = ports; self.journal = journal; self.clock = clock
+        self.collectionClockDomain = clockDomain
+        self.engine = engine
+        self.core = core; self.ports = ports; self.journal = journal
+        self.hasRequiredClock = engine != .collection || (clock != nil && clockDomain?.isEmpty == false)
+        self.clock = clock ?? { UInt64(Date().timeIntervalSince1970 * 1000) }
         self.onView = onView
     }
     private func object(_ data: Data) throws -> [String: Any] {
@@ -51,6 +62,14 @@ public actor MemoedRuntime {
     }
     private func bytes(_ value: Any) throws -> Data {
         try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    }
+    private func invoke(_ request: Data) throws -> Data {
+        guard engine == .collection else { return try core(request) }
+        var value=try object(request)
+        let operation=(value["operation"] as! String).replacingOccurrences(of:"runtime_",with:"collection_")
+        value["operation"]=operation;value.removeValue(forKey:"configuration")
+        if operation != "collection_withhold_view" {value["clockDomain"]=collectionClockDomain}
+        return try core(bytes(value))
     }
     private func revision() throws -> UInt64 {
         guard let current, let state = try object(current)["state"] as? [String: Any],
@@ -82,14 +101,16 @@ public actor MemoedRuntime {
         onView(view)
         return view
     }
-    public func start(spec: Data, configuration: Data) async throws -> Data {
+    public func start(spec: Data, configuration: Data = Data("{}".utf8)) async throws -> Data {
         await lock(); defer { unlock() }
+        guard hasRequiredClock else {throw MemoedRuntimeError.monotonicClockRequired}
         guard current == nil else { throw MemoedRuntimeError.alreadyStarted }
-        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_begin",
+        return try await accept(invoke(bytes(["schemaVersion": 1, "operation": "runtime_begin",
                                            "spec": object(spec), "configuration": object(configuration)])), expected: 0)
     }
     @discardableResult public func restore(runID: String) async throws -> Data {
         await lock(); defer { unlock() }
+        guard hasRequiredClock else {throw MemoedRuntimeError.monotonicClockRequired}
         guard current == nil else { throw MemoedRuntimeError.alreadyStarted }
         guard let saved = try await journal.load(runID: runID) else { throw MemoedRuntimeError.missingRun }
         guard let state = try object(saved)["state"] as? [String: Any],
@@ -99,7 +120,7 @@ public actor MemoedRuntime {
         let expected = state["revision"] as? UInt64
         guard let expected else { throw MemoedRuntimeError.invalidCoreResponse }
         let authority = try await freshAuthority()
-        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_restore",
+        return try await accept(invoke(bytes(["schemaVersion": 1, "operation": "runtime_restore",
                                          "state": state, "expectedRevision": expected,
                                          "nowMs": clock(), "authority": object(authority)])), expected: expected, allowUnchanged: true)
     }
@@ -111,7 +132,7 @@ public actor MemoedRuntime {
         await lock(); defer { unlock() }
         guard let current else { throw MemoedRuntimeError.notStarted }
         var hiddenResult = try object(current)
-        let hiddenResponse = try object(core(bytes(["schemaVersion":1,"operation":"runtime_withhold_view","state":hiddenResult["state"] as Any])))
+        let hiddenResponse = try object(invoke(bytes(["schemaVersion":1,"operation":"runtime_withhold_view","state":hiddenResult["state"] as Any])))
         guard hiddenResponse["ok"] as? Bool == true, let hidden = hiddenResponse["result"] as? [String:Any] else { throw MemoedRuntimeError.invalidCoreResponse }
         hiddenResult["view"]=hidden;self.current=try bytes(hiddenResult);onView(try bytes(hidden))
         let previous = try object(current)["state"] as! [String: Any], identity = previous["spec"] as! [String: Any]
@@ -120,7 +141,7 @@ public actor MemoedRuntime {
               spec["runId"] as? String == runID, spec["ownerId"] as? String == identity["ownerId"] as? String,
               let expected = state["revision"] as? UInt64, expected >= (previous["revision"] as! UInt64) else { throw MemoedRuntimeError.stateConflict }
         let authority = try await freshAuthority()
-        return try await accept(core(bytes(["schemaVersion": 1, "operation": "runtime_restore",
+        return try await accept(invoke(bytes(["schemaVersion": 1, "operation": "runtime_restore",
                                            "state": state, "expectedRevision": expected,
                                            "nowMs": clock(), "authority": object(authority)])), expected: expected, allowUnchanged: true)
     }
@@ -129,7 +150,7 @@ public actor MemoedRuntime {
         guard let current, let state = try object(current)["state"] as? [String: Any],
               state["pending"] is [String: Any] else { throw MemoedRuntimeError.notStarted }
         let authority = try await freshAuthority()
-        let root = try object(core(bytes(["schemaVersion": 1, "operation": "runtime_input_admission", "state": state,
+        let root = try object(invoke(bytes(["schemaVersion": 1, "operation": "runtime_input_admission", "state": state,
                                           "expectedRevision": revision(), "nowMs": clock(), "authority": object(authority), "measurements": JSONSerialization.jsonObject(with: measurement)])))
         guard root["ok"] as? Bool == true, let admission = root["result"] else { throw MemoedRuntimeError.invalidCoreResponse }
         return try bytes(admission)
@@ -150,11 +171,12 @@ public actor MemoedRuntime {
                                      "state": try object(current)["state"] as Any,
                                      "expectedRevision": expected, "nowMs": clock(),
                                      "authority": try object(authority), "event": try object(event)]
-        return try await accept(core(bytes(request)), expected: expected, allowUnchanged: true)
+        return try await accept(invoke(bytes(request)), expected: expected, allowUnchanged: true)
     }
     private func freshAuthority() async throws -> Data {
         do { return try await ports.authority() }
         catch {
+            if engine == .collection {return try bytes(["ownerId":"","scopeDigest":"","permissionEpoch":0,"targets":[],"audioAllowed":false,"imagesAllowed":false,"eventsAllowed":false,"observedAtMs":clock(),"revoked":true] as [String:Any])}
             return try bytes(["ownerId": "", "scopeDigest": "", "epoch": 0, "sourceRevision": 0,
                                    "cloudAi": false, "sync": false, "share": false, "deleted": true,
                                    "observedAtMs": clock(), "leaseGeneration": 0, "serverSequence": 0,
@@ -166,7 +188,7 @@ public actor MemoedRuntime {
         guard let current else { return nil }
         let expected = try revision()
         let snapshot = try await freshAuthority()
-        let response = try core(bytes(["schemaVersion": 1, "operation": "runtime_prepare_effect",
+        let response = try invoke(bytes(["schemaVersion": 1, "operation": "runtime_prepare_effect",
                                        "state": object(current)["state"] as Any,
                                        "expectedRevision": expected, "nowMs": clock(),
                                        "authority": object(snapshot)]))
@@ -199,7 +221,7 @@ public actor MemoedRuntime {
         await lock(); defer { unlock() }
         let pending = try current.flatMap { try object($0)["state"] as? [String: Any] }?["pending"] as? [String: Any]
         let eventType = try object(event)["type"] as? String
-        if pending?["id"] as? String == id || eventType == "reservation_committed" {
+        if engine == .collection || pending?["id"] as? String == id || eventType == "reservation_committed" {
             _ = try await advance(event)
         }
         return true

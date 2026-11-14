@@ -19,14 +19,19 @@ interface MemoedPorts {
     suspend fun execute(effect: String, context: MemoedExecutionContext): String
 }
 /** The host serializes transport only. Rust owns all task/routing decisions. */
+enum class MemoedEngine { WORKFLOW, COLLECTION }
 class MemoedRuntime(
     private val core: (String) -> String,
     private val ports: MemoedPorts,
     private val journal: MemoedJournal,
     private val scope: CoroutineScope,
+    private val engine: MemoedEngine = MemoedEngine.WORKFLOW,
+    clockDomain: String? = null,
     private val onView: (String) -> Unit = {},
-    private val clock: () -> Long = System::currentTimeMillis,
+    clock: (() -> Long)? = null,
 ) {
+    private val clock: () -> Long = clock ?: if(engine==MemoedEngine.COLLECTION) throw IllegalArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED") else System::currentTimeMillis
+    private val collectionClockDomain: String? = if(engine==MemoedEngine.COLLECTION) requireNotNull(clockDomain) {"COLLECTION_CLOCK_DOMAIN_REQUIRED"} else clockDomain
     private val mutex = Mutex()
     private var current: JSONObject? = null
     private val operations = mutableMapOf<String, Deferred<String>>()
@@ -42,12 +47,19 @@ class MemoedRuntime(
     suspend fun view(): String? = mutex.withLock { current?.getJSONObject("view")?.toString() }
     private fun freshCopy(value: JSONObject) = JSONObject(value.toString())
     private suspend fun authority(): JSONObject = try { JSONObject(ports.authority()) } catch (_: Exception) {
+        if(engine==MemoedEngine.COLLECTION) JSONObject().put("ownerId","").put("scopeDigest","").put("permissionEpoch",0).put("targets",org.json.JSONArray()).put("audioAllowed",false).put("imagesAllowed",false).put("eventsAllowed",false).put("observedAtMs",clock()).put("revoked",true)
+        else
         JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
             .put("sourceRevision", 0).put("cloudAi", false).put("sync", false)
             .put("share", false).put("deleted", true).put("observedAtMs", clock())
             .put("leaseGeneration", 0).put("serverSequence", 0).put("sourceVersions", org.json.JSONArray())
     }
     private fun response(request: JSONObject): JSONObject {
+        if(engine==MemoedEngine.COLLECTION) {
+            val operation=request.getString("operation").replaceFirst("runtime_","collection_")
+            request.put("operation",operation);request.remove("configuration")
+            if(operation!="collection_withhold_view")request.put("clockDomain",collectionClockDomain)
+        }
         val response = JSONObject(core(request.toString()))
         check(response.optBoolean("ok")) { response.optJSONObject("error")?.optString("code") ?: "INVALID_CORE_RESPONSE" }
         return response.getJSONObject("result")
@@ -58,7 +70,7 @@ class MemoedRuntime(
         current = freshCopy(result)
         val view=result.getJSONObject("view").toString();onView(view);return view
     }
-    suspend fun start(spec: String, configuration: String): String = mutex.withLock {
+    suspend fun start(spec: String, configuration: String = "{}"): String = mutex.withLock {
         check(current == null) { "RUN_ALREADY_STARTED" }
         accept(response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_begin")
             .put("spec", JSONObject(spec)).put("configuration", JSONObject(configuration))), 0)
@@ -136,7 +148,7 @@ class MemoedRuntime(
                     journal.recordOutcome(encoded, event)
                     mutex.withLock {
                         operations.remove(id)
-                        if (current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
+                        if (engine==MemoedEngine.COLLECTION || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
                     }
                 }
                 true
