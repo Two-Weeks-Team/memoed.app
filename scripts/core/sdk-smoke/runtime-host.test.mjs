@@ -31,7 +31,7 @@ function setup(overrides={}) {
    }
   },...overrides};
  const r=createMemoedRuntime({core,ports,journal:j,clock:()=>clock});
- return {r,j,ports,get sdkCalls(){return sdkCalls;}};
+ return {r,j,ports,advanceClock:delta=>{clock+=delta;},get sdkCalls(){return sdkCalls;}};
 }
 test('one shared task completes through actual Rust with a thin host and a durable-claim port',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
@@ -79,4 +79,10 @@ test('restoring an unclaimed SDK effect after its deadline performs no model req
  await restored.restore(fixture.spec.runId);await restored.run();
  assert.equal(h.sdkCalls,0);assert.equal(restored.view.status,'expired');
  assert.equal(restored.state.ledger.unknown,1);
+});
+test('the transition clock is sampled after awaited authority, even across a millisecond boundary',async()=>{
+ const h=setup();const read=h.ports.authority;
+ h.ports.authority=async()=>{h.advanceClock(1);return read();};
+ await h.r.start(fixture.spec,fixture.configuration);await h.r.run();
+ assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);
 });

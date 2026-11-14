@@ -20,7 +20,8 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
  async function advance(event){
   if(!current)throw new Error('RUN_NOT_STARTED');
   const expected=current.state.revision;
-  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:await authority(),event}),expected);
+  const snapshot=await authority();
+  return accept(core({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected);
  }
  const api={
   get state(){return copy(current?.state??null);},
@@ -42,7 +43,8 @@ export function createMemoedRuntime({core,ports,journal,clock=Date.now,onView=()
    const started=await queue(async()=>{
     if(!current?.state.pending)return null;
     const expected=current.state.revision;
-    const prepared=core({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:await authority()});
+    const snapshot=await authority();
+    const prepared=core({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
     if(prepared.result.state.revision!==expected)await accept(prepared,expected);
     const effect=prepared.result.effect;if(!effect)return null;
