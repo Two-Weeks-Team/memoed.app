@@ -62,9 +62,16 @@ $('#cancel-flow').addEventListener('click',async()=>{if(!runtime||!running)retur
 $('#reset-flow').addEventListener('click',async()=>{const previous=runtime;if(previous&&running)try{await previous.cancel();}catch{}reset();});
 $('#run-json').addEventListener('click',()=>{try{const value=JSON.parse($('#json-input').value);const response=core(value);$('#json-output').textContent=pretty(response);$('#json-status').textContent=response.ok?'Core accepted':'Core error: '+response.error.code;}catch(e){$('#json-output').textContent=pretty({error:e.message});$('#json-status').textContent='Invalid request';}});
 $('#copy-json').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#json-input').value);$('#json-status').textContent='Request copied';}catch{$('#json-input').focus();$('#json-input').select();$('#json-status').textContent='Select and copy the request';}});
+$('#example-select').addEventListener('change',event=>{
+ const request=event.target.selectedOptions[0].request;
+ if(request){$('#json-input').value=pretty(request);$('#json-output').textContent='{}';$('#json-status').textContent='Example loaded · run to execute Rust';}
+});
 try{
- const [manifest,example]=await Promise.all([fetch('/manifest.json').then(r=>{if(!r.ok)throw new Error('Manifest unavailable');return r.json();}),fetch('/example.json').then(r=>r.json())]);
+ const [manifest,example,sourceExamples]=await Promise.all([fetch('/manifest.json').then(r=>{if(!r.ok)throw new Error('Manifest unavailable');return r.json();}),fetch('/example.json').then(r=>r.json()),fetch('/source-examples.json').then(r=>{if(!r.ok)throw new Error('Source examples unavailable');return r.json();})]);
  fixture=example;$('#json-input').value=pretty(example);
+ for(const item of [{id:'runtime-begin',request:example},...sourceExamples]){
+  const option=document.createElement('option');option.value=item.id;option.textContent=item.id;option.request=item.request;$('#example-select').append(option);
+ }
  $('#release').textContent='Source '+manifest.sourceHead.slice(0,12)+' · Rust '+manifest.toolchains.rust+' · ABI/schema '+manifest.schemaVersion;
  const p=document.createElement('p');p.textContent='Source: '+manifest.sourceHead+' · Rust tree: '+manifest.rustTreeSha256+' · Built: '+manifest.builtAt;
  const a=document.createElement('a');a.href='https://github.com/Two-Weeks-Team/memoed.app'+manifest.sourceHead;a.textContent='Inspect exact source ↗';

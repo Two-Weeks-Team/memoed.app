@@ -31,6 +31,14 @@ for p in destination.iterdir():
     p.unlink()
 for name, source in files.items():
     shutil.copyfile(source, destination / name)
+vectors = json.loads((ROOT / 'fixtures/core/vectors.json').read_text())
+example_ids = ('time-dst-day', 'time-fold-requires-choice',
+               'source-independent-lineage-and-search', 'source-search-reference-not-a-visit',
+               'source-inference-correction-and-judgment-counters', 'source-share-C-only-excludes-q-S')
+examples = [{'id': row['id'], 'request': row['input']} for row in vectors if row['id'] in example_ids]
+if len(examples) != len(example_ids):
+    raise SystemExit('Missing public Source example')
+(destination / 'source-examples.json').write_text(json.dumps(examples, ensure_ascii=False, indent=2) + '\n')
 (destination / '404.html').write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found · Memoed Core</title><h1>Page not found</h1><p><a href="/">Return to the developer guide</a></p></html>')
 (destination / '_headers').write_text('''/*
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
@@ -43,6 +51,7 @@ manifest = {'schemaVersion': 1, 'sourceHead': head, 'wasmBuildHead': identity['s
             'workingTreeDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT)),
             'wasmProfile': identity['profile'], 'compilerPathsRemapped': identity['compilerPathsRemapped'],
             'publicationSourceHashes': {name: hashlib.sha256(source.read_bytes()).hexdigest() for name, source in files.items()},
+            'generatedInputHashes': {'fixtures/core/vectors.json': hashlib.sha256((ROOT / 'fixtures/core/vectors.json').read_bytes()).hexdigest()},
             'rustTreeSha256': identity['rustTreeSha256'], 'builtAt': datetime.now(timezone.utc).isoformat(),
             'toolchains': {'rust': '1.100.0', 'wasmBindgen': '0.2.130', 'wrangler': '4.162.0'},
             'example': 'real Rust WASM with synthetic SDK/Store ports; no inference request',

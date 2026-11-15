@@ -43,9 +43,12 @@ class Guide(HTMLParser):
         if a.get('role') == 'tab':
             self.tabs.append(a.get('aria-controls'))
 guide = Guide(); guide.feed((ROOT / 'index.html').read_text())
-required = {'overview', 'boundary', 'quickstart', 'sdk', 'workflow', 'recovery', 'api', 'playground', 'evidence'}
+required = {'overview', 'boundary', 'quickstart', 'sdk', 'workflow', 'sources', 'recovery', 'api', 'playground', 'evidence', 'example-select'}
 if not required <= guide.ids or len(guide.tabs) != 5 or not all(t in guide.ids for t in guide.tabs):
     raise SystemExit('Required guide section or platform missing')
+examples = json.loads((ROOT / 'source-examples.json').read_text())
+if len(examples) != 6 or len({item['id'] for item in examples}) != 6:
+    raise SystemExit('Missing or duplicate Source example')
 for link in guide.links:
     if link.startswith('#') and link[1:] not in guide.ids:
         raise SystemExit('Missing anchor: ' + link)
