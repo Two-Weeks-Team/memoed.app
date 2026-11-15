@@ -1,0 +1,2322 @@
+//! Pure transitions; all effects remain data for the thin Shell.
+use super::types::*;
+use super::{
+    InferenceMode, OmittedStep, PolicyStatus, ReadResult, RuntimeArtifact, Task, select_policy,
+    validate_output,
+};
+use crate::{CoreResult, ErrorCode, MAX_REVISION, SourceRef, validate_dependencies};
+
+fn field(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+fn effect_field(s: &str) -> bool {
+    // A legal run ID may already occupy 128 bytes; Core appends ':' + u64.
+    !s.is_empty()
+        && s.len() <= 149
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+fn valid_number(v: u64) -> bool {
+    v <= MAX_REVISION
+}
+fn content_matches(record: &crate::Record, versions: &[SourceVersion]) -> bool {
+    record.content.as_ref().is_none_or(|content| {
+        super::super::content::content_manifest(&record.original.kind, content).is_ok_and(
+            |manifest| {
+                versions.iter().any(|version| {
+                    version.source_id == record.original.id
+                        && version.content_revision == content.content_revision
+                        && version.judgment_revision.unwrap_or(version.row_revision)
+                            == record.revision
+                        && version.content_digest == manifest.content_digest
+                })
+            },
+        )
+    })
+}
+fn observation_matches(
+    r: &RequestIdentity,
+    o: &InferenceObservation,
+    p: Provenance,
+    now: u64,
+) -> bool {
+    let model = match p {
+        Provenance::OnDevice => r.model_profile.local_model.as_deref(),
+        Provenance::InCloud => r.model_profile.cloud_model.as_deref(),
+        Provenance::Unknown => None,
+    };
+    model == Some(o.model_id.as_str())
+        && o.sdk_version == r.sdk_version
+        && field(&o.trace_id)
+        && r.dispatched_at_ms <= o.started_at_ms
+        && o.started_at_ms <= o.finished_at_ms
+        && o.finished_at_ms <= now
+        && o.finished_at_ms < r.deadline_ms
+        && o.raw_sha256
+            .as_ref()
+            .is_none_or(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && o.usage.as_ref().is_none_or(|u| {
+            [
+                u.input_tokens,
+                u.output_tokens,
+                u.thinking_tokens,
+                u.cached_tokens,
+            ]
+            .into_iter()
+            .flatten()
+            .all(valid_number)
+                && !matches!((u.cached_tokens, u.input_tokens), (Some(c), Some(i)) if c > i)
+                && u.input_tokens.is_none_or(|n| {
+                    n <= u64::from(r.envelope.input_token_upper_bound)
+                        .min(u64::from(r.model_profile.input_token_limit))
+                })
+                && u.output_tokens
+                    .is_none_or(|n| n <= u64::from(r.envelope.output_tokens))
+        })
+}
+pub(super) fn step_tasks(s: &RunSpec) -> Vec<Task> {
+    match s.kind {
+        WorkflowKind::TextGoal => vec![Task::Plan, Task::Explain],
+        WorkflowKind::Prepare => vec![Task::Plan],
+        WorkflowKind::PttGoal => vec![Task::PttAsr, Task::Plan, Task::Explain],
+        WorkflowKind::Capture => {
+            let mut tasks = vec![Task::CaptureAsr; usize::from(s.audio_chunks)];
+            if s.include_vision {
+                tasks.push(Task::Vision)
+            }
+            tasks.push(Task::Memo);
+            tasks
+        }
+        WorkflowKind::Extract => vec![Task::Extract],
+        _ => vec![],
+    }
+}
+pub(super) fn goal_limit(kind: WorkflowKind) -> u16 {
+    match kind {
+        WorkflowKind::TextGoal | WorkflowKind::Prepare => 2,
+        WorkflowKind::PttGoal => 3,
+        WorkflowKind::Capture => 14,
+        WorkflowKind::Extract => 1,
+        _ => 0,
+    }
+}
+fn validate_spec(s: &RunSpec) -> CoreResult<()> {
+    super::media::validate_media(s)?;
+    if s.input_text
+        .as_ref()
+        .is_some_and(|v| v.len() > 32_768 || v.trim().is_empty())
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    if ![&s.run_id, &s.owner_id, &s.scope.digest, &s.input_ref]
+        .iter()
+        .all(|s| field(s))
+        || ![
+            s.scope.epoch,
+            s.scope.source_revision,
+            s.now_ms,
+            s.deadline_ms,
+            s.stop_at_ms,
+        ]
+        .into_iter()
+        .all(valid_number)
+        || s.scope.source_revision == 0
+        || s.lease.generation == 0
+        || !valid_number(s.lease.generation)
+        || !valid_number(s.lease.expires_at_ms)
+        || !valid_number(s.scope.server_sequence)
+        || s.policies.len() > 8
+        || s.audio_chunks > 12
+        || (s.kind != WorkflowKind::Capture && (s.audio_chunks != 0 || s.include_vision))
+        || s.policies
+            .iter()
+            .enumerate()
+            .any(|(n, p)| s.policies[..n].iter().any(|q| q.task == p.task))
+        || step_tasks(s)
+            .iter()
+            .any(|t| !s.policies.iter().any(|p| p.task == *t))
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    if s.records.len() > 128
+        || s.scope.sources.len() > 128
+        || s.records.iter().any(|r| {
+            !content_matches(r, &s.scope.source_versions)
+                || !s.scope.sources.contains(&SourceRef {
+                    original_id: r.original.id.clone(),
+                    revision: r.revision,
+                })
+        })
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    if !s.scope.sources.is_empty() {
+        validate_dependencies(&s.records, &s.scope.sources)?;
+    }
+    if s.scope.source_versions.len() != s.scope.sources.len()
+        || s.scope.source_versions.iter().enumerate().any(|(i, v)| {
+            !field(&v.source_id)
+                || !field(&v.content_digest)
+                || v.content_revision == 0
+                || v.row_revision == 0
+                || ![v.content_revision, v.row_revision, v.tombstone_generation]
+                    .into_iter()
+                    .all(valid_number)
+                || v.tombstone_generation != 0
+                || v.access_epoch.is_some_and(|n| n == 0 || !valid_number(n))
+                || v.judgment_revision
+                    .is_some_and(|n| n == 0 || !valid_number(n))
+                || !s.scope.sources.contains(&SourceRef {
+                    original_id: v.source_id.clone(),
+                    revision: v.judgment_revision.unwrap_or(v.row_revision),
+                })
+                || s.scope.source_versions[..i]
+                    .iter()
+                    .any(|p| p.source_id == v.source_id)
+        })
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    Ok(())
+}
+/// Explain packet policies produced by an earlier release of the literal
+/// projection contract (64d43ff wrote `explain-literal@4`; bec8932 and 21a4411
+/// wrote `explain-literal@5`). Their artifacts are not valid under the current
+/// policy: they restore hidden as `invalidated`, are never published or
+/// re-sent, and are never migrated into a current packet. Any other unknown
+/// policy still fails validation.
+const SUPERSEDED_EXPLAIN_POLICIES: &[&str] = &["explain-literal@4", "explain-literal@5"];
+const SUPERSEDED_REASON: &str = "artifact_policy_superseded";
+fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
+    Some(match effect {
+        Effect::ReadTool { .. } => RecoveryKind::ReadTool,
+        Effect::SearchSources { .. } => RecoveryKind::SearchSources,
+        Effect::StoreOriginal { .. } => RecoveryKind::StoreOriginal,
+        Effect::Synchronize { .. } => RecoveryKind::Synchronize,
+        Effect::Export { .. } => RecoveryKind::Export,
+        Effect::CommitArtifact { .. } => RecoveryKind::CommitArtifact,
+        _ => return None,
+    })
+}
+impl RunState {
+    fn policy_superseded(&self) -> bool {
+        self.artifact
+            .explain_packet
+            .as_ref()
+            .is_some_and(|p| SUPERSEDED_EXPLAIN_POLICIES.contains(&p.policy_version.as_str()))
+    }
+    /// A superseded packet is accepted only in the exact shape its release
+    /// (64d43ff, bec8932/21a4411) could write: a literal Explain/Prepare run past its last step, intact packet
+    /// and decision digests, locale/query bound to the spec, cards and Prepare
+    /// items naming actually read sources, and evidence bound to the scope's
+    /// content versions. Excerpt wording cannot be recomputed under the old
+    /// policy; it is never published or re-sent (`finish`, `supersede`).
+    fn superseded_packet_bound(&self) -> CoreResult<bool> {
+        let Some(packet) = &self.artifact.explain_packet else {
+            return Ok(false);
+        };
+        let sha = |v: &serde_json::Value| -> CoreResult<String> {
+            Ok(crate::content::sha256(
+                &serde_json::to_vec(v).map_err(|_| ErrorCode::InternalError)?,
+            ))
+        };
+        let mut value = serde_json::to_value(packet).map_err(|_| ErrorCode::InternalError)?;
+        value
+            .as_object_mut()
+            .ok_or(ErrorCode::InternalError)?
+            .remove("packetSha256");
+        let cards = serde_json::to_value(&packet.cards).map_err(|_| ErrorCode::InternalError)?;
+        let read = |source: &SourceRef| {
+            self.artifact.sources.contains(source)
+                && self
+                    .artifact
+                    .read_results
+                    .iter()
+                    .flat_map(|r| &r.records)
+                    .any(|r| r.original.id == source.original_id && r.revision == source.revision)
+        };
+        Ok(matches!(
+            self.spec.kind,
+            WorkflowKind::TextGoal | WorkflowKind::PttGoal | WorkflowKind::Prepare
+        ) && self.current_task().is_none()
+            && self.read_queue.is_empty()
+            && packet.locale == self.spec.locale
+            && packet.query_digest
+                == crate::content::sha256(self.spec.input_text.as_deref().unwrap_or("").as_bytes())
+            && packet.cards.len() == self.artifact.sources.len().min(8)
+            && packet.omitted_candidates == self.artifact.sources.len().saturating_sub(8)
+            && packet.decision_digest == sha(&cards)?
+            && packet.packet_sha256 == sha(&value)?
+            && packet.cards.iter().enumerate().all(|(x, card)| {
+                card.id == format!("C{}", x + 1)
+                    && card
+                        .evidence
+                        .as_ref()
+                        .is_none_or(|e| e.id == format!("E{}", x + 1))
+                    && self.artifact.sources.get(x) == Some(&card.source)
+                    && read(&card.source)
+                    && card.evidence.as_ref().is_none_or(|e| {
+                        self.spec.scope.source_versions.iter().any(|v| {
+                            v.source_id == card.source.original_id
+                                && v.content_revision == e.content_revision
+                                && v.content_digest == e.content_digest
+                        })
+                    })
+            })
+            && self.artifact.prepare.as_ref().is_none_or(|prepare| {
+                self.spec.kind == WorkflowKind::Prepare
+                    && prepare.packet_sha256.as_deref() == Some(packet.packet_sha256.as_str())
+                    && prepare.items.len() == self.artifact.sources.len().min(8)
+                    && prepare.omitted_candidates == self.artifact.sources.len().saturating_sub(8)
+                    && prepare.items.iter().enumerate().all(|(x, item)| {
+                        self.artifact.sources.get(x) == Some(&item.source) && read(&item.source)
+                    })
+            }))
+    }
+    /// End a superseded run without executing its outbox: a host effect is
+    /// interrupted and cancelled, an idle run becomes `invalidated`.
+    fn supersede(&mut self) {
+        self.stop(RunStatus::Invalidated);
+        self.reason = Some(SUPERSEDED_REASON.into());
+    }
+    fn id(&self) -> String {
+        format!("{}:{}", self.spec.run_id, self.revision)
+    }
+    pub(super) fn deadline(&self) -> u64 {
+        self.spec
+            .deadline_ms
+            .min(self.spec.stop_at_ms)
+            .min(self.spec.lease.expires_at_ms)
+    }
+    fn remaining(&self) -> u16 {
+        self.ledger
+            .limit
+            .saturating_sub(self.ledger.reserved + self.ledger.committed + self.ledger.unknown)
+    }
+    fn current_task(&self) -> Option<Task> {
+        step_tasks(&self.spec)
+            .get(usize::from(self.step_index))
+            .copied()
+    }
+    fn current_input_ref(&self, task: Task) -> String {
+        super::media::step_media(&self.spec, task, self.step_index)
+            .and_then(|m| m.audio_segments.first().map(|a| a.id.clone()))
+            .unwrap_or_else(|| self.spec.input_ref.clone())
+    }
+    pub(super) fn authority_matches(&self, a: &Authority, now: u64) -> bool {
+        self.source_authority_matches(a, now)
+            && a.lease_generation == self.spec.lease.generation
+            && now < self.spec.lease.expires_at_ms
+    }
+    fn source_authority_matches(&self, a: &Authority, now: u64) -> bool {
+        a.owner_id == self.spec.owner_id
+            && a.scope_digest == self.spec.scope.digest
+            && a.epoch == self.spec.scope.epoch
+            && a.source_revision == self.spec.scope.source_revision
+            && a.cloud_ai == self.spec.scope.cloud_ai
+            && a.sync == self.spec.scope.sync
+            && a.share == self.spec.scope.share
+            && a.server_sequence >= self.last_server_sequence
+            && valid_number(a.server_sequence)
+            && a.source_versions == self.spec.scope.source_versions
+            && !a.deleted
+            && a.observed_at_ms <= now
+            && now - a.observed_at_ms <= 30_000
+    }
+    fn artifact_authority_matches(&self, a: &Authority, now: u64) -> bool {
+        // Enabling an unrelated purpose is not revoking this artifact. Keep
+        // opaque scope/epoch/source guards: an unexplained epoch change cannot
+        // safely be inferred to be a harmless purpose change.
+        let mut relevant = a.clone();
+        if self.spec.kind != WorkflowKind::Sync {
+            relevant.sync = self.spec.scope.sync;
+        }
+        if self.spec.kind != WorkflowKind::Export {
+            relevant.share = self.spec.scope.share;
+        }
+        if !self.spec.scope.cloud_ai && relevant.cloud_ai {
+            relevant.cloud_ai = false;
+        }
+        self.source_authority_matches(&relevant, now)
+    }
+    fn revalidate_artifact_authority(&mut self, a: &Authority, now: u64) -> bool {
+        let current = self.artifact_authority_matches(a, now);
+        // A fresh revocation is still an observation of this owner's scope.
+        // Remember its sequence even when it hides the artifact, so a later
+        // response carrying an older permission snapshot cannot resurrect it.
+        if a.owner_id == self.spec.owner_id
+            && a.scope_digest == self.spec.scope.digest
+            && valid_number(a.server_sequence)
+            && a.observed_at_ms <= now
+            && now - a.observed_at_ms <= 30_000
+        {
+            self.last_server_sequence = self.last_server_sequence.max(a.server_sequence);
+        }
+        current
+    }
+    fn cleanup_pending(&self) -> bool {
+        matches!(
+            self.pending,
+            Some(Effect::CancelOperation { .. } | Effect::ReleaseReservation { .. })
+        )
+    }
+    fn terminal(&self) -> bool {
+        matches!(
+            self.status,
+            RunStatus::Completed
+                | RunStatus::Partial
+                | RunStatus::Deferred
+                | RunStatus::Failed
+                | RunStatus::Expired
+                | RunStatus::Invalidated
+                | RunStatus::Cancelled
+                | RunStatus::CleanupFailed
+                | RunStatus::PrivacyViolation
+        )
+    }
+    fn can_continue(&self) -> bool {
+        self.spec.kind == WorkflowKind::Capture
+            && matches!(self.status, RunStatus::Failed | RunStatus::Deferred)
+            && self.cleanup_target.is_none()
+            && self.pending.is_none()
+            && self.current_task().is_some()
+            && self.reason.as_deref().is_some_and(continuable_reason)
+    }
+}
+/// Reasons after which a Capture run offers explicit partial continuation.
+fn continuable_reason(r: &str) -> bool {
+    r.starts_with("sdk_")
+        || matches!(
+            r,
+            "invalid_task_output"
+                | "unverifiable_or_incomplete_inference"
+                | "input_token_limit_exceeded"
+                | "measurement_identity_mismatch"
+                | "measurement_route_unverified"
+                | "local_output_tokens_unverified"
+                | "output_token_limit_exceeded"
+                | "attempt_budget_exhausted"
+                | "local_preparation_required"
+                | "reservation_rejected"
+                | "goal_route_budget_exceeded"
+                | "request_envelope_exceeded"
+                | "input_not_admitted"
+                | "host_effect_failed"
+        )
+}
+impl RunState {
+    fn omit_current(&mut self, input_ref: String) {
+        if let (Some(task), Some(reason)) = (self.current_task(), &self.reason)
+            && !self
+                .artifact
+                .omissions
+                .iter()
+                .any(|o| o.step_index == self.step_index)
+        {
+            self.artifact.omissions.push(OmittedStep {
+                task,
+                step_index: self.step_index,
+                input_ref,
+                reason: reason.clone(),
+            });
+        }
+    }
+    fn fail_inference(
+        &mut self,
+        input_ref: String,
+        reason: &str,
+        rejected: bool,
+    ) -> CoreResult<()> {
+        self.status = RunStatus::Failed;
+        self.reason = Some(reason.into());
+        self.omit_current(input_ref);
+        if matches!(self.current_task(), Some(Task::Explain | Task::Prepare)) {
+            if let Some(packet) = &self.artifact.explain_packet {
+                self.artifact.explanations = super::template_lines(packet);
+            }
+            let mut answer = super::answers::template_answer(
+                &self.spec.records,
+                &self.artifact.sources,
+                reason,
+            )?;
+            answer.model_output_rejected = rejected;
+            self.artifact.answer = Some(answer);
+            self.reason = None;
+            self.step_index += 1;
+            self.next_effect();
+        }
+        Ok(())
+    }
+    fn finish(mut self) -> RuntimeResult {
+        if self.cleanup_pending() {
+            self.cleanup_target = self.pending.clone();
+        }
+        let view = RuntimeView {
+            run_id: self.spec.run_id.clone(),
+            status: self.status,
+            revision: self.revision,
+            remaining_attempts: self.remaining(),
+            cleanup_required: self.cleanup_pending() || self.cleanup_target.is_some(),
+            reason: self.reason.clone(),
+            can_continue: self.can_continue(),
+            can_cancel: !self.terminal() && !self.cleanup_pending(),
+            can_retry_cleanup: self.status == RunStatus::CleanupFailed && self.pending.is_none(),
+            can_reconcile: self.pending.is_none() && self.ledger.unknown > 0,
+            current_task: self.current_task(),
+            processed_steps: self.step_index,
+            total_steps: step_tasks(&self.spec).len() as u16,
+            ledger: self.ledger.clone(),
+            artifact: (matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+                && !self.policy_superseded())
+            .then(|| self.artifact.publishable()),
+            verified_at_ms: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+                .then_some(self.last_now_ms),
+        };
+        let recovery_effects = self.recovery_effects();
+        let mut view = view;
+        if self.policy_superseded()
+            && matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+        {
+            view.status = RunStatus::Invalidated;
+            view.reason = Some(SUPERSEDED_REASON.into());
+            view.verified_at_ms = None;
+        }
+        RuntimeResult {
+            effect: self.pending.clone(),
+            state: self,
+            view,
+            recovery_effects,
+        }
+    }
+    /// Non-pending outcomes Core accepts exactly once (see `RuntimeResult`).
+    /// SDK results and the current outbox are never projected.
+    fn recovery_effects(&self) -> Vec<RecoveryEffect> {
+        let pending = self.pending.as_ref().map(Effect::id);
+        let mut out = Vec::new();
+        // A subset of the late `ReservationCommitted` acceptance in
+        // `advance_run`: only after cleanup, so a projected receipt never
+        // replaces a live cleanup outbox.
+        if self.terminal() && self.pending.is_none() {
+            for r in &self.reservations {
+                if r.receipt_id.is_none() && r.unknown > 0 && pending != Some(r.id.as_str()) {
+                    out.push(RecoveryEffect {
+                        effect_id: r.id.clone(),
+                        kind: RecoveryKind::ReserveAttempts,
+                        accepted_event_types: vec!["reservation_committed".into()],
+                    });
+                }
+            }
+        }
+        if !self.cleanup_pending()
+            && let (Some(id), Some(kind)) = (
+                &self.interrupted_host_effect_id,
+                self.interrupted_host_effect_kind
+                    .or_else(|| self.legacy_interrupted_kind()),
+            )
+            && pending != Some(id.as_str())
+        {
+            out.push(RecoveryEffect {
+                effect_id: id.clone(),
+                kind,
+                accepted_event_types: vec!["host_completed".into()],
+            });
+        }
+        out
+    }
+    /// A checkpoint written before `interruptedHostEffectKind` existed keeps
+    /// only the id. Derive the kind only where the Core step makes it exact:
+    /// a ReadTool emission always increments `read_count`, and a final effect
+    /// is emitted only after the last step. A read after the last step and a
+    /// final effect are indistinguishable, so that case is not projected.
+    fn legacy_interrupted_kind(&self) -> Option<RecoveryKind> {
+        self.interrupted_host_effect_id.as_ref()?;
+        if self.current_task().is_some() {
+            return (self.read_count > 0).then_some(RecoveryKind::ReadTool);
+        }
+        if self.read_count > 0 {
+            return None;
+        }
+        Some(match self.spec.kind {
+            WorkflowKind::Search => RecoveryKind::SearchSources,
+            WorkflowKind::Ingest => RecoveryKind::StoreOriginal,
+            WorkflowKind::Sync => RecoveryKind::Synchronize,
+            WorkflowKind::Export => RecoveryKind::Export,
+            _ => RecoveryKind::CommitArtifact,
+        })
+    }
+    fn release_effect(&self, receipt_id: String, disposition: ReservationDisposition) -> Effect {
+        let reservation_id = self
+            .reservations
+            .iter()
+            .find(|r| r.receipt_id.as_ref() == Some(&receipt_id))
+            .map_or_else(String::new, |r| r.id.clone());
+        Effect::ReleaseReservation {
+            id: self.id(),
+            receipt_id,
+            reservation_id,
+            disposition,
+        }
+    }
+    fn stop(&mut self, terminal: RunStatus) {
+        self.terminal_after_cleanup = Some(terminal);
+        if matches!(
+            self.pending,
+            Some(
+                Effect::ReadTool { .. }
+                    | Effect::SearchSources { .. }
+                    | Effect::StoreOriginal { .. }
+                    | Effect::Synchronize { .. }
+                    | Effect::Export { .. }
+                    | Effect::CommitArtifact { .. }
+            )
+        ) {
+            self.interrupted_host_effect_id = self.pending.as_ref().map(|e| e.id().to_owned());
+            self.interrupted_host_effect_kind = self.pending.as_ref().and_then(host_recovery_kind);
+        }
+        if let Some(Effect::ReserveAttempts { id, .. }) = &self.pending
+            && self.reservation_receipt.is_none()
+        {
+            let target = id.clone();
+            self.settle_reservation(0, 0, 0);
+            self.ledger.unknown += self.ledger.reserved;
+            self.ledger.reserved = 0;
+            self.ledger.cloud_reserved = 0;
+            self.status = RunStatus::Cancelling;
+            self.pending = Some(Effect::CancelOperation {
+                id: self.id(),
+                target_effect_id: target,
+            });
+        } else if let Some(Effect::InvokeSdk { id, .. }) = &self.pending {
+            let target = id.clone();
+            if let Some(Effect::InvokeSdk { request, .. }) = &self.pending {
+                self.traces.push(InferenceTrace {
+                    request: TraceRequest::from(request.as_ref()),
+                    observation: None,
+                    provenance: Provenance::Unknown,
+                    observed_local: 0,
+                    observed_cloud: 0,
+                    verified_unused: 0,
+                    finish_reason: None,
+                    error: Some(SdkFailure::Unknown),
+                });
+            }
+            self.settle_reservation(0, 0, 0);
+            self.ledger.unknown += self.ledger.reserved;
+            self.ledger.reserved = 0;
+            self.ledger.cloud_reserved = 0;
+            self.status = RunStatus::Cancelling;
+            self.pending = Some(Effect::CancelOperation {
+                id: self.id(),
+                target_effect_id: target,
+            });
+        } else if matches!(
+            self.pending,
+            Some(
+                Effect::ReadTool { .. }
+                    | Effect::MeasureInput { .. }
+                    | Effect::SearchSources { .. }
+                    | Effect::StoreOriginal { .. }
+                    | Effect::Synchronize { .. }
+                    | Effect::Export { .. }
+                    | Effect::CommitArtifact { .. }
+            )
+        ) {
+            let target = self
+                .pending
+                .as_ref()
+                .map(Effect::id)
+                .unwrap_or_default()
+                .to_owned();
+            self.status = RunStatus::Cancelling;
+            self.pending = Some(Effect::CancelOperation {
+                id: self.id(),
+                target_effect_id: target,
+            });
+        } else if let Some(receipt) = &self.reservation_receipt {
+            self.status = terminal;
+            self.pending =
+                Some(self.release_effect(receipt.clone(), ReservationDisposition::VerifiedUnused));
+        } else if self.ledger.reserved > 0 {
+            // Host reservation outcome not yet reconciled; never silently reuse it.
+            self.settle_reservation(0, 0, 0);
+            self.ledger.unknown += self.ledger.reserved;
+            self.ledger.reserved = 0;
+            self.ledger.cloud_reserved = 0;
+            self.status = terminal;
+            self.pending = None;
+        } else {
+            self.status = terminal;
+            self.pending = None;
+        }
+    }
+    fn next_effect(&mut self) {
+        if !self.read_queue.is_empty() {
+            self.status = RunStatus::AwaitingHost;
+            let command = self.read_queue.remove(0);
+            self.read_count += 1;
+            self.pending = Some(Effect::ReadTool {
+                id: self.id(),
+                command,
+            });
+            return;
+        }
+        if self.current_task().is_some() {
+            self.status = RunStatus::AwaitingAuthority;
+            self.pending = Some(Effect::RefreshAuthority { id: self.id() });
+            return;
+        }
+        if self.policy_superseded() {
+            // Never rebuild or commit a past-policy artifact.
+            self.pending = None;
+            self.status = RunStatus::Invalidated;
+            self.reason = Some(SUPERSEDED_REASON.into());
+            return;
+        }
+        if self.spec.kind == WorkflowKind::Prepare {
+            match super::build_explain_packet(&self.spec, &self.artifact).and_then(|packet| {
+                let prepare = super::build_prepare(&self.spec, &self.artifact, packet.as_ref())?;
+                Ok((packet, prepare))
+            }) {
+                Ok((packet, prepare)) => {
+                    self.artifact.explain_packet = packet;
+                    self.artifact.prepare = Some(prepare);
+                }
+                Err(_) => {
+                    self.pending = None;
+                    self.status = RunStatus::Failed;
+                    self.reason = Some("invalid_prepare_dependencies".into());
+                    return;
+                }
+            }
+        }
+        let id = self.id();
+        let input_ref = self.spec.input_ref.clone();
+        self.status = RunStatus::AwaitingHost;
+        self.pending = Some(match self.spec.kind {
+            WorkflowKind::Search => Effect::SearchSources { id, input_ref },
+            WorkflowKind::Ingest => Effect::StoreOriginal { id, input_ref },
+            WorkflowKind::Sync => Effect::Synchronize { id, input_ref },
+            WorkflowKind::Export => Effect::Export { id, input_ref },
+            _ => Effect::CommitArtifact {
+                id,
+                input_ref,
+                artifact: Box::new(self.artifact.publishable()),
+            },
+        });
+    }
+}
+/// Begin a bounded run. No SDK invocation can be returned by this operation.
+pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
+    validate_spec(&spec)?;
+    let limit = goal_limit(spec.kind);
+    let now = spec.now_ms;
+    let last_server_sequence = spec.scope.server_sequence;
+    let mut state = RunState {
+        spec,
+        revision: 1,
+        last_now_ms: now,
+        status: RunStatus::AwaitingAuthority,
+        ledger: Ledger {
+            limit,
+            reserved: 0,
+            committed: 0,
+            unknown: 0,
+            cloud_reserved: 0,
+            observed_local: 0,
+            observed_cloud: 0,
+            logical_calls: 0,
+        },
+        step_index: 0,
+        pending: None,
+        selection: None,
+        permit_expires_at_ms: None,
+        reservation_receipt: None,
+        terminal_after_cleanup: None,
+        reason: None,
+        artifact: RuntimeArtifact::default(),
+        read_queue: vec![],
+        read_count: 0,
+        cleanup_target: None,
+        traces: vec![],
+        last_server_sequence,
+        reservations: vec![],
+        host_failures: vec![],
+        host_completions: vec![],
+        interrupted_host_effect_id: None,
+        interrupted_host_effect_kind: None,
+        input_request: None,
+        input_measurements: vec![],
+        local_input_unavailable: false,
+    };
+    if now >= state.deadline() {
+        state.status = RunStatus::Expired;
+    } else if (state.spec.kind == WorkflowKind::Sync && !state.spec.scope.sync)
+        || (state.spec.kind == WorkflowKind::Export && !state.spec.scope.share)
+    {
+        state.status = RunStatus::Deferred;
+        state.reason = Some("purpose_not_allowed".into());
+    } else {
+        state.pending = Some(Effect::RefreshAuthority { id: state.id() });
+    }
+    Ok(state.finish())
+}
+pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
+    validate_spec(&s.spec)?;
+    if s.artifact
+        .sources
+        .iter()
+        .any(|source| !s.spec.scope.sources.contains(source))
+        || s.artifact.read_results.len() > 4
+        || s.artifact.read_results.iter().any(|read| {
+            read.records.iter().any(|record| {
+                record.validate().is_err()
+                    || !content_matches(record, &s.spec.scope.source_versions)
+                    || !read.command.sources.contains(&SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    })
+            })
+        })
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(packet) = &s.artifact.explain_packet {
+        if s.policy_superseded() {
+            // Kept as protected history only (see SUPERSEDED_EXPLAIN_POLICIES);
+            // its past-release shape and bindings are still validated.
+            if !s.superseded_packet_bound()? {
+                return Err(ErrorCode::InvalidState.into());
+            }
+        } else if super::build_explain_packet(&s.spec, &s.artifact)?.as_ref() != Some(packet) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let expected = super::template_lines(packet);
+        if !s.artifact.explanations.is_empty()
+            && (s.artifact.explanations.len() != expected.len()
+                || s.artifact
+                    .explanations
+                    .iter()
+                    .zip(&expected)
+                    .any(|(actual, template)| {
+                        let mut normalized = actual.clone();
+                        normalized.origin = template.origin;
+                        normalized != *template
+                    }))
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+    } else if !s.artifact.explanations.is_empty() {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(prepare) = &s.artifact.prepare
+        && (s.spec.kind != WorkflowKind::Prepare
+            || (!s.policy_superseded()
+                && *prepare
+                    != super::build_prepare(
+                        &s.spec,
+                        &s.artifact,
+                        s.artifact.explain_packet.as_ref(),
+                    )?))
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if !s.valid_reservations()
+        || s.revision == 0
+        || s.revision >= MAX_REVISION
+        || s.last_now_ms < s.spec.now_ms
+        || s.pending
+            .as_ref()
+            .is_some_and(|effect| effect.id() != s.id())
+        || s.ledger.limit != goal_limit(s.spec.kind)
+        || u32::from(s.ledger.reserved)
+            + u32::from(s.ledger.committed)
+            + u32::from(s.ledger.unknown)
+            > u32::from(s.ledger.limit)
+        || s.ledger.logical_calls > s.ledger.limit
+        || u32::from(s.ledger.observed_local) + u32::from(s.ledger.observed_cloud)
+            > u32::from(s.ledger.limit)
+        || s.read_count > 4
+        || s.read_queue.len() > 4
+        || usize::from(s.read_count) + s.read_queue.len() > 4
+        || s.ledger.cloud_reserved > s.ledger.reserved
+        || usize::from(s.step_index) > step_tasks(&s.spec).len()
+        || s.reservation_receipt.as_deref().is_some_and(|v| !field(v))
+        || s.traces.len() > 14
+        || !valid_number(s.last_server_sequence)
+        || s.last_server_sequence < s.spec.scope.server_sequence
+        || s.reservations.len() > 14
+        || s.host_failures.len() > 64
+        || s.host_completions.len() > 64
+        || s.host_completions.iter().enumerate().any(|(i, c)| {
+            !effect_field(&c.effect_id)
+                || !field(&c.receipt_id)
+                || c.observed_at_ms > s.last_now_ms
+                || s.host_completions[..i]
+                    .iter()
+                    .any(|old| old.effect_id == c.effect_id)
+        })
+        || s.interrupted_host_effect_id
+            .as_deref()
+            .is_some_and(|id| !effect_field(id))
+        || (s.interrupted_host_effect_kind.is_some() && s.interrupted_host_effect_id.is_none())
+        || s.interrupted_host_effect_kind == Some(RecoveryKind::ReserveAttempts)
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // A terminal run has no executable outbox other than its cleanup, and a
+    // pending commit carries exactly the state's own publishable artifact.
+    if s.terminal() && s.pending.is_some() && !s.cleanup_pending() {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(Effect::CommitArtifact { artifact, .. }) = &s.pending
+        && **artifact != s.artifact.publishable()
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(Effect::ReleaseReservation {
+        receipt_id,
+        reservation_id,
+        disposition,
+        ..
+    }) = &s.pending
+    {
+        let matches = s
+            .reservations
+            .iter()
+            .filter(|r| {
+                r.receipt_id.as_ref() == Some(receipt_id)
+                    && (reservation_id.is_empty() || r.id == *reservation_id)
+            })
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if *disposition == ReservationDisposition::VerifiedUnused
+            && s.traces.iter().any(|t| {
+                t.request.reservation_id == matches[0].id
+                    && (t.observation.is_some()
+                        || t.observed_local != 0
+                        || t.observed_cloud != 0
+                        || t.verified_unused != matches[0].maximum)
+            })
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+    }
+    Ok(())
+}
+/// Advance only a host's current CAS-protected run. Effects are returned as data.
+pub fn advance_run(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+    event: RuntimeEvent,
+) -> CoreResult<RuntimeResult> {
+    validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if !valid_number(now) || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    let mut s = state.clone();
+    s.revision += 1;
+    s.last_now_ms = now;
+    if s.policy_superseded() && !s.cleanup_pending() && !s.terminal() {
+        // Never execute a superseded outbox; a running cleanup still completes.
+        s.supersede();
+        return Ok(s.finish());
+    }
+    let event = match event {
+        RuntimeEvent::SdkReturned {
+            effect_id,
+            provenance,
+            observed_local,
+            observed_cloud,
+            verified_unused,
+            finish_reason,
+            raw_output,
+            request,
+            observation,
+        } => RuntimeEvent::SdkCompleted {
+            effect_id,
+            provenance,
+            observed_local,
+            observed_cloud,
+            verified_unused,
+            finish_reason,
+            output: if raw_output.len() <= 65_536 {
+                serde_json::Value::String(raw_output)
+            } else {
+                serde_json::Value::Null
+            },
+            request,
+            observation,
+        },
+        other => other,
+    };
+    let event = if let RuntimeEvent::EffectFailed { effect_id, error } = event {
+        if state.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
+            || s.host_failures.len() >= 64
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.host_failures.push(HostFailureRecord {
+            effect_id: effect_id.clone(),
+            error,
+            observed_at_ms: now,
+        });
+        match s.pending.as_ref() {
+            Some(Effect::MeasureInput { input_ref, .. }) => {
+                let input_ref = input_ref.clone();
+                s.pending = None;
+                s.fail_inference(input_ref, "sdk_input_measurement_failed", false)?;
+                return Ok(s.finish());
+            }
+            Some(Effect::InvokeSdk { .. }) => RuntimeEvent::SdkFailed {
+                effect_id,
+                error: SdkFailure::Unknown,
+                no_dispatch_verified: false,
+            },
+            Some(Effect::RefreshAuthority { .. }) => {
+                s.pending = None;
+                s.status = RunStatus::Deferred;
+                s.reason = Some("authority_unavailable".into());
+                return Ok(s.finish());
+            }
+            Some(Effect::CancelOperation { .. } | Effect::ReleaseReservation { .. }) => {
+                s.pending = None;
+                s.status = RunStatus::CleanupFailed;
+                // A recorded privacy violation stays the visible reason.
+                if s.terminal_after_cleanup != Some(RunStatus::PrivacyViolation) {
+                    s.reason = Some("cleanup_failed".into());
+                }
+                return Ok(s.finish());
+            }
+            Some(Effect::ReserveAttempts { .. }) => {
+                s.stop(RunStatus::Failed);
+                s.reason = Some("host_reservation_unknown".into());
+                return Ok(s.finish());
+            }
+            Some(_) => {
+                s.stop(RunStatus::Failed);
+                s.reason = Some("host_effect_unknown".into());
+                return Ok(s.finish());
+            }
+            None => return Err(ErrorCode::InvalidState.into()),
+        }
+    } else {
+        event
+    };
+    if let RuntimeEvent::ReconcileReservation {
+        reservation_id,
+        receipt_id,
+        observed_local,
+        observed_cloud,
+        verified_unused,
+    } = event
+    {
+        s.reconcile(
+            authority,
+            &reservation_id,
+            &receipt_id,
+            [observed_local, observed_cloud, verified_unused],
+            now,
+        )?;
+        // Accounting can be repaired after execution has expired. Publishing a
+        // cached artifact still requires current source/consent authority,
+        // independently of the old execution lease.
+        if matches!(s.status, RunStatus::Completed | RunStatus::Partial) && s.policy_superseded() {
+            s.status = RunStatus::Invalidated;
+            s.reason = Some(SUPERSEDED_REASON.into());
+        } else if matches!(s.status, RunStatus::Completed | RunStatus::Partial)
+            && !s.revalidate_artifact_authority(authority, now)
+        {
+            s.status = RunStatus::Invalidated;
+            s.reason = Some("artifact_authority_changed".into());
+        }
+        let mut result = s.finish();
+        result.effect = None;
+        return Ok(result);
+    }
+    // A cancelled/failed reservation can ACK after operation cleanup. Its
+    // original owned intent remains in the ledger; never turn it into SDK work.
+    if let RuntimeEvent::ReservationCommitted {
+        effect_id,
+        receipt_id,
+    } = &event
+        && (s.terminal() || s.cleanup_pending())
+    {
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let reservation = s
+            .reservations
+            .iter_mut()
+            .find(|r| r.id == *effect_id && r.receipt_id.is_none() && r.unknown > 0)
+            .ok_or(ErrorCode::InvalidState)?;
+        reservation.receipt_id = Some(receipt_id.clone());
+        if s.terminal_after_cleanup.is_none() {
+            s.terminal_after_cleanup = Some(s.status);
+        }
+        s.reservation_receipt = Some(receipt_id.clone());
+        s.pending =
+            Some(s.release_effect(receipt_id.clone(), ReservationDisposition::VerifiedUnused));
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::CleanupFinished { effect_id, success } = event {
+        if !s.cleanup_pending() || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str()) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let release = match &s.pending {
+            Some(Effect::ReleaseReservation {
+                receipt_id,
+                reservation_id,
+                disposition,
+                ..
+            }) => Some((receipt_id.clone(), reservation_id.clone(), *disposition)),
+            _ => None,
+        };
+        s.pending = None;
+        if success {
+            if let Some((receipt_id, reservation_id, disposition)) = &release {
+                let r = s
+                    .reservations
+                    .iter_mut()
+                    .find(|r| {
+                        r.receipt_id.as_ref() == Some(receipt_id)
+                            && (reservation_id.is_empty() || r.id == *reservation_id)
+                    })
+                    .ok_or(ErrorCode::InvalidState)?;
+                if *disposition == ReservationDisposition::VerifiedUnused {
+                    // No SDK effect was emitted, or the SDK supplied a verified
+                    // no-dispatch outcome. Store release ACK completes the proof.
+                    r.verified_unused += r.reserved + r.unknown;
+                    s.ledger.reserved -= r.reserved;
+                    s.ledger.unknown -= r.unknown;
+                    r.reserved = 0;
+                    r.unknown = 0;
+                } else {
+                    r.unknown += r.reserved;
+                    s.ledger.unknown += r.reserved;
+                    s.ledger.reserved -= r.reserved;
+                    r.reserved = 0;
+                }
+            } else if let Some(receipt) = s.reservation_receipt.clone() {
+                // Cancellation closes the Store permit, but an SDK that might
+                // have run remains charged UNKNOWN. Never refund on OS cancel.
+                s.cleanup_target = None;
+                s.pending =
+                    Some(s.release_effect(receipt, ReservationDisposition::UnknownConsumption));
+                s.status = RunStatus::Cancelling;
+                return Ok(s.finish());
+            }
+            s.cleanup_target = None;
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.status = s
+                .terminal_after_cleanup
+                .take()
+                .unwrap_or(RunStatus::Cancelled);
+            if s.status == RunStatus::PrivacyViolation {
+                // A cleanup failure on the way cannot replace the violation.
+                s.reason = Some("unexpected_cloud_inference".into());
+            }
+            if release.is_some() {
+                s.reservation_receipt = None;
+                s.permit_expires_at_ms = None;
+                if s.status == RunStatus::Failed && s.current_task() == Some(Task::Explain) {
+                    if now >= s.deadline() {
+                        s.status = RunStatus::Expired;
+                    } else if !s.authority_matches(authority, now) {
+                        s.status = RunStatus::Invalidated;
+                    } else {
+                        let reason = s.reason.clone().ok_or(ErrorCode::InvalidState)?;
+                        s.fail_inference(s.current_input_ref(Task::Explain), &reason, false)?;
+                    }
+                }
+            }
+        } else {
+            s.status = RunStatus::CleanupFailed;
+        }
+        return Ok(s.finish());
+    }
+    if matches!(event, RuntimeEvent::RetryCleanup {}) {
+        // A claimed cleanup whose outcome was lost (host crash) is never
+        // re-executed under its claimed id. After the original absolute
+        // deadline the same idempotent cleanup may be reissued explicitly.
+        let stranded = s.cleanup_pending() && now >= s.deadline();
+        // A live (non-stranded) cleanup outbox is never reissued.
+        let failed = s.status == RunStatus::CleanupFailed && s.pending.is_none();
+        if !failed && !stranded {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let target = if stranded {
+            s.pending.as_ref()
+        } else {
+            s.cleanup_target.as_ref()
+        }
+        .ok_or(ErrorCode::InvalidState)?;
+        let id = s.id();
+        s.pending = Some(match target {
+            Effect::CancelOperation {
+                target_effect_id, ..
+            } => Effect::CancelOperation {
+                id,
+                target_effect_id: target_effect_id.clone(),
+            },
+            Effect::ReleaseReservation {
+                receipt_id,
+                reservation_id,
+                disposition,
+                ..
+            } => Effect::ReleaseReservation {
+                id,
+                receipt_id: receipt_id.clone(),
+                reservation_id: reservation_id.clone(),
+                disposition: *disposition,
+            },
+            _ => return Err(ErrorCode::InvalidState.into()),
+        });
+        // A release already recorded with its terminal status keeps it.
+        if !(stranded && s.terminal() && s.status != RunStatus::CleanupFailed) {
+            s.status = RunStatus::Cancelling;
+        }
+        return Ok(s.finish());
+    }
+    if matches!(event, RuntimeEvent::ContinuePartial {}) {
+        if !s.can_continue() {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if now >= s.spec.lease.expires_at_ms || !s.authority_matches(authority, now) {
+            s.stop(RunStatus::Invalidated);
+        } else if now >= s.deadline() {
+            s.stop(RunStatus::Expired);
+        } else {
+            let input_ref = super::media::step_media(
+                &s.spec,
+                s.current_task().ok_or(ErrorCode::InvalidState)?,
+                s.step_index,
+            )
+            .and_then(|m| m.audio_segments.first().map(|a| a.id.clone()))
+            .unwrap_or_else(|| s.spec.input_ref.clone());
+            s.omit_current(input_ref);
+            s.step_index += 1;
+            s.reason = None;
+            s.last_server_sequence = authority.server_sequence;
+            s.next_effect();
+        }
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+        && s.cleanup_pending()
+    {
+        // The cleanup outbox is live: applying the fact now would bump the
+        // revision under the pending cleanup id. The host has journaled it;
+        // Core projects it once the cleanup has finished (`recovery_effects`).
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
+    }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        success: true,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+    {
+        if !field(receipt_id)
+            || s.host_completions.len() >= 64
+            || s.host_completions.iter().any(|c| c.effect_id == *effect_id)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.host_completions.push(HostCompletionRecord {
+            effect_id: effect_id.clone(),
+            receipt_id: receipt_id.clone(),
+            observed_at_ms: now,
+        });
+        s.interrupted_host_effect_id = None;
+        // Keep an existing reason (e.g. `cleanup_failed`); the receipt above
+        // is the durable record of this fact.
+        if s.reason.is_none() {
+            s.reason = Some("completed_after_execution_authority_ended".into());
+        }
+        // An already emitted cancellation may still ACK, but cannot undo this
+        // fact. Do not publish its read payload or start another operation.
+        s.interrupted_host_effect_kind = None;
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        success: false,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+    {
+        // A definitive late failure is the same single fact: nothing was
+        // applied. Retain it without publishing, refunding or a new operation.
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        // The bounded record may be full; the single fact still settles the
+        // interrupted effect so it is never projected again.
+        if s.host_failures.len() < 64 {
+            s.host_failures.push(HostFailureRecord {
+                effect_id: effect_id.clone(),
+                error: HostFailure::Unknown,
+                observed_at_ms: now,
+            });
+        }
+        s.interrupted_host_effect_id = None;
+        s.interrupted_host_effect_kind = None;
+        if s.reason.is_none() {
+            s.reason = Some("failed_after_execution_authority_ended".into());
+        }
+        return Ok(s.finish());
+    }
+    if matches!(event, RuntimeEvent::Tick {}) && (s.cleanup_pending() || s.terminal()) {
+        // A freshness check cannot change cleanup or a terminal state.
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
+    }
+    if s.cleanup_pending() || s.terminal() {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if matches!(event, RuntimeEvent::Cancel {}) {
+        s.stop(RunStatus::Cancelled);
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::ReservationCommitted {
+        effect_id,
+        receipt_id,
+    } = &event
+        && matches!(&s.pending, Some(Effect::ReserveAttempts { id, .. }) if id == effect_id)
+    {
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.reservation_receipt = Some(receipt_id.clone());
+        s.reservations
+            .iter_mut()
+            .find(|r| r.id == *effect_id)
+            .ok_or(ErrorCode::InvalidState)?
+            .receipt_id = Some(receipt_id.clone());
+    }
+    let publication_veto = if now >= s.spec.lease.expires_at_ms {
+        Some(RunStatus::Invalidated)
+    } else if now >= s.deadline() {
+        Some(RunStatus::Expired)
+    } else if !s.authority_matches(authority, now) {
+        Some(RunStatus::Invalidated)
+    } else {
+        None
+    };
+    if let Some(terminal) = publication_veto {
+        if let RuntimeEvent::HostCompleted {
+            effect_id,
+            success: true,
+            receipt_id,
+            ..
+        } = &event
+            && matches!(&s.pending,
+                Some(Effect::ReadTool { id, .. } | Effect::SearchSources { id, .. }
+                    | Effect::StoreOriginal { id, .. } | Effect::Synchronize { id, .. }
+                    | Effect::Export { id, .. } | Effect::CommitArtifact { id, .. }) if id == effect_id)
+        {
+            if !field(receipt_id) || s.host_completions.len() >= 64 {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.host_completions.push(HostCompletionRecord {
+                effect_id: effect_id.clone(),
+                receipt_id: receipt_id.clone(),
+                observed_at_ms: now,
+            });
+            s.pending = None;
+            s.status = terminal;
+            s.reason = Some("completed_after_execution_authority_ended".into());
+            return Ok(s.finish());
+        }
+        // A definitive Store rejection proves the reservation never existed:
+        // settle it unused instead of booking UNKNOWN and cancelling it.
+        if let RuntimeEvent::ReservationRejected { effect_id } = &event
+            && matches!(&s.pending, Some(Effect::ReserveAttempts { id, .. }) if id == effect_id)
+        {
+            s.settle_reservation(0, 0, s.ledger.reserved);
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.pending = None;
+            s.stop(terminal);
+            s.reason = Some("reservation_rejected".into());
+            return Ok(s.finish());
+        }
+        // A matching completed operation is no longer cancellable. Retain its
+        // observed consumption/identity before withholding all result content.
+        if !matches!(
+            event,
+            RuntimeEvent::SdkCompleted { .. } | RuntimeEvent::SdkFailed { .. }
+        ) {
+            s.stop(terminal);
+            return Ok(s.finish());
+        }
+    } else {
+        s.last_server_sequence = authority.server_sequence;
+    }
+    match event {
+        RuntimeEvent::SdkCompleted {
+            effect_id,
+            provenance,
+            observed_local,
+            observed_cloud,
+            verified_unused,
+            finish_reason,
+            output,
+            request,
+            observation,
+        } => {
+            if !matches!(&s.pending,Some(Effect::InvokeSdk{id,request: expected,..}) if id==&effect_id && expected == &request)
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let input_ref = match &s.pending {
+                Some(Effect::InvokeSdk { input_ref, .. }) => input_ref.clone(),
+                _ => return Err(ErrorCode::InvalidState.into()),
+            };
+            let media = request.media.clone();
+            let observed_identity_valid =
+                observation_matches(&request, &observation, provenance, now);
+            let output_admission = if request.surface == super::Surface::FirebaseWeb
+                && provenance == Provenance::OnDevice
+            {
+                super::input::output_admission(&request, &observation, &output, now)?
+            } else {
+                "output_verified"
+            };
+            s.traces.push(InferenceTrace {
+                request: TraceRequest::from(request.as_ref()),
+                observation: Some(*observation),
+                provenance,
+                observed_local,
+                observed_cloud,
+                verified_unused,
+                finish_reason: Some(finish_reason),
+                error: None,
+            });
+            let task = s.current_task().ok_or(ErrorCode::InvalidState)?;
+            let reserved = s.ledger.reserved;
+            let cloud_reserved = s.ledger.cloud_reserved;
+            let total =
+                u32::from(observed_local) + u32::from(observed_cloud) + u32::from(verified_unused);
+            let valid_counts = total <= u32::from(reserved);
+            s.settle_reservation(
+                observed_local,
+                observed_cloud,
+                if valid_counts { verified_unused } else { 0 },
+            );
+            let observed = if valid_counts {
+                observed_local + observed_cloud
+            } else {
+                0
+            };
+            s.ledger.committed += observed;
+            s.ledger.unknown +=
+                reserved - observed - if valid_counts { verified_unused } else { 0 };
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.reservation_receipt = None;
+            s.permit_expires_at_ms = None;
+            s.pending = None;
+            if valid_counts {
+                s.ledger.observed_local += observed_local;
+                s.ledger.observed_cloud += observed_cloud;
+            }
+            if observed_cloud > cloud_reserved
+                || (provenance == Provenance::InCloud
+                    && (!s.spec.scope.cloud_ai || cloud_reserved == 0))
+            {
+                s.status = RunStatus::PrivacyViolation;
+                s.reason = Some("unexpected_cloud_inference".into());
+                return Ok(s.finish());
+            }
+            if let Some(terminal) = publication_veto {
+                s.status = terminal;
+                s.reason = Some("completed_after_execution_authority_ended".into());
+                return Ok(s.finish());
+            }
+            if !super::input::admission_matches(&s, &request) {
+                s.fail_inference(input_ref, "input_not_admitted", true)?;
+                return Ok(s.finish());
+            }
+            if !valid_counts
+                || !observed_identity_valid
+                || observed == 0
+                || provenance == Provenance::Unknown
+                || (provenance == Provenance::OnDevice && observed_local == 0)
+                || (provenance == Provenance::InCloud && observed_cloud == 0)
+                || finish_reason != FinishReason::Stop
+            {
+                s.fail_inference(input_ref, "unverifiable_or_incomplete_inference", true)?;
+                return Ok(s.finish());
+            }
+            if output_admission != "output_verified" {
+                s.fail_inference(input_ref, output_admission, true)?;
+                return Ok(s.finish());
+            }
+            let allowed = if matches!(task, Task::Explain | Task::Prepare) {
+                s.artifact.explain_packet.as_ref().map_or_else(
+                    || s.artifact.sources.clone(),
+                    |p| p.cards.iter().map(|c| c.source.clone()).collect(),
+                )
+            } else {
+                s.spec.scope.sources.clone()
+            };
+            let parsed = match output {
+                serde_json::Value::String(raw) => serde_json::from_str::<super::TaskOutput>(&raw),
+                other => serde_json::from_value::<super::TaskOutput>(other),
+            }
+            .map_err(|_| crate::CoreError::from(ErrorCode::InvalidField));
+            match parsed.and_then(|output| {
+                validate_output(
+                    task,
+                    output,
+                    &input_ref,
+                    &allowed,
+                    &s.spec.records,
+                    &mut s.artifact,
+                )
+            }) {
+                Ok(reads) => {
+                    s.read_queue = reads;
+                    if matches!(task, Task::PttAsr | Task::CaptureAsr)
+                        && let Some(last) = s.artifact.transcripts.last_mut()
+                    {
+                        last.anchor = media.and_then(|m| m.audio_segments.into_iter().next());
+                    } else if task == Task::Vision
+                        && let Some(last) = s.artifact.transcripts.last_mut()
+                    {
+                        last.frame_refs = media.map_or_else(Vec::new, |m| m.frames);
+                    }
+                }
+                Err(_) => {
+                    s.fail_inference(input_ref, "invalid_task_output", true)?;
+                    return Ok(s.finish());
+                }
+            }
+            s.step_index += 1;
+            s.next_effect();
+        }
+        RuntimeEvent::SdkFailed {
+            effect_id,
+            error,
+            no_dispatch_verified,
+        } => {
+            if !matches!(&s.pending,Some(Effect::InvokeSdk{id,..}) if id==&effect_id) {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let mut failed_input_ref = s.spec.input_ref.clone();
+            if let Some(Effect::InvokeSdk {
+                request, input_ref, ..
+            }) = &s.pending
+            {
+                failed_input_ref = input_ref.clone();
+                s.traces.push(InferenceTrace {
+                    request: TraceRequest::from(request.as_ref()),
+                    observation: None,
+                    provenance: Provenance::Unknown,
+                    observed_local: 0,
+                    observed_cloud: 0,
+                    verified_unused: if no_dispatch_verified {
+                        s.ledger.reserved
+                    } else {
+                        0
+                    },
+                    finish_reason: None,
+                    error: Some(error),
+                });
+            }
+            if !no_dispatch_verified {
+                s.ledger.unknown += s.ledger.reserved;
+            }
+            if no_dispatch_verified {
+                // SDK non-dispatch does not release the Store's permit. Wait
+                // for that cleanup ACK before returning capacity or publishing
+                // a deterministic explanation.
+                let receipt_id = s
+                    .reservation_receipt
+                    .clone()
+                    .ok_or(ErrorCode::InvalidState)?;
+                s.status = publication_veto.unwrap_or(RunStatus::Failed);
+                s.reason = Some(format!(
+                    "sdk_{}",
+                    serde_json::to_value(error)
+                        .map_err(|_| ErrorCode::InternalError)?
+                        .as_str()
+                        .ok_or(ErrorCode::InternalError)?
+                ));
+                s.omit_current(failed_input_ref);
+                s.terminal_after_cleanup = Some(s.status);
+                s.pending =
+                    Some(s.release_effect(receipt_id, ReservationDisposition::VerifiedUnused));
+                return Ok(s.finish());
+            }
+            s.settle_reservation(
+                0,
+                0,
+                if no_dispatch_verified {
+                    s.ledger.reserved
+                } else {
+                    0
+                },
+            );
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.reservation_receipt = None;
+            s.pending = None;
+            s.status = RunStatus::Failed;
+            s.reason = Some(format!(
+                "sdk_{}",
+                serde_json::to_value(error)
+                    .map_err(|_| ErrorCode::InternalError)?
+                    .as_str()
+                    .ok_or(ErrorCode::InternalError)?
+            ));
+            s.permit_expires_at_ms = None;
+            if let Some(terminal) = publication_veto {
+                s.status = terminal;
+                return Ok(s.finish());
+            }
+            let reason = s.reason.clone().ok_or(ErrorCode::InvalidState)?;
+            s.fail_inference(failed_input_ref, &reason, false)?;
+        }
+        RuntimeEvent::HostCompleted {
+            effect_id,
+            success,
+            receipt_id,
+            records,
+        } => {
+            if s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
+                || !field(&receipt_id)
+                || !matches!(
+                    &s.pending,
+                    Some(
+                        Effect::ReadTool { .. }
+                            | Effect::SearchSources { .. }
+                            | Effect::StoreOriginal { .. }
+                            | Effect::Synchronize { .. }
+                            | Effect::Export { .. }
+                            | Effect::CommitArtifact { .. }
+                    )
+                )
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            if !success {
+                s.pending = None;
+                s.status = RunStatus::Failed;
+                s.reason = Some("host_effect_failed".into());
+                return Ok(s.finish());
+            }
+            let allowed = match &s.pending {
+                Some(Effect::ReadTool { command, .. }) => &command.sources,
+                _ => &s.spec.scope.sources,
+            };
+            if records.len() > 128
+                || records.iter().enumerate().any(|(i, r)| {
+                    !allowed.contains(&SourceRef {
+                        original_id: r.original.id.clone(),
+                        revision: r.revision,
+                    }) || records[..i].iter().any(|q| q.original.id == r.original.id)
+                })
+            {
+                s.pending = None;
+                s.status = RunStatus::Failed;
+                s.reason = Some("unscoped_tool_result".into());
+                return Ok(s.finish());
+            }
+            if !records.is_empty() {
+                if records.iter().any(|record| {
+                    !content_matches(record, &s.spec.scope.source_versions)
+                        || s.spec.records.iter().any(|old| {
+                            old.original.id == record.original.id
+                                && (old.original != record.original
+                                    || (old.content.is_some() && record.content.is_none()))
+                        })
+                }) {
+                    s.pending = None;
+                    s.status = RunStatus::Failed;
+                    s.reason = Some("content_snapshot_mismatch".into());
+                    return Ok(s.finish());
+                }
+                let dependencies = records
+                    .iter()
+                    .map(|r| SourceRef {
+                        original_id: r.original.id.clone(),
+                        revision: r.revision,
+                    })
+                    .collect::<Vec<_>>();
+                if validate_dependencies(&records, &dependencies).is_err() {
+                    s.pending = None;
+                    s.status = RunStatus::Failed;
+                    s.reason = Some("stale_tool_result".into());
+                    return Ok(s.finish());
+                }
+            }
+            s.host_completions.push(HostCompletionRecord {
+                effect_id,
+                receipt_id: receipt_id.clone(),
+                observed_at_ms: now,
+            });
+            if let Some(Effect::ReadTool { command, .. }) = &s.pending {
+                for record in &records {
+                    let source = SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    };
+                    if !s.artifact.sources.contains(&source) {
+                        s.artifact.sources.push(source);
+                    }
+                    if let Some(old) = s
+                        .spec
+                        .records
+                        .iter_mut()
+                        .find(|r| r.original.id == record.original.id)
+                    {
+                        *old = record.clone();
+                    }
+                }
+                s.artifact.read_results.push(ReadResult {
+                    command: command.clone(),
+                    records,
+                    receipt_id,
+                });
+                s.next_effect();
+            } else if matches!(s.pending, Some(Effect::SearchSources { .. })) {
+                let sources = records
+                    .iter()
+                    .map(|record| SourceRef {
+                        original_id: record.original.id.clone(),
+                        revision: record.revision,
+                    })
+                    .collect::<Vec<_>>();
+                s.artifact.sources = sources.clone();
+                s.artifact.read_results.push(ReadResult {
+                    command: super::ReadCommand {
+                        tool: super::ReadTool::SearchSources,
+                        sources,
+                    },
+                    records,
+                    receipt_id,
+                });
+                s.pending = None;
+                s.status = RunStatus::Completed;
+            } else {
+                s.pending = None;
+                s.status = if s.artifact.omissions.is_empty() {
+                    RunStatus::Completed
+                } else {
+                    RunStatus::Partial
+                };
+            }
+        }
+        RuntimeEvent::AuthorityRefreshed { effect_id } => {
+            if !matches!(&s.pending,Some(Effect::RefreshAuthority{id}) if id==&effect_id) {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let Some(task) = s.current_task() else {
+                s.next_effect();
+                return Ok(s.finish());
+            };
+            if matches!(task, Task::Explain | Task::Prepare) {
+                s.artifact.explain_packet = super::build_explain_packet(&s.spec, &s.artifact)?;
+            }
+            // The registered literal policy has no free-form model wording.
+            // Returning a Core-approved string to an SDK only to echo it adds
+            // cost and cannot establish model quality. Render the current
+            // packet directly, including the zero-focus case.
+            if task == Task::Explain
+                && let Some(packet) = &s.artifact.explain_packet
+            {
+                // The answer is judged over every actually read source, not only
+                // the ≤8 display cards: an omitted card can hold the confirmation.
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &s.artifact.sources,
+                    "literal_projection",
+                )?);
+                s.artifact.explanations = super::template_lines(packet);
+                s.step_index += 1;
+                s.next_effect();
+                return Ok(s.finish());
+            }
+            let mut p = s
+                .spec
+                .policies
+                .iter()
+                .find(|p| p.task == task)
+                .ok_or(ErrorCode::InvalidState)?
+                .clone();
+            p.cloud_allowed &= s.spec.scope.cloud_ai;
+            if s.local_input_unavailable {
+                p.host.local_ready = false;
+            }
+            p.remaining_goal_attempts = p.remaining_goal_attempts.min(s.remaining());
+            // Text/voice stage counts are logical steps. Verified SDK fallback
+            // may consume the remaining Goal budget; Capture has separate hard
+            // ASR/OCR/memo dispatch caps, so each of its selected steps stays1.
+            let stage_limit = if s.spec.kind == WorkflowKind::Capture {
+                1
+            } else {
+                s.ledger.limit
+            };
+            p.remaining_stage_attempts = p.remaining_stage_attempts.min(stage_limit);
+            let selection = select_policy(&p);
+            if selection.status != PolicyStatus::Ready && task == Task::Explain {
+                if let Some(packet) = &s.artifact.explain_packet {
+                    s.artifact.explanations = super::template_lines(packet);
+                }
+                let reason = serde_json::to_value(selection.reason)
+                    .map_err(|_| ErrorCode::InternalError)?
+                    .as_str()
+                    .ok_or(ErrorCode::InternalError)?
+                    .to_owned();
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &s.artifact.sources,
+                    &reason,
+                )?);
+                s.artifact.omissions.push(OmittedStep {
+                    task,
+                    step_index: s.step_index,
+                    input_ref: s.current_input_ref(task),
+                    reason: format!("explain_{reason}"),
+                });
+                s.selection = Some(selection);
+                s.step_index += 1;
+                s.next_effect();
+                return Ok(s.finish());
+            }
+            if selection.status != PolicyStatus::Ready {
+                s.status = RunStatus::Deferred;
+                s.reason = Some(
+                    serde_json::to_value(selection.reason)
+                        .map_err(|_| ErrorCode::InternalError)?
+                        .as_str()
+                        .ok_or(ErrorCode::InternalError)?
+                        .into(),
+                );
+                s.selection = Some(selection);
+                s.pending = None;
+                return Ok(s.finish());
+            }
+            // Admit mandatory remaining inference before any paid step. Explain
+            // has a deterministic current-evidence alternative (§12.1); it never
+            // forces another inference call or a Goal budget reset.
+            let mut required = 0u32;
+            for future_task in step_tasks(&s.spec)
+                .into_iter()
+                .skip(usize::from(s.step_index))
+            {
+                if future_task == Task::Explain {
+                    continue;
+                }
+                let mut future = s
+                    .spec
+                    .policies
+                    .iter()
+                    .find(|p| p.task == future_task)
+                    .ok_or(ErrorCode::InvalidState)?
+                    .clone();
+                future.cloud_allowed &= s.spec.scope.cloud_ai;
+                if s.local_input_unavailable {
+                    future.host.local_ready = false;
+                }
+                future.remaining_goal_attempts = future.remaining_goal_attempts.min(s.remaining());
+                future.remaining_stage_attempts = future.remaining_stage_attempts.min(stage_limit);
+                let future_selection = select_policy(&future);
+                // A Capture step blocked for a reason that offers explicit
+                // partial continuation is omittable, so it defers only when it
+                // is reached and never discards the ready current step. Any
+                // other blocked step still stops the run before paid work.
+                let future_reason = serde_json::to_value(future_selection.reason)
+                    .map_err(|_| ErrorCode::InternalError)?;
+                if future_selection.status != PolicyStatus::Ready
+                    && s.spec.kind == WorkflowKind::Capture
+                    && future_reason.as_str().is_some_and(continuable_reason)
+                {
+                    continue;
+                }
+                if future_selection.status != PolicyStatus::Ready {
+                    s.status = RunStatus::Deferred;
+                    s.reason = Some(
+                        serde_json::to_value(future_selection.reason)
+                            .map_err(|_| ErrorCode::InternalError)?
+                            .as_str()
+                            .ok_or(ErrorCode::InternalError)?
+                            .into(),
+                    );
+                    s.selection = Some(future_selection);
+                    s.pending = None;
+                    return Ok(s.finish());
+                }
+                required += u32::from(future_selection.reserved_attempts);
+            }
+            if required > u32::from(s.remaining()) {
+                s.status = RunStatus::Deferred;
+                s.reason = Some("goal_route_budget_exceeded".into());
+                s.selection = Some(selection);
+                s.pending = None;
+                return Ok(s.finish());
+            }
+            let payload = match super::request::build_payload(
+                &s.spec,
+                &s.artifact,
+                task,
+                s.step_index,
+                &s.current_input_ref(task),
+            ) {
+                Ok(payload) => payload,
+                Err(_) => {
+                    s.status = RunStatus::Deferred;
+                    s.reason = Some("request_envelope_exceeded".into());
+                    s.pending = None;
+                    return Ok(s.finish());
+                }
+            };
+            let mode = selection.mode.ok_or(ErrorCode::InvalidState)?;
+            let request = RequestIdentity {
+                run_id: s.spec.run_id.clone(),
+                effect_id: s.id(),
+                step_index: s.step_index,
+                lease_generation: s.spec.lease.generation,
+                scope_digest: s.spec.scope.digest.clone(),
+                epoch: s.spec.scope.epoch,
+                source_versions: s.spec.scope.source_versions.clone(),
+                surface: p.host.surface,
+                sdk_version: p.host.sdk_version.clone(),
+                model_profile: p.model_profile.clone().ok_or(ErrorCode::InvalidState)?,
+                transport_id: p.transport_id.clone(),
+                mode,
+                task,
+                dispatched_at_ms: now,
+                deadline_ms: s.deadline(),
+                media: super::media::step_media(&s.spec, task, s.step_index),
+                reservation_id: "unreserved".into(),
+                payload,
+                envelope: p.input.clone(),
+                local_api_unavailable: mode == InferenceMode::PreferOnDevice
+                    && super::policy::sdk_cloud_fallback(&p),
+            };
+            s.input_request = None;
+            s.input_measurements.clear();
+            s.pending = Some(Effect::MeasureInput {
+                id: s.id(),
+                task,
+                mode,
+                input_ref: s.current_input_ref(task),
+                request: Box::new(request),
+            });
+            s.selection = Some(selection);
+            s.status = RunStatus::AwaitingInputMeasurement;
+        }
+        RuntimeEvent::InputMeasured {
+            effect_id,
+            measurements,
+        } => {
+            if measurements.len() > 2 {
+                return Err(ErrorCode::InvalidField.into());
+            }
+            let Some(Effect::MeasureInput {
+                id,
+                request,
+                input_ref,
+                ..
+            }) = &s.pending
+            else {
+                return Err(ErrorCode::InvalidState.into());
+            };
+            if *id != effect_id {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let request = request.clone();
+            let input_ref = input_ref.clone();
+            let admission = super::admit_input(state, expected, now, authority, &measurements)?;
+            s.input_request = Some(request.clone());
+            s.input_measurements = measurements;
+            s.pending = None;
+            if !admission.permitted {
+                s.fail_inference(input_ref, admission.reason, false)?;
+                return Ok(s.finish());
+            }
+            let selection = s.selection.as_ref().ok_or(ErrorCode::InvalidState)?.clone();
+            let intent = ReservationIntent {
+                run_id: request.run_id.clone(),
+                owner_id: s.spec.owner_id.clone(),
+                step_index: request.step_index,
+                task: request.task,
+                mode: request.mode,
+                lease_generation: request.lease_generation,
+                scope_digest: request.scope_digest.clone(),
+                epoch: request.epoch,
+                source_versions: request.source_versions.clone(),
+                sdk_version: request.sdk_version.clone(),
+                surface: request.surface,
+                model_profile_id: request.model_profile.id.clone(),
+                model_config_digest: request.model_profile.config_digest.clone(),
+                transport_id: request.transport_id.clone(),
+                payload_sha256: request.payload.sha256.clone(),
+                media_sha256: super::request::media_digest(&request.media)?,
+                deadline_ms: request.deadline_ms,
+                envelope: request.envelope.clone(),
+                local_api_unavailable: request.local_api_unavailable,
+            };
+            let expires = now.saturating_add(30_000).min(s.deadline());
+            s.ledger.reserved = selection.reserved_attempts;
+            s.ledger.cloud_reserved = selection.reserved_cloud_attempts;
+            s.new_reservation(
+                s.id(),
+                selection.reserved_attempts,
+                selection.reserved_cloud_attempts,
+                intent.clone(),
+            );
+            s.pending = Some(Effect::ReserveAttempts {
+                id: s.id(),
+                attempts: selection.reserved_attempts,
+                cloud_attempts: selection.reserved_cloud_attempts,
+                permit_expires_at_ms: expires,
+                intent: Box::new(intent),
+            });
+            s.permit_expires_at_ms = Some(expires);
+            s.status = RunStatus::AwaitingReservation;
+        }
+        RuntimeEvent::InputMeasurementFailed {
+            effect_id,
+            error,
+            local_unavailable,
+        } => {
+            let Some(Effect::MeasureInput {
+                id,
+                input_ref,
+                request,
+                ..
+            }) = &s.pending
+            else {
+                return Err(ErrorCode::InvalidState.into());
+            };
+            if *id != effect_id {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            if local_unavailable
+                && error == SdkFailure::Unsupported
+                && matches!(
+                    request.mode,
+                    InferenceMode::PreferOnDevice | InferenceMode::PreferInCloud
+                )
+                && s.spec.scope.cloud_ai
+                && !s.local_input_unavailable
+            {
+                // The port observed unavailability while measuring the local
+                // route, before cloud count or generation. Refresh authority
+                // and rerun ordinary admission with local disabled. This is
+                // preflight routing, not an SDK generation retry or fallback.
+                s.local_input_unavailable = true;
+                s.pending = None;
+                s.next_effect();
+                return Ok(s.finish());
+            }
+            let input_ref = input_ref.clone();
+            let reason = format!(
+                "sdk_input_measurement_{}",
+                serde_json::to_value(error)
+                    .map_err(|_| ErrorCode::InternalError)?
+                    .as_str()
+                    .ok_or(ErrorCode::InternalError)?
+            );
+            s.pending = None;
+            s.fail_inference(input_ref, &reason, false)?;
+        }
+        RuntimeEvent::ReservationCommitted {
+            effect_id,
+            receipt_id,
+        } => {
+            if !matches!(&s.pending,Some(Effect::ReserveAttempts{id,..}) if id==&effect_id)
+                || !field(&receipt_id)
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.reservation_receipt = Some(receipt_id.clone());
+            let reservation = s
+                .reservations
+                .iter_mut()
+                .find(|r| r.reserved > 0)
+                .ok_or(ErrorCode::InvalidState)?;
+            reservation.receipt_id = Some(receipt_id.clone());
+            let reservation_id = reservation.id.clone();
+            let intent = reservation.intent.clone();
+            if now >= s.permit_expires_at_ms.ok_or(ErrorCode::InvalidState)? {
+                s.stop(RunStatus::Expired);
+                return Ok(s.finish());
+            }
+            let task = s.current_task().ok_or(ErrorCode::InvalidState)?;
+            let mode = s
+                .selection
+                .as_ref()
+                .and_then(|p| p.mode)
+                .ok_or(ErrorCode::InvalidState)?;
+            let policy = s
+                .spec
+                .policies
+                .iter()
+                .find(|p| p.task == task)
+                .ok_or(ErrorCode::InvalidState)?;
+            let request = RequestIdentity {
+                run_id: s.spec.run_id.clone(),
+                effect_id: s.id(),
+                step_index: s.step_index,
+                lease_generation: s.spec.lease.generation,
+                scope_digest: s.spec.scope.digest.clone(),
+                epoch: s.spec.scope.epoch,
+                source_versions: s.spec.scope.source_versions.clone(),
+                surface: policy.host.surface,
+                sdk_version: policy.host.sdk_version.clone(),
+                model_profile: policy
+                    .model_profile
+                    .clone()
+                    .ok_or(ErrorCode::InvalidState)?,
+                transport_id: policy.transport_id.clone(),
+                mode,
+                task,
+                dispatched_at_ms: now,
+                deadline_ms: s.deadline(),
+                media: super::media::step_media(&s.spec, task, s.step_index),
+                reservation_id,
+                payload: super::request::build_payload(
+                    &s.spec,
+                    &s.artifact,
+                    task,
+                    s.step_index,
+                    &s.current_input_ref(task),
+                )?,
+                envelope: policy.input.clone(),
+                local_api_unavailable: mode == InferenceMode::PreferOnDevice
+                    && super::policy::sdk_cloud_fallback(policy),
+            };
+            if request.payload.sha256 != intent.payload_sha256
+                || request.local_api_unavailable != intent.local_api_unavailable
+                || request.step_index != intent.step_index
+                || request.mode != intent.mode
+                || request.task != intent.task
+                || request.sdk_version != intent.sdk_version
+                || request.surface != intent.surface
+                || request.model_profile.id != intent.model_profile_id
+                || request.model_profile.config_digest != intent.model_config_digest
+                || request.transport_id != intent.transport_id
+                || request.envelope != intent.envelope
+                || super::request::media_digest(&request.media)? != intent.media_sha256
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            if !super::input::admission_matches(&s, &request) {
+                s.reason = Some("input_not_admitted".into());
+                s.stop(RunStatus::Failed);
+                return Ok(s.finish());
+            }
+            let input_ref = request
+                .media
+                .as_ref()
+                .and_then(|m| m.audio_segments.first())
+                .map_or_else(|| s.spec.input_ref.clone(), |a| a.id.clone());
+            s.ledger.logical_calls += 1;
+            s.status = RunStatus::InFlight;
+            s.pending = Some(Effect::InvokeSdk {
+                id: s.id(),
+                input_verified: true,
+                task,
+                mode,
+                input_ref,
+                deadline_ms: s.deadline(),
+                stop_at_ms: s.spec.stop_at_ms,
+                reservation_receipt: receipt_id,
+                scope_digest: s.spec.scope.digest.clone(),
+                epoch: s.spec.scope.epoch,
+                source_revision: s.spec.scope.source_revision,
+                context: Box::new(s.artifact.publishable()),
+                request: Box::new(request),
+            });
+        }
+        RuntimeEvent::ReservationRejected { effect_id } => {
+            if !matches!(&s.pending,Some(Effect::ReserveAttempts{id,..}) if id==&effect_id) {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.settle_reservation(0, 0, s.ledger.reserved);
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.pending = None;
+            s.status = RunStatus::Deferred;
+            s.reason = Some("reservation_rejected".into());
+        }
+        RuntimeEvent::Tick {} => {
+            let mut result = state.clone().finish();
+            result.effect = None;
+            return Ok(result);
+        }
+        RuntimeEvent::Cancel {}
+        | RuntimeEvent::EffectFailed { .. }
+        | RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::RetryCleanup {}
+        | RuntimeEvent::ContinuePartial {}
+        | RuntimeEvent::ReconcileReservation { .. }
+        | RuntimeEvent::CleanupFinished { .. } => {
+            return Err(ErrorCode::InvalidState.into());
+        }
+    }
+    Ok(s.finish())
+}
+
+/// Revalidate a pending outbox against fresh authority and time immediately
+/// before claiming it. This authorizes the existing effect, never a new attempt.
+/// Cleanup remains executable after expiry or revocation.
+pub fn prepare_effect(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+) -> CoreResult<RuntimeResult> {
+    validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if !valid_number(now) || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    if state.policy_superseded() && !state.cleanup_pending() && !state.terminal() {
+        let mut s = state.clone();
+        s.revision += 1;
+        s.last_now_ms = now;
+        s.supersede();
+        return Ok(s.finish());
+    }
+    if state.cleanup_pending() || state.terminal() {
+        let mut result = state.clone().finish();
+        result.view.can_retry_cleanup |= state.cleanup_pending() && now >= state.deadline();
+        return Ok(result);
+    }
+    if let Some(Effect::InvokeSdk { request, .. }) = &state.pending {
+        let admission =
+            super::admit_input(state, expected, now, authority, &state.input_measurements)?;
+        if !super::input::admission_matches(state, request) || !admission.permitted {
+            let mut s = state.clone();
+            s.revision += 1;
+            s.last_now_ms = now;
+            s.reason = Some(
+                if !super::input::admission_matches(state, request) {
+                    "input_not_admitted"
+                } else {
+                    admission.reason
+                }
+                .into(),
+            );
+            s.stop(
+                if now >= state.deadline()
+                    || state
+                        .permit_expires_at_ms
+                        .is_none_or(|expiry| now >= expiry)
+                {
+                    RunStatus::Expired
+                } else {
+                    RunStatus::Invalidated
+                },
+            );
+            return Ok(s.finish());
+        }
+    }
+    if matches!(state.pending, Some(Effect::InvokeSdk { .. }))
+        && state
+            .permit_expires_at_ms
+            .is_none_or(|expires| now >= expires)
+    {
+        let mut s = state.clone();
+        s.revision += 1;
+        s.last_now_ms = now;
+        s.stop(RunStatus::Expired);
+        return Ok(s.finish());
+    }
+    let mut result = advance_run(state, expected, now, authority, RuntimeEvent::Tick {})?;
+    if result.state.revision == expected {
+        result.effect = result.state.pending.clone();
+    }
+    Ok(result)
+}
+
+/// Fresh source permission/revision checks precede exposing a restored result.
+/// A completed artifact's validity is separate from its expired execution lease.
+/// Private original state/trace is retained when the published view is hidden.
+pub fn restore_run(
+    state: &RunState,
+    expected: u64,
+    now: u64,
+    authority: &Authority,
+) -> CoreResult<RuntimeResult> {
+    validate_state(state)?;
+    if expected != state.revision {
+        return Err(ErrorCode::StaleRevision.into());
+    }
+    if !valid_number(now) || now < state.last_now_ms {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    let cached_artifact = matches!(state.status, RunStatus::Completed | RunStatus::Partial)
+        || (state.status == RunStatus::Invalidated
+            && state.reason.as_deref() == Some("artifact_authority_changed"));
+    if !cached_artifact {
+        return prepare_effect(state, expected, now, authority);
+    }
+    let mut s = state.clone();
+    s.revision += 1;
+    s.last_now_ms = now;
+    if s.policy_superseded() {
+        // A past-policy artifact is kept protected but never shown again.
+        s.status = RunStatus::Invalidated;
+        s.reason = Some(SUPERSEDED_REASON.into());
+    } else if !s.revalidate_artifact_authority(authority, now) {
+        s.status = RunStatus::Invalidated;
+        s.reason = Some("artifact_authority_changed".into());
+    } else {
+        s.status = if s.artifact.omissions.is_empty() {
+            RunStatus::Completed
+        } else {
+            RunStatus::Partial
+        };
+        s.reason = None;
+    }
+    Ok(s.finish())
+}
+
+/// Hide a cached view before asynchronous journal/authority revalidation. This
+/// changes no protected state, journal revision, accounting or outbox.
+pub fn withhold_view(state: &RunState) -> CoreResult<RuntimeView> {
+    validate_state(state)?;
+    let mut view = state.clone().finish().view;
+    view.status = RunStatus::Invalidated;
+    view.reason = Some("freshness_unverified".into());
+    view.artifact = None;
+    view.verified_at_ms = None;
+    view.can_continue = false;
+    view.can_cancel = false;
+    view.can_retry_cleanup = false;
+    view.can_reconcile = false;
+    Ok(view)
+}

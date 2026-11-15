@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "operation": "runtime_begin",
+  "spec": {
+    "runId": "synthetic-goal-1",
+    "ownerId": "synthetic-owner",
+    "kind": "text_goal",
+    "lease": {
+      "generation": 1,
+      "expiresAtMs": 60000
+    },
+    "scope": {
+      "digest": "synthetic-scope-1",
+      "epoch": 1,
+      "sourceRevision": 1,
+      "cloudAi": true,
+      "sync": false,
+      "share": false,
+      "serverSequence": 1,
+      "sourceVersions": [
+        {
+          "sourceId": "synthetic-source-a",
+          "contentRevision": 1,
+          "rowRevision": 1,
+          "contentDigest": "70d2b266915180ae043d313865ce132576cc39964b1df17bea83b023059fb7a1",
+          "tombstoneGeneration": 0
+        },
+        {
+          "sourceId": "synthetic-source-b",
+          "contentRevision": 1,
+          "rowRevision": 1,
+          "contentDigest": "2c4c9c147ea3156abd538725f14a6ae7b7c7a8d3f2a68012421f8fc31203f90f",
+          "tombstoneGeneration": 0
+        },
+        {
+          "sourceId": "synthetic-source-c",
+          "contentRevision": 1,
+          "rowRevision": 1,
+          "contentDigest": "662315ad93a8379f966eb6b94b79623154cca30c4eaf1a935325ff5c2e8bf0bd",
+          "tombstoneGeneration": 0
+        }
+      ],
+      "sources": [
+        {
+          "originalId": "synthetic-source-a",
+          "revision": 1
+        },
+        {
+          "originalId": "synthetic-source-b",
+          "revision": 1
+        },
+        {
+          "originalId": "synthetic-source-c",
+          "revision": 1
+        }
+      ]
+    },
+    "nowMs": 1000,
+    "deadlineMs": 46000,
+    "stopAtMs": 90000,
+    "inputRef": "synthetic-question",
+    "inputText": "선택한 합성 기록과 참고 글, 다음 계획을 출처와 함께 비교해 주세요.",
+    "records": [
+      {
+        "original": {
+          "id": "synthetic-source-a",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 1,
+        "deleted": false,
+        "interpretation": {
+          "placeId": "gangmun",
+          "sdk": "synthetic",
+          "model": "synthetic",
+          "observedAt": "2026-11-14"
+        },
+        "correction": null,
+        "visit": {
+          "placeId": "gangmun",
+          "period": "2026-11-01",
+          "confirmedAt": "2026-11-14",
+          "status": "confirmed"
+        },
+        "content": {
+          "schemaVersion": 1,
+          "purpose": "own_record",
+          "contentRevision": 1,
+          "originalSha256": "f0e321eccf087b01145c895c192a2d975aa5a499a6b238417141f161bd8cf1a1",
+          "body": "합성 기록: 강문에서 책을 읽었다.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 45
+          }
+        }
+      },
+      {
+        "original": {
+          "id": "synthetic-source-b",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 1,
+        "deleted": false,
+        "interpretation": {
+          "placeId": "gangmun",
+          "sdk": "synthetic",
+          "model": "synthetic",
+          "observedAt": "2026-11-14"
+        },
+        "correction": null,
+        "visit": null,
+        "content": {
+          "schemaVersion": 1,
+          "purpose": "reference",
+          "contentRevision": 1,
+          "originalSha256": "a51e70b2867cab00e8164f81b1c5c1141fef1e11dad7621f8a79330f269d4558",
+          "body": "합성 참고 글: 강문 해변의 산책로.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 46
+          }
+        }
+      },
+      {
+        "original": {
+          "id": "synthetic-source-c",
+          "kind": "note",
+          "capturedAt": "2026-11-14"
+        },
+        "revision": 1,
+        "deleted": false,
+        "interpretation": {
+          "placeId": "gangmun",
+          "sdk": "synthetic",
+          "model": "synthetic",
+          "observedAt": "2026-11-14"
+        },
+        "correction": null,
+        "visit": null,
+        "content": {
+          "schemaVersion": 1,
+          "purpose": "plan",
+          "contentRevision": 1,
+          "originalSha256": "3307a94decd1f2448290d037ddda690f4e9954478cf70497203d7fa85a294923",
+          "body": "합성 계획: 다음에 강문에서 산책할 예정.",
+          "method": "original_text",
+          "methodVersion": "utf8-v1",
+          "anchor": {
+            "kind": "text",
+            "startByte": 0,
+            "endByte": 55
+          }
+        }
+      }
+    ],
+    "locale": "ko"
+  },
+  "configuration": {
+    "host": {
+      "platform": "chrome",
+      "surface": "firebase_web",
+      "sdkVersion": "13.3.0",
+      "localApi": false,
+      "localReady": false,
+      "secureContext": true,
+      "userActivation": false,
+      "noCloudGuardVerified": false,
+      "cloudApi": true,
+      "appCheckReady": true
+    },
+    "mode": "only_in_cloud",
+    "localAllowed": false,
+    "transportId": "web-fetch-single",
+    "modelProfile": {
+      "id": "synthetic-text-profile",
+      "cloudModel": "gemini-3.5-flash-lite",
+      "localModel": null,
+      "configDigest": "synthetic-minimal-v1",
+      "evidenceId": "synthetic-sdk-contract",
+      "inputTokenLimit": 4096,
+      "outputTokenLimit": 1024,
+      "modalities": [
+        "text"
+      ],
+      "features": [],
+      "thinkingLevel": "MINIMAL"
+    },
+    "bounds": [
+      {
+        "mode": "only_in_cloud",
+        "maximum": 1,
+        "cloudMaximum": 1,
+        "evidenceId": "synthetic-single-dispatch",
+        "configDigest": "synthetic-minimal-v1"
+      }
+    ]
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "schemaVersion": 1,
+    "id": "source-synthetic",
+    "ownerId": "owner-synthetic",
+    "kind": "note",
+    "origin": "attested_own_import",
+    "isSample": true,
+    "status": "active",
+    "uploadStatus": "pending",
+    "rowRevision": 1,
+    "contentRevision": 1,
+    "sourceEpoch": 3,
+    "original": {
+      "sha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+      "bytes": 27,
+      "availability": "local",
+      "handle": "original-synthetic"
+    },
+    "content": {
+      "purpose": "reference",
+      "schemaVersion": 1,
+      "contentRevision": 1,
+      "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+      "body": "합성 참고 글입니다.",
+      "method": "original_text",
+      "methodVersion": "utf8-v1",
+      "anchor": {
+        "kind": "text",
+        "startByte": 0,
+        "endByte": 27
+      }
+    },
+    "correction": null,
+    "sourceDeclaredAt": null,
+    "firstObservedAtMs": 1794690000000,
+    "recordedAtMs": 1794691000000
+  },
+  "originalText": "합성 참고 글입니다.",
+  "expectedStages": [
+    "stage_original",
+    "commit_source",
+    "apply_index"
+  ],
+  "purgeScopes": [
+    "original",
+    "derived_text",
+    "evidence",
+    "index",
+    "artifacts",
+    "corrections",
+    "temporary",
+    "journal",
+    "notifications"
+  ]
+}

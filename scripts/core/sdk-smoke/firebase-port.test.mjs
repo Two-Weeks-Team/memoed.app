@@ -1,0 +1,213 @@
+import {syntheticTokenMeasurement} from '../synthetic_token_measurement.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import * as firebaseAi from 'firebase/ai';
+import {execFileSync} from 'node:child_process';import {readFileSync} from 'node:fs';import {fileURLToPath} from 'node:url';
+const {createFirebaseSdkPort}=await import(process.env.MEMOED_PORT_TEST_MODULE??new URL('../../../adapters/web/firebase-port.mjs',import.meta.url));
+const fixture=JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-begin.json',import.meta.url),'utf8'));
+const core=request=>JSON.parse(execFileSync(fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url)),{input:JSON.stringify(request)}));
+function transition(h,event,now=1100){const result=core({schemaVersion:1,operation:'runtime_advance',state:h.result.state,expectedRevision:h.result.state.revision,nowMs:now,authority:{...h.authority,observedAtMs:now},event});assert.equal(result.ok,true);h.result=result.result;return h;}
+function flight(input=fixture,measurementOnly=false){const started=core(input);const authority={ownerId:'synthetic-owner',scopeDigest:'synthetic-scope-1',epoch:1,sourceRevision:1,cloudAi:input.spec.scope.cloudAi,sync:false,share:false,deleted:false,observedAtMs:1100,leaseGeneration:1,serverSequence:1,sourceVersions:[]};
+ const h={result:started.result,authority};transition(h,{type:'authority_refreshed',effectId:h.result.effect.id});
+ if(measurementOnly)return h;
+ transition(h,syntheticTokenMeasurement(h.result.effect,1100));transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'r-1'});return h;}
+
+function effect(){return flight().result.effect;}
+test('bad payload hash never initializes AI or dispatches the actual official SDK',async()=>{
+ const e=effect();e.request.payload.content.prompt+=' tampered';let initialized=0;
+ const invoke=createFirebaseSdkPort({firebaseAi,createAi:()=>{initialized++;throw new Error('MUST_NOT_INITIALIZE');},sdkVersion:'13.3.0',clock:()=>1200});
+ const result=await invoke(e);assert.equal(result.error,'invalid_response');assert.equal(result.noDispatchVerified,true);assert.equal(initialized,0);
+});
+test('ONLY_ON_DEVICE host guard runs before SDK object creation even though the SDK can fall through',async()=>{
+ const e=effect();e.request.mode='only_on_device';let initialized=0;
+ const invoke=createFirebaseSdkPort({firebaseAi,createAi:()=>{initialized++;throw new Error('MUST_NOT_INITIALIZE');},sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>false});
+ const result=await invoke(e);assert.equal(result.error,'unsupported');assert.equal(result.noDispatchVerified,true);assert.equal(initialized,0);
+});
+test('expired request cannot create an SDK object',async()=>{
+ const e=effect();let initialized=0;
+ const invoke=createFirebaseSdkPort({firebaseAi,createAi:()=>{initialized++;},sdkVersion:'13.3.0',clock:()=>e.request.deadlineMs});
+ assert.equal((await invoke(e)).error,'deadline');assert.equal(initialized,0);
+});
+
+for(const measuring of [true,false])test(`internal ${measuring?'measurement':'generation'} timeout reports deadline with an unaborted outer signal`,async()=>{
+ const e=flight(fixture,measuring).result.effect;e.request.deadlineMs=1220;
+ const outer=new AbortController();let calls=0;
+ const untilAborted=signal=>new Promise((resolve,reject)=>{
+  calls++;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ });
+ const sdk={...firebaseAi,getGenerativeModel:(_ai,params)=>({
+  countTokens:(_request,options)=>untilAborted(options.signal),
+  generateContent:()=>untilAborted(params.onDeviceParams.promptOptions.signal)
+ })};
+ const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200});
+ // AbortSignal.timeout alone does not keep a Node process alive.
+ const keepAlive=setTimeout(()=>{},1000);
+ try{
+  const event=await execute(e,{signal:outer.signal});
+  assert.equal(event.type,measuring?'input_measurement_failed':'sdk_failed');
+  assert.equal(event.error,'deadline');assert.equal(outer.signal.aborted,false);assert.equal(calls,1);
+  if(!measuring)assert.equal(event.noDispatchVerified,false);
+ }finally{clearTimeout(keepAlive);}
+});
+
+function measuredPort(h,{tokens=100}={}) {
+ let counted=0,generated=0,params,tokenRequest;
+ const model={countTokens:async request=>{counted++;tokenRequest=request;return {totalTokens:tokens};},
+  generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],text:()=>'{"type":"plan","steps":[]}'}};}};
+ const sdk={...firebaseAi,getGenerativeModel:(ai,p)=>{params=p;return model;}};
+ const invoke=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200});
+ return {invoke,counters:()=>({counted,generated,params,tokenRequest})};
+}
+test('Core preflight narrows an unready PREFER route to one cloud measurement and dispatch',async()=>{
+ for(const preferred of ['prefer_on_device','prefer_in_cloud']){
+  const input=structuredClone(fixture);input.configuration.mode=preferred;input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{localApi:true,localReady:false,userActivation:true,noCloudGuardVerified:true});
+  input.configuration.modelProfile.localModel='chrome-managed';
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:preferred,maximum:preferred==='prefer_in_cloud'?2:1}];
+  const h=flight(input,true);let localCalls=0,counted=0,generated=0;const modes=[];
+  const sdk={...firebaseAi,getGenerativeModel:(_ai,params)=>{
+   modes.push(params.mode);return {countTokens:async()=>{counted++;return {totalTokens:100};},
+    generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],text:()=>'{"type":"plan","steps":[]}'}};}};
+  }};
+  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,
+   measureLocalInput:async()=>{localCalls++;throw new Error('LOCAL_MEASUREMENT_NOT_READY');}});
+  assert.equal(h.result.effect.request.mode,'only_in_cloud');
+  const measured=await execute(h.result.effect);assert.equal(measured.type,'input_measured');
+  assert.deepEqual(measured.measurements.map(m=>m.method),['firebase_cloud_count_tokens']);transition(h,measured,1200);
+  assert.equal(h.result.effect.kind,'reserve_attempts');
+  transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'cloud-subset'},1200);
+  const returned=await execute(h.result.effect);assert.equal(returned.type,'sdk_returned');transition(h,returned,1200);
+  assert.deepEqual(modes,[firebaseAi.InferenceMode.ONLY_IN_CLOUD,firebaseAi.InferenceMode.ONLY_IN_CLOUD]);
+  assert.equal(localCalls,0);assert.equal(counted,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.logicalCalls,1);
+ }
+});
+test('a local measurement readiness race rechecks authority before Core selects the cloud subset',async()=>{
+ for(const preferred of ['prefer_on_device','prefer_in_cloud']){
+  const input=structuredClone(fixture);input.configuration.mode=preferred;input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+  input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:preferred,maximum:preferred==='prefer_in_cloud'?2:1}];
+  const h=flight(input,true);let localCalls=0,counted=0,generated=0;
+  const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{counted++;return {totalTokens:100};},
+   generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],text:()=>'{"type":"plan","steps":[]}'}};}})};
+  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,
+   measureLocalInput:async()=>{localCalls++;throw new Error('LOCAL_MEASUREMENT_NOT_READY');}});
+  const failed=await execute(h.result.effect);assert.equal(failed.type,'input_measurement_failed');assert.equal(failed.localUnavailable,true);
+  const oldId=h.result.effect.id;transition(h,failed,1200);assert.equal(h.result.effect.kind,'refresh_authority');
+  assert.equal(counted,0);assert.equal(generated,0);assert.equal(h.result.state.reservations.length,0);
+  const revoked=structuredClone(h);revoked.authority.cloudAi=false;
+  transition(revoked,{type:'authority_refreshed',effectId:revoked.result.effect.id},1200);
+  assert.equal(revoked.result.effect,null);assert.equal(revoked.result.state.ledger.logicalCalls,0);
+  const expired=structuredClone(h);
+  transition(expired,{type:'authority_refreshed',effectId:expired.result.effect.id},input.spec.deadlineMs);
+  assert.equal(expired.result.effect,null);assert.equal(expired.result.state.ledger.logicalCalls,0);
+  transition(h,{type:'authority_refreshed',effectId:h.result.effect.id},1200);
+  assert.equal(h.result.effect.kind,'measure_input');assert.notEqual(h.result.effect.id,oldId);assert.equal(h.result.effect.request.mode,'only_in_cloud');
+  transition(h,await execute(h.result.effect),1200);assert.equal(h.result.effect.kind,'reserve_attempts');
+  transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'readiness-race-cloud'},1200);
+  transition(h,await execute(h.result.effect),1200);
+  assert.equal(localCalls,1);assert.equal(counted,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.logicalCalls,1);
+ }
+});
+test('an absent Web API preserves official PREFER through cloud measurement and the bound SDK request',async()=>{
+ assert.equal(globalThis.LanguageModel,undefined);
+ for(const platform of ['chrome','windows']){
+  const input=structuredClone(fixture);input.configuration.mode='prefer_on_device';input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{platform,localApi:false,localReady:false,companionApi:platform==='windows',secureContext:platform==='chrome'});
+  input.configuration.modelProfile.localModel='chrome-managed';
+  if(platform==='windows')input.configuration.transportId='node-sdk-stdio-v1';
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:'prefer_on_device'}];
+  const h=flight(input,true),p=measuredPort(h);
+  assert.equal(h.result.effect.request.mode,'prefer_on_device');assert.equal(h.result.effect.request.localApiUnavailable,true);
+  transition(h,await p.invoke(h.result.effect),1200);assert.equal(h.result.effect.kind,'reserve_attempts');
+  assert.equal(h.result.effect.intent.localApiUnavailable,true);
+  transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'api-absent'},1200);
+  assert.equal(h.result.effect.request.localApiUnavailable,true);
+  transition(h,await p.invoke(h.result.effect),1200);
+  assert.equal(p.counters().counted,1);assert.equal(p.counters().generated,1);
+  assert.equal(p.counters().params.mode,firebaseAi.InferenceMode.PREFER_ON_DEVICE);
+ }
+});
+test('the absent-API SDK guard rejects a provider that appears before or during AI initialization',async()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel');
+ try{
+  for(const duringInitialization of [false,true]){
+   delete globalThis.LanguageModel;let initialized=0,modelCreated=0;
+   const e=flight(fixture,true).result.effect;e.request.mode='prefer_on_device';e.request.localApiUnavailable=true;
+   if(!duringInitialization)globalThis.LanguageModel={availability:async()=> 'available'};
+   const sdk={...firebaseAi,getGenerativeModel:()=>{modelCreated++;throw new Error('UNMEASURED_LOCAL_PROVIDER');}};
+   const invoke=createFirebaseSdkPort({firebaseAi:sdk,sdkVersion:'13.3.0',clock:()=>1200,createAi:async()=>{initialized++;globalThis.LanguageModel={availability:async()=> 'available'};return {};}});
+   const event=await invoke(e);assert.equal(event.error,'unsupported');assert.equal(modelCreated,0);assert.equal(initialized,duringInitialization?1:0);
+  }
+ }finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+});
+test('an unsupported cloud count is not reported as local unavailability or automatically repeated',async()=>{
+ const input=structuredClone(fixture);input.configuration.mode='prefer_on_device';input.configuration.localAllowed=true;
+ Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+ input.configuration.modelProfile.localModel='chrome-managed';input.configuration.bounds=[{...input.configuration.bounds[0],mode:'prefer_on_device'}];
+ const h=flight(input,true);let counted=0;
+ const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{counted++;throw Object.assign(new Error('CLOUD_UNSUPPORTED'),{code:'ai/unsupported'});}})};
+ const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,measureLocalInput:async()=>({totalTokens:100})});
+ const failed=await execute(h.result.effect);assert.equal(failed.localUnavailable??false,false);transition(h,failed,1200);
+ assert.equal(h.result.state.status,'failed');assert.equal(h.result.effect,null);assert.equal(counted,1);assert.equal(h.result.state.ledger.logicalCalls,0);
+});
+test('the actual Core denies oversized measured input before any reservation or generation',async()=>{
+ const h=flight(fixture,true),p=measuredPort(h,{tokens:99999});const event=await p.invoke(h.result.effect);
+ assert.equal(event.type,'input_measured');transition(h,event,1200);
+ assert.equal(h.result.state.reason,'input_token_limit_exceeded');assert.equal(h.result.state.reservations.length,0);
+ assert.equal(p.counters().counted,1);assert.equal(p.counters().generated,0);
+});
+test('token measurement and generation are separate effects selected by actual Rust admission',async()=>{
+ const h=flight(fixture,true),p=measuredPort(h);const measuredEffect=structuredClone(h.result.effect);
+ const measured=await p.invoke(measuredEffect);assert.equal(measured.type,'input_measured');assert.equal(p.counters().generated,0);
+ transition(h,measured,1200);assert.equal(h.result.effect.kind,'reserve_attempts');
+ transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'r-1'},1200);
+ const event=await p.invoke(h.result.effect);const c=p.counters();
+ assert.equal(event.type,'sdk_returned');assert.equal(c.counted,1);assert.equal(c.generated,1);
+ assert.equal(c.tokenRequest.contents[0].parts[0].text,measuredEffect.request.payload.content.prompt);
+ assert.deepEqual(c.tokenRequest.generationConfig.responseJsonSchema,measuredEffect.request.payload.content.schema);
+ assert.deepEqual(c.params.onDeviceParams.promptOptions.responseConstraint,h.result.effect.request.payload.content.schema);
+ assert(c.params.onDeviceParams.promptOptions.signal instanceof AbortSignal);assert(c.params.onDeviceParams.createOptions.signal instanceof AbortSignal);
+ assert.equal(c.params.promptOptions,undefined);
+});
+test('an SDK invocation without the Rust input-verified effect flag cannot initialize or generate',async()=>{
+ const e=effect();delete e.inputVerified;let initialized=0,generated=0;
+ const sdk={...firebaseAi,getGenerativeModel:()=>({generateContent:async()=>{generated++;throw new Error('MUST_NOT_GENERATE');}})};
+ const invoke=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>{initialized++;return {};},sdkVersion:'13.3.0',clock:()=>1200});
+ const event=await invoke(e);assert.equal(event.error,'input_rejected');assert.equal(generated,0);assert.equal(initialized,0);
+});
+test('local output uses an independently bound tokenizer observation and retains unmeasured responses',async()=>{
+ for(const available of [true,false]){
+  const input=structuredClone(fixture);input.spec.scope.cloudAi=false;
+  input.configuration.mode='only_on_device';input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+  input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:'only_on_device',cloudMaximum:0}];
+  const h=flight(input),raw='{"type":"plan","steps":[]}'+ ' '.repeat(700);let measured=0,generated=0;
+  const sdk={...firebaseAi,getGenerativeModel:()=>({generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>raw}};}})};
+  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
+   measureLocalOutput:async(request,text)=>{assert.equal(text,raw);assert.equal(request.payload.sha256,h.result.effect.request.payload.sha256);measured++;if(!available)throw new Error('MEASURE_UNAVAILABLE');return {totalTokens:8,contextWindow:9216};}});
+  const event=await execute(h.result.effect);assert.equal(event.type,'sdk_returned');assert.equal(event.rawOutput,raw);
+  transition(h,event,1200);assert.equal(measured,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.committed,1);
+  if(available){assert.equal(h.result.effect.kind,'refresh_authority');assert.equal(event.observation.outputTokenUpperBound.totalTokens,8);}
+  else{assert.equal(h.result.state.reason,'local_output_tokens_unverified');assert.equal(event.observation.outputTokenUpperBound,null);}
+ }
+});
+
+test('local-only profiles with no cloud model measure without AI initialization and generate with a local-only SDK placeholder',async()=>{
+ const input=structuredClone(fixture);input.configuration.mode='only_on_device';input.spec.scope.cloudAi=false;
+ input.configuration.localAllowed=true;Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+ input.configuration.modelProfile.cloudModel=null;input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+ input.configuration.bounds=[{...input.configuration.bounds[0],mode:'only_on_device',cloudMaximum:0}];
+ const h=flight(input,true);let initialized=0,constructed=0,localMeasurements=0,cloudCalls=0,generated=0;
+ const sdk={...firebaseAi,getGenerativeModel:(_ai,params)=>{
+  constructed++;assert.equal(params.mode,firebaseAi.InferenceMode.ONLY_ON_DEVICE);
+  if(!params.inCloudParams.model)throw new Error('NO_MODEL');
+  return {countTokens:async()=>{cloudCalls++;throw new Error('MUST_NOT_COUNT_CLOUD');},generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}};}};
+ }};
+ const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:async()=>{initialized++;return {};},sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
+  measureLocalInput:async()=>{localMeasurements++;return {totalTokens:12};},measureLocalOutput:async()=>({totalTokens:8})});
+ const measured=await execute(h.result.effect);assert.equal(measured.type,'input_measured');
+ assert.equal(localMeasurements,1);assert.equal(initialized,0);assert.equal(constructed,0);assert.equal(cloudCalls,0);
+ transition(h,measured,1200);transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'local-only'},1200);
+ const returned=await execute(h.result.effect);assert.equal(returned.type,'sdk_returned');assert.equal(returned.provenance,'on_device');
+ assert.equal(initialized,1);assert.equal(constructed,1);assert.equal(generated,1);assert.equal(cloudCalls,0);
+});

@@ -6,6 +6,13 @@ GoogleService-Info.plist
 *.p8
 *.p12
 *.mobileprovision
+# Android private Firebase config, local SDK paths and signing material
+google-services.json
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.kotlin/
 *.xcuserstate
 xcuserdata/
 # Dependency and build products
@@ -25,6 +32,15 @@ __pycache__/
 tmp/
 !references/ios-lab/source/tmp/
 !references/ios-lab/source/tmp/**
+# Rust core build products
+/target/
+/adapters/web/pkg/
+.superpowers/
+.wrangler/
+/adapters/android/sdk/.gradle/
+
+/adapters/windows/bin/
+/adapters/windows/obj/
 output/*
 !output/pdf/
 output/pdf/*

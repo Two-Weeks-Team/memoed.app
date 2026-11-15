@@ -1,0 +1,20 @@
+{
+  "name": "memoed-core-developer-docs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.13.1"
+  },
+  "scripts": {
+    "build": "python3 build.py",
+    "verify": "python3 verify.py",
+    "dev": "wrangler dev",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.162.0",
+    "esbuild": "0.28.2"
+  }
+}
