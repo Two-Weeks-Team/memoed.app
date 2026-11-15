@@ -23,6 +23,7 @@ pub enum ContentMethod {
     OriginalTextExcerpt,
     Asr,
     Ocr,
+    UserCorrection,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -40,9 +41,23 @@ pub enum ContentPurpose {
     deny_unknown_fields
 )]
 pub enum EvidenceAnchor {
-    Text { start_byte: u32, end_byte: u32 },
-    Audio { start_ms: u32, end_ms: u32 },
-    Frame { at_ms: u32, frame_sha256: String },
+    Text {
+        start_byte: u32,
+        end_byte: u32,
+    },
+    Audio {
+        start_ms: u32,
+        end_ms: u32,
+    },
+    Frame {
+        at_ms: u32,
+        frame_sha256: String,
+    },
+    UserCorrection {
+        correction_revision: u64,
+        base_content_revision: u64,
+        original_anchor: Box<EvidenceAnchor>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -89,6 +104,39 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
     }
     let payload_sha256 = sha256(content.body.as_bytes());
     let compatible = match (&content.method, &content.anchor, kind) {
+        (
+            ContentMethod::UserCorrection,
+            EvidenceAnchor::UserCorrection {
+                correction_revision,
+                base_content_revision,
+                original_anchor,
+            },
+            _,
+        ) => {
+            let original_compatible = match (original_anchor.as_ref(), kind) {
+                (
+                    EvidenceAnchor::Text {
+                        start_byte,
+                        end_byte,
+                    },
+                    SourceKind::Note | SourceKind::Web | SourceKind::Event,
+                ) => start_byte < end_byte,
+                (
+                    EvidenceAnchor::Audio { start_ms, end_ms },
+                    SourceKind::Audio | SourceKind::Video | SourceKind::Capture,
+                ) => start_ms < end_ms && end_ms - start_ms <= 120000,
+                (
+                    EvidenceAnchor::Frame { frame_sha256, .. },
+                    SourceKind::Photo | SourceKind::Video | SourceKind::Capture,
+                ) => hash_valid(frame_sha256),
+                _ => false,
+            };
+            *correction_revision > 0
+                && *correction_revision <= MAX_REVISION
+                && *base_content_revision == content.content_revision
+                && original_compatible
+                && content.method_version == "user-text-v1"
+        }
         (
             ContentMethod::OriginalText,
             EvidenceAnchor::Text {

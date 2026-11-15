@@ -54,6 +54,15 @@ pub type CoreResult<T> = Result<T, CoreError>;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    SourceInferenceSnapshot {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        sources: Vec<sources::SourceDescriptor>,
+        #[serde(default)]
+        judgments: Vec<Record>,
+    },
     SourceTransferBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -352,6 +361,7 @@ pub enum Request {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Decision {
+    SourceInferenceSnapshot(sources::InferenceSourceSnapshot),
     SourceTransfer(Box<sources::TransferResult>),
     SourceTransferView(sources::TransferView),
     SourceTransferPreview(sources::TransferPreview),
@@ -404,7 +414,8 @@ impl Response {
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
     let schema = match &request {
-        Request::SourceTransferBegin { schema_version, .. }
+        Request::SourceInferenceSnapshot { schema_version, .. }
+        | Request::SourceTransferBegin { schema_version, .. }
         | Request::SourceTransferAdvance { schema_version, .. }
         | Request::SourceTransferPrepareEffect { schema_version, .. }
         | Request::SourceTransferRestore { schema_version, .. }
@@ -444,6 +455,13 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
     match request {
+        Request::SourceInferenceSnapshot {
+            owner_id,
+            sources,
+            judgments,
+            ..
+        } => sources::inference_snapshot(&owner_id, sources, judgments)
+            .map(Decision::SourceInferenceSnapshot),
         Request::SourceTransferBegin { spec, .. } => {
             sources::begin_transfer(spec).map(|r| Decision::SourceTransfer(Box::new(r)))
         }

@@ -6243,5 +6243,246 @@
         "originalCopies": []
       }
     }
+  },
+  {
+    "id": "source-inference-keeps-access-epoch-separate",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "source_inference_snapshot",
+      "ownerId": "owner-synthetic",
+      "sources": [
+        {
+          "schemaVersion": 1,
+          "id": "source-synthetic",
+          "ownerId": "owner-synthetic",
+          "kind": "note",
+          "origin": "attested_own_import",
+          "isSample": true,
+          "status": "active",
+          "uploadStatus": "pending",
+          "rowRevision": 7,
+          "contentRevision": 1,
+          "sourceEpoch": 3,
+          "original": {
+            "sha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "bytes": 27,
+            "availability": "local",
+            "handle": "original-synthetic"
+          },
+          "content": {
+            "purpose": "reference",
+            "schemaVersion": 1,
+            "contentRevision": 1,
+            "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "body": "합성 참고 글입니다.",
+            "method": "original_text",
+            "methodVersion": "utf8-v1",
+            "anchor": {
+              "kind": "text",
+              "startByte": 0,
+              "endByte": 27
+            }
+          },
+          "correction": null,
+          "sourceDeclaredAt": null,
+          "firstObservedAtMs": 1794690000000,
+          "recordedAtMs": 1794691000000
+        }
+      ]
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "records": [
+          {
+            "original": {
+              "id": "source-synthetic",
+              "kind": "note",
+              "capturedAt": "unknown"
+            },
+            "revision": 7,
+            "deleted": false,
+            "interpretation": null,
+            "correction": null,
+            "visit": null,
+            "content": {
+              "purpose": "reference",
+              "schemaVersion": 1,
+              "contentRevision": 1,
+              "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+              "body": "합성 참고 글입니다.",
+              "method": "original_text",
+              "methodVersion": "utf8-v1",
+              "anchor": {
+                "kind": "text",
+                "startByte": 0,
+                "endByte": 27
+              }
+            }
+          }
+        ],
+        "sources": [
+          {
+            "originalId": "source-synthetic",
+            "revision": 7
+          }
+        ],
+        "sourceVersions": [
+          {
+            "sourceId": "source-synthetic",
+            "contentRevision": 1,
+            "rowRevision": 7,
+            "contentDigest": "114c98455b94b0101095e847773771ad2f85334f94ea0d5b3b6341fe0c33d1fd",
+            "tombstoneGeneration": 0,
+            "accessEpoch": 3
+          }
+        ],
+        "sourceTimes": [
+          {
+            "sourceId": "source-synthetic",
+            "declaredAt": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "source-inference-correction-and-judgment-counters",
+    "input": {
+      "schemaVersion": 1,
+      "operation": "source_inference_snapshot",
+      "ownerId": "owner-synthetic",
+      "sources": [
+        {
+          "schemaVersion": 1,
+          "id": "source-synthetic",
+          "ownerId": "owner-synthetic",
+          "kind": "note",
+          "origin": "attested_own_import",
+          "isSample": true,
+          "status": "active",
+          "uploadStatus": "pending",
+          "rowRevision": 7,
+          "contentRevision": 1,
+          "sourceEpoch": 3,
+          "original": {
+            "sha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "bytes": 27,
+            "availability": "local",
+            "handle": "original-synthetic"
+          },
+          "content": {
+            "purpose": "reference",
+            "schemaVersion": 1,
+            "contentRevision": 1,
+            "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+            "body": "합성 참고 글입니다.",
+            "method": "original_text",
+            "methodVersion": "utf8-v1",
+            "anchor": {
+              "kind": "text",
+              "startByte": 0,
+              "endByte": 27
+            }
+          },
+          "correction": {
+            "body": "사용자가 바로잡은 글",
+            "revision": 2,
+            "baseContentRevision": 1,
+            "recordedAtMs": 1794691000000
+          },
+          "sourceDeclaredAt": null,
+          "firstObservedAtMs": 1794690000000,
+          "recordedAtMs": 1794691000000
+        }
+      ],
+      "judgments": [
+        {
+          "original": {
+            "id": "source-synthetic",
+            "kind": "note",
+            "capturedAt": "unknown"
+          },
+          "revision": 43,
+          "deleted": false,
+          "interpretation": {
+            "placeId": "gyeongpo",
+            "sdk": "synthetic-sdk",
+            "model": "synthetic-model",
+            "observedAt": "2026-11-13T00:01:00Z"
+          },
+          "correction": null,
+          "visit": null
+        }
+      ]
+    },
+    "expected": {
+      "schemaVersion": 1,
+      "ok": true,
+      "result": {
+        "records": [
+          {
+            "original": {
+              "id": "source-synthetic",
+              "kind": "note",
+              "capturedAt": "unknown"
+            },
+            "revision": 43,
+            "deleted": false,
+            "interpretation": {
+              "placeId": "gyeongpo",
+              "sdk": "synthetic-sdk",
+              "model": "synthetic-model",
+              "observedAt": "2026-11-13T00:01:00Z"
+            },
+            "correction": null,
+            "visit": null,
+            "content": {
+              "purpose": "reference",
+              "schemaVersion": 1,
+              "contentRevision": 1,
+              "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
+              "body": "사용자가 바로잡은 글",
+              "method": "user_correction",
+              "methodVersion": "user-text-v1",
+              "anchor": {
+                "kind": "user_correction",
+                "correctionRevision": 2,
+                "baseContentRevision": 1,
+                "originalAnchor": {
+                  "kind": "text",
+                  "startByte": 0,
+                  "endByte": 27
+                }
+              }
+            }
+          }
+        ],
+        "sources": [
+          {
+            "originalId": "source-synthetic",
+            "revision": 43
+          }
+        ],
+        "sourceVersions": [
+          {
+            "sourceId": "source-synthetic",
+            "contentRevision": 1,
+            "rowRevision": 7,
+            "contentDigest": "f22d7788208bf590ff8c7ea25c3b92ea137aa8b25158e64786dca3a2022f0696",
+            "tombstoneGeneration": 0,
+            "accessEpoch": 3,
+            "judgmentRevision": 43
+          }
+        ],
+        "sourceTimes": [
+          {
+            "sourceId": "source-synthetic",
+            "declaredAt": null
+          }
+        ]
+      }
+    }
   }
 ]

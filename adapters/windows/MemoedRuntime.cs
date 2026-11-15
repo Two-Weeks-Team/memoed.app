@@ -15,24 +15,25 @@ public interface IMemoedPorts
     Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context);
 }
 /// <summary>Transport/outbox pump; Rust owns workflows, routing and recovery.</summary>
-public enum MemoedEngine { Workflow,Collection }
+public enum MemoedEngine { Workflow,Collection,Source,SourceTransfer }
 public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
                                  IMemoedJournal journal, Func<long>? clock = null, Action<string>? onView = null, MemoedEngine engine=MemoedEngine.Workflow,string? clockDomain=null)
 {
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly Dictionary<string, CancellationTokenSource> operations = new();
     private JsonObject? current;
-    private readonly string? collectionClockDomain = engine==MemoedEngine.Collection ? clockDomain ?? throw new ArgumentException("COLLECTION_CLOCK_DOMAIN_REQUIRED",nameof(clockDomain)) : null;
-    private readonly Func<long> readClock = clock ?? (engine==MemoedEngine.Collection ? throw new ArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED",nameof(clock)) : () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    private readonly string? effectClockDomain = engine!=MemoedEngine.Workflow ? clockDomain ?? throw new ArgumentException("COLLECTION_CLOCK_DOMAIN_REQUIRED",nameof(clockDomain)) : null;
+    private readonly Func<long> readClock = clock ?? (engine!=MemoedEngine.Workflow ? throw new ArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED",nameof(clock)) : () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     private long Now => readClock();
     private static JsonObject Object(string text) => JsonNode.Parse(text)?.AsObject() ?? throw new InvalidOperationException("INVALID_JSON");
     private static JsonNode? Clone(JsonNode? value) => value?.DeepClone();
     private JsonObject Process(JsonObject request)
     {
-        if(engine==MemoedEngine.Collection) {
-            var operation=request["operation"]!.GetValue<string>().Replace("runtime_","collection_");
+        if(engine!=MemoedEngine.Workflow) {
+            var prefix=engine==MemoedEngine.Collection?"collection_":engine==MemoedEngine.Source?"source_":"source_transfer_";
+            var operation=request["operation"]!.GetValue<string>().Replace("runtime_",prefix);
             request["operation"]=operation;request.Remove("configuration");
-            if(operation!="collection_withhold_view")request["clockDomain"]=collectionClockDomain;
+            if(!operation.EndsWith("_withhold_view")&&(engine==MemoedEngine.Collection||!operation.EndsWith("_begin")))request["clockDomain"]=effectClockDomain;
         }
         var response = Object(core(request.ToJsonString()));
         if (response["ok"]?.GetValue<bool>() != true)
@@ -43,6 +44,8 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     {
         try { return Object(await ports.AuthorityAsync()); }
         catch {
+            if(engine==MemoedEngine.Source)return new JsonObject{["ownerId"]="",["sourceId"]="",["rowRevision"]=0,["contentRevision"]=0,["sourceEpoch"]=0,["deleted"]=true,["observedAtMs"]=Now};
+            if(engine==MemoedEngine.SourceTransfer)return new JsonObject{["ownerId"]="",["scopeDigest"]="",["consentEpoch"]=0,["sourceVersions"]=new JsonArray(),["sync"]=false,["share"]=false,["cloudAi"]=false,["revoked"]=true,["observedAtMs"]=Now,["serverSequence"]=0};
             if(engine==MemoedEngine.Collection)return new JsonObject{["ownerId"]="",["scopeDigest"]="",["permissionEpoch"]=0,["targets"]=new JsonArray(),["audioAllowed"]=false,["imagesAllowed"]=false,["eventsAllowed"]=false,["observedAtMs"]=Now,["revoked"]=true};
             return new JsonObject { ["ownerId"] = "", ["scopeDigest"] = "", ["epoch"] = 0,
             ["sourceRevision"] = 0, ["cloudAi"] = false, ["sync"] = false, ["share"] = false,
@@ -176,7 +179,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         try
         {
             operations.Remove(id, out var cancellation); cancellation?.Dispose();
-            if (engine==MemoedEngine.Collection || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
+            if (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
         }
         finally { serial.Release(); }
         return true;

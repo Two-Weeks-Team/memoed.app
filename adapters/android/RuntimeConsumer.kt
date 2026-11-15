@@ -94,6 +94,39 @@ private class SyntheticCollectionPorts(private val fixture:JSONObject):MemoedPor
         return event.put("type","command_completed").put("success",true).put("receiptId","synthetic-os-or-store-receipt").toString()
     }
 }
+private class SourceProtocolPorts(private val source:JSONObject,private val transferAuthority:JSONObject?=null):MemoedPorts {
+    private var persisted:JSONObject?=null
+    var commands=0
+    override suspend fun authority():String = transferAuthority?.toString() ?: JSONObject().put("ownerId",source.getString("ownerId")).put("sourceId",source.getString("id")).put("rowRevision",persisted?.getLong("rowRevision")?:0).put("contentRevision",persisted?.getLong("contentRevision")?:0).put("sourceEpoch",persisted?.getLong("sourceEpoch")?:source.getLong("sourceEpoch")).put("deleted",false).put("observedAtMs",20).toString()
+    override suspend fun execute(effect:String,context:MemoedExecutionContext):String {
+        val e=JSONObject(effect);commands++
+        if(e.getString("kind")=="dispatch_transfer")return JSONObject().put("type","handoff_accepted").put("effectId",e.getString("id")).put("payloadSha256",e.getString("payloadSha256")).put("receiptId","synthetic-handoff").toString()
+        val receipt=when(e.getString("kind")) {
+            "stage_original"->{val o=e.getJSONObject("original");JSONObject().put("kind","original_staged").put("sha256",o.getString("sha256")).put("bytes",o.getLong("bytes")).put("handle",o.getString("handle")).put("receiptId","synthetic-original")}
+            "commit_source"->{persisted=e.getJSONObject("source");JSONObject().put("kind","source_committed").put("sourceSha256",e.getString("sourceSha256")).put("outboxSha256",e.getString("outboxSha256")).put("version",e.getJSONObject("outbox").getJSONObject("version")).put("receiptId","synthetic-tx")}
+            "apply_index"->JSONObject().put("kind","index_applied").put("projectionSha256",e.getString("projectionSha256")).put("version",e.getJSONObject("version")).put("purgedScopes",e.getJSONArray("purgeScopes")).put("receiptId","synthetic-index")
+            else->error("UNEXPECTED_SOURCE_IO")
+        }
+        return JSONObject().put("type","receipt").put("effectId",e.getString("id")).put("receipt",receipt).toString()
+    }
+}
+private suspend fun sourceProtocolConformance(path:String,core:(String)->String,scope:CoroutineScope) {
+    val source=JSONObject(File(File(path).parentFile,"source-flow.json").readText()).getJSONObject("source")
+    val ports=SourceProtocolPorts(source)
+    val writer=MemoedRuntime(core,ports,SyntheticJournal(),scope,engine=MemoedEngine.SOURCE,clockDomain="source-clock",clock={20})
+    writer.start(JSONObject().put("runId","kotlin-source").put("clockDomain","source-clock").put("startedAtMs",10).put("stopAtMs",1000).put("mutation",JSONObject().put("type","ingest").put("source",source)).toString())
+    val saved=JSONObject(writer.run()!!);check(saved.getBoolean("saved")&&saved.getBoolean("indexed"));check(ports.commands==3)
+    val version=JSONObject().put("rowRevision",1).put("contentRevision",1).put("sourceEpoch",3)
+    val ref=JSONObject().put("sourceId",source.getString("id")).put("version",version)
+    val intent=JSONObject().put("ownerId",source.getString("ownerId")).put("purpose","share").put("selections",JSONArray().put(JSONObject().put("sourceId",source.getString("id")).put("version",version).put("excerpt",JSONObject.NULL).put("includeOriginal",false))).put("collections",JSONArray().put(JSONObject().put("id","c1").put("body","선택한 공유본").put("sources",JSONArray().put(ref))))
+    val preview=JSONObject(core(JSONObject().put("schemaVersion",1).put("operation","source_transfer_preview").put("intent",intent).put("sources",JSONArray().put(source)).toString())).getJSONObject("result")
+    val a=JSONObject().put("ownerId",source.getString("ownerId")).put("scopeDigest",preview.getString("payloadSha256")).put("consentEpoch",1).put("sourceVersions",preview.getJSONObject("payload").getJSONArray("sources")).put("sync",false).put("share",true).put("cloudAi",false).put("revoked",false).put("observedAtMs",20).put("serverSequence",0)
+    val share=MemoedRuntime(core,SourceProtocolPorts(source,a),SyntheticJournal(),scope,engine=MemoedEngine.SOURCE_TRANSFER,clockDomain="source-clock",clock={20})
+    share.start(JSONObject().put("runId","kotlin-share").put("clockDomain","source-clock").put("startedAtMs",10).put("stopAtMs",1000).put("consentEpoch",1).put("intent",intent).put("sources",JSONArray().put(source)).put("reviewedSha256",preview.getString("payloadSha256")).toString())
+    val view=JSONObject(share.run()!!);check(view.getString("phase")=="handed_off"&&!view.getBoolean("delivered"))
+    println("Kotlin actual Rust JNI Source/transfer shared pump: original/TX/index + preview/handoff state PASS; synthetic I/O, no OS/Firebase certification")
+}
+
 fun main(args: Array<String>) = runBlocking {
     val fixture = JSONObject(File(args.single()).readText())
     val core: (String) -> String = { MemoedCore.process(it.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8) }
@@ -182,6 +215,7 @@ fun main(args: Array<String>) = runBlocking {
             restored.restore("synthetic-collection");restored.run();check(ports.commands==4)
             println("Kotlin shared collection pump + actual JNI: hold/no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
         }
+        sourceProtocolConformance(args.single(),core,portScope)
         println("Kotlin coroutines + actual Rust JNI: full task, strict no-op Tick, lost ACK, restore/no replay, recorded outcome crash recovery, UI waiter cancellation/late observer, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }
 }

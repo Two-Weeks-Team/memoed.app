@@ -21,7 +21,8 @@ fn content_matches(record: &crate::Record, versions: &[SourceVersion]) -> bool {
                 versions.iter().any(|version| {
                     version.source_id == record.original.id
                         && version.content_revision == content.content_revision
-                        && version.row_revision == record.revision
+                        && version.judgment_revision.unwrap_or(version.row_revision)
+                            == record.revision
                         && version.content_digest == manifest.content_digest
                 })
             },
@@ -157,9 +158,12 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
                     .into_iter()
                     .all(valid_number)
                 || v.tombstone_generation != 0
+                || v.access_epoch.is_some_and(|n| n == 0 || !valid_number(n))
+                || v.judgment_revision
+                    .is_some_and(|n| n == 0 || !valid_number(n))
                 || !s.scope.sources.contains(&SourceRef {
                     original_id: v.source_id.clone(),
-                    revision: v.row_revision,
+                    revision: v.judgment_revision.unwrap_or(v.row_revision),
                 })
                 || s.scope.source_versions[..i]
                     .iter()

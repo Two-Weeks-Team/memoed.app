@@ -262,6 +262,18 @@ def run():
         corrected = search(store, '산책')
         assert corrected['cards'][0]['matchOrigin'] == 'user_correction'
         assert corrected['cards'][0]['version']['rowRevision'] == 2
+        current = json.loads(store.main.execute('SELECT body FROM sources WHERE id=?', (source['id'],)).fetchone()[0])
+        snapshot = core('source_inference_snapshot', ownerId='owner-synthetic', sources=[current])
+        assert snapshot['records'][0]['content']['body'] == '수정된 산책 계획'
+        assert snapshot['records'][0]['content']['method'] == 'user_correction'
+        assert snapshot['records'][0]['content']['originalSha256'] == current['original']['sha256']
+        assert snapshot['records'][0]['original']['capturedAt'] == 'unknown'
+        request = json.loads((ROOT / 'fixtures/core/runtime-content.json').read_text())
+        request['spec']['ownerId'] = 'owner-synthetic'
+        request['spec']['records'] = snapshot['records']
+        request['spec']['scope'].update(sources=snapshot['sources'], sourceVersions=snapshot['sourceVersions'])
+        inference = core('runtime_begin', **{k: v for k, v in request.items() if k not in ('schemaVersion', 'operation')})
+        assert inference['state']['spec']['records'][0]['content']['method'] == 'user_correction'
         result = begin(store, 'delete-proof', dict(type='delete', source=result['state']['source'], recordedAtMs=1794691000002))
         result = step(store, result)
         assert result['view']['saved'] and not result['view']['purged']

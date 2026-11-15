@@ -168,6 +168,9 @@ pub fn validate_source(s: &SourceDescriptor) -> CoreResult<()> {
         return Err(ErrorCode::InvalidField.into());
     }
     if let Some(c) = &s.content {
+        if c.method == content::ContentMethod::UserCorrection {
+            return Err(ErrorCode::InvalidField.into());
+        }
         content::content_manifest(&s.kind, c)?;
         if c.original_sha256 != o.sha256 || c.content_revision != s.content_revision {
             return Err(ErrorCode::OriginalMismatch.into());

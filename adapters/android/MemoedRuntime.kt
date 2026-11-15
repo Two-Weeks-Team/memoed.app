@@ -19,7 +19,7 @@ interface MemoedPorts {
     suspend fun execute(effect: String, context: MemoedExecutionContext): String
 }
 /** The host serializes transport only. Rust owns all task/routing decisions. */
-enum class MemoedEngine { WORKFLOW, COLLECTION }
+enum class MemoedEngine { WORKFLOW, COLLECTION, SOURCE, SOURCE_TRANSFER }
 class MemoedRuntime(
     private val core: (String) -> String,
     private val ports: MemoedPorts,
@@ -30,8 +30,8 @@ class MemoedRuntime(
     private val onView: (String) -> Unit = {},
     clock: (() -> Long)? = null,
 ) {
-    private val clock: () -> Long = clock ?: if(engine==MemoedEngine.COLLECTION) throw IllegalArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED") else System::currentTimeMillis
-    private val collectionClockDomain: String? = if(engine==MemoedEngine.COLLECTION) requireNotNull(clockDomain) {"COLLECTION_CLOCK_DOMAIN_REQUIRED"} else clockDomain
+    private val clock: () -> Long = clock ?: if(engine!=MemoedEngine.WORKFLOW) throw IllegalArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED") else System::currentTimeMillis
+    private val effectClockDomain: String? = if(engine!=MemoedEngine.WORKFLOW) requireNotNull(clockDomain) {"COLLECTION_CLOCK_DOMAIN_REQUIRED"} else clockDomain
     private val mutex = Mutex()
     private var current: JSONObject? = null
     private val operations = mutableMapOf<String, Deferred<String>>()
@@ -47,7 +47,9 @@ class MemoedRuntime(
     suspend fun view(): String? = mutex.withLock { current?.getJSONObject("view")?.toString() }
     private fun freshCopy(value: JSONObject) = JSONObject(value.toString())
     private suspend fun authority(): JSONObject = try { JSONObject(ports.authority()) } catch (_: Exception) {
-        if(engine==MemoedEngine.COLLECTION) JSONObject().put("ownerId","").put("scopeDigest","").put("permissionEpoch",0).put("targets",org.json.JSONArray()).put("audioAllowed",false).put("imagesAllowed",false).put("eventsAllowed",false).put("observedAtMs",clock()).put("revoked",true)
+        if(engine==MemoedEngine.SOURCE) JSONObject().put("ownerId","").put("sourceId","").put("rowRevision",0).put("contentRevision",0).put("sourceEpoch",0).put("deleted",true).put("observedAtMs",clock())
+        else if(engine==MemoedEngine.SOURCE_TRANSFER) JSONObject().put("ownerId","").put("scopeDigest","").put("consentEpoch",0).put("sourceVersions",org.json.JSONArray()).put("sync",false).put("share",false).put("cloudAi",false).put("revoked",true).put("observedAtMs",clock()).put("serverSequence",0)
+        else if(engine==MemoedEngine.COLLECTION) JSONObject().put("ownerId","").put("scopeDigest","").put("permissionEpoch",0).put("targets",org.json.JSONArray()).put("audioAllowed",false).put("imagesAllowed",false).put("eventsAllowed",false).put("observedAtMs",clock()).put("revoked",true)
         else
         JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
             .put("sourceRevision", 0).put("cloudAi", false).put("sync", false)
@@ -55,10 +57,11 @@ class MemoedRuntime(
             .put("leaseGeneration", 0).put("serverSequence", 0).put("sourceVersions", org.json.JSONArray())
     }
     private fun response(request: JSONObject): JSONObject {
-        if(engine==MemoedEngine.COLLECTION) {
-            val operation=request.getString("operation").replaceFirst("runtime_","collection_")
+        if(engine!=MemoedEngine.WORKFLOW) {
+            val prefix=when(engine){MemoedEngine.COLLECTION->"collection_";MemoedEngine.SOURCE->"source_";MemoedEngine.SOURCE_TRANSFER->"source_transfer_"}
+            val operation=request.getString("operation").replaceFirst("runtime_",prefix)
             request.put("operation",operation);request.remove("configuration")
-            if(operation!="collection_withhold_view")request.put("clockDomain",collectionClockDomain)
+            if(!operation.endsWith("_withhold_view")&&(engine==MemoedEngine.COLLECTION||!operation.endsWith("_begin")))request.put("clockDomain",effectClockDomain)
         }
         val response = JSONObject(core(request.toString()))
         check(response.optBoolean("ok")) { response.optJSONObject("error")?.optString("code") ?: "INVALID_CORE_RESPONSE" }
@@ -148,7 +151,7 @@ class MemoedRuntime(
                     journal.recordOutcome(encoded, event)
                     mutex.withLock {
                         operations.remove(id)
-                        if (engine==MemoedEngine.COLLECTION || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
+                        if (engine!=MemoedEngine.WORKFLOW || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
                     }
                 }
                 true

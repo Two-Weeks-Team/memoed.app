@@ -106,6 +106,17 @@ collection=dict(id='collection-synthetic',body='공유할 준비 메모',sources
 payload=dict(schemaVersion=1,policyVersion='memoed-transfer@1',ownerId=source['ownerId'],purpose='share',sources=[reference],collections=[collection],excerpts=[],originals=[])
 payload_json=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
 add('source-share-C-only-excludes-q-S',req('source_transfer_preview',intent=dict(ownerId=source['ownerId'],purpose='share',selections=[dict(**reference,excerpt=None,includeOriginal=False)],collections=[collection]),sources=[source]),ok(dict(payload=payload,payloadJson=payload_json,payloadSha256=sha(payload_json.encode()),payloadBytes=len(payload_json.encode()),ready=True,requiresReview=True,reason=None,originalCopies=[])))
+def inference_expected(s,c,judgment=None):
+ record=state(original=dict(id=s['id'],kind=s['kind'],capturedAt='unknown'),revision=s['rowRevision'],content=c)
+ if judgment is not None:record=judgment|dict(content=c)
+ version=dict(sourceId=s['id'],contentRevision=s['contentRevision'],rowRevision=s['rowRevision'],contentDigest=manifest(s['kind'],c)['contentDigest'],tombstoneGeneration=0,accessEpoch=s['sourceEpoch'])
+ if judgment is not None:version['judgmentRevision']=judgment['revision']
+ return dict(records=[record],sources=[dict(originalId=s['id'],revision=record['revision'])],sourceVersions=[version],sourceTimes=[dict(sourceId=s['id'],declaredAt=None)])
+add('source-inference-keeps-access-epoch-separate',req('source_inference_snapshot',ownerId=source['ownerId'],sources=[source]),ok(inference_expected(source,content)))
+corrected_content=content|dict(body='사용자가 바로잡은 글',method='user_correction',methodVersion='user-text-v1',anchor=dict(kind='user_correction',correctionRevision=2,baseContentRevision=1,originalAnchor=content['anchor']))
+corrected_source=source|dict(correction=dict(body=corrected_content['body'],revision=2,baseContentRevision=1,recordedAtMs=1794691000000))
+judgment=state(original=dict(id=source['id'],kind='note',capturedAt='unknown'),revision=43,interpretation=interp)
+add('source-inference-correction-and-judgment-counters',req('source_inference_snapshot',ownerId=source['ownerId'],sources=[corrected_source],judgments=[judgment]),ok(inference_expected(source,corrected_content,judgment)))
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--check',action='store_true',help='Compare all contracts without writing fixtures')
 args=parser.parse_args()

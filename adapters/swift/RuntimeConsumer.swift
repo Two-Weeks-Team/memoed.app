@@ -101,6 +101,50 @@ private actor SyntheticCollectionPorts: MemoedPorts {
         return try encode(["type":"command_completed","effectId":e["id"]!,"success":true,"receiptId":"synthetic-os-or-store-receipt"])
     }
 }
+private actor SourceProtocolPorts: MemoedPorts {
+    let source: [String:Any]
+    let transferAuthority: Data?
+    var persisted: [String:Any]?
+    var commands=0
+    init(source: Data, transferAuthority: Data? = nil) throws {self.source=try object(source);self.transferAuthority=transferAuthority}
+    func authority() throws -> Data {
+        if let transferAuthority {return transferAuthority}
+        return try encode(["ownerId":source["ownerId"]!,"sourceId":source["id"]!,"rowRevision":persisted?["rowRevision"] ?? 0,"contentRevision":persisted?["contentRevision"] ?? 0,"sourceEpoch":persisted?["sourceEpoch"] ?? source["sourceEpoch"]!,"deleted":false,"observedAtMs":20])
+    }
+    func execute(effect data: Data, context: MemoedExecutionContext) throws -> Data {
+        let e=try object(data);commands+=1;let kind=e["kind"] as! String
+        if kind=="dispatch_transfer" {return try encode(["type":"handoff_accepted","effectId":e["id"]!,"payloadSha256":e["payloadSha256"]!,"receiptId":"synthetic-handoff"])}
+        let receipt:[String:Any]
+        switch kind {
+        case "stage_original":let o=e["original"] as! [String:Any];receipt=["kind":"original_staged","sha256":o["sha256"]!,"bytes":o["bytes"]!,"handle":o["handle"]!,"receiptId":"synthetic-original"]
+        case "commit_source":persisted=e["source"] as? [String:Any];receipt=["kind":"source_committed","sourceSha256":e["sourceSha256"]!,"outboxSha256":e["outboxSha256"]!,"version":(e["outbox"] as! [String:Any])["version"]!,"receiptId":"synthetic-tx"]
+        case "apply_index":receipt=["kind":"index_applied","projectionSha256":e["projectionSha256"]!,"version":e["version"]!,"receiptId":"synthetic-index","purgedScopes":e["purgeScopes"]!]
+        default:throw MemoedRuntimeError.invalidJSON
+        }
+        return try encode(["type":"receipt","effectId":e["id"]!,"receipt":receipt])
+    }
+    func count()->Int {commands}
+}
+private func sourceProtocolConformance(_ fixturePath:String) async throws {
+    let url=URL(fileURLWithPath:fixturePath).deletingLastPathComponent().appendingPathComponent("source-flow.json")
+    let source=try object(Data(contentsOf:url))["source"] as! [String:Any]
+    let sourceData=try encode(source)
+    let ports=try SourceProtocolPorts(source:sourceData)
+    let writer=MemoedRuntime(core:MemoedNative.process,ports:ports,journal:SyntheticJournal(),engine:.source,clockDomain:"source-clock",clock:{20})
+    let spec:[String:Any]=["runId":"swift-source","clockDomain":"source-clock","startedAtMs":10,"stopAtMs":1000,"mutation":["type":"ingest","source":source]]
+    _=try await writer.start(spec:encode(spec));let saved=try object(await writer.run()!);precondition(saved["saved"] as? Bool==true && saved["indexed"] as? Bool==true)
+    let sourceCommands=await ports.count();precondition(sourceCommands==3)
+    let ref:[String:Any]=["sourceId":source["id"]!,"version":["rowRevision":1,"contentRevision":1,"sourceEpoch":3]]
+    let intent:[String:Any]=["ownerId":source["ownerId"]!,"purpose":"share","selections":[["sourceId":source["id"]!,"version":ref["version"]!,"excerpt":NSNull(),"includeOriginal":false]],"collections":[["id":"c1","body":"선택한 공유본","sources":[ref]]]]
+    let preview=try object(MemoedNative.process(encode(["schemaVersion":1,"operation":"source_transfer_preview","intent":intent,"sources":[source]])))["result"] as! [String:Any]
+    let a=try encode(["ownerId":source["ownerId"]!,"scopeDigest":preview["payloadSha256"]!,"consentEpoch":1,"sourceVersions":(preview["payload"] as! [String:Any])["sources"]!,"sync":false,"share":true,"cloudAi":false,"revoked":false,"observedAtMs":20,"serverSequence":0])
+    let sharePorts=try SourceProtocolPorts(source:sourceData,transferAuthority:a)
+    let share=MemoedRuntime(core:MemoedNative.process,ports:sharePorts,journal:SyntheticJournal(),engine:.sourceTransfer,clockDomain:"source-clock",clock:{20})
+    _=try await share.start(spec:encode(["runId":"swift-share","clockDomain":"source-clock","startedAtMs":10,"stopAtMs":1000,"consentEpoch":1,"intent":intent,"sources":[source],"reviewedSha256":preview["payloadSha256"]!]))
+    let view=try object(await share.run()!);precondition(view["phase"] as? String=="handed_off" && view["delivered"] as? Bool==false)
+    print("Swift actual Rust Source/transfer shared pump: original/TX/index + exact preview/handoff state PASS; synthetic I/O, no OS/Firebase certification")
+}
+
 @main struct RuntimeConsumer {
     static func main() async throws {
         let fixture = try object(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
@@ -186,6 +230,7 @@ private actor SyntheticCollectionPorts: MemoedPorts {
             let count=await ports.count();precondition(count==4)
             print("Swift shared collection pump + actual Rust: hold/no early OS, one frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
         }
+        try await sourceProtocolConformance(CommandLine.arguments[1])
         print("Swift actor + actual Rust dylib: full task, lost ACK, restore/no replay, recorded outcome crash recovery, CAS rejection PASS (synthetic ports)")
     }
 }

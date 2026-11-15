@@ -965,6 +965,36 @@ fn scoped_spec() -> Value {
     spec["spec"]["records"] = json!([synthetic_record("source-a"), synthetic_record("source-b")]);
     spec
 }
+#[test]
+fn independent_source_access_and_judgment_counters_each_withhold_pending_inference() {
+    let mut spec = scoped_spec();
+    spec["spec"]["scope"]["sourceVersions"][0]["rowRevision"] = json!(7);
+    spec["spec"]["scope"]["sourceVersions"][0]["accessEpoch"] = json!(3);
+    spec["spec"]["scope"]["sourceVersions"][0]["judgmentRevision"] = json!(1);
+    let r = flight_from_spec(spec);
+    for (field, changed) in [
+        ("rowRevision", 8),
+        ("accessEpoch", 4),
+        ("judgmentRevision", 2),
+    ] {
+        let state = &r["result"]["state"];
+        let mut versions = state["spec"]["scope"]["sourceVersions"].clone();
+        versions[0][field] = json!(changed);
+        let result = run(
+            &json!({"schemaVersion":1,"operation":"runtime_prepare_effect","state":state,"expectedRevision":state["revision"],"nowMs":1300,
+            "authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,"sourceRevision":7,"cloudAi":true,"sync":false,"share":false,"deleted":false,"observedAtMs":1300,"leaseGeneration":1,"serverSequence":10,"sourceVersions":versions}}),
+        );
+        assert_eq!(result["ok"], true, "{field}: {result}");
+        assert_ne!(
+            result["result"]["effect"]["kind"], "invoke_sdk",
+            "{field}: {result}"
+        );
+        assert!(
+            result["result"]["view"]["artifact"].is_null(),
+            "{field}: {result}"
+        );
+    }
+}
 fn synthetic_record(id: &str) -> Value {
     json!({"original":{"id":id,"kind":"note","capturedAt":"2026-11-14T00:00:00Z"},
         "revision":1,"deleted":false,"interpretation":null,"correction":null,"visit":null})

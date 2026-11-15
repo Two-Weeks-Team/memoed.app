@@ -6,14 +6,14 @@
  */
 export function createMemoedRuntime({core,ports,journal,clock:providedClock,onView=()=>{},engine='workflow',clockDomain}) {
  const clock=providedClock??Date.now;
- if(!['workflow','collection'].includes(engine))throw new TypeError('INVALID_CORE_ENGINE');
- if(engine==='collection'&&typeof providedClock!=='function')throw new TypeError('COLLECTION_MONOTONIC_CLOCK_REQUIRED');
- if(engine==='collection'&&(typeof clockDomain!=='string'||!clockDomain))throw new TypeError('COLLECTION_CLOCK_DOMAIN_REQUIRED');
+ if(!['workflow','collection','source','source_transfer'].includes(engine))throw new TypeError('INVALID_CORE_ENGINE');
+ if(engine!=='workflow'&&typeof providedClock!=='function')throw new TypeError(engine.toUpperCase()+'_MONOTONIC_CLOCK_REQUIRED');
+ if(engine!=='workflow'&&(typeof clockDomain!=='string'||!clockDomain))throw new TypeError(engine.toUpperCase()+'_CLOCK_DOMAIN_REQUIRED');
  const invoke=request=>{
-  if(engine==='collection'){
-   request={...request,operation:request.operation.replace(/^runtime_/, 'collection_')};
+  if(engine!=='workflow'){
+   request={...request,operation:request.operation.replace(/^runtime_/, engine+'_')};
    delete request.configuration;
-   if(request.operation!=='collection_withhold_view')request.clockDomain=clockDomain;
+   if(!request.operation.endsWith('_withhold_view')&&(engine==='collection'||!request.operation.endsWith('_begin')))request.clockDomain=clockDomain;
   }
   return core(request);
  };
@@ -21,7 +21,11 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
  let current=null,serial=Promise.resolve();const operations=new Map();
  const copy=value=>structuredClone(value);
  const queue=action=>{const next=serial.then(action);serial=next.catch(()=>{});return next;};
- const invalidAuthority=()=>engine==='collection'?({ownerId:'',scopeDigest:'',permissionEpoch:0,targets:[],audioAllowed:false,imagesAllowed:false,eventsAllowed:false,observedAtMs:clock(),revoked:true}):({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
+ const invalidAuthority=()=>{
+  if(engine==='source')return {ownerId:'',sourceId:'',rowRevision:0,contentRevision:0,sourceEpoch:0,deleted:true,observedAtMs:clock()};
+  if(engine==='source_transfer')return {ownerId:'',scopeDigest:'',consentEpoch:0,sourceVersions:[],sync:false,share:false,cloudAi:false,revoked:true,observedAtMs:clock(),serverSequence:0};
+  return engine==='collection'?({ownerId:'',scopeDigest:'',permissionEpoch:0,targets:[],audioAllowed:false,imagesAllowed:false,eventsAllowed:false,observedAtMs:clock(),revoked:true}):({ownerId:'',scopeDigest:'',epoch:0,sourceRevision:0,cloudAi:false,sync:false,share:false,deleted:true,observedAtMs:clock(),leaseGeneration:0,serverSequence:0,sourceVersions:[]});
+ };
  async function authority(){try{return await ports.authority();}catch{return invalidAuthority();}}
  async function accept(response,expected,allowUnchanged=false){
   if(!response?.ok)throw Object.assign(new Error(response?.error?.code??'INVALID_CORE_RESPONSE'),{code:response?.error?.code});
@@ -99,7 +103,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    await queue(async()=>{
     // A late result is retained in the durable journal for reconciliation; it
     // cannot overwrite cancelled/invalidated state or cause another SDK call.
-    if(engine!=='collection'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
+    if(engine==='workflow'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
     await advance(event);
    });
    return true;
@@ -114,4 +118,10 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
 export function createMemoedCollection(options) {
  if(typeof options?.clock!=='function')throw new TypeError('COLLECTION_MONOTONIC_CLOCK_REQUIRED');
  return createMemoedRuntime({...options,engine:'collection'});
+}
+export function createMemoedSource(options) {
+ return createMemoedRuntime({...options,engine:'source'});
+}
+export function createMemoedTransfer(options) {
+ return createMemoedRuntime({...options,engine:'source_transfer'});
 }

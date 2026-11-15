@@ -24,11 +24,11 @@ public enum MemoedRuntimeError: Error {
 
 /// Identical JSON protocol on iOS/macOS. Inject memoed_process_v1 as `core`;
 /// no model parsing, routing, workflow selection or retry is implemented here.
-public enum MemoedEngine: Sendable { case workflow, collection }
+public enum MemoedEngine: Sendable { case workflow, collection, source, sourceTransfer }
 
 public actor MemoedRuntime {
     public typealias Core = @Sendable (Data) throws -> Data
-    private let collectionClockDomain: String?
+    private let effectClockDomain: String?
     private let engine: MemoedEngine
     private let core: Core
     private let ports: any MemoedPorts
@@ -47,10 +47,10 @@ public actor MemoedRuntime {
                 clockDomain: String? = nil,
                 clock: (@Sendable () -> UInt64)? = nil,
                 onView: @escaping @Sendable (Data) -> Void = { _ in }) {
-        self.collectionClockDomain = clockDomain
+        self.effectClockDomain = clockDomain
         self.engine = engine
         self.core = core; self.ports = ports; self.journal = journal
-        self.hasRequiredClock = engine != .collection || (clock != nil && clockDomain?.isEmpty == false)
+        self.hasRequiredClock = engine == .workflow || (clock != nil && clockDomain?.isEmpty == false)
         self.clock = clock ?? { UInt64(Date().timeIntervalSince1970 * 1000) }
         self.onView = onView
     }
@@ -64,11 +64,12 @@ public actor MemoedRuntime {
         try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
     }
     private func invoke(_ request: Data) throws -> Data {
-        guard engine == .collection else { return try core(request) }
+        guard engine != .workflow else { return try core(request) }
         var value=try object(request)
-        let operation=(value["operation"] as! String).replacingOccurrences(of:"runtime_",with:"collection_")
+        let prefix = engine == .collection ? "collection_" : engine == .source ? "source_" : "source_transfer_"
+        let operation=(value["operation"] as! String).replacingOccurrences(of:"runtime_",with:prefix)
         value["operation"]=operation;value.removeValue(forKey:"configuration")
-        if operation != "collection_withhold_view" {value["clockDomain"]=collectionClockDomain}
+        if !operation.hasSuffix("_withhold_view") && (engine == .collection || !operation.hasSuffix("_begin")) {value["clockDomain"]=effectClockDomain}
         return try core(bytes(value))
     }
     private func revision() throws -> UInt64 {
@@ -176,6 +177,8 @@ public actor MemoedRuntime {
     private func freshAuthority() async throws -> Data {
         do { return try await ports.authority() }
         catch {
+            if engine == .source {return try bytes(["ownerId":"","sourceId":"","rowRevision":0,"contentRevision":0,"sourceEpoch":0,"deleted":true,"observedAtMs":clock()] as [String:Any])}
+            if engine == .sourceTransfer {return try bytes(["ownerId":"","scopeDigest":"","consentEpoch":0,"sourceVersions":[],"sync":false,"share":false,"cloudAi":false,"revoked":true,"observedAtMs":clock(),"serverSequence":0] as [String:Any])}
             if engine == .collection {return try bytes(["ownerId":"","scopeDigest":"","permissionEpoch":0,"targets":[],"audioAllowed":false,"imagesAllowed":false,"eventsAllowed":false,"observedAtMs":clock(),"revoked":true] as [String:Any])}
             return try bytes(["ownerId": "", "scopeDigest": "", "epoch": 0, "sourceRevision": 0,
                                    "cloudAi": false, "sync": false, "share": false, "deleted": true,
@@ -221,7 +224,7 @@ public actor MemoedRuntime {
         await lock(); defer { unlock() }
         let pending = try current.flatMap { try object($0)["state"] as? [String: Any] }?["pending"] as? [String: Any]
         let eventType = try object(event)["type"] as? String
-        if engine == .collection || pending?["id"] as? String == id || eventType == "reservation_committed" {
+        if engine != .workflow || pending?["id"] as? String == id || eventType == "reservation_committed" {
             _ = try await advance(event)
         }
         return true

@@ -100,6 +100,40 @@ internal static class RuntimeConformance
             return result.ToJsonString();
         }
     }
+    private sealed class SourcePorts(JsonObject source,JsonObject? transferAuthority=null) : IMemoedPorts
+    {
+        private JsonObject? persisted;
+        public int Commands;
+        public Task<string> AuthorityAsync() => Task.FromResult((transferAuthority??new JsonObject {
+            ["ownerId"]=source["ownerId"]!.DeepClone(),["sourceId"]=source["id"]!.DeepClone(),["rowRevision"]=persisted?["rowRevision"]?.DeepClone()??JsonValue.Create(0),["contentRevision"]=persisted?["contentRevision"]?.DeepClone()??JsonValue.Create(0),["sourceEpoch"]=persisted?["sourceEpoch"]?.DeepClone()??source["sourceEpoch"]!.DeepClone(),["deleted"]=false,["observedAtMs"]=20
+        }).ToJsonString());
+        public Task<string> ExecuteAsync(string value,CancellationToken cancellationToken,MemoedExecutionContext context)
+        {
+            var e=JsonNode.Parse(value)!;Commands++;var kind=e["kind"]!.GetValue<string>();
+            if(kind=="dispatch_transfer")return Task.FromResult(new JsonObject{["type"]="handoff_accepted",["effectId"]=e["id"]!.DeepClone(),["payloadSha256"]=e["payloadSha256"]!.DeepClone(),["receiptId"]="synthetic-handoff"}.ToJsonString());
+            JsonObject receipt;
+            if(kind=="stage_original") {var o=e["original"]!;receipt=new JsonObject{["kind"]="original_staged",["sha256"]=o["sha256"]!.DeepClone(),["bytes"]=o["bytes"]!.DeepClone(),["handle"]=o["handle"]!.DeepClone(),["receiptId"]="synthetic-original"};}
+            else if(kind=="commit_source") {persisted=(JsonObject)e["source"]!.DeepClone();receipt=new JsonObject{["kind"]="source_committed",["sourceSha256"]=e["sourceSha256"]!.DeepClone(),["outboxSha256"]=e["outboxSha256"]!.DeepClone(),["version"]=e["outbox"]!["version"]!.DeepClone(),["receiptId"]="synthetic-tx"};}
+            else if(kind=="apply_index")receipt=new JsonObject{["kind"]="index_applied",["projectionSha256"]=e["projectionSha256"]!.DeepClone(),["version"]=e["version"]!.DeepClone(),["purgedScopes"]=e["purgeScopes"]!.DeepClone(),["receiptId"]="synthetic-index"};
+            else throw new Exception("UNEXPECTED_SOURCE_IO");
+            return Task.FromResult(new JsonObject{["type"]="receipt",["effectId"]=e["id"]!.DeepClone(),["receipt"]=receipt}.ToJsonString());
+        }
+    }
+    private static async Task SourceProtocolAsync(string fixturePath,Func<string,string> core)
+    {
+        var source=(JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixturePath)!,"source-flow.json")))!["source"]!;
+        var ports=new SourcePorts(source);var writer=new MemoedRuntime(core,ports,new Journal(),()=>20,engine:MemoedEngine.Source,clockDomain:"source-clock");
+        await writer.StartAsync(new JsonObject{["runId"]="csharp-source",["clockDomain"]="source-clock",["startedAtMs"]=10,["stopAtMs"]=1000,["mutation"]=new JsonObject{["type"]="ingest",["source"]=source.DeepClone()}}.ToJsonString());
+        var saved=JsonNode.Parse((await writer.RunAsync())!)!;Check(saved["saved"]!.GetValue<bool>()&&saved["indexed"]!.GetValue<bool>());Check(ports.Commands==3);
+        var version=new JsonObject{["rowRevision"]=1,["contentRevision"]=1,["sourceEpoch"]=3};var reference=new JsonObject{["sourceId"]=source["id"]!.DeepClone(),["version"]=version.DeepClone()};
+        var intent=new JsonObject{["ownerId"]=source["ownerId"]!.DeepClone(),["purpose"]="share",["selections"]=new JsonArray(new JsonObject{["sourceId"]=source["id"]!.DeepClone(),["version"]=version.DeepClone(),["excerpt"]=null,["includeOriginal"]=false}),["collections"]=new JsonArray(new JsonObject{["id"]="c1",["body"]="선택한 공유본",["sources"]=new JsonArray(reference.DeepClone())})};
+        var preview=JsonNode.Parse(core(new JsonObject{["schemaVersion"]=1,["operation"]="source_transfer_preview",["intent"]=intent.DeepClone(),["sources"]=new JsonArray(source.DeepClone())}.ToJsonString()))!["result"]!;
+        var authority=new JsonObject{["ownerId"]=source["ownerId"]!.DeepClone(),["scopeDigest"]=preview["payloadSha256"]!.DeepClone(),["consentEpoch"]=1,["sourceVersions"]=preview["payload"]!["sources"]!.DeepClone(),["sync"]=false,["share"]=true,["cloudAi"]=false,["revoked"]=false,["observedAtMs"]=20,["serverSequence"]=0};
+        var share=new MemoedRuntime(core,new SourcePorts(source,authority),new Journal(),()=>20,engine:MemoedEngine.SourceTransfer,clockDomain:"source-clock");
+        await share.StartAsync(new JsonObject{["runId"]="csharp-share",["clockDomain"]="source-clock",["startedAtMs"]=10,["stopAtMs"]=1000,["consentEpoch"]=1,["intent"]=intent.DeepClone(),["sources"]=new JsonArray(source.DeepClone()),["reviewedSha256"]=preview["payloadSha256"]!.DeepClone()}.ToJsonString());
+        var view=JsonNode.Parse((await share.RunAsync())!)!;Check(view["phase"]!.GetValue<string>()=="handed_off"&&!view["delivered"]!.GetValue<bool>());
+        Console.WriteLine("C# actual host library Source/transfer shared pump PASS; synthetic I/O, no OS/Firebase certification");
+    }
     private static void Check(bool value) { if (!value) throw new Exception("Runtime conformance assertion failed"); }
     public static async Task RunAsync(string fixturePath)
     {
@@ -180,6 +214,7 @@ internal static class RuntimeConformance
             await restored.RestoreAsync("synthetic-collection");await restored.RunAsync();Check(ports.Commands==4);
             Console.WriteLine($"C# shared collection pump + actual host library on {(OperatingSystem.IsWindows() ? "Windows" : "non-Windows")}: no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0");
         }
+        await SourceProtocolAsync(fixturePath,Core);
         Console.WriteLine("C# async pump + actual native library: full task, ACK loss, restore/no replay, recorded outcome crash recovery, expired/no dispatch, cancel/UNKNOWN PASS (synthetic ports; Chrome SDK fixture profile)");
     }
 }

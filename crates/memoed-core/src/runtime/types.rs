@@ -43,6 +43,10 @@ pub struct SourceVersion {
     pub row_revision: u64,
     pub content_digest: String,
     pub tombstone_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judgment_revision: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
