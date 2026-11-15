@@ -1311,3 +1311,53 @@ fn round4_infra_hosts_code_identifiers_single_quoted_names_and_straddled_links()
         );
     }
 }
+
+// ---- final-policy-fix-v1: F2 infra host followed by a Korean particle ----
+#[test]
+fn f2_an_infra_host_followed_by_a_korean_particle_is_masked() {
+    assert_masked(
+        &[
+            (
+                "주소는 db01.corp.internal입니다.",
+                &["db01", "corp", "internal"],
+                "url",
+                "주소는",
+            ),
+            (
+                "서버는 db01.corp.internal에서 확인했습니다.",
+                &["db01", "corp", "internal"],
+                "url",
+                "확인했습니다",
+            ),
+            (
+                "접속은 api.corp.acme.cloud로 했다.",
+                &["api.corp", "acme"],
+                "url",
+                "했다",
+            ),
+            (
+                "기록 db01.internal.hana.zz를 봤다.",
+                &["db01", "internal", "hana"],
+                "url",
+                "봤다",
+            ),
+        ],
+        "ko",
+    );
+    // Code identifiers, file names and technical names with a particle stay.
+    for body in [
+        "os.path.join으로 합쳤다.",
+        "test.utils.run을 호출했다.",
+        "foo.test.tsx를 열었다.",
+        "ASP.NET으로 만들었다.",
+        "local.storage.get을 썼다.",
+    ] {
+        let p = packet(&[body], "ko");
+        assert!(
+            reasons(&p, 0).is_empty(),
+            "{body}: {:?} {}",
+            reasons(&p, 0),
+            card_text(&p, 0)
+        );
+    }
+}

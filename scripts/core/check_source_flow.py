@@ -369,14 +369,33 @@ def run():
                     store.close()
                     store = ProofStore(root)
                     result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('purge-lock-proof',)).fetchone()[0])
-                    result = transition(store, result, 'source_advance', dict(type='retry'), now)
+                    # Real journal restore may inspect this interrupted write once.
+                    result = transition(store, result, 'source_restore', now_ms=now)
                     result = transition(store, result, 'source_prepare_effect', now_ms=now)
                     assert result['effect']['kind'] == 'query_receipt'
-                    result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
-                    result = transition(store, result, 'source_prepare_effect', now_ms=now)
-                    assert result['effect'] is None and result['view']['canRetry']
-                    result = transition(store, result, 'source_advance', dict(type='retry'), now)
-                    result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                    query = result['effect']
+                    store.close()
+                    try:
+                        store.execute(query)
+                    except sqlite3.ProgrammingError as error:
+                        assert 'closed' in str(error).lower()
+                    else:
+                        raise AssertionError('closed SQLite receipt read unexpectedly succeeded')
+                    store = ProofStore(root)
+                    result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('purge-lock-proof',)).fetchone()[0])
+                    result = transition(store, result, 'source_advance', dict(type='effect_failed', effectId=query['id'], error='unknown'), now)
+                    for known_absent in (False, True):
+                        before_refresh = len(result['state']['outbox'])
+                        for _ in range(20):
+                            result = transition(store, result, 'source_restore', now_ms=now)
+                            result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                            assert result['effect'] is None and len(result['state']['outbox']) == before_refresh
+                            assert result['view']['canRetry'] and (root / 'owned-original.blob').exists()
+                        result = transition(store, result, 'source_advance', dict(type='retry'), now)
+                        result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                        if not known_absent:
+                            assert result['effect']['kind'] == 'query_receipt'
+                            result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
                     assert result['effect']['kind'] == 'apply_index'
                     result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
                     assert result['view']['purged'] and not result['view']['recoveryRequired']

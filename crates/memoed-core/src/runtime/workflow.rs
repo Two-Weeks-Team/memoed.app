@@ -183,11 +183,12 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     Ok(())
 }
 /// Explain packet policies produced by an earlier release of the literal
-/// projection contract (64d43ff wrote `explain-literal@4`). Their artifacts are
-/// not valid under the current policy: they restore hidden as `invalidated`,
-/// are never published or re-sent, and are never migrated into a current
-/// packet. Any other unknown policy still fails validation.
-const SUPERSEDED_EXPLAIN_POLICIES: &[&str] = &["explain-literal@4"];
+/// projection contract (64d43ff wrote `explain-literal@4`; bec8932 and 21a4411
+/// wrote `explain-literal@5`). Their artifacts are not valid under the current
+/// policy: they restore hidden as `invalidated`, are never published or
+/// re-sent, and are never migrated into a current packet. Any other unknown
+/// policy still fails validation.
+const SUPERSEDED_EXPLAIN_POLICIES: &[&str] = &["explain-literal@4", "explain-literal@5"];
 const SUPERSEDED_REASON: &str = "artifact_policy_superseded";
 fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
     Some(match effect {
@@ -207,8 +208,8 @@ impl RunState {
             .as_ref()
             .is_some_and(|p| SUPERSEDED_EXPLAIN_POLICIES.contains(&p.policy_version.as_str()))
     }
-    /// A superseded packet is accepted only in the exact shape 64d43ff could
-    /// write: a literal Explain/Prepare run past its last step, intact packet
+    /// A superseded packet is accepted only in the exact shape its release
+    /// (64d43ff, bec8932/21a4411) could write: a literal Explain/Prepare run past its last step, intact packet
     /// and decision digests, locale/query bound to the spec, cards and Prepare
     /// items naming actually read sources, and evidence bound to the scope's
     /// content versions. Excerpt wording cannot be recomputed under the old
@@ -785,7 +786,7 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     if let Some(packet) = &s.artifact.explain_packet {
         if s.policy_superseded() {
             // Kept as protected history only (see SUPERSEDED_EXPLAIN_POLICIES);
-            // its 64d43ff shape and bindings are still validated.
+            // its past-release shape and bindings are still validated.
             if !s.superseded_packet_bound()? {
                 return Err(ErrorCode::InvalidState.into());
             }

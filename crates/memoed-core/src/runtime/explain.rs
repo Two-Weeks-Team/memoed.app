@@ -320,7 +320,8 @@ fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
     let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
     let h = (i..n.len()).find(|&k| !host_char(n[k])).unwrap_or(n.len());
     let mut end = s.trimmed_end(i);
-    let mut joined = !value_start(n, i);
+    let joined_before = !value_start(n, i);
+    let mut joined = joined_before;
     let (host_end, has_path) = if n.get(h) == Some(&'/') && h < end {
         end = trim_closing_quotes(n, h, end);
         (h, true)
@@ -425,7 +426,12 @@ fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
     let host = n[i..host_end].iter().collect::<String>();
     let labels = host.split('.').collect::<Vec<_>>();
     let tld = labels.last().copied().unwrap_or("");
-    (!joined
+    // A Korean particle right after the host (`db01.corp.internal에서`) ends the
+    // host like a space would; a host joined to preceding Hangul stays excluded.
+    let particle_after = n
+        .get(h)
+        .is_some_and(|c| ('\u{AC00}'..='\u{D7A3}').contains(c));
+    ((!joined || (!joined_before && particle_after))
         && !has_path
         && labels.len() >= 3
         && labels.iter().all(|l| !l.is_empty())
@@ -1192,7 +1198,7 @@ pub fn build_explain_packet(
     let decisions = serde_json::to_value(&cards).map_err(|_| ErrorCode::InternalError)?;
     let mut packet = ExplainPacket {
         schema_version: 1,
-        policy_version: "explain-literal@5".into(),
+        policy_version: "explain-literal@6".into(),
         prompt_version: "explain-packet@1".into(),
         locale: spec.locale,
         query_digest: sha256(spec.input_text.as_deref().unwrap_or("").as_bytes()),

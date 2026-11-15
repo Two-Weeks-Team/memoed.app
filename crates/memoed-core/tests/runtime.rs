@@ -4274,3 +4274,339 @@ fn round4_superseded_card_count_evidence_ids_and_prepare_omissions_must_match_64
     s["artifact"]["prepare"]["omittedCandidates"] = json!(5);
     assert_eq!(restore(&s)["error"]["code"], "invalid_state");
 }
+
+// ---- final-policy-fix-v1: FI-1 explain-literal@5 checkpoints after the @6 projector ----
+/// Real `explain-literal@5` checkpoints written by the unmodified bec8932 and
+/// 21a4411 Cores (`git archive`, synthetic bodies whose excerpts the current
+/// redactor projects differently).
+fn legacy5_packets() -> Value {
+    serde_json::from_str(include_str!("data/legacy-bec8932-explain-packet.json")).unwrap()
+}
+const LEGACY5_PRODUCERS: [&str; 2] = ["bec8932", "21a4411"];
+
+#[test]
+fn fi1_completed_explain_literal_5_packets_restore_hidden_as_invalidated_without_rerun() {
+    let doc = legacy5_packets();
+    for producer in LEGACY5_PRODUCERS {
+        for kind in ["textGoal", "prepare"] {
+            let case = format!("{producer}/{kind}Completed");
+            let s = &doc[producer][format!("{kind}Completed")];
+            assert_eq!(
+                s["artifact"]["explainPacket"]["policyVersion"], "explain-literal@5",
+                "{case}"
+            );
+            let now = s["lastNowMs"].as_u64().unwrap() + 10;
+            let w = run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":s}));
+            assert_eq!(w["ok"], true, "{case}: {w}");
+            assert!(w["result"]["artifact"].is_null(), "{case}");
+            let r = auth_op(s, "runtime_restore", now, None, false);
+            assert_eq!(r["ok"], true, "{case}: {r}");
+            let v = &r["result"]["view"];
+            assert_eq!(v["status"], "invalidated", "{case}");
+            assert_eq!(v["reason"], "artifact_policy_superseded", "{case}");
+            assert!(v["artifact"].is_null(), "{case}");
+            assert!(r["result"]["effect"].is_null(), "{case}: no re-execution");
+            let p = auth_op(s, "runtime_prepare_effect", now, None, false);
+            assert_eq!(p["ok"], true, "{case}: {p}");
+            assert!(p["result"]["effect"].is_null(), "{case}: {p}");
+            let again = auth_op(
+                &r["result"]["state"],
+                "runtime_restore",
+                now + 10,
+                None,
+                false,
+            );
+            assert_eq!(again["result"]["view"]["status"], "invalidated", "{case}");
+            assert!(again["result"]["view"]["artifact"].is_null(), "{case}");
+            assert_eq!(r["result"]["state"]["ledger"], s["ledger"], "{case}");
+            assert_usable(&r["result"]["state"], now + 20, &case);
+        }
+    }
+}
+
+#[test]
+fn fi1_an_explain_literal_5_packet_cancelled_during_commit_finishes_cleanup_hidden() {
+    let doc = legacy5_packets();
+    for producer in LEGACY5_PRODUCERS {
+        for kind in ["textGoal", "prepare"] {
+            let case = format!("{producer}/{kind}CancelledDuringCommit");
+            let s = &doc[producer][format!("{kind}CancelledDuringCommit")]["state"];
+            let now = s["lastNowMs"].as_u64().unwrap() + 10;
+            let w = run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":s}));
+            assert_eq!(w["ok"], true, "{case}: {w}");
+            let r = auth_op(s, "runtime_restore", now, None, false);
+            assert_eq!(r["ok"], true, "{case}: {r}");
+            assert_eq!(r["result"]["effect"]["kind"], "cancel_operation", "{case}");
+            assert!(r["result"]["view"]["artifact"].is_null(), "{case}");
+            let done = auth_op(
+                &r["result"]["state"],
+                "runtime_advance",
+                now + 10,
+                Some(
+                    json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+                ),
+                false,
+            );
+            assert_eq!(done["ok"], true, "{case}: {done}");
+            assert!(done["result"]["view"]["artifact"].is_null(), "{case}");
+            assert_eq!(done["result"]["view"]["cleanupRequired"], false, "{case}");
+            assert_usable(&done["result"]["state"], now + 10, &case);
+        }
+    }
+}
+
+#[test]
+fn fi1_an_explain_literal_5_commit_in_flight_is_superseded_and_its_late_ack_projects_once() {
+    let doc = legacy5_packets();
+    for producer in LEGACY5_PRODUCERS {
+        for kind in ["textGoal", "prepare"] {
+            let case = format!("{producer}/{kind}AwaitingCommit");
+            let s = &doc[producer][format!("{kind}AwaitingCommit")]["state"];
+            let id = &doc[producer][format!("{kind}AwaitingCommit")]["commitEffectId"];
+            assert_eq!(s["pending"]["kind"], "commit_artifact", "{case}");
+            assert_eq!(s["pending"]["id"], *id, "{case}");
+            let now = s["lastNowMs"].as_u64().unwrap() + 10;
+            let w = run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":s}));
+            assert_eq!(w["ok"], true, "{case}: {w}");
+            assert!(w["result"]["artifact"].is_null(), "{case}");
+            // The commit is never re-sent: restore supersedes the run and cancels it.
+            let p = auth_op(s, "runtime_prepare_effect", now, None, false);
+            assert_eq!(p["ok"], true, "{case}: {p}");
+            assert_ne!(
+                p["result"]["effect"]["kind"], "commit_artifact",
+                "{case}: {p}"
+            );
+            let r = auth_op(s, "runtime_restore", now, None, false);
+            assert_eq!(r["ok"], true, "{case}: {r}");
+            assert_eq!(
+                r["result"]["effect"]["kind"], "cancel_operation",
+                "{case}: {r}"
+            );
+            assert_eq!(
+                r["result"]["view"]["reason"], "artifact_policy_superseded",
+                "{case}"
+            );
+            assert!(r["result"]["view"]["artifact"].is_null(), "{case}");
+            assert!(r["result"]["recoveryEffects"].is_null(), "{case}");
+            let state = &r["result"]["state"];
+            assert_eq!(state["interruptedHostEffectId"], *id, "{case}");
+            // The host's late commit ACK during the cleanup is deferred unchanged.
+            let late = json!({"type":"host_completed","effectId":id,"success":true,"receiptId":"commit-late","records":[]});
+            let deferred = auth_op(
+                state,
+                "runtime_advance",
+                now + 10,
+                Some(late.clone()),
+                false,
+            );
+            assert_eq!(deferred["ok"], true, "{case}: {deferred}");
+            assert_eq!(
+                deferred["result"]["state"], *state,
+                "{case}: deferred during cleanup"
+            );
+            let done = auth_op(
+                state,
+                "runtime_advance",
+                now + 20,
+                Some(
+                    json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+                ),
+                false,
+            );
+            assert_eq!(done["ok"], true, "{case}: {done}");
+            assert!(done["result"]["view"]["artifact"].is_null(), "{case}");
+            assert_eq!(done["result"]["view"]["cleanupRequired"], false, "{case}");
+            assert_eq!(
+                done["result"]["recoveryEffects"],
+                json!([{"effectId":id,"kind":"commit_artifact","acceptedEventTypes":["host_completed"]}]),
+                "{case}"
+            );
+            assert_usable(&done["result"]["state"], now + 20, &case);
+            // The late fact is reflected exactly once, still hidden, then rejected.
+            let applied = auth_op(
+                &done["result"]["state"],
+                "runtime_advance",
+                now + 30,
+                Some(late),
+                false,
+            );
+            assert_eq!(applied["ok"], true, "{case}: {applied}");
+            assert!(applied["result"]["recoveryEffects"].is_null(), "{case}");
+            assert!(applied["result"]["view"]["artifact"].is_null(), "{case}");
+            assert_eq!(applied["result"]["view"]["status"], "invalidated", "{case}");
+            assert_usable(&applied["result"]["state"], now + 30, &case);
+            let dup = auth_op(
+                &applied["result"]["state"],
+                "runtime_advance",
+                now + 40,
+                Some(
+                    json!({"type":"host_completed","effectId":id,"success":true,"receiptId":"commit-late-2","records":[]}),
+                ),
+                false,
+            );
+            assert_eq!(dup["error"]["code"], "invalid_state", "{case}");
+            assert_usable(&applied["result"]["state"], now + 40, &case);
+        }
+    }
+}
+
+#[test]
+fn fi1_a_forged_or_relabelled_explain_literal_5_packet_is_rejected() {
+    let doc = legacy5_packets();
+    let restore = |s: &Value| auth_op(s, "runtime_restore", 900_000, None, false);
+    let withhold =
+        |s: &Value| run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":s}));
+    for producer in LEGACY5_PRODUCERS {
+        let base = doc[producer]["textGoalCompleted"].clone();
+        assert_eq!(restore(&base)["ok"], true, "{producer}");
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        // Old wording under the current label cannot pass as a current packet.
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["policyVersion"] = json!("explain-literal@6");
+        rehash_packet(&mut s["artifact"]["explainPacket"]);
+        s["artifact"]["explanations"] = json!([]);
+        cases.push(("relabelled as the current policy", s));
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["policyVersion"] = json!("explain-literal@7");
+        cases.push(("unknown future policy", s));
+        let mut s = base.clone();
+        s["artifact"]["sources"] = json!([{"originalId":"src-forged","revision":1}]);
+        cases.push(("forged sources", s));
+        let mut s = base.clone();
+        s["ledger"]["committed"] = json!(9);
+        cases.push(("forged ledger", s));
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["cards"][0]["source"]["originalId"] =
+            json!("src-never-read");
+        cases.push(("card source not read", s));
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["cards"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        s["artifact"]["explanations"] = json!([]);
+        rehash_packet(&mut s["artifact"]["explainPacket"]);
+        cases.push(("reordered cards with recomputed digests", s));
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["packetSha256"] = json!("0".repeat(64));
+        cases.push(("packet digest", s));
+        let mut s = base.clone();
+        s["artifact"]["explainPacket"]["cards"][0]["evidence"]["contentDigest"] =
+            json!("0".repeat(64));
+        cases.push(("evidence not bound to the scope content version", s));
+        let mut s = doc[producer]["prepareCompleted"].clone();
+        s["artifact"]["prepare"]["items"][0]["source"]["originalId"] = json!("src-never-read");
+        cases.push(("prepare item not read", s));
+        let mut s = doc[producer]["textGoalAwaitingCommit"]["state"].clone();
+        s["pending"]["artifact"]["explainPacket"]["cards"][0]["allowedBody"] = json!("FORGED");
+        cases.push(("pending commit differs from the protected artifact", s));
+        for (what, s) in cases {
+            let r = restore(&s);
+            assert_eq!(
+                r["error"]["code"], "invalid_state",
+                "{producer} {what}: {r}"
+            );
+            let w = withhold(&s);
+            assert_eq!(
+                w["error"]["code"], "invalid_state",
+                "{producer} {what}: {w}"
+            );
+        }
+    }
+}
+
+/// Drives the current Core from a fixture spec to its CommitArtifact outbox.
+fn current_flow_to_commit(spec: &Value) -> Value {
+    let mut r = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut now = 1000;
+    let n = spec["records"].as_array().unwrap().len();
+    for _ in 0..16 {
+        let e = r["result"]["effect"].clone();
+        now += 10;
+        let event = match e["kind"].as_str().unwrap_or_default() {
+            "refresh_authority" => json!({"type":"authority_refreshed","effectId":e["id"]}),
+            "measure_input" => {
+                let req = &e["request"];
+                json!({"type":"input_measured","effectId":e["id"],"measurements":[{
+                    "method":"firebase_cloud_count_tokens","payloadSha256":req["payload"]["sha256"],"mediaSha256":null,
+                    "sdkVersion":req["sdkVersion"],"modelId":req["modelProfile"]["cloudModel"],
+                    "modelConfigDigest":req["modelProfile"]["configDigest"],"totalTokens":50,"startedAtMs":now,
+                    "finishedAtMs":now,"completeEnvelope":true,"responseSha256":"c".repeat(64)}]})
+            }
+            "reserve_attempts" => {
+                json!({"type":"reservation_committed","effectId":e["id"],"receiptId":format!("receipt-{now}")})
+            }
+            "invoke_sdk" => {
+                let sources = (0..n)
+                    .map(|i| json!({"originalId":format!("src-{i}"),"revision":1}))
+                    .collect::<Vec<_>>();
+                let output =
+                    json!({"type":"plan","steps":[{"tool":"get_evidence","sources":sources}]});
+                json!({"type":"sdk_completed","effectId":e["id"],"request":e["request"],"provenance":"in_cloud",
+                    "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","output":output.to_string(),
+                    "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":now,"finishedAtMs":now,
+                        "usage":null,"traceId":format!("t-{now}")}})
+            }
+            "read_tool" => json!({"type":"host_completed","effectId":e["id"],"success":true,
+                "receiptId":"read-1","records":spec["records"]}),
+            "commit_artifact" => return r,
+            other => panic!("unexpected effect {other}: {r}"),
+        };
+        r = auth_op(
+            &r["result"]["state"],
+            "runtime_advance",
+            now,
+            Some(event),
+            false,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    panic!("no commit outbox: {r}")
+}
+
+#[test]
+fn fi1_the_current_projector_writes_explain_literal_6_and_publishes_it() {
+    let doc = legacy5_packets();
+    for kind in ["textGoal", "prepare"] {
+        let old = &doc["bec8932"][format!("{kind}Completed")];
+        let r = current_flow_to_commit(&old["spec"]);
+        let s = &r["result"]["state"];
+        let packet = &s["artifact"]["explainPacket"];
+        assert_eq!(packet["policyVersion"], "explain-literal@6", "{kind}");
+        // The same synthetic bodies are projected differently than under @5.
+        assert_ne!(
+            packet["cards"], old["artifact"]["explainPacket"]["cards"],
+            "{kind}"
+        );
+        let commit = &r["result"]["effect"];
+        let now = s["lastNowMs"].as_u64().unwrap() + 10;
+        let done = auth_op(
+            s,
+            "runtime_advance",
+            now,
+            Some(
+                json!({"type":"host_completed","effectId":commit["id"],"success":true,"receiptId":"commit-1","records":[]}),
+            ),
+            false,
+        );
+        assert_eq!(done["ok"], true, "{kind}: {done}");
+        assert_eq!(done["result"]["state"]["status"], "completed", "{kind}");
+        let restored = auth_op(
+            &done["result"]["state"],
+            "runtime_restore",
+            now + 10,
+            None,
+            false,
+        );
+        assert_eq!(restored["ok"], true, "{kind}: {restored}");
+        let v = &restored["result"]["view"];
+        assert_eq!(v["status"], "completed", "{kind}: {v}");
+        assert_ne!(v["reason"], "artifact_policy_superseded", "{kind}");
+        assert!(
+            v["artifact"].is_object(),
+            "{kind}: a current packet is published"
+        );
+        assert_usable(&done["result"]["state"], now + 20, kind);
+    }
+}

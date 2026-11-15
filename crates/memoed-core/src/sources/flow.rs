@@ -476,6 +476,7 @@ fn ensure_tombstone_cleanup(
     a: &SourceAuthority,
     now: u64,
     recover_existing: bool,
+    explicit_retry: bool,
 ) -> CoreResult<()> {
     // Also read older terminal journals whose retry pointer was lost: the
     // immutable claimed outbox still identifies the exact receipt to inspect.
@@ -490,8 +491,9 @@ fn ensure_tombstone_cleanup(
         return Ok(());
     }
     // A failed write/read or negative receipt is not permission to retry it.
-    // Only an explicit Retry or journal restore can recover an existing intent;
-    // prepare/Tick and the ordinary pump must stop without consuming the cap.
+    // Restore may inspect a newly interrupted write once. Known negative
+    // receipts and failed/previously claimed queries require explicit Retry;
+    // foreground refresh must not spend the cleanup command cap.
     if !recover_existing && (s.retry.is_some() || s.uncertain.is_some()) {
         return Ok(());
     }
@@ -499,12 +501,29 @@ fn ensure_tombstone_cleanup(
         && let Some(retry) = &s.retry
     {
         if matches!(retry, SourceEffect::ApplyIndex { .. }) {
+            if !explicit_retry {
+                return Ok(());
+            }
             s.retry = None;
         } else if recover_existing {
             s.uncertain = s.retry.take();
         } else {
             return Ok(());
         }
+    }
+    if !explicit_retry
+        && let Some(target) = s.uncertain.as_ref()
+        && s.outbox.iter().any(|c| {
+            c.claimed
+                && matches!(&c.effect,
+            SourceEffect::QueryReceipt { target_id, .. } if target_id == target.id())
+        })
+    {
+        if s.phase == SourcePhase::Running {
+            s.phase = SourcePhase::Paused;
+            s.reason = Some("receipt_query_explicit_retry_required".into());
+        }
+        return Ok(());
     }
     let effect = if let Some(target) = s.uncertain.as_ref() {
         SourceEffect::QueryReceipt {
@@ -866,7 +885,7 @@ pub fn prepare_source_effect(
 ) -> CoreResult<SourceResult> {
     check(&s, expected, now, clock)?;
     gate(&mut s, now, clock, &a);
-    ensure_tombstone_cleanup(&mut s, &a, now, false)?;
+    ensure_tombstone_cleanup(&mut s, &a, now, false, false)?;
     let executable = s.phase == SourcePhase::Running
         || (authority_matches(&s, &a, now)
             && s.pending.as_ref().is_some_and(|p| cleanup_effect(&s, p)));
@@ -1128,7 +1147,7 @@ pub fn advance_source(
                 {
                     return Err(invalid());
                 }
-                ensure_tombstone_cleanup(&mut s, &a, now, true)?;
+                ensure_tombstone_cleanup(&mut s, &a, now, true, true)?;
             } else {
                 if s.phase != SourcePhase::Paused || s.uncertain.is_some() {
                     return Err(invalid());
@@ -1153,7 +1172,7 @@ pub fn advance_source(
             s.pending = None;
         }
     }
-    ensure_tombstone_cleanup(&mut s, &a, now, false)?;
+    ensure_tombstone_cleanup(&mut s, &a, now, false, false)?;
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;
@@ -1191,6 +1210,7 @@ pub fn restore_source(
             s.pending = None;
         }
         if s.pending.is_none()
+            && !tombstone_cleanup(&s)
             && let Some(target) = s.uncertain.clone()
         {
             if matches!(s.phase, SourcePhase::Running | SourcePhase::Paused) {
@@ -1206,7 +1226,7 @@ pub fn restore_source(
             enqueue(&mut s, effect)?;
         }
     }
-    ensure_tombstone_cleanup(&mut s, &a, now, true)?;
+    ensure_tombstone_cleanup(&mut s, &a, now, true, false)?;
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;
