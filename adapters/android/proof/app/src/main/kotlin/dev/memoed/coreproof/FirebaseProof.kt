@@ -48,6 +48,7 @@ class FirebaseSdkBridge(
     override val sdkVersion: String,
     permits: PermitGate,
     clock: () -> Long,
+    resolveMedia: suspend (String) -> ByteArray,
 ) : SdkBridge {
     private val port = MemoedFirebaseSdkPort(
         app = { app },
@@ -59,6 +60,7 @@ class FirebaseSdkBridge(
         useLimitedUseAppCheckTokens = true,
         sdkVersion = sdkVersion,
         clock = clock,
+        resolveMedia = resolveMedia,
     )
     override val countsInsideInvoke = false
     override val measure: (suspend (String) -> String)? = { effect -> port.measure(effect) }
@@ -89,7 +91,8 @@ class FirebaseProofRunner(
             appCheck.installAppCheckProviderFactory(LimitedUseAppCheckProviderFactory(pool), false)
             appCheck.setTokenAutoRefreshEnabled(false)
             val core: (String) -> String = { request -> String(MemoedCore.process(request.toByteArray(Charsets.UTF_8)), Charsets.UTF_8) }
-            LinkedHashMap(ProofExecution(core, FirebaseSdkBridge(created, config.sdkVersion, permits, clock), permits, config, clock).execute())
+            val media = ProofMedia(java.io.File(context.cacheDir, "memoed-proof-media"))
+            LinkedHashMap(ProofExecution(core, FirebaseSdkBridge(created, config.sdkVersion, permits, clock, media::resolve), permits, config, clock).execute())
         } catch (e: Exception) {
             linkedMapOf("kind" to "error", "code" to "runner_" + failureType(e))
         } finally {
