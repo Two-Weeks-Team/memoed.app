@@ -338,9 +338,6 @@ fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
     } else {
         return None;
     };
-    let host = n[i..host_end].iter().collect::<String>();
-    let labels = host.split('.').collect::<Vec<_>>();
-    let tld = labels.last()?.to_ascii_lowercase();
     let known = [
         "com", "net", "org", "kr", "io", "co", "me", "ly", "app", "dev", "test", "example", "info",
         "biz", "gov", "edu", "jp", "cn", "uk", "us", "ai", "gg", "to", "page", "site", "link",
@@ -351,15 +348,91 @@ fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
         "com", "org", "kr", "co", "me", "ly", "info", "biz", "gov", "edu", "jp", "cn", "uk", "us",
         "page", "site", "link",
     ];
-    (labels.len() >= 2
+    let accepted = |host_end: usize, has_path: bool| {
+        let host = n[i..host_end].iter().collect::<String>();
+        let labels = host.split('.').collect::<Vec<_>>();
+        let tld = labels
+            .last()
+            .map_or_else(String::new, |t| t.to_ascii_lowercase());
+        labels.len() >= 2
+            && labels.iter().all(|l| !l.is_empty())
+            && (2..=24).contains(&tld.len())
+            && tld.chars().all(|c| c.is_ascii_alphabetic())
+            && if joined {
+                joined_known.contains(&tld.as_str()) || (has_path && known.contains(&tld.as_str()))
+            } else {
+                has_path || known.contains(&tld.as_str())
+            }
+    };
+    if accepted(host_end, has_path) {
+        return Some(end);
+    }
+    // A known host glued to a following capitalised word (`evil.co.krU.S.`):
+    // the host ends at the first lower→upper boundary after a dot.
+    let initialism = |from: usize| {
+        let tail = &n[from..host_end];
+        tail.len() >= 2
+            && tail.contains(&'.')
+            && tail.iter().enumerate().all(|(x, c)| {
+                if x % 2 == 0 {
+                    c.is_ascii_uppercase()
+                } else {
+                    *c == '.'
+                }
+            })
+    };
+    if !has_path
+        && let Some(k) = (i + 1..host_end).find(|&k| {
+            n[k - 1].is_ascii_lowercase() && n[k].is_ascii_uppercase() && n[i..k].contains(&'.')
+        })
+        && (initialism(k) || {
+            let prefix = n[i..k].iter().collect::<String>();
+            let tld = prefix.rsplit('.').next().unwrap_or("");
+            [
+                "com", "net", "org", "kr", "jp", "cn", "uk", "us", "info", "biz", "gov", "edu",
+            ]
+            .contains(&tld)
+        })
+        && accepted(k, false)
+    {
+        return Some(k);
+    }
+    // Three or more dotted lowercase labels with an infrastructure or
+    // reserved-name label (`db01.corp.internal`, `secret.example.zz`) are
+    // host-shaped even with an unlisted TLD. Code paths (`os.path.join`),
+    // file names (`report.final.pdf`), versions, initialisms (`U.S.A`) and
+    // capitalised names (`Mr.Smith.Jr`) are not.
+    const INFRA_LABELS: &[&str] = &[
+        "internal",
+        "local",
+        "lan",
+        "corp",
+        "intranet",
+        "localdomain",
+        "localhost",
+        "home",
+        "example",
+        "invalid",
+        "test",
+    ];
+    const FILE_EXTENSIONS: &[&str] = &[
+        "pdf", "txt", "md", "json", "yaml", "yml", "toml", "csv", "tsv", "png", "jpg", "jpeg",
+        "gif", "webp", "heic", "svg", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "gz",
+        "tar", "bak", "log", "js", "mjs", "cjs", "ts", "py", "rs", "kt", "swift", "cs", "html",
+        "css", "xml", "mp3", "mp4", "mov", "wav", "m4a", "tsx", "jsx", "vue", "go", "rb", "java",
+        "sh", "sql", "mkv", "raw", "kts", "gradle", "lock", "env", "ini", "cfg", "conf",
+    ];
+    let host = n[i..host_end].iter().collect::<String>();
+    let labels = host.split('.').collect::<Vec<_>>();
+    let tld = labels.last().copied().unwrap_or("");
+    (!joined
+        && !has_path
+        && labels.len() >= 3
         && labels.iter().all(|l| !l.is_empty())
         && (2..=24).contains(&tld.len())
-        && tld.chars().all(|c| c.is_ascii_alphabetic())
-        && if joined {
-            joined_known.contains(&tld.as_str()) || (has_path && known.contains(&tld.as_str()))
-        } else {
-            has_path || known.contains(&tld.as_str())
-        })
+        && tld.chars().all(|c| c.is_ascii_lowercase())
+        && !FILE_EXTENSIONS.contains(&tld)
+        && labels[1..].iter().any(|l| INFRA_LABELS.contains(l)))
     .then_some(end)
 }
 fn email_at(n: &[char], at: usize) -> Option<(usize, usize)> {
@@ -446,6 +519,54 @@ fn path_at(s: &Scan, i: usize) -> Option<usize> {
             }
             end = next_end;
             t = s.token_end(t + 1);
+        }
+    }
+    // An explicitly quoted Windows/UNC path (`"C:\\…\\Secret Trip Plan.txt"`)
+    // is masked through its final name, up to the matching closing quote of
+    // the opening quote right before it (within a Windows path length). An
+    // unclosed or unquoted path is not widened.
+    if ((drive && at(2) == Some('\\')) || unc) && i > 0 {
+        let close = match n[i - 1] {
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            '\u{201C}' => Some('\u{201D}'),
+            '\u{2018}' => Some('\u{2019}'),
+            _ => None,
+        };
+        // A double-quoted path may contain apostrophes (`O'Brien`); only the
+        // same quote family can close it.
+        let family = if "'\u{2018}".contains(n[i - 1]) {
+            "\"'\u{201C}\u{201D}\u{2018}\u{2019}"
+        } else {
+            "\"\u{201C}\u{201D}"
+        };
+        // An intra-word apostrophe inside the first token (`O'Brien`) is
+        // part of the name, not a candidate.
+        let first_token = s.token_end(i);
+        let quote = |k: usize| {
+            family.contains(n[k])
+                && !(k < first_token
+                    && n[k - 1].is_alphanumeric()
+                    && n.get(k + 1).is_some_and(|c| c.is_alphanumeric()))
+        };
+        if let Some(close) = close
+            && let Some(k) = (i + 1..n.len().min(i + 261)).find(|&k| quote(k))
+            && n[k] == close
+            && k > end
+            && n[k - 1] != ' '
+        {
+            // The closing quote lies beyond the token scan: the final name
+            // contains a space. Mask up to, not including, the closing quote,
+            // or to the end of a link/credential that straddles it.
+            let mut end = k;
+            for m in i + 1..k {
+                if let Some(e) = url_at(s, m).or_else(|| credential_at(s, m))
+                    && e > end
+                {
+                    end = e;
+                }
+            }
+            return Some(end);
         }
     }
     // A quoted path keeps its closing quote visible.

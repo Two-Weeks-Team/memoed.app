@@ -45,6 +45,21 @@ internal static class SdkCompanionConformance
     }
     public static async Task RunAsync(string fixturePath)
     {
+        var ready = new JsonObject { ["type"]="ready",["protocol"]="memoed-sdk-stdio@1",["surface"]="firebase_web",["sdkVersion"]="13.3.0",["localApi"]=false,["transportId"]="node-sdk-stdio-v1" };
+        using(var input = new StringReader(ready.ToJsonString()+"\n"+new JsonObject { ["type"]="outcome",["event"]=new JsonObject { ["effectId"]="wrong-owned-effect" } }.ToJsonString()+"\n"))
+        using(var output = new StringWriter())
+        await using(var broken = await MemoedSdkCompanion.ConnectAsync(input, output)) {
+            bool failed=false;
+            try { await broken.ExecuteAsync(Effect("first-dispatch-is-unknown").ToJsonString()); }
+            catch(InvalidOperationException error) when(error.Message=="SDK_COMPANION_TRANSPORT_FAILED") { failed=true; }
+            if(!failed)throw new Exception("COMPANION_WRONG_EVENT_ACCEPTED");
+            var written=output.ToString();
+            var unused=JsonNode.Parse(await broken.ExecuteAsync(Effect("never-dispatched-after-fault").ToJsonString()))!;
+            if(unused["type"]!.GetValue<string>()!="sdk_failed"||!unused["noDispatchVerified"]!.GetValue<bool>()||output.ToString()!=written)throw new Exception("COMPANION_FAULTED_CALL_IS_NOT_UNUSED");
+            var measurement=Effect("never-measured-after-fault");measurement["kind"]="measure_input";
+            var unmeasured=JsonNode.Parse(await broken.ExecuteAsync(measurement.ToJsonString()))!;
+            if(unmeasured["type"]!.GetValue<string>()!="input_measurement_failed"||unmeasured.AsObject().ContainsKey("noDispatchVerified")||output.ToString()!=written)throw new Exception("COMPANION_FAULTED_MEASUREMENT_SHAPE");
+        }
         var root=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fixturePath)!,"../.."));
         var entry=Path.Combine(root,"scripts/core/sdk-smoke/companion-fixture.mjs");
         var node=Environment.GetEnvironmentVariable("MEMOED_NODE")??"node";

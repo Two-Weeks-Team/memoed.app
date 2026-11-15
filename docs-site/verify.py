@@ -1,5 +1,6 @@
 """Verify public artifact integrity, links, required guide surfaces and exposure."""
 from html.parser import HTMLParser
+from html import unescape
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,19 @@ import re
 ROOT = Path(__file__).resolve().parent / 'dist'
 manifest = json.loads((ROOT / 'manifest.json').read_text())
 allowed = set(manifest['assets']) | {'manifest.json'}
+
+def scan_views(text):
+    """Inspect the common JSON/JS/HTML spellings without modifying assets."""
+    views = [text]
+    for _ in range(2):
+        decoded = unescape(views[-1])
+        decoded = re.sub(r'\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\\/]))',
+                         lambda m: chr(int(m[1] or m[2], 16)) if m[1] or m[2] else m[3], decoded)
+        if decoded == views[-1]:
+            break
+        views.append(decoded)
+    return views
+
 if {p.name for p in ROOT.iterdir()} != allowed:
     raise SystemExit('Unexpected published file')
 for name, digest in manifest['assets'].items():
@@ -31,12 +45,14 @@ for p in ROOT.iterdir():
                               '/storage/', '/sdcard/', '/data/', '/mnt/',
                               '/Volumes/', '/opt/', '/usr/', '/etc/', '/root/'))
         text = text.replace(path_table, ' ' * len(path_table))
-    if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', text):
-        raise SystemExit('Credential-shaped content: ' + p.name)
-    if any(marker in text for marker in ('/Users/', '/home/', 'C:\\Users\\', 'C:/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
-        raise SystemExit('Private source marker: ' + p.name)
-    if re.search(r'"(?:udid|adbSerial|deviceId)"\s*:\s*"[^"]+"', text):
-        raise SystemExit('Private device identity: ' + p.name)
+    for view in scan_views(text):
+        if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', view):
+            raise SystemExit('Credential-shaped content: ' + p.name)
+        private_view = view.replace('\\', '/').casefold()
+        if any(marker in private_view for marker in ('/users/', '/home/', '/var/folders/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
+            raise SystemExit('Private source marker: ' + p.name)
+        if re.search(r'''(?<![\w])["']?(?:udid|adbserial|device[_-]?id|serialnumber)["']?\s*:\s*["'][^"']+["']''', view, re.IGNORECASE):
+            raise SystemExit('Private device identity: ' + p.name)
 
 class Guide(HTMLParser):
     def __init__(self):

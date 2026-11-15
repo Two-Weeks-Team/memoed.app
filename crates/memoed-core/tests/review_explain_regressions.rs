@@ -1034,3 +1034,280 @@ fn review_e8_sentences_joined_without_a_space_still_count_separately() {
     assert!(!text.contains("Third"), "{text}");
     assert!(template_lines_validate(&p));
 }
+
+// ---- integration-fix-v1: I5 undetected dotted hosts exposed in full after E8 ----
+#[test]
+fn i5_dotted_hosts_without_a_known_tld_are_masked_narrowly() {
+    assert_masked(
+        &[
+            (
+                "Visit evil.co.krU.S. later. Two.",
+                &["evil", "co.kr"],
+                "url",
+                "U.S.",
+            ),
+            (
+                "Server db01.corp.internal is up. Two.",
+                &["db01", "corp", "internal"],
+                "url",
+                "is up",
+            ),
+            (
+                "Visit secret.example.zz then. Two.",
+                &["secret", "example.zz"],
+                "url",
+                "then",
+            ),
+        ],
+        "en",
+    );
+    // Ordinary technical names, versions, initialisms, math and file names stay.
+    for body in [
+        "Use node.js and vue.js today.",
+        "Version 1.2.3 shipped.",
+        "The U.S.A. trip was fine.",
+        "Mr.Smith.Jr arrived.",
+        "Solve x.y.z first.",
+        "Open report.final.pdf and notes.v2.md now.",
+        "Read config.dev.yaml please.",
+        "camelCase.com is masked anyway.",
+        "Token abc.def.ghi.jkl here.",
+        "Call arr.toString and String.toUpperCase now.",
+        "Read this.appState and df.toJSON first.",
+        "Use os.path.join and torch.nn.functional here.",
+        "Try np.linalg.norm or com.google.android today.",
+        "Import java.util.list and self.model.train later.",
+        "Keep backup.2024.sql and movie.part1.mkv and script.min.jsx safe.",
+    ] {
+        let p = packet(&[body], "en");
+        let text = card_text(&p, 0);
+        let r = reasons(&p, 0);
+        if body.starts_with("camelCase") {
+            assert_eq!(r, vec!["url".to_owned()], "{body}: {text}");
+        } else {
+            assert!(r.is_empty(), "{body}: {r:?} {text}");
+        }
+    }
+}
+
+// ---- integration-fix-v1: I9 quoted Windows/UNC path with a spaced final name ----
+#[test]
+fn i9_a_quoted_windows_or_unc_path_is_masked_to_its_closing_quote() {
+    assert_masked(
+        &[
+            (
+                "Path \"C:\\Users\\Synthetic\\Secret Trip Plan.txt\" is stored.",
+                &["Synthetic", "Secret", "Trip", "Plan.txt"],
+                "file_path",
+                "\" is stored",
+            ),
+            (
+                "\"\\\\server\\My Folder\\Travel Diary.txt\" 저장.",
+                &["server", "Folder", "Travel", "Diary"],
+                "file_path",
+                "\" 저장",
+            ),
+            (
+                "Path \u{201C}C:\\Users\\Synthetic\\Secret Trip Plan.txt\u{201D} is stored.",
+                &["Secret", "Trip", "Plan.txt"],
+                "file_path",
+                "\u{201D} is stored",
+            ),
+        ],
+        "en",
+    );
+    // Without a matching closing quote, or without quotes, the end is not widened.
+    let p = packet(
+        &["Path \"C:\\Users\\x\\Secret Trip Plan.txt is stored."],
+        "en",
+    );
+    assert!(
+        card_text(&p, 0).contains("is stored"),
+        "{}",
+        card_text(&p, 0)
+    );
+    let p = packet(&["Path C:\\Temp\\a.txt is stored."], "en");
+    assert!(
+        card_text(&p, 0).contains("is stored"),
+        "{}",
+        card_text(&p, 0)
+    );
+}
+
+#[test]
+fn i9_the_prepare_item_body_does_not_keep_the_quoted_final_name() {
+    use memoed_core::runtime::{
+        ReadCommand, ReadResult, ReadTool, RunSpec, build_explain_packet, build_prepare,
+    };
+    let body = "Path \"C:\\Users\\Synthetic\\Secret Trip Plan.txt\" is stored.";
+    let spec: RunSpec = serde_json::from_value(run_spec(&[body], "en")).unwrap();
+    let read = vec![SourceRef {
+        original_id: "src-0".into(),
+        revision: 1,
+    }];
+    let mut artifact = RuntimeArtifact {
+        sources: read.clone(),
+        ..Default::default()
+    };
+    artifact.read_results.push(ReadResult {
+        command: ReadCommand {
+            tool: ReadTool::GetEvidence,
+            sources: read,
+        },
+        records: spec.records.clone(),
+        receipt_id: "synthetic-read".into(),
+    });
+    let packet = build_explain_packet(&spec, &artifact).unwrap();
+    let prepare = build_prepare(&spec, &artifact, packet.as_ref()).unwrap();
+    let item = &prepare.items[0].body;
+    for hidden in ["Secret", "Trip", "Plan.txt"] {
+        assert!(!item.contains(hidden), "{item}");
+    }
+    assert!(item.contains("\" is stored"), "{item}");
+    // The protected original body, hash and anchor are unchanged.
+    assert_eq!(spec.records[0].content.as_ref().unwrap().body, body);
+}
+
+#[test]
+fn i9_an_unclosed_or_mixed_quote_is_not_widened_across_text() {
+    for (body, kept) in [
+        (
+            "Path \"C:\\Temp\\a.txt is here and \"Bob\" said hi.",
+            "is here and",
+        ),
+        (
+            "Path \"C:\\Temp\\a.txt. Next sentence here. Third \" part.",
+            "Next sentence here.",
+        ),
+        (
+            "Path \u{201C}C:\\Temp\\a b.txt\" mixed\u{201D} end.",
+            "mixed",
+        ),
+    ] {
+        let p = packet(&[body], "en");
+        let text = card_text(&p, 0);
+        assert!(text.contains(kept), "{body:?} -> {text:?}");
+        assert!(reasons(&p, 0).contains(&"file_path".to_owned()), "{body:?}");
+        assert!(template_lines_validate(&p), "{body:?}");
+    }
+}
+
+#[test]
+fn i9_round3_particles_apostrophes_and_abbreviations_inside_quoted_paths_stay_masked() {
+    assert_masked(
+        &[
+            (
+                "경로 \"C:\\Users\\Synthetic\\Secret Trip Plan.txt\"에 저장했다.",
+                &["Secret", "Trip", "Plan.txt"],
+                "file_path",
+                "에 저장했다",
+            ),
+            (
+                "See \"C:\\Users\\Synthetic\\Secret Trip Plan.txt\"'s copy.",
+                &["Secret", "Trip", "Plan.txt"],
+                "file_path",
+                "copy",
+            ),
+            (
+                "See \"C:\\a b\\c d.txt\"said now.",
+                &["c d.txt", "d.txt"],
+                "file_path",
+                "now",
+            ),
+            (
+                "See \"C:\\Users\\O'Brien\\Secret Trip Plan.txt\" now.",
+                &["Brien", "Secret", "Trip"],
+                "file_path",
+                "now",
+            ),
+            (
+                "See \"C:\\Users\\Kim\\Mr. Kim Trip.txt\" now.",
+                &["Kim Trip", "Trip.txt"],
+                "file_path",
+                "now",
+            ),
+        ],
+        "ko",
+    );
+}
+
+#[test]
+fn i5_round3_glued_words_after_confident_domains_and_code_identifiers() {
+    assert_masked(
+        &[
+            (
+                "Visit evil.co.krHello later.",
+                &["evil", "co.kr"],
+                "url",
+                "later",
+            ),
+            ("Visit naver.comUSA later.", &["naver"], "url", "later"),
+            (
+                "Ping db01.corp.internal now.",
+                &["db01", "corp"],
+                "url",
+                "now",
+            ),
+        ],
+        "en",
+    );
+    for body in [
+        "Call arr.toString now.",
+        "Run test.utils.run and home.page.view now.",
+        "Use local.storage.get today.",
+        "Open foo.test.tsx and Button.test.jsx now.",
+    ] {
+        let p = packet(&[body], "en");
+        assert!(
+            reasons(&p, 0).is_empty(),
+            "{body}: {:?} {}",
+            reasons(&p, 0),
+            card_text(&p, 0)
+        );
+    }
+}
+
+#[test]
+fn round4_infra_hosts_code_identifiers_single_quoted_names_and_straddled_links() {
+    assert_masked(
+        &[
+            (
+                "Ping db01.internal.hana.zz now.",
+                &["db01", "internal", "hana"],
+                "url",
+                "now",
+            ),
+            (
+                "Ping api.corp.acme.cloud now.",
+                &["api.corp", "acme"],
+                "url",
+                "now",
+            ),
+            (
+                "See 'C:\\Users\\O'Brien\\Secret Trip Plan.txt' now.",
+                &["Brien", "Secret", "Trip", "Plan.txt"],
+                "file_path",
+                "now",
+            ),
+            (
+                "Path 'C:\\Temp\\a b.txt at https://site.example.com/Kim'sSecretToken9 end.",
+                &["SecretToken9", "site.example", "b.txt"],
+                "file_path",
+                "end",
+            ),
+        ],
+        "en",
+    );
+    for body in [
+        "Call this.items.toString and obj.value.toFixed now.",
+        "Read user.profile.meData and list.stream.toList now.",
+    ] {
+        let p = packet(&[body], "en");
+        assert!(
+            reasons(&p, 0).is_empty(),
+            "{body}: {:?} {}",
+            reasons(&p, 0),
+            card_text(&p, 0)
+        );
+    }
+}

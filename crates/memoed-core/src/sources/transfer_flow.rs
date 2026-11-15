@@ -754,6 +754,21 @@ fn cancel_effect(s: &TransferState) -> TransferEffect {
         },
     }
 }
+// Cancellation may be queued behind an owned cleanup command. Activate it
+// only after that command settles; a known historical receipt needs no cancel.
+fn resume_queued_cancel(s: &mut TransferState) {
+    if s.pending.is_none()
+        && s.receipt_id.is_none()
+        && let Some(command) = s
+            .outbox
+            .iter()
+            .find(|c| !c.claimed && matches!(c.effect, TransferEffect::CancelOperation { .. }))
+    {
+        s.pending = Some(command.effect.clone());
+        s.phase = TransferPhase::Cancelling;
+        s.reason = Some("cancellation_requested".into());
+    }
+}
 pub fn withhold_transfer_view(s: &TransferState) -> CoreResult<TransferView> {
     validate(s)?;
     let mut v = view(s);
@@ -957,7 +972,41 @@ pub fn advance_transfer(
             gate(&mut s, now, clock, &a);
         }
         TransferEvent::Cancel {} => {
-            if !matches!(s.phase, TransferPhase::HandedOff | TransferPhase::Synced) {
+            let cancellation_requested = s
+                .outbox
+                .iter()
+                .any(|c| matches!(c.effect, TransferEffect::CancelOperation { .. }));
+            let cleaning = s.pending.as_ref().is_some_and(|p| {
+                matches!(
+                    p,
+                    TransferEffect::CleanupPreparedCopies { .. }
+                        | TransferEffect::InspectPreparedCopies { .. }
+                )
+            });
+            if cleaning && !matches!(s.phase, TransferPhase::HandedOff | TransferPhase::Synced) {
+                // Keep the in-flight cleanup/inspection identity while recording
+                // the first cancellation, including its publication veto.
+                s.publication_veto = true;
+                if s.dispatched && s.receipt_id.is_none() && !cancellation_requested {
+                    if s.outbox.len() < 24 {
+                        s.outbox.push(TransferCommand {
+                            effect: cancel_effect(&s),
+                            claimed: false,
+                        });
+                    } else {
+                        s.reason = Some("local_command_limit_cancel_not_dispatched".into());
+                    }
+                }
+            }
+            if !matches!(
+                s.phase,
+                TransferPhase::HandedOff
+                    | TransferPhase::Synced
+                    | TransferPhase::Cancelled
+                    | TransferPhase::Cancelling
+            ) && !(terminal(s.phase) && cancellation_requested)
+                && !cleaning
+            {
                 s.publication_veto = true;
                 let active_copy = s.pending.as_ref().is_some_and(|p| {
                     matches!(p, TransferEffect::PrepareOriginalCopy { .. })
@@ -1047,7 +1096,15 @@ pub fn advance_transfer(
                 return Err(ErrorCode::OriginalMismatch.into());
             }
             s.receipt_id = Some(receipt_id);
-            s.pending = None;
+            if !s.pending.as_ref().is_some_and(|p| {
+                matches!(
+                    p,
+                    TransferEffect::CleanupPreparedCopies { .. }
+                        | TransferEffect::InspectPreparedCopies { .. }
+                )
+            }) {
+                s.pending = None;
+            }
             s.phase = TransferPhase::HandedOff;
             s.reason = Some("os_handoff_delivery_unconfirmed".into());
         }
@@ -1069,7 +1126,15 @@ pub fn advance_transfer(
                 return Err(ErrorCode::OriginalMismatch.into());
             }
             s.receipt_id = Some(receipt_id);
-            s.pending = None;
+            if !s.pending.as_ref().is_some_and(|p| {
+                matches!(
+                    p,
+                    TransferEffect::CleanupPreparedCopies { .. }
+                        | TransferEffect::InspectPreparedCopies { .. }
+                )
+            }) {
+                s.pending = None;
+            }
             s.phase = TransferPhase::Synced;
             s.last_server_sequence = server_sequence;
             s.reason = None;
@@ -1194,6 +1259,7 @@ pub fn advance_transfer(
             }
         }
     }
+    resume_queued_cancel(&mut s);
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;
@@ -1260,6 +1326,7 @@ pub fn restore_transfer(
         s.reason = Some("restored_dispatched_transfer_requires_reconciliation".into());
         s.pending = None;
     }
+    resume_queued_cancel(&mut s);
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;

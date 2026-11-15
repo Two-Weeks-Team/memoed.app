@@ -55,6 +55,206 @@ fn copied_original() -> Value {
 }
 
 #[test]
+fn first_cancel_during_cleanup_vetoes_late_receipts_and_preserves_owed_cancellation() {
+    for purpose in ["share", "sync"] {
+        for inspect in [false, true] {
+            for late_receipt in [false, true] {
+                let mut spec = input(purpose, false);
+                spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+                let mut r = begin(spec);
+                let a = authority(&r, purpose == "sync", purpose == "share", false);
+                r = prepare(&r, a.clone());
+                let copy = json!({"source":r["effect"]["source"],"originalSha256":r["effect"]["originalSha256"],"sha256":r["effect"]["originalSha256"],"bytes":r["effect"]["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"owned-copy"});
+                r = op(&r, "source_transfer_advance", Some(json!({"type":"original_copy_prepared","effectId":r["effect"]["id"],"copy":copy})), a, 20)["result"].clone();
+                let a = authority(&r, purpose == "sync", purpose == "share", false);
+                r = op(&r, "source_transfer_advance", Some(json!({"type":"reviewed","payloadSha256":r["state"]["preview"]["payloadSha256"]})), a.clone(), 20)["result"].clone();
+                r = prepare(&r, a.clone());
+                let dispatch = r["effect"].clone();
+                r = op(
+                    &r,
+                    "source_transfer_advance",
+                    Some(
+                        json!({"type":"effect_failed","effectId":dispatch["id"],"error":"unknown"}),
+                    ),
+                    a.clone(),
+                    20,
+                )["result"]
+                    .clone();
+                r = op(
+                    &r,
+                    "source_transfer_advance",
+                    Some(json!({"type":"cleanup_requested"})),
+                    a.clone(),
+                    20,
+                )["result"]
+                    .clone();
+                r = prepare(&r, a.clone());
+                if inspect {
+                    r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+                    r = prepare(&r, a.clone());
+                }
+                let cleanup = r["effect"].clone();
+                let before = r["state"]["outbox"].clone();
+                r = op(
+                    &r,
+                    "source_transfer_advance",
+                    Some(json!({"type":"cancel"})),
+                    a.clone(),
+                    20,
+                )["result"]
+                    .clone();
+                assert_eq!(r["state"]["publicationVeto"], true, "{r}");
+                assert_eq!(r["state"]["pending"], cleanup);
+                assert_eq!(
+                    &r["state"]["outbox"].as_array().unwrap()[..before.as_array().unwrap().len()],
+                    before.as_array().unwrap()
+                );
+                assert_eq!(
+                    r["state"]["outbox"].as_array().unwrap().len(),
+                    before.as_array().unwrap().len() + 1
+                );
+                let queued = r["state"]["outbox"].clone();
+                // Repeated cancel neither loses the first request nor replaces cleanup.
+                r = op(
+                    &r,
+                    "source_transfer_advance",
+                    Some(json!({"type":"cancel"})),
+                    a.clone(),
+                    20,
+                )["result"]
+                    .clone();
+                assert_eq!(r["state"]["pending"], cleanup);
+                assert_eq!(r["state"]["outbox"], queued);
+                if late_receipt {
+                    let mut event = json!({"type":if purpose == "share" {"handoff_accepted"} else {"sync_committed"},"effectId":dispatch["id"],"payloadSha256":dispatch["payloadSha256"],"receiptId":"late-receipt"});
+                    if purpose == "sync" {
+                        event["serverSequence"] = json!(1);
+                    }
+                    let out = op(&r, "source_transfer_advance", Some(event), a.clone(), 20);
+                    assert_eq!(out["ok"], true, "{out}");
+                    r = out["result"].clone();
+                    assert_eq!(r["view"]["current"], false);
+                    assert_eq!(r["view"]["delivered"], false);
+                    assert_eq!(r["state"]["pending"], cleanup);
+                }
+                let event = if inspect {
+                    json!({"type":"copy_cleanup_observed","effectId":cleanup["id"],"remainingHandles":[]})
+                } else {
+                    json!({"type":"copies_cleaned","effectId":cleanup["id"],"removedHandles":cleanup["handles"]})
+                };
+                let out = op(&r, "source_transfer_advance", Some(event), a.clone(), 20);
+                assert_eq!(out["ok"], true, "{out}");
+                r = out["result"].clone();
+                assert_eq!(r["view"]["cleanupRequired"], false);
+                let next = prepare(&r, a.clone());
+                if late_receipt {
+                    assert!(next["effect"].is_null(), "{next}");
+                } else {
+                    assert_eq!(next["effect"]["kind"], "cancel_operation", "{next}");
+                    let out = op(
+                        &next,
+                        "source_transfer_advance",
+                        Some(
+                            json!({"type":"cancellation_finished","effectId":next["effect"]["id"]}),
+                        ),
+                        a.clone(),
+                        20,
+                    );
+                    assert_eq!(out["ok"], true, "{out}");
+                    r = out["result"].clone();
+                    assert_eq!(r["view"]["phase"], "unknown");
+                    r = op(
+                        &r,
+                        "source_transfer_advance",
+                        Some(json!({"type":"cancel"})),
+                        a.clone(),
+                        20,
+                    )["result"]
+                        .clone();
+                    assert!(prepare(&r, a)["effect"].is_null());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_repeated_cancel_preserves_unknown_transfer_and_the_existing_cleanup_command() {
+    for purpose in ["sync", "share"] {
+        let mut r = begin(input(purpose, true));
+        let a = authority(&r, purpose == "sync", purpose == "share", false);
+        r = prepare(&r, a.clone());
+        r = op(
+            &r,
+            "source_transfer_advance",
+            Some(json!({"type":"cancel"})),
+            a.clone(),
+            20,
+        )["result"]
+            .clone();
+        r = prepare(&r, a.clone());
+        let done = op(
+            &r,
+            "source_transfer_advance",
+            Some(json!({"type":"cancellation_finished","effectId":r["effect"]["id"]})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(done["ok"], true, "{done}");
+        r = done["result"].clone();
+        assert_eq!(r["view"]["phase"], "unknown");
+        let before = r["state"]["outbox"].clone();
+        let again = op(
+            &r,
+            "source_transfer_advance",
+            Some(json!({"type":"cancel"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(again["ok"], true, "{again}");
+        r = again["result"].clone();
+        assert_eq!(r["view"]["phase"], "unknown", "{r}");
+        assert_eq!(r["state"]["outbox"], before);
+        assert!(prepare(&r, a)["effect"].is_null());
+    }
+    let mut r = copied_original();
+    let a = authority(&r, false, true, false);
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    r = prepare(&r, a.clone());
+    let cleanup = r["effect"].clone();
+    let before = r["state"]["outbox"].clone();
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    assert_eq!(r["state"]["pending"], cleanup);
+    assert_eq!(r["state"]["outbox"], before);
+    let done = op(
+        &r,
+        "source_transfer_advance",
+        Some(
+            json!({"type":"copies_cleaned","effectId":cleanup["id"],"removedHandles":cleanup["handles"]}),
+        ),
+        a,
+        20,
+    );
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["result"]["view"]["phase"], "cancelled");
+    assert_eq!(done["result"]["view"]["cleanupRequired"], false);
+}
+
+#[test]
 fn repeated_cleanup_preserves_inflight_cleanup_and_inspection_before_querying_the_next_copy() {
     for inspect in [false, true] {
         let mut spec = input("share", false);

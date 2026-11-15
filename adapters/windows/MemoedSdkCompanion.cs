@@ -58,13 +58,15 @@ public sealed class MemoedSdkCompanion : IAsyncDisposable
         ObjectDisposedException.ThrowIf(disposed,this);
         var value=JsonNode.Parse(effect) as JsonObject ?? throw new InvalidOperationException();
         var id=value["id"]?.GetValue<string>() ?? throw new InvalidOperationException();
-        string Undispatched(){bool measuring=value["kind"]?.GetValue<string>()=="measure_input";
-            var result=new JsonObject { ["type"]=measuring?"input_measurement_failed":"sdk_failed",["effectId"]=id,["error"]="deadline" };
+        string Undispatched(string error="deadline"){bool measuring=value["kind"]?.GetValue<string>()=="measure_input";
+            var result=new JsonObject { ["type"]=measuring?"input_measurement_failed":"sdk_failed",["effectId"]=id,["error"]=error };
             if(!measuring)result["noDispatchVerified"]=true;return result.ToJsonString();}
         bool acquired=false,dispatchStarted=false;
         try {
             await serial.WaitAsync(cancellation);acquired=true;
-            if(faulted)throw new InvalidOperationException("SDK_COMPANION_FAULTED");
+            // The earlier dispatched request stays uncertain. This new effect
+            // cannot reach a faulted stream, so it consumes no SDK attempt.
+            if(faulted)return Undispatched("network");
             using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
             // Cancellation before dispatch cannot send an execute frame.
             linked.Token.ThrowIfCancellationRequested();

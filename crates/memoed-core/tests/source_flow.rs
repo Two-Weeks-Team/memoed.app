@@ -78,6 +78,192 @@ fn ingested() -> Value {
 }
 
 #[test]
+fn a_failed_tombstone_purge_waits_for_explicit_recovery_instead_of_spinning_the_pump() {
+    for kind in ["delete", "revoke"] {
+        for stop in ["none", "cancel", "deadline"] {
+            let mut r = prepare(&ack(&prepare(&begin(
+                json!({"type":kind,"source":source(),"recordedAtMs":1100}),
+            ))));
+            r = send(
+                &r,
+                json!({"type":"effect_failed","effectId":r["effect"]["id"],"error":"unknown"}),
+            );
+            let now = if stop == "deadline" { 1000 } else { 20 };
+            let mut a = auth(&r);
+            a["observedAtMs"] = json!(now);
+            if stop != "none" {
+                r = op(
+                    &r,
+                    "source_advance",
+                    Some(json!({"type":if stop=="cancel" {"cancel"} else {"tick"}})),
+                    a.clone(),
+                    now,
+                )["result"]
+                    .clone();
+            }
+            let before = r["state"]["outbox"].as_array().unwrap().len();
+            for _ in 0..4 {
+                let out = op(&r, "source_prepare_effect", None, a.clone(), now);
+                assert_eq!(out["ok"], true, "{out}");
+                r = out["result"].clone();
+                assert!(
+                    r["effect"].is_null(),
+                    "{kind}/{stop}: an unknown purge cannot automatically retry: {r}"
+                );
+            }
+            assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), before);
+            assert_eq!(r["view"]["canRetry"], true);
+            r = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"retry"})),
+                a.clone(),
+                now,
+            )["result"]
+                .clone();
+            r = op(&r, "source_prepare_effect", None, a.clone(), now)["result"].clone();
+            assert_eq!(r["effect"]["kind"], "query_receipt");
+            r = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"receipt_absent","effectId":r["effect"]["id"]})),
+                a.clone(),
+                now,
+            )["result"]
+                .clone();
+            assert_eq!(r["view"]["canRetry"], true);
+            for _ in 0..4 {
+                r = op(&r, "source_prepare_effect", None, a.clone(), now)["result"].clone();
+                assert!(
+                    r["effect"].is_null(),
+                    "negative receipt is not retry authorization: {r}"
+                );
+            }
+            r = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"retry"})),
+                a.clone(),
+                now,
+            )["result"]
+                .clone();
+            r = op(&r, "source_prepare_effect", None, a.clone(), now)["result"].clone();
+            assert_eq!(r["effect"]["kind"], "apply_index");
+            let out = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"receipt","effectId":r["effect"]["id"],"receipt":receipt(&r)})),
+                a,
+                now,
+            );
+            assert_eq!(out["ok"], true, "{out}");
+            assert_eq!(out["result"]["view"]["purged"], true);
+            assert_eq!(
+                out["result"]["view"]["phase"],
+                match stop {
+                    "cancel" => "cancelled",
+                    "deadline" => "expired",
+                    _ => "complete",
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn negative_or_failed_tombstone_reads_never_trigger_prepare_driven_requeries() {
+    for committed in [false, true] {
+        let mut r = prepare(&begin(
+            json!({"type":"delete","source":source(),"recordedAtMs":1100}),
+        ));
+        if committed {
+            r = prepare(&ack(&r));
+        }
+        let target = r["effect"]["id"].clone();
+        r = send(
+            &r,
+            json!({"type":"effect_failed","effectId":target,"error":"unknown"}),
+        );
+        r = send(&r, json!({"type":"cancel"}));
+        for failed_read in [true, false] {
+            let before = r["state"]["outbox"].as_array().unwrap().len();
+            for _ in 0..4 {
+                r = prepare(&r);
+                assert!(r["effect"].is_null());
+            }
+            assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), before);
+            assert_eq!(r["view"]["canRetry"], true);
+            r = prepare(&send(&r, json!({"type":"retry"})));
+            assert_eq!(r["effect"]["kind"], "query_receipt");
+            assert_eq!(r["effect"]["targetId"], target);
+            r = send(
+                &r,
+                if failed_read {
+                    json!({"type":"effect_failed","effectId":r["effect"]["id"],"error":"unknown"})
+                } else {
+                    json!({"type":"receipt_absent","effectId":r["effect"]["id"]})
+                },
+            );
+        }
+        let before = r["state"]["outbox"].as_array().unwrap().len();
+        for _ in 0..4 {
+            r = prepare(&r);
+            assert!(r["effect"].is_null());
+        }
+        assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), before);
+        let out = op(&r, "source_restore", None, auth(&r), 20);
+        assert_eq!(out["ok"], true, "{out}");
+        r = prepare(&out["result"]);
+        assert_eq!(
+            r["effect"]["kind"],
+            if committed {
+                "apply_index"
+            } else {
+                "query_receipt"
+            }
+        );
+        assert_eq!(r["view"]["phase"], "cancelled");
+    }
+}
+
+#[test]
+fn an_exact_late_index_receipt_finishes_a_source_even_after_the_command_limit() {
+    let mut r = prepare(&ack(&prepare(&ack(&prepare(&ingested())))));
+    let known = receipt(&r);
+    let a = auth(&r);
+    let mut last = r["effect"].clone();
+    loop {
+        r = send(
+            &r,
+            json!({"type":"effect_failed","effectId":last["id"],"error":"unknown"}),
+        );
+        r = op(&r, "source_restore", None, a.clone(), 20)["result"].clone();
+        if r["state"]["pending"].is_null() {
+            break;
+        }
+        r = prepare(&r);
+        r = send(
+            &r,
+            json!({"type":"receipt_absent","effectId":r["effect"]["id"]}),
+        );
+        r = send(&r, json!({"type":"retry"}));
+        if r["state"]["pending"].is_null() {
+            break;
+        }
+        r = prepare(&r);
+        last = r["effect"].clone();
+    }
+    assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 24);
+    r = send(
+        &r,
+        json!({"type":"receipt","effectId":last["id"],"receipt":known}),
+    );
+    assert_eq!(r["view"]["phase"], "complete", "{r}");
+    assert_eq!(r["view"]["indexed"], true);
+    assert_eq!(r["view"]["recoveryRequired"], false);
+}
+
+#[test]
 fn original_source_transaction_and_index_are_three_distinct_receipted_stages() {
     let r = ingested();
     assert_eq!(r["state"]["pending"]["kind"], "stage_original");

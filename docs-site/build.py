@@ -55,7 +55,7 @@ manifest = {'schemaVersion': 1, 'sourceHead': head, 'wasmBuildHead': identity['s
             'workingTreeDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT)),
             'wasmProfile': identity['profile'], 'compilerPathsRemapped': identity['compilerPathsRemapped'],
             'publicationSourceHashes': {name: hashlib.sha256(source.read_bytes()).hexdigest() for name, source in files.items()},
-            'generatedInputHashes': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in ('fixtures/core/vectors.json', 'docs-site/site/local-sdk.mjs', 'docs-site/bundle-sdk.mjs', 'docs-site/package-lock.json', 'scripts/core/sdk-smoke/package-lock.json', 'adapters/web/firebase-port.mjs')},
+            'generatedInputHashes': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in ('fixtures/core/vectors.json', 'docs-site/site/local-sdk.mjs', 'docs-site/bundle-sdk.mjs', 'docs-site/vendor/idb-LICENSE.txt', 'docs-site/package-lock.json', 'scripts/core/sdk-smoke/package-lock.json', 'adapters/web/firebase-port.mjs')},
             'rustTreeSha256': identity['rustTreeSha256'], 'builtAt': datetime.now(timezone.utc).isoformat(),
             'toolchains': {'rust': '1.100.0', 'wasmBindgen': '0.2.130', 'wrangler': '4.162.0', 'esbuild': '0.28.2', 'firebase': '13.3.0'},
             'example': 'default: real Rust WASM with synthetic SDK/Store; optional one local-only SDK call on an already-ready Chrome model, no credentials/cloud',

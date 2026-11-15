@@ -182,6 +182,13 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     }
     Ok(())
 }
+/// Explain packet policies produced by an earlier release of the literal
+/// projection contract (64d43ff wrote `explain-literal@4`). Their artifacts are
+/// not valid under the current policy: they restore hidden as `invalidated`,
+/// are never published or re-sent, and are never migrated into a current
+/// packet. Any other unknown policy still fails validation.
+const SUPERSEDED_EXPLAIN_POLICIES: &[&str] = &["explain-literal@4"];
+const SUPERSEDED_REASON: &str = "artifact_policy_superseded";
 fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
     Some(match effect {
         Effect::ReadTool { .. } => RecoveryKind::ReadTool,
@@ -194,6 +201,86 @@ fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
     })
 }
 impl RunState {
+    fn policy_superseded(&self) -> bool {
+        self.artifact
+            .explain_packet
+            .as_ref()
+            .is_some_and(|p| SUPERSEDED_EXPLAIN_POLICIES.contains(&p.policy_version.as_str()))
+    }
+    /// A superseded packet is accepted only in the exact shape 64d43ff could
+    /// write: a literal Explain/Prepare run past its last step, intact packet
+    /// and decision digests, locale/query bound to the spec, cards and Prepare
+    /// items naming actually read sources, and evidence bound to the scope's
+    /// content versions. Excerpt wording cannot be recomputed under the old
+    /// policy; it is never published or re-sent (`finish`, `supersede`).
+    fn superseded_packet_bound(&self) -> CoreResult<bool> {
+        let Some(packet) = &self.artifact.explain_packet else {
+            return Ok(false);
+        };
+        let sha = |v: &serde_json::Value| -> CoreResult<String> {
+            Ok(crate::content::sha256(
+                &serde_json::to_vec(v).map_err(|_| ErrorCode::InternalError)?,
+            ))
+        };
+        let mut value = serde_json::to_value(packet).map_err(|_| ErrorCode::InternalError)?;
+        value
+            .as_object_mut()
+            .ok_or(ErrorCode::InternalError)?
+            .remove("packetSha256");
+        let cards = serde_json::to_value(&packet.cards).map_err(|_| ErrorCode::InternalError)?;
+        let read = |source: &SourceRef| {
+            self.artifact.sources.contains(source)
+                && self
+                    .artifact
+                    .read_results
+                    .iter()
+                    .flat_map(|r| &r.records)
+                    .any(|r| r.original.id == source.original_id && r.revision == source.revision)
+        };
+        Ok(matches!(
+            self.spec.kind,
+            WorkflowKind::TextGoal | WorkflowKind::PttGoal | WorkflowKind::Prepare
+        ) && self.current_task().is_none()
+            && self.read_queue.is_empty()
+            && packet.locale == self.spec.locale
+            && packet.query_digest
+                == crate::content::sha256(self.spec.input_text.as_deref().unwrap_or("").as_bytes())
+            && packet.cards.len() == self.artifact.sources.len().min(8)
+            && packet.omitted_candidates == self.artifact.sources.len().saturating_sub(8)
+            && packet.decision_digest == sha(&cards)?
+            && packet.packet_sha256 == sha(&value)?
+            && packet.cards.iter().enumerate().all(|(x, card)| {
+                card.id == format!("C{}", x + 1)
+                    && card
+                        .evidence
+                        .as_ref()
+                        .is_none_or(|e| e.id == format!("E{}", x + 1))
+                    && self.artifact.sources.get(x) == Some(&card.source)
+                    && read(&card.source)
+                    && card.evidence.as_ref().is_none_or(|e| {
+                        self.spec.scope.source_versions.iter().any(|v| {
+                            v.source_id == card.source.original_id
+                                && v.content_revision == e.content_revision
+                                && v.content_digest == e.content_digest
+                        })
+                    })
+            })
+            && self.artifact.prepare.as_ref().is_none_or(|prepare| {
+                self.spec.kind == WorkflowKind::Prepare
+                    && prepare.packet_sha256.as_deref() == Some(packet.packet_sha256.as_str())
+                    && prepare.items.len() == self.artifact.sources.len().min(8)
+                    && prepare.omitted_candidates == self.artifact.sources.len().saturating_sub(8)
+                    && prepare.items.iter().enumerate().all(|(x, item)| {
+                        self.artifact.sources.get(x) == Some(&item.source) && read(&item.source)
+                    })
+            }))
+    }
+    /// End a superseded run without executing its outbox: a host effect is
+    /// interrupted and cancelled, an idle run becomes `invalidated`.
+    fn supersede(&mut self) {
+        self.stop(RunStatus::Invalidated);
+        self.reason = Some(SUPERSEDED_REASON.into());
+    }
     fn id(&self) -> String {
         format!("{}:{}", self.spec.run_id, self.revision)
     }
@@ -381,12 +468,21 @@ impl RunState {
             processed_steps: self.step_index,
             total_steps: step_tasks(&self.spec).len() as u16,
             ledger: self.ledger.clone(),
-            artifact: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
-                .then(|| self.artifact.publishable()),
+            artifact: (matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+                && !self.policy_superseded())
+            .then(|| self.artifact.publishable()),
             verified_at_ms: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
                 .then_some(self.last_now_ms),
         };
         let recovery_effects = self.recovery_effects();
+        let mut view = view;
+        if self.policy_superseded()
+            && matches!(self.status, RunStatus::Completed | RunStatus::Partial)
+        {
+            view.status = RunStatus::Invalidated;
+            view.reason = Some(SUPERSEDED_REASON.into());
+            view.verified_at_ms = None;
+        }
         RuntimeResult {
             effect: self.pending.clone(),
             state: self,
@@ -413,11 +509,13 @@ impl RunState {
                 }
             }
         }
-        if let (Some(id), Some(kind)) = (
-            &self.interrupted_host_effect_id,
-            self.interrupted_host_effect_kind
-                .or_else(|| self.legacy_interrupted_kind()),
-        ) && pending != Some(id.as_str())
+        if !self.cleanup_pending()
+            && let (Some(id), Some(kind)) = (
+                &self.interrupted_host_effect_id,
+                self.interrupted_host_effect_kind
+                    .or_else(|| self.legacy_interrupted_kind()),
+            )
+            && pending != Some(id.as_str())
         {
             out.push(RecoveryEffect {
                 effect_id: id.clone(),
@@ -569,6 +667,13 @@ impl RunState {
             self.pending = Some(Effect::RefreshAuthority { id: self.id() });
             return;
         }
+        if self.policy_superseded() {
+            // Never rebuild or commit a past-policy artifact.
+            self.pending = None;
+            self.status = RunStatus::Invalidated;
+            self.reason = Some(SUPERSEDED_REASON.into());
+            return;
+        }
         if self.spec.kind == WorkflowKind::Prepare {
             match super::build_explain_packet(&self.spec, &self.artifact).and_then(|packet| {
                 let prepare = super::build_prepare(&self.spec, &self.artifact, packet.as_ref())?;
@@ -678,7 +783,13 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
         return Err(ErrorCode::InvalidState.into());
     }
     if let Some(packet) = &s.artifact.explain_packet {
-        if super::build_explain_packet(&s.spec, &s.artifact)?.as_ref() != Some(packet) {
+        if s.policy_superseded() {
+            // Kept as protected history only (see SUPERSEDED_EXPLAIN_POLICIES);
+            // its 64d43ff shape and bindings are still validated.
+            if !s.superseded_packet_bound()? {
+                return Err(ErrorCode::InvalidState.into());
+            }
+        } else if super::build_explain_packet(&s.spec, &s.artifact)?.as_ref() != Some(packet) {
             return Err(ErrorCode::InvalidState.into());
         }
         let expected = super::template_lines(packet);
@@ -701,8 +812,13 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     }
     if let Some(prepare) = &s.artifact.prepare
         && (s.spec.kind != WorkflowKind::Prepare
-            || *prepare
-                != super::build_prepare(&s.spec, &s.artifact, s.artifact.explain_packet.as_ref())?)
+            || (!s.policy_superseded()
+                && *prepare
+                    != super::build_prepare(
+                        &s.spec,
+                        &s.artifact,
+                        s.artifact.explain_packet.as_ref(),
+                    )?))
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -746,6 +862,16 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
             .is_some_and(|id| !effect_field(id))
         || (s.interrupted_host_effect_kind.is_some() && s.interrupted_host_effect_id.is_none())
         || s.interrupted_host_effect_kind == Some(RecoveryKind::ReserveAttempts)
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // A terminal run has no executable outbox other than its cleanup, and a
+    // pending commit carries exactly the state's own publishable artifact.
+    if s.terminal() && s.pending.is_some() && !s.cleanup_pending() {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if let Some(Effect::CommitArtifact { artifact, .. }) = &s.pending
+        && **artifact != s.artifact.publishable()
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -799,6 +925,11 @@ pub fn advance_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
+    if s.policy_superseded() && !s.cleanup_pending() && !s.terminal() {
+        // Never execute a superseded outbox; a running cleanup still completes.
+        s.supersede();
+        return Ok(s.finish());
+    }
     let event = match event {
         RuntimeEvent::SdkReturned {
             effect_id,
@@ -859,7 +990,10 @@ pub fn advance_run(
             Some(Effect::CancelOperation { .. } | Effect::ReleaseReservation { .. }) => {
                 s.pending = None;
                 s.status = RunStatus::CleanupFailed;
-                s.reason = Some("cleanup_failed".into());
+                // A recorded privacy violation stays the visible reason.
+                if s.terminal_after_cleanup != Some(RunStatus::PrivacyViolation) {
+                    s.reason = Some("cleanup_failed".into());
+                }
                 return Ok(s.finish());
             }
             Some(Effect::ReserveAttempts { .. }) => {
@@ -895,7 +1029,10 @@ pub fn advance_run(
         // Accounting can be repaired after execution has expired. Publishing a
         // cached artifact still requires current source/consent authority,
         // independently of the old execution lease.
-        if matches!(s.status, RunStatus::Completed | RunStatus::Partial)
+        if matches!(s.status, RunStatus::Completed | RunStatus::Partial) && s.policy_superseded() {
+            s.status = RunStatus::Invalidated;
+            s.reason = Some(SUPERSEDED_REASON.into());
+        } else if matches!(s.status, RunStatus::Completed | RunStatus::Partial)
             && !s.revalidate_artifact_authority(authority, now)
         {
             s.status = RunStatus::Invalidated;
@@ -1073,6 +1210,24 @@ pub fn advance_run(
             s.next_effect();
         }
         return Ok(s.finish());
+    }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+        && s.cleanup_pending()
+    {
+        // The cleanup outbox is live: applying the fact now would bump the
+        // revision under the pending cleanup id. The host has journaled it;
+        // Core projects it once the cleanup has finished (`recovery_effects`).
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
     }
     if let RuntimeEvent::HostCompleted {
         effect_id,
@@ -2047,6 +2202,13 @@ pub fn prepare_effect(
     if !valid_number(now) || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
+    if state.policy_superseded() && !state.cleanup_pending() && !state.terminal() {
+        let mut s = state.clone();
+        s.revision += 1;
+        s.last_now_ms = now;
+        s.supersede();
+        return Ok(s.finish());
+    }
     if state.cleanup_pending() || state.terminal() {
         let mut result = state.clone().finish();
         result.view.can_retry_cleanup |= state.cleanup_pending() && now >= state.deadline();
@@ -2124,7 +2286,11 @@ pub fn restore_run(
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
-    if !s.revalidate_artifact_authority(authority, now) {
+    if s.policy_superseded() {
+        // A past-policy artifact is kept protected but never shown again.
+        s.status = RunStatus::Invalidated;
+        s.reason = Some(SUPERSEDED_REASON.into());
+    } else if !s.revalidate_artifact_authority(authority, now) {
         s.status = RunStatus::Invalidated;
         s.reason = Some("artifact_authority_changed".into());
     } else {

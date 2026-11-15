@@ -329,7 +329,63 @@ def run():
                     finally:
                         store.close()
                 assert not cleanup_root.exists()
-    print(f'{calls} identical actual {proof_surfaces} decisions; SQLite TX+WAL/FTS+atomic file; commit ACK-loss/reopen/receipt-only recovery; correction/reindex; tombstone/purge/owned cleanup PASS. Synthetic local Store, no Firebase/OS protection certification.')
+    for kind in ('delete', 'revoke'):
+        for stop in ('none', 'cancel', 'deadline'):
+            with tempfile.TemporaryDirectory(prefix='memoed-purge-lock-proof-') as temporary:
+                root = Path(temporary)
+                store = ProofStore(root)
+                try:
+                    result = begin(store, 'ingest-lock-proof', dict(type='ingest', source=FIXTURE['source']))
+                    for _ in range(3):
+                        result = step(store, result)
+                    result = begin(store, 'purge-lock-proof', dict(type=kind, source=result['state']['source'], recordedAtMs=1794691000002))
+                    result = step(store, result)
+                    result = transition(store, result, 'source_prepare_effect')
+                    effect = result['effect']
+                    store.cache.execute('PRAGMA busy_timeout=10')
+                    blocker = sqlite3.connect(root / 'cache.sqlite')
+                    try:
+                        blocker.execute('BEGIN IMMEDIATE')
+                        try:
+                            store.execute(effect)
+                        except sqlite3.OperationalError as error:
+                            assert 'locked' in str(error).lower()
+                        else:
+                            raise AssertionError('real locked cache unexpectedly accepted purge')
+                    finally:
+                        blocker.rollback()
+                        blocker.close()
+                    result = transition(store, result, 'source_advance', dict(type='effect_failed', effectId=effect['id'], error='unknown'))
+                    now = 1000 if stop == 'deadline' else 20
+                    if stop != 'none':
+                        result = transition(store, result, 'source_advance', dict(type='cancel' if stop == 'cancel' else 'tick'), now)
+                    before = len(result['state']['outbox'])
+                    for _ in range(4):
+                        result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                        assert result['effect'] is None and len(result['state']['outbox']) == before
+                    assert result['view']['canRetry'] and result['view']['recoveryRequired']
+                    assert (root / 'owned-original.blob').exists()
+                    assert store.cache.execute('SELECT count(*) FROM search').fetchone()[0] == 1
+                    store.close()
+                    store = ProofStore(root)
+                    result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('purge-lock-proof',)).fetchone()[0])
+                    result = transition(store, result, 'source_advance', dict(type='retry'), now)
+                    result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                    assert result['effect']['kind'] == 'query_receipt'
+                    result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
+                    result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                    assert result['effect'] is None and result['view']['canRetry']
+                    result = transition(store, result, 'source_advance', dict(type='retry'), now)
+                    result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                    assert result['effect']['kind'] == 'apply_index'
+                    result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
+                    assert result['view']['purged'] and not result['view']['recoveryRequired']
+                    assert result['view']['phase'] == {'none': 'complete', 'cancel': 'cancelled', 'deadline': 'expired'}[stop]
+                    assert not (root / 'owned-original.blob').exists()
+                    assert store.cache.execute('SELECT count(*) FROM search').fetchone()[0] == 0
+                finally:
+                    store.close()
+    print(f'{calls} identical actual {proof_surfaces} decisions; SQLite TX+WAL/FTS+atomic file; commit ACK-loss/reopen/receipt-only recovery; correction/reindex; tombstone/purge/owned cleanup; real locked FTS failure, bounded explicit retry/reopen PASS. Synthetic local Store, no Firebase/OS protection certification.')
 
 
 if __name__ == '__main__':
