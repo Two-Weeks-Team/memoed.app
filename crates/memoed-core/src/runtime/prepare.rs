@@ -79,7 +79,10 @@ pub fn build_prepare(
             .scope
             .source_versions
             .iter()
-            .find(|v| v.source_id == source.original_id && v.row_revision == source.revision)
+            .find(|v| {
+                v.source_id == source.original_id
+                    && v.judgment_revision.unwrap_or(v.row_revision) == source.revision
+            })
             .ok_or(ErrorCode::StaleRevision)?
             .clone();
         items.push(PrepareItem {

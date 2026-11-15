@@ -1,5 +1,5 @@
 // Real browser IndexedDB/WebCrypto integration; no mock database implementation.
-import {finishProof} from './completion.mjs';
+import {finishProof,deleteOwnedDatabase} from './completion.mjs';
 const result=document.querySelector('#result');
 async function verifyContextStore(effect) {
  if(effect.kind!=='store_context')return;
@@ -120,24 +120,29 @@ document.querySelector('#save').onclick=async()=>{
  finally{h?.journal.close();}
 };
 document.querySelector('#restore').onclick=async()=>{
- let h,settings;
+ result.textContent='Restoring and settling owned cleanup…';
+ let h,settings,report;
  try{
   settings=JSON.parse(sessionStorage.getItem(restartKey));if(!settings)throw new Error('NO_OWNED_FIXTURE');
   h=await runtimeFixture(settings);await h.runtime.restore(settings.runId);await h.runtime.run();
   if(h.runtime.view.status!=='completed'||h.calls()!==(settings.recordedOutcomeCrash?1:0)||!h.runtime.view.artifact)throw new Error('RESTART_REPLAY_OR_RESULT_LOSS');
   const outcomes=await h.journal.outcomes();if(outcomes.length!==9)throw new Error('OUTCOMES_LOST');
-  result.textContent=JSON.stringify({status:'RESTART_PASS',syntheticSdkCallsAfterReload:h.calls(),durableOutcomes:outcomes.length,providerCalls:0,coreView:h.runtime.view},null,2);
- }catch(error){result.textContent=JSON.stringify({status:'FAIL',error:String(error)});}
+  report={status:'RESTART_PASS',syntheticSdkCallsAfterReload:h.calls(),durableOutcomes:outcomes.length,providerCalls:0,coreView:h.runtime.view};
+ }catch(error){report={status:'FAIL',error:String(error)};}
  finally{
-  h?.journal.close();
-  if(settings){await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(settings.database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);});sessionStorage.removeItem(restartKey);}
+  report=await finishProof(report,async()=>{
+   h?.journal.close();
+   if(settings){await deleteOwnedDatabase(settings.database);sessionStorage.removeItem(restartKey);}
+  });
  }
+ result.textContent=JSON.stringify(report,null,2);
 };
 
 // Two real encrypted IndexedDB connections and two independent runtime pumps.
 // No model/network/account access: the SDK ports below are explicit synthetic stubs.
 document.querySelector('#run-race').onclick=async()=>{
- let a,b;const settings={database:'memoed-atomic-claim-'+crypto.randomUUID(),ownerId:'synthetic-owner',runId:'synthetic-atomic-claim'};
+ result.textContent='Running claim race and settling owned cleanup…';
+ let a,b,report;const settings={database:'memoed-atomic-claim-'+crypto.randomUUID(),ownerId:'synthetic-owner',runId:'synthetic-atomic-claim'};
  try{
   a=await runtimeFixture(settings);b=await runtimeFixture(settings);
   await a.runtime.start(a.spec,a.configuration);await a.runtime.step();await a.runtime.step();await a.runtime.step();
@@ -151,12 +156,14 @@ document.querySelector('#run-race').onclick=async()=>{
   const cancelledRevision=a.runtime.state.revision;resume();const executed=await staleStep;
   await b.runtime.refresh();
   if(executed!==false||a.calls()!==0||b.calls()!==0||b.runtime.view.status!=='cancelled')throw new Error('STALE_CANCELLED_OUTBOX_EXECUTED');
-  result.textContent=JSON.stringify({status:'ATOMIC_CLAIM_PASS',connections:2,runtimeInstances:2,staleStepExecuted:executed,syntheticSdkCalls:a.calls()+b.calls(),cancelledRevision,refreshedRevision:b.runtime.state.revision,providerCalls:0,authority:'synthetic; real IndexedDB transactions'},null,2);
- }catch(error){result.textContent=JSON.stringify({status:'FAIL',error:String(error)});}
+  report={status:'ATOMIC_CLAIM_PASS',connections:2,runtimeInstances:2,staleStepExecuted:executed,syntheticSdkCalls:a.calls()+b.calls(),cancelledRevision,refreshedRevision:b.runtime.state.revision,providerCalls:0,authority:'synthetic; real IndexedDB transactions'};
+ }catch(error){report={status:'FAIL',error:String(error)};}
  finally{
-  a?.journal.close();b?.journal.close();
-  await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(settings.database);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(new Error('OWNED_RACE_DATABASE_BUSY'));});
+  report=await finishProof(report,async()=>{
+   a?.journal.close();b?.journal.close();await deleteOwnedDatabase(settings.database);
+  });
  }
+ result.textContent=JSON.stringify(report,null,2);
 };
 
 // Actual WASM and encrypted IndexedDB, explicitly synthetic OS/Store ports.
@@ -256,4 +263,58 @@ document.querySelector('#restore-clock').onclick=async()=>{
   if(settings){try{await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(settings.database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('OWNED_CLOCK_DATABASE_BUSY'));});sessionStorage.removeItem(contextClockKey);report.cleanup=true;}catch(error){report={...report,status:'FAIL',cleanup:false,cleanupError:String(error)};}}
   result.textContent=JSON.stringify(report,null,2);
  }
+};
+
+// Actual WASM and protected journal, with explicit synthetic copy/share I/O.
+document.querySelector('#run-transfer').onclick=async()=>{
+ result.textContent='Running transfer journal checks…';
+ const database='memoed-transfer-proof-'+crypto.randomUUID(),journals=[];let report;
+ try {
+  const [{openMemoedJournal},{createMemoedTransfer},{createMemoedCore},wasm,f]=await Promise.all([
+   import('./indexeddb-journal.mjs'),import('./runtime.mjs'),import('./memoed.mjs'),import('./memoed_wasm.js'),fetch('./source-flow.json').then(r=>r.json())]);
+  await wasm.default();const core=createMemoedCore(wasm),source=f.source;
+  const reference={sourceId:source.id,version:{rowRevision:source.rowRevision,contentRevision:source.contentRevision,sourceEpoch:source.sourceEpoch}};
+  const executed=[];let queryEffect,preparedCopy,copyCalls=0;
+  const open=async runId=>{const j=await openMemoedJournal({database,ownerId:source.ownerId,runId});journals.push(j);return j;};
+  for(const original of [false,true]){
+   const runId=original?'synthetic-transfer-original':'synthetic-transfer-collection';let journal=await open(runId);
+   const intent={ownerId:source.ownerId,purpose:'share',selections:[{...reference,excerpt:null,includeOriginal:original}],collections:original?[]:[{id:'c1',body:'선택한 공유본',sources:[reference]}]};
+   const preview=core({schemaVersion:1,operation:'source_transfer_preview',intent,sources:[source]}).result;
+   const ports={authority:async()=>{const saved=(await journal.load(runId))?.state;return {ownerId:source.ownerId,scopeDigest:saved?.preview.payloadSha256??preview.payloadSha256,consentEpoch:1,sourceVersions:saved?.preview.payload.sources??preview.payload.sources,sync:false,share:true,cloudAi:false,revoked:false,observedAtMs:20,serverSequence:0};},execute:async effect=>{
+    executed.push(effect.kind);
+    if(effect.kind==='prepare_original_copy'){
+     copyCalls++;preparedCopy={source:effect.source,originalSha256:effect.originalSha256,sha256:effect.originalSha256,bytes:effect.originalBytes,mime:'text/plain',metadataPolicy:'memoed-export@1',handle:'synthetic-protected-copy'};
+     throw new Error('SYNTHETIC_COPY_ACK_LOST');
+    }
+    if(effect.kind==='query_original_copy'){queryEffect=effect;return {type:'original_copy_prepared',effectId:effect.targetEffectId,copy:preparedCopy};}
+    if(effect.kind==='dispatch_transfer')return {type:'handoff_accepted',effectId:effect.id,payloadSha256:effect.payloadSha256,receiptId:'synthetic-OS-handoff'};
+    if(effect.kind==='cleanup_prepared_copies')return {type:'copies_cleaned',effectId:effect.id,removedHandles:effect.handles};
+    throw new Error('UNEXPECTED_SYNTHETIC_TRANSFER_IO');
+   }};
+   let runtime=createMemoedTransfer({core,ports,journal,clock:()=>20,clockDomain:'journal-clock'});
+   await runtime.start({runId,clockDomain:'journal-clock',startedAtMs:10,stopAtMs:1000,consentEpoch:1,intent,sources:[source],reviewedSha256:original?null:preview.payloadSha256});
+   if(await journal.claim(runId+':wrong-effect',runtime.state.revision))throw new Error('NONPENDING_TRANSFER_EFFECT_CLAIMED');
+   let foreign=false;try{await journal.claim('foreign-run:dispatch',runtime.state.revision);}catch{foreign=true;}
+   if(!foreign)throw new Error('FOREIGN_RUN_ID_ACCEPTED');
+   await runtime.run();
+   if(original){
+    if(runtime.view.phase!=='awaiting_review'||copyCalls!==1||!queryEffect)throw new Error('COPY_RECEIPT_NOT_RECOVERED');
+    const recovered=await journal.loadOutcome(queryEffect.id,'query_original_copy');
+    if(recovered?.effectId!==queryEffect.targetEffectId)throw new Error('QUERY_TARGET_OUTCOME_LOST');
+    let rejected=false;try{await journal.recordOutcome(queryEffect,{type:'original_copy_prepared',effectId:'foreign:copy:0',copy:preparedCopy});}catch{rejected=true;}
+    if(!rejected)throw new Error('FOREIGN_COPY_OUTCOME_ACCEPTED');
+   }else if(runtime.view.phase!=='handed_off')throw new Error('TRANSFER_ID_NOT_CLAIMED');
+   journal.close();journal=await open(runId);runtime=createMemoedTransfer({core,ports,journal,clock:()=>20,clockDomain:'journal-clock'});
+   await runtime.restore(runId);await runtime.run();
+   if(original){await runtime.send({type:'reviewed',payloadSha256:runtime.view.payloadSha256});await runtime.run();}
+   if(runtime.view.phase!=='handed_off'||runtime.view.delivered!==false)throw new Error('RESTORE_REPLAY_OR_DELIVERY_CLAIM');
+   if(original){await runtime.send({type:'cleanup_requested'});await runtime.run();if(runtime.view.cleanupRequired)throw new Error('COPY_CLEANUP_INCOMPLETE');}
+  }
+  if(executed.filter(k=>k==='dispatch_transfer').length!==2||copyCalls!==1||executed.filter(k=>k==='query_original_copy').length!==1)throw new Error('TRANSFER_REPLAY');
+  report={status:'TRANSFER_JOURNAL_PASS',actualWasm:true,actualEncryptedIndexedDB:true,copyCalls,dispatches:2,receiptQueries:1,providerCalls:0,io:'synthetic copy/share receipts; not OS or Firebase transfer'};
+ }catch(error){report={status:'FAIL',error:String(error)};}
+ finally{
+  report=await finishProof(report,async()=>{for(const j of journals)j.close();await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('OWNED_TRANSFER_DATABASE_BUSY'));});});
+ }
+ result.textContent=JSON.stringify(report,null,2);
 };

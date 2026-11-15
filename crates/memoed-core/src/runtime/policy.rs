@@ -393,7 +393,11 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
         OnlyOnDevice => local_route(),
         OnlyInCloud => cloud_route(),
         PreferOnDevice | PreferInCloud if !p.cloud_allowed => local_route(),
-        PreferOnDevice | PreferInCloud if !local_available || !input_supported => cloud_route(),
+        PreferOnDevice | PreferInCloud
+            if !local_available || !input_supported || !p.host.local_ready =>
+        {
+            cloud_route()
+        }
         PreferOnDevice | PreferInCloud => cloud_route().map(|_| (p.mode, Route::OfficialHybrid)),
     };
     let (mode, route) = match selected {
@@ -418,10 +422,18 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     let Some(binding) = &bound.binding else {
         return PolicyDecision::blocked(DispatchBoundUnverified);
     };
+    // A verified hybrid bound also bounds its cloud subset. When local is not
+    // eligible, invoke the explicit cloud-only SDK mode: do not invent local
+    // token measurements or allow a readiness race to dispatch unmeasured local.
+    // Ready hosts retain their original official PREFER orchestration.
+    let cloud_subset = route == Route::CloudOnly
+        && mode == OnlyInCloud
+        && matches!(p.mode, PreferOnDevice | PreferInCloud)
+        && binding.mode == p.mode;
     if binding.platform != p.host.platform
         || binding.surface != p.host.surface
         || binding.sdk_version != p.host.sdk_version
-        || binding.mode != mode
+        || (binding.mode != mode && !cloud_subset)
         || binding.task != p.task
         || binding.features != p.features
         || binding.transport_id != p.transport_id
@@ -433,8 +445,9 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     // The pinned Web PREFER_IN_CLOUD path can dispatch cloud, then local on
     // an eligible error. A host attestation cannot undercut that source bound.
     // These are client dispatches, not provider-internal physical inference.
-    let minimum = if (p.host.surface == Surface::FirebaseWeb && mode == PreferInCloud)
-        || (p.host.surface == Surface::FirebaseAndroid && mode == PreferOnDevice)
+    let attested_mode = if cloud_subset { p.mode } else { mode };
+    let minimum = if (p.host.surface == Surface::FirebaseWeb && attested_mode == PreferInCloud)
+        || (p.host.surface == Surface::FirebaseAndroid && attested_mode == PreferOnDevice)
     {
         2
     } else {
@@ -460,7 +473,8 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     if route != Route::LocalOnly && cloud == 0 {
         return PolicyDecision::blocked(DispatchBoundUnverified);
     }
-    if bound.maximum > p.remaining_goal_attempts || bound.maximum > p.remaining_stage_attempts {
+    let maximum = if cloud_subset { cloud } else { bound.maximum };
+    if maximum > p.remaining_goal_attempts || maximum > p.remaining_stage_attempts {
         return PolicyDecision::blocked(AttemptBudgetExhausted);
     }
     PolicyDecision {
@@ -468,7 +482,7 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
         reason: Eligible,
         route,
         mode: Some(mode),
-        reserved_attempts: bound.maximum,
+        reserved_attempts: maximum,
         reserved_cloud_attempts: cloud,
         requires_dispatch_permit: true,
     }

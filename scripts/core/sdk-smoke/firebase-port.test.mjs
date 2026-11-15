@@ -56,6 +56,29 @@ function measuredPort(h,{tokens=100}={}) {
  const invoke=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200});
  return {invoke,counters:()=>({counted,generated,params,tokenRequest})};
 }
+test('Core preflight narrows an unready PREFER route to one cloud measurement and dispatch',async()=>{
+ for(const preferred of ['prefer_on_device','prefer_in_cloud']){
+  const input=structuredClone(fixture);input.configuration.mode=preferred;input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{localApi:true,localReady:false,userActivation:true,noCloudGuardVerified:true});
+  input.configuration.modelProfile.localModel='chrome-managed';
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:preferred,maximum:preferred==='prefer_in_cloud'?2:1}];
+  const h=flight(input,true);let localCalls=0,counted=0,generated=0;const modes=[];
+  const sdk={...firebaseAi,getGenerativeModel:(_ai,params)=>{
+   modes.push(params.mode);return {countTokens:async()=>{counted++;return {totalTokens:100};},
+    generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],text:()=>'{"type":"plan","steps":[]}'}};}};
+  }};
+  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,
+   measureLocalInput:async()=>{localCalls++;throw new Error('LOCAL_MEASUREMENT_NOT_READY');}});
+  assert.equal(h.result.effect.request.mode,'only_in_cloud');
+  const measured=await execute(h.result.effect);assert.equal(measured.type,'input_measured');
+  assert.deepEqual(measured.measurements.map(m=>m.method),['firebase_cloud_count_tokens']);transition(h,measured,1200);
+  assert.equal(h.result.effect.kind,'reserve_attempts');
+  transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'cloud-subset'},1200);
+  const returned=await execute(h.result.effect);assert.equal(returned.type,'sdk_returned');transition(h,returned,1200);
+  assert.deepEqual(modes,[firebaseAi.InferenceMode.ONLY_IN_CLOUD,firebaseAi.InferenceMode.ONLY_IN_CLOUD]);
+  assert.equal(localCalls,0);assert.equal(counted,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.logicalCalls,1);
+ }
+});
 test('the actual Core denies oversized measured input before any reservation or generation',async()=>{
  const h=flight(fixture,true),p=measuredPort(h,{tokens:99999});const event=await p.invoke(h.result.effect);
  assert.equal(event.type,'input_measured');transition(h,event,1200);

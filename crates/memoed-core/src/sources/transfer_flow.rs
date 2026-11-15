@@ -140,6 +140,8 @@ pub struct TransferState {
     pub last_server_sequence: u64,
     pub publication_veto: bool,
     pub prepared_copies: Vec<PreparedOriginalCopy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent_copy_effect_ids: Vec<String>,
     pub cleanup_complete: bool,
     pub cleanup_failed: bool,
 }
@@ -238,6 +240,14 @@ fn terminal(phase: TransferPhase) -> bool {
             | TransferPhase::Invalidated
     )
 }
+fn unresolved_copy(s: &TransferState) -> Option<&TransferEffect> {
+    let source = &s
+        .preview
+        .original_copies
+        .get(s.prepared_copies.len())?
+        .source;
+    s.outbox.iter().rev().find(|c|c.claimed && !s.absent_copy_effect_ids.iter().any(|id|id==c.effect.id()) && matches!(&c.effect,TransferEffect::PrepareOriginalCopy{source:target,..} if target==source)).map(|c|&c.effect)
+}
 fn view(s: &TransferState) -> TransferView {
     TransferView {
         phase: s.phase,
@@ -250,7 +260,8 @@ fn view(s: &TransferState) -> TransferView {
         reason: s.reason.clone(),
         payload_sha256: s.preview.payload_sha256.clone(),
         payload_bytes: s.preview.payload_bytes,
-        cleanup_required: !s.prepared_copies.is_empty() && !s.cleanup_complete,
+        cleanup_required: (!s.prepared_copies.is_empty() && !s.cleanup_complete)
+            || unresolved_copy(s).is_some(),
         cleanup_failed: s.cleanup_failed,
     }
 }
@@ -529,7 +540,8 @@ fn validate(s: &TransferState) -> CoreResult<()> {
     {
         return Err(bad());
     }
-    if s.prepared_copies.len() > s.preview.original_copies.len()
+    if s.absent_copy_effect_ids.len()>8 || s.absent_copy_effect_ids.iter().enumerate().any(|(i,id)|s.absent_copy_effect_ids[..i].contains(id) || !s.outbox.iter().any(|c|c.claimed && matches!(&c.effect,TransferEffect::PrepareOriginalCopy{id:target,..} if target==id)))
+        || s.prepared_copies.len() > s.preview.original_copies.len()
         || s.preview.original_copies.len() > 8
     {
         return Err(bad());
@@ -705,6 +717,7 @@ pub fn begin_transfer(spec: TransferRunSpec) -> CoreResult<TransferResult> {
         last_server_sequence: 0,
         publication_veto: false,
         prepared_copies: vec![],
+        absent_copy_effect_ids: vec![],
         cleanup_complete: false,
         cleanup_failed: false,
     };
@@ -849,6 +862,8 @@ pub fn advance_transfer(
                 .ok_or_else(bad)?;
             original.prepared = Some(copy.metadata());
             s.prepared_copies.push(copy);
+            s.absent_copy_effect_ids.retain(|id| id != &effect_id);
+            s.cleanup_complete = false;
             s.pending = None;
             refresh_preview(&mut s)?;
             if s.phase == TransferPhase::AwaitingOriginalCopy && !s.publication_veto {
@@ -863,12 +878,22 @@ pub fn advance_transfer(
             }
         }
         TransferEvent::OriginalCopyAbsent { effect_id } => {
-            if !s.outbox.iter().any(|c| {
-                matches!(&c.effect,TransferEffect::QueryOriginalCopy{id,..} if id==&effect_id)
-                    && c.claimed
-            }) {
+            let target = s
+                .outbox
+                .iter()
+                .find_map(|c| match &c.effect {
+                    TransferEffect::QueryOriginalCopy {
+                        id,
+                        target_effect_id,
+                        ..
+                    } if id == &effect_id && c.claimed => Some(target_effect_id.clone()),
+                    _ => None,
+                })
+                .ok_or_else(bad)?;
+            if unresolved_copy(&s).map(TransferEffect::id) != Some(target.as_str()) {
                 return Err(bad());
             }
+            s.absent_copy_effect_ids.push(target);
             s.pending = None;
             s.phase = TransferPhase::Unknown;
             s.reason = Some("copy_absent_requires_new_explicit_transfer".into());
@@ -998,7 +1023,17 @@ pub fn advance_transfer(
             if !terminal(s.phase) {
                 return Err(bad());
             }
-            enqueue_cleanup(&mut s)?;
+            if let Some(target) = unresolved_copy(&s).cloned() {
+                if !s
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| matches!(p, TransferEffect::QueryOriginalCopy { .. }))
+                {
+                    enqueue_copy_query(&mut s, &target)?;
+                }
+            } else {
+                enqueue_cleanup(&mut s)?;
+            }
         }
         TransferEvent::CopiesCleaned {
             effect_id,
@@ -1133,18 +1168,13 @@ pub fn restore_transfer(
     }) {
         enqueue_cleanup_inspection(&mut s)?;
     }
-    if !s.dispatched && !s.publication_veto {
+    if !s.dispatched {
         let pending_claimed = s
             .pending
             .as_ref()
             .is_some_and(|p| s.outbox.iter().any(|c| c.effect == *p && c.claimed));
         if pending_claimed || s.phase == TransferPhase::Unknown {
-            let source = s
-                .preview
-                .original_copies
-                .get(s.prepared_copies.len())
-                .map(|r| &r.source);
-            let target=s.outbox.iter().rev().find(|c|c.claimed&&matches!(&c.effect,TransferEffect::PrepareOriginalCopy{source:s,..} if Some(s)==source)).map(|c|c.effect.clone());
+            let target = unresolved_copy(&s).cloned();
             if let Some(target) = target {
                 enqueue_copy_query(&mut s, &target)?;
             }

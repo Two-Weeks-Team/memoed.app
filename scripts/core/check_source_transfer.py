@@ -93,6 +93,10 @@ class TransferProofStore(bridge.ProofStore):
             copy, path = json.loads(row[0]), self.root / row[1]
             assert bridge.sha(path.read_bytes()) == copy['sha256'] and path.stat().st_size == copy['bytes']
             return dict(type='original_copy_prepared', effectId=effect['targetEffectId'], copy=copy)
+        if kind == 'cancel_operation':
+            # The local copy has already finished in this proof; cancellation
+            # acknowledges the attempt, without pretending the file is absent.
+            return dict(type='cancellation_finished', effectId=effect['id'])
         if kind == 'dispatch_transfer':
             assert effect['purpose'] == 'share', 'no Firebase sync in this local sink'
             raw = effect['payloadJson'].encode()
@@ -195,9 +199,33 @@ def run():
         result = prepare(store, result)
         result = change(store, result, 'source_transfer_advance', store.execute(result['effect']))
         assert not result['view']['cleanupRequired'] and result['view']['phase'] == 'handed_off'
+        result = store.persist(bridge.core('source_transfer_begin', spec=dict(runId='cancel-copy-proof', clockDomain='proof-clock',
+            startedAtMs=10, stopAtMs=1000, consentEpoch=1, intent=intent, sources=[source], reviewedSha256=None)))
+        result = prepare(store, result)
+        store.execute(result['effect'])  # A real second owned copy exists; its ACK is lost.
+        assert len(list(root.glob('*.txt'))) == 1
+        result = change(store, result, 'source_transfer_advance', dict(type='cancel'))
+        result = prepare(store, result)
+        result = change(store, result, 'source_transfer_advance', store.execute(result['effect']))
+        result = prepare(store, result)
+        assert result['effect']['kind'] == 'query_original_copy'
+        result = change(store, result, 'source_transfer_advance', dict(type='effect_failed', effectId=result['effect']['id'], error='unavailable'))
+        assert result['view']['cleanupRequired'] and result['state']['pending'] is None
+        store.close()
+        store = TransferProofStore(root)
+        result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('cancel-copy-proof',)).fetchone()[0])
+        result = change(store, result, 'source_transfer_restore')
+        result = prepare(store, result)
+        assert result['effect']['kind'] == 'query_original_copy'
+        result = change(store, result, 'source_transfer_advance', store.execute(result['effect']))
+        result = prepare(store, result)
+        assert result['effect']['kind'] == 'cleanup_prepared_copies'
+        result = change(store, result, 'source_transfer_advance', store.execute(result['effect']))
+        assert not result['view']['cleanupRequired'] and not list(root.glob('*.txt'))
+        assert not result['state']['dispatched'] and not any(c['effect']['kind'] == 'dispatch_transfer' for c in result['state']['outbox'])
         store.close()
     assert not root.exists()
-    print(f'{bridge.calls} identical actual {bridge.proof_surfaces} decisions; real file copy+SHA, copy ACK-loss/receipt recovery, final review, LOCAL sink, real held reader/deferred cleanup, cleanup ACK-loss/inspection and owned cleanup PASS. No actual OS/Firebase/delivery certification.')
+    print(f'{bridge.calls} identical actual {bridge.proof_surfaces} decisions; real file copy+SHA, copy ACK-loss/receipt recovery, final review, LOCAL sink, real held reader/deferred cleanup, cleanup ACK-loss/inspection, cancelled orphan copy + failed query/reopen/read-only recovery/cleanup PASS. No actual OS/Firebase/delivery certification.')
 
 
 if __name__ == '__main__':

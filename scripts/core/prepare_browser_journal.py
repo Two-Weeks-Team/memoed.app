@@ -19,6 +19,7 @@ files.update({name: ROOT / 'adapters/web' / name for name in ('indexeddb-journal
 files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm')})
 files['fixture.json'] = ROOT / 'fixtures/core/runtime-begin.json'
 files['collection.json'] = ROOT / 'fixtures/core/collection.json'
+files['source-flow.json'] = ROOT / 'fixtures/core/source-flow.json'
 for name, source in files.items():
     shutil.copyfile(source, args.output / name)
 manifest = {'sourceHead': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),

@@ -40,6 +40,68 @@ fn policy_preserves_official_hybrid_as_one_sdk_call() {
     assert_eq!(v["result"]["reservedAttempts"], 1);
 }
 #[test]
+fn unready_preferred_local_routes_use_the_verified_cloud_subset_without_local_measurement() {
+    for (platform, surface, sdk) in [
+        ("chrome", "firebase_web", "13.3.0"),
+        (
+            "android",
+            "firebase_android",
+            "18.2.0+ondevice16.0.0-beta08",
+        ),
+    ] {
+        for mode in ["prefer_on_device", "prefer_in_cloud"] {
+            let mut p = policy();
+            let p = &mut p["policy"];
+            p["host"]["platform"] = json!(platform);
+            p["host"]["surface"] = json!(surface);
+            p["host"]["sdkVersion"] = json!(sdk);
+            p["host"]["localReady"] = json!(false);
+            p["mode"] = json!(mode);
+            p["dispatchBound"]["maximum"] = json!(2);
+            p["remainingGoalAttempts"] = json!(1);
+            p["remainingStageAttempts"] = json!(1);
+            bind_policy(p);
+            let r = run(&json!({"schemaVersion":1,"operation":"runtime_policy","policy":p}));
+            assert_eq!(r["result"]["status"], "ready", "{platform}/{mode}: {r}");
+            assert_eq!(
+                r["result"]["mode"], "only_in_cloud",
+                "{platform}/{mode}: {r}"
+            );
+            assert_eq!(r["result"]["route"], "cloud_only");
+            assert_eq!(r["result"]["reservedAttempts"], 1);
+            p["cloudAllowed"] = json!(false);
+            let denied = run(&json!({"schemaVersion":1,"operation":"runtime_policy","policy":p}));
+            assert_ne!(denied["result"]["status"], "ready");
+            assert!(denied["result"]["mode"].is_null());
+        }
+    }
+}
+
+#[test]
+fn a_cloud_subset_still_rejects_a_foreign_hybrid_mode_binding() {
+    let mut p = policy();
+    p["policy"]["host"]["localReady"] = json!(false);
+    p["policy"]["dispatchBound"]["binding"]["mode"] = json!("prefer_in_cloud");
+    p["policy"]["dispatchBound"]["maximum"] = json!(2);
+    assert_eq!(run(&p)["result"]["reason"], "dispatch_bound_unverified");
+}
+
+#[test]
+fn unready_preferred_local_workflow_reaches_dispatch_with_only_the_cloud_measurement() {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["host"]["localReady"] = json!(false);
+    }
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["kind"], "invoke_sdk", "{r}");
+    assert_eq!(r["result"]["effect"]["request"]["mode"], "only_in_cloud");
+    let measurements = r["result"]["state"]["inputMeasurements"]
+        .as_array()
+        .unwrap();
+    assert_eq!(measurements.len(), 1);
+    assert_eq!(measurements[0]["method"], "firebase_cloud_count_tokens");
+}
+#[test]
 fn cloud_first_web_bound_cannot_hide_the_second_local_dispatch() {
     let mut p = policy();
     p["policy"]["mode"] = json!("prefer_in_cloud");
@@ -2471,6 +2533,48 @@ fn prepare_constructs_typed_items_from_actual_reads_without_an_extra_generation(
             .to_string()
             .contains("source-b")
     );
+}
+
+#[test]
+fn source_snapshot_prepare_preserves_independent_source_and_judgment_dependencies() {
+    let mut source: Value =
+        serde_json::from_str::<Value>(include_str!("../../../fixtures/core/source-flow.json"))
+            .unwrap()["source"]
+            .clone();
+    source["ownerId"] = json!("owner-1");
+    source["rowRevision"] = json!(7);
+    let mut judgment = synthetic_record(source["id"].as_str().unwrap());
+    judgment["revision"] = json!(43);
+    let snapshot = run(
+        &json!({"schemaVersion":1,"operation":"source_inference_snapshot","ownerId":"owner-1","sources":[source],"judgments":[judgment]}),
+    );
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    let snapshot = &snapshot["result"];
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("prepare");
+    spec["spec"]["records"] = snapshot["records"].clone();
+    spec["spec"]["scope"]["sources"] = snapshot["sources"].clone();
+    spec["spec"]["scope"]["sourceVersions"] = snapshot["sourceVersions"].clone();
+    let r = flight_from_spec(spec);
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"plan","steps":[{"tool":"get_evidence","sources":snapshot["sources"]}]}),
+        ),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"source-snapshot-read","records":snapshot["records"]}),
+        1400,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact", "{r}");
+    let item = &r["result"]["effect"]["artifact"]["prepare"]["items"][0];
+    assert_eq!(item["source"]["revision"], 43);
+    assert_eq!(item["dependsOn"]["rowRevision"], 7);
+    assert_eq!(item["dependsOn"]["judgmentRevision"], 43);
+    assert_eq!(item["dependsOn"]["accessEpoch"], 3);
 }
 #[test]
 fn restored_explanation_packets_cannot_change_a_current_read_excerpt() {

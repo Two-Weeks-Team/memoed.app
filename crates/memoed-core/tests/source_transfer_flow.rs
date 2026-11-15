@@ -53,6 +53,116 @@ fn copied_original() -> Value {
     assert_eq!(r["ok"], true, "{r}");
     r["result"].clone()
 }
+
+#[test]
+fn cancelled_unknown_copy_stays_cleanup_required_and_recovers_after_receipt_query_failure() {
+    let mut spec = input("share", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let r = begin(spec);
+    let a = authority(&r, false, true, false);
+    let r = prepare(&r, a.clone());
+    let copy_effect = r["effect"].clone();
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    let r = prepare(&r["result"], a.clone());
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancellation_finished","effectId":r["effect"]["id"]})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    let r = prepare(&r["result"], a.clone());
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":r["effect"]["id"],"error":"unavailable"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    let r = &r["result"];
+    assert_eq!(
+        r["view"]["cleanupRequired"], true,
+        "unknown owned copy must remain visible: {r}"
+    );
+    let r = op(r, "source_transfer_restore", None, a.clone(), 20);
+    assert_eq!(r["ok"], true);
+    let r = prepare(&r["result"], a.clone());
+    assert_eq!(r["effect"]["kind"], "query_original_copy", "{r}");
+    assert_eq!(r["effect"]["targetEffectId"], copy_effect["id"]);
+    let copy = json!({"source":copy_effect["source"],"originalSha256":copy_effect["originalSha256"],"sha256":copy_effect["originalSha256"],"bytes":copy_effect["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"orphan-after-cancel"});
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_prepared","effectId":copy_effect["id"],"copy":copy})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    let r = prepare(&r["result"], a.clone());
+    assert_eq!(r["effect"]["kind"], "cleanup_prepared_copies");
+    assert!(!r["view"]["current"].as_bool().unwrap());
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(
+            json!({"type":"copies_cleaned","effectId":r["effect"]["id"],"removedHandles":["orphan-after-cancel"]}),
+        ),
+        a,
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["result"]["view"]["cleanupRequired"], false);
+    assert!(
+        !r["result"]["state"]["outbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["effect"]["kind"] == "dispatch_transfer")
+    );
+}
+
+#[test]
+fn an_observed_absent_copy_does_not_reopen_uncertainty_or_repeat_the_copy_on_restore() {
+    let mut spec = input("share", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let r = begin(spec);
+    let a = authority(&r, false, true, false);
+    let r = prepare(&r, a.clone());
+    let r = op(&r, "source_transfer_restore", None, a.clone(), 20);
+    assert_eq!(r["ok"], true);
+    let r = prepare(&r["result"], a.clone());
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_absent","effectId":r["effect"]["id"]})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["result"]["view"]["cleanupRequired"], false);
+    let r = op(&r["result"], "source_transfer_restore", None, a, 20);
+    assert_eq!(r["ok"], true);
+    assert!(r["result"]["state"]["pending"].is_null());
+    assert_eq!(r["result"]["view"]["cleanupRequired"], false);
+    assert_eq!(
+        r["result"]["state"]["outbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["effect"]["kind"] == "prepare_original_copy")
+            .count(),
+        1
+    );
+}
 #[test]
 fn every_sync_cloud_ai_share_combination_is_enforced_for_the_selected_purpose() {
     for purpose in ["sync", "share"] {

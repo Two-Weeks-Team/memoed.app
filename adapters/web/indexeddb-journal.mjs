@@ -56,7 +56,16 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
    return JSON.parse(decoder.decode(plain));
   }
   const runKey=[ownerId,runId];
-  function effectID(id){if(typeof id!=='string'||!id.startsWith(runId+':')||!/^[0-9]+$/.test(id.slice(runId.length+1)))throw new Error('FOREIGN_EFFECT');}
+  // Core engines use opaque namespaced IDs (numeric workflow IDs and typed
+  // transfer IDs). claim still matches the durable pending ID and revision.
+  function effectID(id){if(typeof id!=='string'||id.length<=runId.length+1||!id.startsWith(runId+':')||!/^[A-Za-z0-9._:-]{1,256}$/.test(id))throw new Error('FOREIGN_EFFECT');}
+  function outcomeMatches(effect,event){
+   if(effect?.kind==='query_original_copy'&&event?.type==='original_copy_prepared'){
+    effectID(effect.targetEffectId);
+    return event.effectId===effect.targetEffectId;
+   }
+   return event?.effectId===effect?.id;
+  }
   return {
    async commit(expected,result){
     if(!Number.isSafeInteger(expected)||expected<0||result?.state?.spec?.ownerId!==ownerId||result.state.spec.runId!==runId||!Number.isSafeInteger(result.state.revision)||result.state.revision!==expected+1)throw new Error('INVALID_JOURNAL_STATE');
@@ -96,7 +105,7 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
     });
    },
    async recordOutcome(effect,event){
-    effectID(effect?.id);if(event?.effectId!==effect.id)throw new Error('FOREIGN_OUTCOME');
+    effectID(effect?.id);if(!outcomeMatches(effect,event))throw new Error('FOREIGN_OUTCOME');
     const envelope=await seal({effect,event},'outcome',effect.id);
     await transaction(['outcomes'],'readwrite',tx=>{tx.objectStore('outcomes').add({ownerId,runId,effectId:effect.id,envelope});});
    },
@@ -110,7 +119,7 @@ export async function openMemoedJournal({database='memoed-runtime-v1',ownerId,ru
     for(const row of rows.reverse()){
      if(row.effectId!==id)continue;
      const saved=await unseal(row.envelope,'outcome',id);
-     if(saved.effect?.id===id&&saved.effect.kind===kind&&saved.event?.effectId===id&&!Object.hasOwn(saved.event,'admission'))return saved.event;
+     if(saved.effect?.id===id&&saved.effect.kind===kind&&outcomeMatches(saved.effect,saved.event)&&!Object.hasOwn(saved.event,'admission'))return saved.event;
     }
     return null;
    },
