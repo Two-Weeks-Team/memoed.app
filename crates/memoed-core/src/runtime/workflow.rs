@@ -1,7 +1,8 @@
 //! Pure transitions; all effects remain data for the thin Shell.
 use super::types::*;
 use super::{
-    OmittedStep, PolicyStatus, ReadResult, RuntimeArtifact, Task, select_policy, validate_output,
+    InferenceMode, OmittedStep, PolicyStatus, ReadResult, RuntimeArtifact, Task, select_policy,
+    validate_output,
 };
 use crate::{CoreResult, ErrorCode, MAX_REVISION, SourceRef, validate_dependencies};
 
@@ -542,6 +543,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         host_failures: vec![],
         input_request: None,
         input_measurements: vec![],
+        local_input_unavailable: false,
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -1376,6 +1378,9 @@ pub fn advance_run(
                 .ok_or(ErrorCode::InvalidState)?
                 .clone();
             p.cloud_allowed &= s.spec.scope.cloud_ai;
+            if s.local_input_unavailable {
+                p.host.local_ready = false;
+            }
             p.remaining_goal_attempts = p.remaining_goal_attempts.min(s.remaining());
             // Text/voice stage counts are logical steps. Verified SDK fallback
             // may consume the remaining Goal budget; Capture has separate hard
@@ -1444,6 +1449,9 @@ pub fn advance_run(
                     .ok_or(ErrorCode::InvalidState)?
                     .clone();
                 future.cloud_allowed &= s.spec.scope.cloud_ai;
+                if s.local_input_unavailable {
+                    future.host.local_ready = false;
+                }
                 future.remaining_goal_attempts = future.remaining_goal_attempts.min(s.remaining());
                 future.remaining_stage_attempts = future.remaining_stage_attempts.min(stage_limit);
                 let future_selection = select_policy(&future);
@@ -1587,12 +1595,40 @@ pub fn advance_run(
             s.permit_expires_at_ms = Some(expires);
             s.status = RunStatus::AwaitingReservation;
         }
-        RuntimeEvent::InputMeasurementFailed { effect_id, error } => {
-            let Some(Effect::MeasureInput { id, input_ref, .. }) = &s.pending else {
+        RuntimeEvent::InputMeasurementFailed {
+            effect_id,
+            error,
+            local_unavailable,
+        } => {
+            let Some(Effect::MeasureInput {
+                id,
+                input_ref,
+                request,
+                ..
+            }) = &s.pending
+            else {
                 return Err(ErrorCode::InvalidState.into());
             };
             if *id != effect_id {
                 return Err(ErrorCode::InvalidState.into());
+            }
+            if local_unavailable
+                && error == SdkFailure::Unsupported
+                && matches!(
+                    request.mode,
+                    InferenceMode::PreferOnDevice | InferenceMode::PreferInCloud
+                )
+                && s.spec.scope.cloud_ai
+                && !s.local_input_unavailable
+            {
+                // The port observed unavailability while measuring the local
+                // route, before cloud count or generation. Refresh authority
+                // and rerun ordinary admission with local disabled. This is
+                // preflight routing, not an SDK generation retry or fallback.
+                s.local_input_unavailable = true;
+                s.pending = None;
+                s.next_effect();
+                return Ok(s.finish());
             }
             let input_ref = input_ref.clone();
             let reason = format!(

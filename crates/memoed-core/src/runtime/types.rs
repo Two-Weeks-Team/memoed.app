@@ -246,6 +246,8 @@ pub enum RuntimeEvent {
     InputMeasurementFailed {
         effect_id: String,
         error: SdkFailure,
+        #[serde(default, skip_serializing_if = "is_false")]
+        local_unavailable: bool,
     },
     EffectFailed {
         effect_id: String,
@@ -368,6 +370,13 @@ pub struct RunState {
     pub input_request: Option<Box<RequestIdentity>>,
     #[serde(default)]
     pub input_measurements: Vec<super::InputMeasurement>,
+    /// A failed local tokenizer may narrow subsequent admission to cloud; it
+    /// never supplies a fabricated local token count or authorizes generation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_input_unavailable: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -56,10 +56,11 @@ class MemoedFirebaseSdkPort(
     @Suppress("UNUSED_PARAMETER")
     suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput): String = execute(effect, false)
     private suspend fun execute(effect: String, measuring: Boolean): String {
-        val e = JSONObject(effect); val id = e.getString("id"); var invoked = false
+        val e = JSONObject(effect); val id = e.getString("id"); var invoked = false; var measuringLocal = false
         fun fail(reason: String): String {
             val result = JSONObject().put("type", if(measuring) "input_measurement_failed" else "sdk_failed").put("effectId", id).put("error", reason)
             if(!measuring) result.put("noDispatchVerified", !invoked)
+            if(measuring && measuringLocal && reason == "unsupported") result.put("localUnavailable", true)
             return result.toString()
         }
         try {
@@ -122,7 +123,11 @@ class MemoedFirebaseSdkPort(
                     .put("totalTokens",count.totalTokens).put("startedAtMs",started).put("finishedAtMs",finished).put("completeEnvelope",true)
                     .put("responseSha256",sha(canonical(JSONObject().put("totalTokens",count.totalTokens)).toByteArray(Charsets.UTF_8))))
             }
-            if(selected != "only_in_cloud") measure(InferenceMode.ONLY_ON_DEVICE,"firebase_android_on_device_count_tokens",profile.getString("localModel"))
+            if(selected != "only_in_cloud") {
+                measuringLocal = true
+                measure(InferenceMode.ONLY_ON_DEVICE,"firebase_android_on_device_count_tokens",profile.getString("localModel"))
+                measuringLocal = false
+            }
             if(selected != "only_on_device") measure(InferenceMode.ONLY_IN_CLOUD,"firebase_cloud_count_tokens",profile.getString("cloudModel"))
                 return JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measurements).toString()
             }
@@ -131,6 +136,8 @@ class MemoedFirebaseSdkPort(
             return sdkResponseEvent(e,response,sdkVersion,started,clock())
         } catch (_: CancellationException) { return fail("deadline") }
         catch (_: DeadlineClosed) { return fail("deadline") }
+        catch (_: FirebaseAIOnDeviceNotAvailableException) { return fail("unsupported") }
+        catch (_: UnsupportedOperationException) { return fail("unsupported") }
         catch (_: Exception) { return fail("unknown") }
     }
 }

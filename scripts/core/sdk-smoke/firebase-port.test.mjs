@@ -79,6 +79,44 @@ test('Core preflight narrows an unready PREFER route to one cloud measurement an
   assert.equal(localCalls,0);assert.equal(counted,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.logicalCalls,1);
  }
 });
+test('a local measurement readiness race rechecks authority before Core selects the cloud subset',async()=>{
+ for(const preferred of ['prefer_on_device','prefer_in_cloud']){
+  const input=structuredClone(fixture);input.configuration.mode=preferred;input.configuration.localAllowed=true;
+  Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+  input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+  input.configuration.bounds=[{...input.configuration.bounds[0],mode:preferred,maximum:preferred==='prefer_in_cloud'?2:1}];
+  const h=flight(input,true);let localCalls=0,counted=0,generated=0;
+  const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{counted++;return {totalTokens:100};},
+   generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],text:()=>'{"type":"plan","steps":[]}'}};}})};
+  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,
+   measureLocalInput:async()=>{localCalls++;throw new Error('LOCAL_MEASUREMENT_NOT_READY');}});
+  const failed=await execute(h.result.effect);assert.equal(failed.type,'input_measurement_failed');assert.equal(failed.localUnavailable,true);
+  const oldId=h.result.effect.id;transition(h,failed,1200);assert.equal(h.result.effect.kind,'refresh_authority');
+  assert.equal(counted,0);assert.equal(generated,0);assert.equal(h.result.state.reservations.length,0);
+  const revoked=structuredClone(h);revoked.authority.cloudAi=false;
+  transition(revoked,{type:'authority_refreshed',effectId:revoked.result.effect.id},1200);
+  assert.equal(revoked.result.effect,null);assert.equal(revoked.result.state.ledger.logicalCalls,0);
+  const expired=structuredClone(h);
+  transition(expired,{type:'authority_refreshed',effectId:expired.result.effect.id},input.spec.deadlineMs);
+  assert.equal(expired.result.effect,null);assert.equal(expired.result.state.ledger.logicalCalls,0);
+  transition(h,{type:'authority_refreshed',effectId:h.result.effect.id},1200);
+  assert.equal(h.result.effect.kind,'measure_input');assert.notEqual(h.result.effect.id,oldId);assert.equal(h.result.effect.request.mode,'only_in_cloud');
+  transition(h,await execute(h.result.effect),1200);assert.equal(h.result.effect.kind,'reserve_attempts');
+  transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'readiness-race-cloud'},1200);
+  transition(h,await execute(h.result.effect),1200);
+  assert.equal(localCalls,1);assert.equal(counted,1);assert.equal(generated,1);assert.equal(h.result.state.ledger.logicalCalls,1);
+ }
+});
+test('an unsupported cloud count is not reported as local unavailability or automatically repeated',async()=>{
+ const input=structuredClone(fixture);input.configuration.mode='prefer_on_device';input.configuration.localAllowed=true;
+ Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+ input.configuration.modelProfile.localModel='chrome-managed';input.configuration.bounds=[{...input.configuration.bounds[0],mode:'prefer_on_device'}];
+ const h=flight(input,true);let counted=0;
+ const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{counted++;throw Object.assign(new Error('CLOUD_UNSUPPORTED'),{code:'ai/unsupported'});}})};
+ const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,measureLocalInput:async()=>({totalTokens:100})});
+ const failed=await execute(h.result.effect);assert.equal(failed.localUnavailable??false,false);transition(h,failed,1200);
+ assert.equal(h.result.state.status,'failed');assert.equal(h.result.effect,null);assert.equal(counted,1);assert.equal(h.result.state.ledger.logicalCalls,0);
+});
 test('the actual Core denies oversized measured input before any reservation or generation',async()=>{
  const h=flight(fixture,true),p=measuredPort(h,{tokens:99999});const event=await p.invoke(h.result.effect);
  assert.equal(event.type,'input_measured');transition(h,event,1200);

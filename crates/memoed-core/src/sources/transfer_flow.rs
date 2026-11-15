@@ -1024,11 +1024,14 @@ pub fn advance_transfer(
                 return Err(bad());
             }
             if let Some(target) = unresolved_copy(&s).cloned() {
-                if !s
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| matches!(p, TransferEffect::QueryOriginalCopy { .. }))
-                {
+                if !s.pending.as_ref().is_some_and(|p| {
+                    matches!(
+                        p,
+                        TransferEffect::QueryOriginalCopy { .. }
+                            | TransferEffect::CleanupPreparedCopies { .. }
+                            | TransferEffect::InspectPreparedCopies { .. }
+                    )
+                }) {
                     enqueue_copy_query(&mut s, &target)?;
                 }
             } else {

@@ -55,6 +55,105 @@ fn copied_original() -> Value {
 }
 
 #[test]
+fn repeated_cleanup_preserves_inflight_cleanup_and_inspection_before_querying_the_next_copy() {
+    for inspect in [false, true] {
+        let mut spec = input("share", false);
+        spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+        let mut second = spec["sources"][0].clone();
+        second["id"] = json!("second-original");
+        let text = call(
+            json!({"schemaVersion":1,"operation":"text_content","sourceKind":"note","contentRevision":1,"purpose":"reference","text":"두 번째 합성 원문입니다."}),
+        );
+        assert_eq!(text["ok"], true);
+        second["content"] = text["result"]["content"].clone();
+        second["original"]["sha256"] = second["content"]["originalSha256"].clone();
+        second["original"]["bytes"] = text["result"]["originalBytes"].clone();
+        spec["sources"].as_array_mut().unwrap().push(second.clone());
+        let mut selection = spec["intent"]["selections"][0].clone();
+        selection["sourceId"] = second["id"].clone();
+        spec["intent"]["selections"]
+            .as_array_mut()
+            .unwrap()
+            .push(selection);
+        let mut r = begin(spec);
+        let a = authority(&r, false, true, false);
+        r = prepare(&r, a.clone());
+        let first = r["effect"].clone();
+        let copy = json!({"source":first["source"],"originalSha256":first["originalSha256"],"sha256":first["originalSha256"],"bytes":first["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"first-owned-copy"});
+        let step = |r: &Value, event: Value| {
+            let q = op(
+                r,
+                "source_transfer_advance",
+                Some(event),
+                authority(r, false, true, false),
+                20,
+            );
+            assert_eq!(q["ok"], true, "{q}");
+            q["result"].clone()
+        };
+        r = step(
+            &r,
+            json!({"type":"original_copy_prepared","effectId":first["id"],"copy":copy}),
+        );
+        r = prepare(&r, authority(&r, false, true, false));
+        let unknown = r["effect"].clone();
+        r = step(
+            &r,
+            json!({"type":"effect_failed","effectId":unknown["id"],"error":"unknown"}),
+        );
+        r = step(&r, json!({"type":"cancel"}));
+        r = prepare(&r, authority(&r, false, true, false));
+        assert_eq!(r["effect"]["kind"], "cleanup_prepared_copies");
+        if inspect {
+            let q = op(
+                &r,
+                "source_transfer_restore",
+                None,
+                authority(&r, false, true, false),
+                20,
+            );
+            assert_eq!(q["ok"], true, "{q}");
+            r = prepare(&q["result"], authority(&q["result"], false, true, false));
+            assert_eq!(r["effect"]["kind"], "inspect_prepared_copies");
+        }
+        let cleanup = r["effect"].clone();
+        r = step(&r, json!({"type":"cleanup_requested"}));
+        assert_eq!(
+            r["state"]["pending"]["id"], cleanup["id"],
+            "in-flight cleanup identity changed: {r}"
+        );
+        r = step(
+            &r,
+            if inspect {
+                json!({"type":"copy_cleanup_observed","effectId":cleanup["id"],"remainingHandles":[]})
+            } else {
+                json!({"type":"copies_cleaned","effectId":cleanup["id"],"removedHandles":cleanup["handles"]})
+            },
+        );
+        assert_eq!(r["view"]["cleanupRequired"], true);
+        r = step(&r, json!({"type":"cleanup_requested"}));
+        r = prepare(&r, authority(&r, false, true, false));
+        assert_eq!(r["effect"]["kind"], "query_original_copy");
+        assert_eq!(r["effect"]["targetEffectId"], unknown["id"]);
+        r = step(
+            &r,
+            json!({"type":"original_copy_absent","effectId":r["effect"]["id"]}),
+        );
+        assert_eq!(r["view"]["cleanupRequired"], false);
+        assert_eq!(r["state"]["dispatched"], false);
+        assert_eq!(
+            r["state"]["outbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["effect"]["kind"] == "prepare_original_copy")
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
 fn cancelled_unknown_copy_stays_cleanup_required_and_recovers_after_receipt_query_failure() {
     let mut spec = input("share", false);
     spec["intent"]["selections"][0]["includeOriginal"] = json!(true);

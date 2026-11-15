@@ -40,7 +40,8 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
  localGuard=async()=>false,measureLocalInput=measureChromeInput,measureLocalOutput=measureChromeOutput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
  return async function execute(effect,{signal}={}) {
   const measuring=effect.kind==='measure_input';
-  const fail=(error,noDispatchVerified)=>measuring?{type:'input_measurement_failed',effectId:effect.id,error}:{type:'sdk_failed',effectId:effect.id,error,noDispatchVerified};
+  let measuringLocal=false;
+  const fail=(error,noDispatchVerified)=>measuring?{type:'input_measurement_failed',effectId:effect.id,error,...(measuringLocal&&error==='unsupported'?{localUnavailable:true}:{})}:{type:'sdk_failed',effectId:effect.id,error,noDispatchVerified};
   const r=effect.request;
   if(!['invoke_sdk','measure_input'].includes(effect.kind)||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
   let invoked=false,bounded=null;
@@ -81,7 +82,11 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    };
    // Local measurement never calls countTokens: the pinned hybrid SDK's
    // countTokens method reaches cloud for PREFER, even if generation is local.
-   if(r.mode!=='only_in_cloud')await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
+   if(r.mode!=='only_in_cloud'){
+    measuringLocal=true;
+    await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
+    measuringLocal=false;
+   }
    if(r.mode!=='only_on_device')await measurement('firebase_cloud_count_tokens',r.modelProfile.cloudModel,
     ()=>model.countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
    return {type:'input_measured',effectId:effect.id,measurements};
