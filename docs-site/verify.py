@@ -24,6 +24,13 @@ for p in ROOT.iterdir():
             'rk_test_', 'pk_live_', 'pk_test_', 'sk-', 'xoxb-', 'xoxp-',
             'xoxa-', 'xoxr-', 'xoxs-', 'ya29.', 'APA91b'))
         text = text.replace(detector_table, ' ' * len(detector_table))
+        # The reviewed redactor also embeds this complete known-root table.
+        # Mask only that exact public constant; actual absolute paths elsewhere
+        # (including a path appended beside it) remain publication failures.
+        path_table = ''.join(('/Users/', '/home/', '/private/', '/var/', '/tmp/',
+                              '/storage/', '/sdcard/', '/data/', '/mnt/',
+                              '/Volumes/', '/opt/', '/usr/', '/etc/', '/root/'))
+        text = text.replace(path_table, ' ' * len(path_table))
     if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', text):
         raise SystemExit('Credential-shaped content: ' + p.name)
     if any(marker in text for marker in ('/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
@@ -43,7 +50,7 @@ class Guide(HTMLParser):
         if a.get('role') == 'tab':
             self.tabs.append(a.get('aria-controls'))
 guide = Guide(); guide.feed((ROOT / 'index.html').read_text())
-required = {'overview', 'boundary', 'quickstart', 'sdk', 'workflow', 'sources', 'recovery', 'api', 'playground', 'evidence', 'example-select'}
+required = {'overview', 'boundary', 'quickstart', 'sdk', 'workflow', 'sources', 'recovery', 'api', 'playground', 'evidence', 'example-select', 'local-sdk-example', 'run-local-sdk'}
 if not required <= guide.ids or len(guide.tabs) != 5 or not all(t in guide.ids for t in guide.tabs):
     raise SystemExit('Required guide section or platform missing')
 examples = json.loads((ROOT / 'source-examples.json').read_text())

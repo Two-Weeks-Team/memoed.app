@@ -40,6 +40,50 @@ fn policy_preserves_official_hybrid_as_one_sdk_call() {
     assert_eq!(v["result"]["reservedAttempts"], 1);
 }
 #[test]
+fn absent_web_api_keeps_the_official_prefer_mode_with_a_cloud_bound() {
+    let mut p = policy();
+    p["policy"]["host"]["localApi"] = json!(false);
+    p["policy"]["host"]["localReady"] = json!(false);
+    let r = run(&p);
+    assert_eq!(r["result"]["status"], "ready");
+    assert_eq!(r["result"]["route"], "official_hybrid");
+    assert_eq!(r["result"]["mode"], "prefer_on_device");
+    p["policy"]["cloudAllowed"] = json!(false);
+    assert_ne!(run(&p)["result"]["status"], "ready");
+}
+
+#[test]
+fn windows_sdk_companion_requires_exact_registration_and_stays_text_only() {
+    let mut p = policy();
+    let q = &mut p["policy"];
+    q["host"]["platform"] = json!("windows");
+    q["host"]["localApi"] = json!(false);
+    q["host"]["localReady"] = json!(false);
+    q["host"]["companionApi"] = json!(true);
+    q["transportId"] = json!("node-sdk-stdio-v1");
+    q["mode"] = json!("only_in_cloud");
+    bind_policy(q);
+    assert_eq!(run(&p)["result"]["status"], "ready");
+    // Node has no browser secure-context flag or local provider. Its explicitly
+    // registered owned transport may retain the SDK's API-absent PREFER mode.
+    p["policy"]["host"]["secureContext"] = json!(false);
+    p["policy"]["mode"] = json!("prefer_on_device");
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["mode"], "prefer_on_device");
+    p["policy"]["mode"] = json!("only_in_cloud");
+    bind_policy(&mut p["policy"]);
+    p["policy"]["host"]["companionApi"] = json!(false);
+    assert_eq!(run(&p)["result"]["status"], "needs_companion");
+    p["policy"]["host"]["companionApi"] = json!(true);
+    p["policy"]["input"]["audioMs"] = json!(1000);
+    assert_ne!(run(&p)["result"]["status"], "ready");
+    p["policy"]["input"]["audioMs"] = json!(0);
+    p["policy"]["mode"] = json!("only_on_device");
+    bind_policy(&mut p["policy"]);
+    assert_ne!(run(&p)["result"]["status"], "ready");
+}
+
+#[test]
 fn unready_preferred_local_routes_use_the_verified_cloud_subset_without_local_measurement() {
     for (platform, surface, sdk) in [
         ("chrome", "firebase_web", "13.3.0"),
@@ -2734,5 +2778,234 @@ fn publication_keeps_full_source_bodies_in_protected_state_and_emits_only_the_di
     );
     assert!(
         done["result"]["state"]["artifact"]["readResults"][0]["records"][0]["content"].is_object()
+    );
+}
+
+#[test]
+fn completed_host_io_retains_its_receipt_after_deadline_lease_or_revocation() {
+    for kind in ["ingest", "sync", "export"] {
+        for veto in ["deadline", "lease", "revocation"] {
+            let mut spec = start_spec();
+            spec["spec"]["kind"] = json!(kind);
+            spec["spec"]["scope"]["share"] = json!(true);
+            spec["spec"]["scope"]["sync"] = json!(true);
+            if veto == "lease" {
+                spec["spec"]["lease"]["expiresAtMs"] = json!(2000);
+            }
+            let r = run(&spec);
+            let r = advance(
+                &r["result"]["state"],
+                json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+                1100,
+            );
+            let id = r["result"]["effect"]["id"].clone();
+            let now = if veto == "deadline" { 46000 } else { 2000 };
+            let mut q = json!({"schemaVersion":1,"operation":"runtime_advance","state":r["result"]["state"],"expectedRevision":r["result"]["state"]["revision"],"nowMs":now,"authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,"sourceRevision":7,"cloudAi":true,"sync":true,"share":true,"deleted":veto=="revocation","observedAtMs":now,"leaseGeneration":1,"serverSequence":10,"sourceVersions":r["result"]["state"]["spec"]["scope"]["sourceVersions"]},"event":{"type":"host_completed","effectId":id,"success":true,"receiptId":"completed-host-receipt","records":[]}});
+            let out = run(&q);
+            assert_eq!(out["ok"], true, "{kind}/{veto}: {out}");
+            let result = &out["result"];
+            assert!(
+                result["effect"].is_null(),
+                "already completed {kind}/{veto}: {out}"
+            );
+            assert_eq!(
+                result["state"]["status"],
+                if veto == "deadline" {
+                    "expired"
+                } else {
+                    "invalidated"
+                }
+            );
+            assert_eq!(
+                result["state"]["reason"],
+                "completed_after_execution_authority_ended"
+            );
+            assert!(result["view"]["artifact"].is_null());
+            assert_eq!(result["state"]["hostCompletions"][0]["effectId"], id);
+            assert_eq!(
+                result["state"]["hostCompletions"][0]["receiptId"],
+                "completed-host-receipt"
+            );
+            q["operation"] = json!("runtime_restore");
+            q.as_object_mut().unwrap().remove("event");
+            q["state"] = result["state"].clone();
+            q["expectedRevision"] = result["state"]["revision"].clone();
+            let restored = run(&q);
+            assert_eq!(restored["ok"], true, "{restored}");
+            assert!(restored["result"]["effect"].is_null());
+            assert_eq!(
+                restored["result"]["state"]["hostCompletions"][0]["receiptId"],
+                "completed-host-receipt"
+            );
+            assert!(restored["result"]["view"]["artifact"].is_null());
+        }
+    }
+}
+#[test]
+fn local_only_cloud_provenance_is_a_privacy_violation_even_with_zero_network_count() {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["mode"] = json!("only_on_device");
+        bind_policy(p);
+    }
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["request"]["mode"], "only_on_device");
+    let mut event = success_event(&r, json!({"type":"plan","steps":[]}));
+    event["provenance"] = json!("in_cloud");
+    event["observedLocal"] = json!(1);
+    event["observedCloud"] = json!(0);
+    let out = advance(&r["result"]["state"], event, 1300);
+    assert_eq!(
+        out["result"]["state"]["status"], "privacy_violation",
+        "{out}"
+    );
+    assert_eq!(out["result"]["view"]["canContinue"], false);
+}
+
+#[test]
+fn a_rejected_capture_reservation_keeps_completed_transcripts_available_for_partial_continuation() {
+    let r = flight_from_spec(capture_spec());
+    let mut e = success_event(
+        &r,
+        json!({"type":"transcript","inputRef":"chunk-1","text":"Saved reference."}),
+    );
+    e["provenance"] = json!("in_cloud");
+    e["observedLocal"] = json!(0);
+    e["observedCloud"] = json!(1);
+    e["observation"]["modelId"] = json!("gemini-3.5-flash-lite");
+    let r = advance(&r["result"]["state"], e, 1300);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_rejected","effectId":r["result"]["effect"]["id"]}),
+        1500,
+    );
+    assert_eq!(r["result"]["state"]["status"], "deferred");
+    assert_eq!(r["result"]["view"]["canContinue"], true, "{r}");
+    let next = advance(
+        &r["result"]["state"],
+        json!({"type":"continue_partial"}),
+        1600,
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(
+        next["result"]["state"]["artifact"]["transcripts"][0]["text"],
+        "Saved reference."
+    );
+    assert_eq!(
+        next["result"]["state"]["artifact"]["omissions"][0]["inputRef"],
+        "chunk-2"
+    );
+    assert_eq!(next["result"]["state"]["ledger"]["logicalCalls"], 1);
+}
+
+#[test]
+fn a_committed_artifact_receipt_is_retained_when_its_ack_arrives_at_the_deadline() {
+    let r = in_flight();
+    let r = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1400,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-2"}),
+        1500,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        success_event(
+            &r,
+            json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+        ),
+        1600,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "commit_artifact");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"committed-artifact","records":[]}),
+        46000,
+    );
+    assert_eq!(r["result"]["state"]["status"], "expired");
+    assert!(r["result"]["effect"].is_null());
+    assert!(r["result"]["view"]["artifact"].is_null());
+    assert_eq!(
+        r["result"]["state"]["hostCompletions"][0]["receiptId"],
+        "committed-artifact"
+    );
+}
+
+#[test]
+fn the_api_absence_flag_cannot_be_reused_for_another_mode_or_sdk_surface() {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["host"]["localApi"] = json!(false);
+        p["host"]["localReady"] = json!(false);
+    }
+    let started = run(&spec);
+    let mut q = input_admission_request(&started["result"]["state"], 1, 1100);
+    q["operation"] = json!("runtime_advance");
+    q.as_object_mut().unwrap().remove("measurements");
+    q["event"] = json!({"type":"authority_refreshed","effectId":started["result"]["effect"]["id"]});
+    let measured = run(&q);
+    assert_eq!(
+        measured["result"]["effect"]["request"]["localApiUnavailable"],
+        true
+    );
+    assert_eq!(
+        run(&input_admission_request(
+            &measured["result"]["state"],
+            1,
+            1300
+        ))["result"]["permitted"],
+        true
+    );
+    for (field, value) in [
+        ("mode", "only_in_cloud"),
+        ("surface", "firebase_android"),
+        ("sdkVersion", "future"),
+    ] {
+        let mut state = measured["result"]["state"].clone();
+        state["pending"]["request"][field] = json!(value);
+        let q = input_admission_request(&state, 1, 1300);
+        let checked = run(&q);
+        assert_eq!(checked["result"]["permitted"], false, "{field}: {checked}");
+    }
+}
+
+#[test]
+fn completed_host_receipts_remain_restorable_for_the_maximum_legal_run_id() {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("ingest");
+    spec["spec"]["runId"] = json!("r".repeat(128));
+    let r = run(&spec);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"host_completed","effectId":r["result"]["effect"]["id"],"success":true,"receiptId":"stored","records":[]}),
+        1200,
+    );
+    assert_eq!(r["result"]["state"]["status"], "completed");
+    let mut request = input_admission_request(&r["result"]["state"], 1, 1300);
+    request["operation"] = json!("runtime_restore");
+    request.as_object_mut().unwrap().remove("measurements");
+    let checked = run(&request);
+    assert_eq!(
+        checked["ok"], true,
+        "legal completed state must remain valid: {checked}"
     );
 }

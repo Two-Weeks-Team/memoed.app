@@ -232,3 +232,37 @@ test('content recall and typed preparation flow through the shared facade with R
   const before=generations;revoked=true;await restored.refresh();assert.equal(restored.view.status,'invalidated');assert.equal(restored.view.artifact,null);assert.equal(generations,before);
  }
 });
+
+test('refresh and run reentry do not expire an SDK call already claimed before its permit expired',async()=>{
+ for(const reenter of ['run','refresh']) {
+  let entered,release,aborted=false;const ready=new Promise(resolve=>{entered=resolve;});
+  const h=setup(),execute=h.ports.execute;let held=false;
+  h.ports.execute=async(effect,context)=>{
+   if(effect.kind==='invoke_sdk'&&!held){held=true;entered();await new Promise(resolve=>{release=resolve;context.signal.addEventListener('abort',()=>{aborted=true;resolve();},{once:true});});}
+   return execute(effect,context);
+  };
+  await h.r.start(fixture.spec,fixture.configuration);const first=h.r.run();await ready;
+  h.advanceClock(32000-h.now);
+  await h.r[reenter]();
+  assert.equal(aborted,false,reenter+' cancelled a call that was already dispatched');
+  assert.equal(h.r.state.status,'in_flight');
+  release();await first;
+  assert.equal(h.r.view.status,'completed');assert.equal(h.sdkCalls,2);assert.equal(h.r.state.ledger.unknown,0);
+ }
+});
+
+test('a completed export ACK after cancellation remains a durable fact without republishing its artifact',async()=>{
+ let entered,release;const ready=new Promise(resolve=>{entered=resolve;});
+ const h=setup(),execute=h.ports.execute;
+ h.ports.execute=async(effect,context)=>{
+  if(effect.kind==='export'){entered();await new Promise(resolve=>{release=resolve;});return {type:'host_completed',effectId:effect.id,success:true,receiptId:'late-export-completed',records:[]};}
+  return execute(effect,context);
+ };
+ const input=structuredClone(fixture);input.spec.kind='export';input.spec.scope.share=true;
+ const authority=h.ports.authority;h.ports.authority=async()=>({...await authority(),share:true});
+ await h.r.start(input.spec,input.configuration);const running=h.r.run();await ready;
+ await h.r.cancel();assert.equal(h.r.view.status,'cancelled');release();await running;
+ assert.equal(h.r.view.status,'cancelled');assert.equal(h.r.view.artifact,null);
+ assert.equal(h.r.state.hostCompletions.at(-1).receiptId,'late-export-completed');
+ assert.equal(h.r.state.pending,null);
+});

@@ -103,8 +103,11 @@ class MemoedRuntime(
         check(spec.getString("runId")==identity.getString("runId") && spec.getString("ownerId")==identity.getString("ownerId")) { "RUN_ID_MISMATCH" }
         check(state.getLong("revision")>=previous.getLong("revision")) { "JOURNAL_REVISION_ROLLBACK" }
         val expected=state.getLong("revision");val snapshot=authority()
-        accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
-            .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)),expected,true)
+        val active=engine==MemoedEngine.WORKFLOW && operations.containsKey(state.optJSONObject("pending")?.optString("id"))
+        val request=JSONObject().put("schemaVersion",1).put("operation",if(active) "runtime_advance" else "runtime_restore")
+            .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)
+        if(active) request.put("event",JSONObject().put("type","tick"))
+        accept(response(request),expected,true)
     }
     private suspend fun advance(event: JSONObject): String {
         val state = current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
@@ -128,6 +131,7 @@ class MemoedRuntime(
         val started = mutex.withLock {
             val state = current?.getJSONObject("state") ?: return@withLock null
             if (state.isNull("pending")) return@withLock null
+            if (operations.containsKey(state.getJSONObject("pending").getString("id"))) return@withLock null
             val expected = state.getLong("revision")
             val snapshot = authority()
             val checked = response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_prepare_effect")
@@ -151,7 +155,7 @@ class MemoedRuntime(
                     journal.recordOutcome(encoded, event)
                     mutex.withLock {
                         operations.remove(id)
-                        if (engine!=MemoedEngine.WORKFLOW || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed") advance(JSONObject(event))
+                        if (engine!=MemoedEngine.WORKFLOW || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed" || (JSONObject(event).optString("type") == "host_completed" && current?.getJSONObject("state")?.optString("interruptedHostEffectId") == id)) advance(JSONObject(event))
                     }
                 }
                 true

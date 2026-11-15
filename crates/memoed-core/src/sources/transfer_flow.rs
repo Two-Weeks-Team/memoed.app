@@ -175,8 +175,8 @@ pub struct TransferResult {
     deny_unknown_fields
 )]
 pub enum TransferEvent {
-    Tick,
-    Cancel,
+    Tick {},
+    Cancel {},
     Reviewed {
         payload_sha256: String,
     },
@@ -205,7 +205,7 @@ pub enum TransferEvent {
     OriginalCopyAbsent {
         effect_id: String,
     },
-    CleanupRequested,
+    CleanupRequested {},
     CopiesCleaned {
         effect_id: String,
         removed_handles: Vec<String>,
@@ -841,7 +841,7 @@ pub fn advance_transfer(
     check(&s, expected, now, clock)?;
     gate(&mut s, now, clock, &a);
     match event {
-        TransferEvent::Tick => {}
+        TransferEvent::Tick {} => {}
         TransferEvent::OriginalCopyPrepared { effect_id, copy } => {
             let index = s.prepared_copies.len();
             if !s.outbox.iter().any(|c| {
@@ -913,7 +913,7 @@ pub fn advance_transfer(
             }
             gate(&mut s, now, clock, &a);
         }
-        TransferEvent::Cancel => {
+        TransferEvent::Cancel {} => {
             if !matches!(s.phase, TransferPhase::HandedOff | TransferPhase::Synced) {
                 s.publication_veto = true;
                 let active_copy = s.pending.as_ref().is_some_and(|p| {
@@ -965,9 +965,12 @@ pub fn advance_transfer(
                 s.cleanup_failed = true;
                 s.reason = Some("owned_copy_cleanup_failed".into());
                 s.pending = None;
-            } else if !(matches!(effect, TransferEffect::DispatchTransfer { .. })
-                && s.receipt_id.is_some())
-            {
+            } else if s.receipt_id.is_none() {
+                // An old copy failure cannot displace a newer dispatch/query.
+                // A known delivery/handoff receipt also dominates cancel errors.
+                if s.pending.as_ref().map(TransferEffect::id) != Some(effect_id.as_str()) {
+                    return Err(bad());
+                }
                 s.phase = TransferPhase::Unknown;
                 s.reason = Some("transfer_outcome_unknown".into());
                 s.pending = None;
@@ -1019,7 +1022,7 @@ pub fn advance_transfer(
             s.last_server_sequence = server_sequence;
             s.reason = None;
         }
-        TransferEvent::CleanupRequested => {
+        TransferEvent::CleanupRequested {} => {
             if !terminal(s.phase) {
                 return Err(bad());
             }

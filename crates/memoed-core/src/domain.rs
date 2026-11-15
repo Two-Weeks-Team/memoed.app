@@ -262,11 +262,39 @@ pub fn apply(
     let mut next = record.clone();
     match event {
         Event::StoreContent { content } => {
-            if content.content_revision
-                != record
-                    .content
-                    .as_ref()
-                    .map_or(1, |c| c.content_revision.saturating_add(1))
+            use crate::content::EvidenceAnchor;
+            let previous = record.content.as_ref();
+            if let EvidenceAnchor::UserCorrection {
+                correction_revision,
+                base_content_revision,
+                original_anchor,
+            } = &content.anchor
+            {
+                // A user correction is separate from the original/extracted
+                // content: it keeps the corrected contentRevision, names it as
+                // its base and advances only its own correction revision.
+                let previous = previous.ok_or(CoreError::from(ErrorCode::InvalidState))?;
+                let (base_anchor, previous_correction) = match &previous.anchor {
+                    EvidenceAnchor::UserCorrection {
+                        correction_revision,
+                        original_anchor,
+                        ..
+                    } => (original_anchor.as_ref(), Some(*correction_revision)),
+                    anchor => (anchor, None),
+                };
+                if content.content_revision != previous.content_revision
+                    || *base_content_revision != previous.content_revision
+                    || previous_correction.is_some_and(|r| *correction_revision <= r)
+                {
+                    return Err(ErrorCode::StaleRevision.into());
+                }
+                if content.original_sha256 != previous.original_sha256
+                    || original_anchor.as_ref() != base_anchor
+                {
+                    return Err(ErrorCode::OriginalMismatch.into());
+                }
+            } else if content.content_revision
+                != previous.map_or(1, |c| c.content_revision.saturating_add(1))
             {
                 return Err(ErrorCode::StaleRevision.into());
             }
@@ -330,9 +358,13 @@ pub fn apply(
         }
         Event::WithdrawVisit {} => withdraw(&mut next),
         Event::Delete {} => {
+            // A tombstone keeps only the opaque original reference, revision
+            // and deletion flag; generated and user payloads are removed.
             next.deleted = true;
             next.content = None;
-            withdraw(&mut next);
+            next.interpretation = None;
+            next.correction = None;
+            next.visit = None;
         }
     }
     next.revision += 1;

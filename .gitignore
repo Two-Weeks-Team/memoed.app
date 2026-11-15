@@ -6,6 +6,13 @@ GoogleService-Info.plist
 *.p8
 *.p12
 *.mobileprovision
+# Android private Firebase config, local SDK paths and signing material
+google-services.json
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.kotlin/
 *.xcuserstate
 xcuserdata/
 # Dependency and build products

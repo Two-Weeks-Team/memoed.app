@@ -36,4 +36,14 @@ class PortTests {
         val calls=AtomicInteger();val result=invoke(e,calls)
         assertEquals(0,calls.get());assertEquals("input_rejected",result.getString("error"));assertTrue(result.getBoolean("noDispatchVerified"))
     }
+    /** Actual Rust (serde_json) payload with U+2013, curly quotes, U+2026, U+0085,
+     * U+2028/2029, DEL, emoji and a combining mark: the port hash must match it. */
+    @Test fun actualCoreUnicodePayloadKeepsTheSerdeCanonicalHash() = runBlocking {
+        val core = JSONObject(requireNotNull(javaClass.getResource("/core-unicode-payload.json")).readText(Charsets.UTF_8))
+        val e = effect(); val payload = e.getJSONObject("request").getJSONObject("payload")
+        payload.put("content", core.getJSONObject("content")).put("sha256", core.getString("sha256"))
+        val calls = AtomicInteger(); val result = invoke(e, calls)
+        assertEquals("reached the app only after the canonical hash matched", 1, calls.get())
+        assertEquals("unknown", result.getString("error"))
+    }
 }

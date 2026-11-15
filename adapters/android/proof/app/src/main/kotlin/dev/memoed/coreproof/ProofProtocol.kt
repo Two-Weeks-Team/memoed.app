@@ -8,17 +8,24 @@ class ProtocolError(val code: String) : Exception(code) {
     override fun fillInStackTrace(): Throwable = this
 }
 
-/** Newline-delimited JSON over the loopback/ADB-private socket. Every read is bounded. */
+/** Newline-delimited JSON over the loopback/ADB-private socket. `timeoutMs` bounds the
+ * whole line: SO_TIMEOUT applies per read, so each read gets only the time left and a
+ * peer sending one byte at a time cannot stretch a line past the bound. */
 class LineIO(
     private val input: InputStream,
     private val output: OutputStream,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val setReadTimeoutMs: (Int) -> Unit = {},
 ) {
     fun readLine(maxBytes: Int, timeoutMs: Int): ByteArray {
-        setReadTimeoutMs(timeoutMs.coerceAtLeast(1))
+        val deadline = clock() + timeoutMs.coerceAtLeast(1)
         val buffer = java.io.ByteArrayOutputStream()
         while (true) {
+            val left = deadline - clock()
+            if (left <= 0) throw ProtocolError("read_timeout_or_closed")
+            setReadTimeoutMs(left.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             val b = try { input.read() } catch (_: java.io.IOException) { throw ProtocolError("read_timeout_or_closed") }
+            if (clock() >= deadline) throw ProtocolError("read_timeout_or_closed")
             if (b < 0) throw ProtocolError("eof")
             if (b == '\n'.code) return buffer.toByteArray().let { if (it.isNotEmpty() && it.last() == '\r'.code.toByte()) it.copyOf(it.size - 1) else it }
             if (buffer.size() >= maxBytes) throw ProtocolError("line_too_long")
@@ -49,8 +56,10 @@ class SocketPermitChannel(
             if (left <= 0) false else {
                 io.writeLine(StrictJson.write(linkedMapOf("kind" to "permit", "operation" to operation)))
                 val reply = StrictJson.parse(String(io.readLine(4096, minOf(left, 60_000L).toInt()), Charsets.UTF_8))
-                if (reply is Map<*, *> && reply.keys == setOf("permitted") && reply["permitted"] is Boolean) reply["permitted"] as Boolean
-                else { broken = true; false }
+                if (!(reply is Map<*, *> && reply.keys == setOf("permitted") && reply["permitted"] is Boolean)) { broken = true; false }
+                // A well-formed answer that arrives at/after the absolute deadline is a denial.
+                else if (clock() >= deadlineMs) false
+                else reply["permitted"] as Boolean
             }
         } catch (_: Exception) { broken = true; false }
         record(operation, decision, clock())
@@ -61,6 +70,19 @@ class SocketPermitChannel(
 
 private suspend fun <T> kotlinx.coroutines.sync.Mutex.withLockCompat(block: suspend () -> T): T {
     lock(); try { return block() } finally { unlock() }
+}
+
+/** Bounds the proof listener. A refused peer never uses one of the config attempts, and
+ * both counters are finite, so failed connections cannot keep it open forever. Returns
+ * null to keep listening, otherwise the reason the listener closes. */
+class ListenerBudget(private val maxConfigAttempts: Int = 4, private val maxRefusedPeers: Int = 16) {
+    private var configAttempts = 0
+    private var refusedPeers = 0
+    fun afterConnection(consumed: Boolean, peerAllowed: Boolean): String? = when {
+        consumed -> "session_used"
+        !peerAllowed -> if (++refusedPeers >= maxRefusedPeers) "refused_peer_limit" else null
+        else -> if (++configAttempts >= maxConfigAttempts) "config_attempt_limit" else null
+    }
 }
 
 /** One accepted configuration per process. A rejected config does not consume it. */

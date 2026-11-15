@@ -43,6 +43,30 @@ class CleanupTests(unittest.TestCase):
             root=Path(temp);source=root/'source';self.source(source)
             result=module.run_snapshot(source,root/'evidence',[dict(name='success',argv=[sys.executable,'-c','pass'])],cleanup=lambda *_:dict(containerRemoved=False))
             self.assertFalse(result['success']);self.assertTrue(result['cleanup']['cloneRemoved'])
+    @unittest.skipUnless(os.name=='posix' and os.geteuid()!=0,'Needs POSIX permissions enforced for a non-root user')
+    def test_clone_removal_failure_is_recorded_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/'source';self.source(source);clone=None
+            before=set(Path(tempfile.gettempdir()).glob('memoed-local-ci-*'))
+            lock="import os;from pathlib import Path;p=Path('locked');p.mkdir();(p/'file').write_text('x');os.chmod(p,0o500)"
+            try:
+                result=module.run_snapshot(source,root/'evidence',[dict(name='lock',argv=[sys.executable,'-c',lock])])
+                manifest=json.loads((root/'evidence'/'manifest.json').read_text())
+                clone=Path(manifest['temporaryClone'])
+                self.assertEqual(manifest,result)
+                self.assertFalse(manifest['success'])
+                self.assertFalse(manifest['cleanup']['cloneRemoved'])
+                self.assertIn('cloneRemovalError',manifest['cleanup'])
+                self.assertEqual(manifest['cleanup']['retainedTemporaryPath'],str(clone.parent))
+                self.assertTrue(clone.parent.exists())
+                self.assertEqual(manifest['steps'][0]['exitCode'],0)
+            finally:
+                # Remove only the temporary directories this test created.
+                import shutil
+                for left in set(Path(tempfile.gettempdir()).glob('memoed-local-ci-*'))-before:
+                    locked=left/'source'/'locked'
+                    if locked.exists():os.chmod(locked,0o700)
+                    shutil.rmtree(left)
     @unittest.skipUnless(os.name=='posix','Process-group ownership is POSIX-specific')
     def test_exited_parent_does_not_leave_term_ignoring_child(self):
         with tempfile.TemporaryDirectory() as temp:

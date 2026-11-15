@@ -125,8 +125,11 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             if(state["spec"]!["runId"]!.GetValue<string>()!=identity["runId"]!.GetValue<string>() || state["spec"]!["ownerId"]!.GetValue<string>()!=identity["ownerId"]!.GetValue<string>()) throw new InvalidOperationException("RUN_ID_MISMATCH");
             if(state["revision"]!.GetValue<long>()<previous["revision"]!.GetValue<long>()) throw new InvalidOperationException("JOURNAL_REVISION_ROLLBACK");
             var expected=state["revision"]!.GetValue<long>();var authority=await AuthorityAsync();
-            return await AcceptAsync(Process(new JsonObject { ["schemaVersion"]=1,["operation"]="runtime_restore",
-                ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority }),expected,true);
+            var active=engine==MemoedEngine.Workflow && state["pending"]?["id"]?.GetValue<string>() is string activeId && operations.ContainsKey(activeId);
+            var request=new JsonObject { ["schemaVersion"]=1,["operation"]=active ? "runtime_advance" : "runtime_restore",
+                ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority };
+            if(active) request["event"]=new JsonObject { ["type"]="tick" };
+            return await AcceptAsync(Process(request),expected,true);
         }
         finally { serial.Release(); }
     }
@@ -153,6 +156,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             var state = current["state"]!;
             var previous = state["pending"]!;
             var previousId = previous["id"]!.GetValue<string>();
+            if (operations.ContainsKey(previousId)) return false;
             if (!operations.ContainsKey(previousId) && await journal.LoadOutcomeAsync(previousId, previous["kind"]!.GetValue<string>()) is string recorded)
             {
                 await AdvanceAsync(Object(recorded)); return true;
@@ -179,7 +183,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         try
         {
             operations.Remove(id, out var cancellation); cancellation?.Dispose();
-            if (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed") await AdvanceAsync(Object(@event));
+            if (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed" || (Object(@event)["type"]?.GetValue<string>() == "host_completed" && current?["state"]?["interruptedHostEffectId"]?.GetValue<string>() == id)) await AdvanceAsync(Object(@event));
         }
         finally { serial.Release(); }
         return true;

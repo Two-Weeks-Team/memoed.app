@@ -149,7 +149,22 @@ pub fn admit_input(
     } else {
         ChromePromptMeasureContext
     };
+    if request.local_api_unavailable
+        && (request.mode != InferenceMode::PreferOnDevice
+            || request.surface != super::Surface::FirebaseWeb
+            || request.sdk_version != "13.3.0"
+            || !state
+                .spec
+                .policies
+                .iter()
+                .any(|p| p.task == request.task && super::policy::sdk_cloud_fallback(p)))
+    {
+        return Ok(decision("measurement_route_unverified"));
+    }
     let required: &[TokenMeasurementMethod] = match request.mode {
+        InferenceMode::PreferOnDevice if request.local_api_unavailable => {
+            &[FirebaseCloudCountTokens]
+        }
         InferenceMode::OnlyInCloud => &[FirebaseCloudCountTokens],
         InferenceMode::OnlyOnDevice => std::slice::from_ref(&local_method),
         _ => &[FirebaseCloudCountTokens, local_method.clone()],

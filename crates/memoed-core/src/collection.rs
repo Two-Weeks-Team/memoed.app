@@ -10,6 +10,23 @@ const MAX_FRAME_REQUESTS: usize = 60;
 const MAX_STOP_ATTEMPTS: usize = 5;
 const MAX_STORE_ATTEMPTS: usize = 3;
 const MAX_COLLECTION_COMMANDS: usize = 128;
+const MAX_OMISSIONS: usize = 128;
+const RESERVED_OMISSIONS: usize = 8;
+/// Serialized ContextManifest bound. A StoreContext response carries the
+/// manifest up to 12 times (three attempts in the outbox, `pending`, `effect`
+/// and `effects`, each as an object and as exact JSON text) besides the state's
+/// own copies, so this keeps every collection response inside the 4 MiB
+/// transport (`review_collection_regressions::c9_*` measures the maximum).
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+/// Header fields: four ≤128-byte ids, revisions, timestamps and end reason.
+const MANIFEST_HEADER_BYTES: usize = 1024;
+/// One omission: ids ≤128/≤149 bytes, reason ≤64 bytes, a u64 and JSON keys.
+const OMISSION_BYTES: usize = 448;
+const MANDATORY_OMISSIONS: [&str; 3] = [
+    "frame_outcome_unknown",
+    "audio_without_samples",
+    "gesture_interrupted",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -180,9 +197,11 @@ pub struct CollectionResult {
     deny_unknown_fields
 )]
 pub enum CollectionEvent {
-    Tick,
-    Release,
-    Cancel,
+    // Empty struct variants so an internally tagged event without a payload
+    // still rejects unknown fields (`{"type":"release","reason":…}`).
+    Tick {},
+    Release {},
+    Cancel {},
     EffectFailed {
         effect_id: String,
         error: crate::runtime::HostFailure,
@@ -193,8 +212,8 @@ pub enum CollectionEvent {
     InputObserved {
         input: ObservedInput,
     },
-    RetrySave,
-    RetryStop,
+    RetrySave {},
+    RetryStop {},
     Abort {
         reason: AcquisitionStop,
     },
@@ -333,6 +352,15 @@ fn id(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
+/// Omission input ids are public identifiers: host ids (≤128) or Core effect
+/// ids (`runId:revision`, ≤ 128 + 1 + 20). Never arbitrary text.
+fn omission_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 149
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
 fn validate_spec(s: &CollectionSpec) -> CoreResult<()> {
     if ![&s.run_id, &s.owner_id, &s.clock_domain, &s.scope_digest]
         .into_iter()
@@ -383,7 +411,18 @@ impl CollectionState {
             || self.store_attempts() > MAX_STORE_ATTEMPTS
             || self.images.len() > 20
             || self.audio.len() > 12
-            || self.omissions.len() > 128
+            || self.omissions.len() > MAX_OMISSIONS
+            || self.omissions.iter().any(|o| {
+                !omission_id(&o.input_id)
+                    || !id(&o.observed_clock_domain)
+                    || o.reason.is_empty()
+                    || o.reason.len() > 64
+                    || !o
+                        .reason
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b == b'_')
+                    || o.observed_at_ms > MAX_REVISION
+            })
             || self.image_bytes() > 100 * 1024 * 1024
             || self
                 .outbox
@@ -714,14 +753,48 @@ impl CollectionState {
             && a.timing.raw_ticks.bytes().all(|b| b.is_ascii_digit())
             && self.retained_interval_valid(&format!("asset:{}", a.asset_id), &a.timing)
     }
+    /// Mandatory coverage omissions keep reserved ledger slots. Per run there is
+    /// at most one interrupted gesture, one missing-audio note and one unknown
+    /// frame (frames are requested only while no command is pending), so the
+    /// reserve cannot be exhausted by them; ordinary omissions stop earlier.
     fn omit(&mut self, input: &str, reason: &str, now: u64) {
-        if self.omissions.len() < 128 {
+        let mandatory = MANDATORY_OMISSIONS.contains(&reason);
+        let limit = if mandatory {
+            MAX_OMISSIONS
+        } else {
+            MAX_OMISSIONS - RESERVED_OMISSIONS
+        };
+        if self.omissions.len() < limit {
             self.omissions.push(CollectionOmission {
                 observed_clock_domain: self.clock_domain.clone(),
-                input_id: input.chars().take(128).collect(),
+                input_id: input.into(),
                 reason: reason.into(),
                 observed_at_ms: now,
             });
+        }
+    }
+    /// Whether admitting `extra` serialized bytes keeps the manifest bound, with
+    /// every omission slot counted at its maximum size.
+    fn manifest_fits(&self, extra: usize) -> bool {
+        let core = serde_json::to_vec(&(&self.admissions, &self.images, &self.audio, &self.events))
+            .map_or(usize::MAX, |v| v.len());
+        core.saturating_add(extra)
+            .saturating_add(MANIFEST_HEADER_BYTES)
+            .saturating_add(MAX_OMISSIONS * OMISSION_BYTES)
+            <= MAX_MANIFEST_BYTES
+    }
+    fn admission_bytes<T: Serialize>(item: &T, key: &str) -> usize {
+        serde_json::to_vec(item).map_or(usize::MAX, |v| v.len()) + key.len() + 32
+    }
+    /// Records an omission for an input id only once per reason, so repeated
+    /// moves of one ignored gesture cannot fill the ledger.
+    fn omit_once(&mut self, input: &str, reason: &str, now: u64) {
+        if !self
+            .omissions
+            .iter()
+            .any(|o| o.input_id == input && o.reason == reason)
+        {
+            self.omit(input, reason, now);
         }
     }
     fn input_valid(&self, input: &ObservedInput) -> bool {
@@ -979,10 +1052,13 @@ pub fn advance_collection(
         return Ok(s.finish());
     }
     let event = match event {
-        CollectionEvent::Cancel => CollectionEvent::Abort {
+        CollectionEvent::Cancel {} => CollectionEvent::Abort {
             reason: AcquisitionStop::Cancelled,
         },
         CollectionEvent::EffectFailed { effect_id, error } => {
+            if !omission_id(&effect_id) {
+                return Err(ErrorCode::InvalidField.into());
+            }
             s.omit(
                 &effect_id,
                 match error {
@@ -1002,7 +1078,7 @@ pub fn advance_collection(
         event => event,
     };
     match event {
-        CollectionEvent::Release
+        CollectionEvent::Release {}
             if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
             s.close(now, "released")
@@ -1021,7 +1097,7 @@ pub fn advance_collection(
                 },
             )
         }
-        CollectionEvent::Tick
+        CollectionEvent::Tick {}
             if s.phase == CollectionPhase::Arming && now >= s.spec.pressed_at_ms + 1000 =>
         {
             if !(s.spec.audio_allowed || s.spec.images_allowed || s.spec.events_allowed) {
@@ -1057,6 +1133,11 @@ pub fn advance_collection(
             };
         }
         CollectionEvent::InputObserved { input } => {
+            // Identifiers can be kept as omission ids, so they are checked even
+            // when the input itself is not admitted.
+            if !id(&input.event_id) || !id(&input.gesture_id) {
+                return Err(ErrorCode::InvalidField.into());
+            }
             if s.phase != CollectionPhase::Active {
                 if s.cleanup_gesture
                     .as_ref()
@@ -1065,8 +1146,21 @@ pub fn advance_collection(
                 {
                     s.cleanup_gesture = None;
                 } else {
-                    s.omit(&input.event_id, "input_after_acquisition", now);
+                    // Not admitted; one note per gesture, never its coordinates.
+                    let reason = if s.phase == CollectionPhase::Arming {
+                        "input_before_acquisition"
+                    } else {
+                        "input_after_acquisition"
+                    };
+                    s.omit_once(&input.gesture_id, reason, now);
                 }
+            } else if s.gesture.is_none() && input.action != InputAction::Down {
+                // The move/up of a gesture that began before activation (or was
+                // otherwise not admitted) is omitted, not an error.
+                if !s.spec.events_allowed || !s.input_valid(&input) {
+                    return Err(ErrorCode::InvalidField.into());
+                }
+                s.omit_once(&input.gesture_id, "gesture_outside_acquisition", now);
             } else {
                 if !s.spec.events_allowed
                     || !s.input_valid(&input)
@@ -1074,6 +1168,18 @@ pub fn advance_collection(
                     || s.events.len() >= 200
                 {
                     return Err(ErrorCode::InvalidField.into());
+                }
+                if input.action != InputAction::Move
+                    && !s.manifest_fits(CollectionState::admission_bytes(
+                        &input,
+                        &format!("event:{}", input.event_id),
+                    ))
+                {
+                    // Like the count caps, a full manifest ends acquisition;
+                    // every admitted event is kept.
+                    s.omit_once(&input.gesture_id, "manifest_size_exceeded", now);
+                    s.close(now, "manifest_size_cap");
+                    return Ok(s.finish());
                 }
                 match input.action {
                     InputAction::Down => {
@@ -1133,11 +1239,15 @@ pub fn advance_collection(
                         }
                     }
                 }
-                s.admissions
-                    .insert(format!("event:{}", input.event_id), s.revision);
-                s.events.push(input);
-                if s.events.len() == 200 {
-                    s.close(now, "event_count_cap");
+                // Pointer moves only update the transient gesture display; they
+                // are never persisted or counted (plan §13.3). Down/up remain.
+                if input.action != InputAction::Move {
+                    s.admissions
+                        .insert(format!("event:{}", input.event_id), s.revision);
+                    s.events.push(input);
+                    if s.events.len() == 200 {
+                        s.close(now, "event_count_cap");
+                    }
                 }
             }
         }
@@ -1159,6 +1269,9 @@ pub fn advance_collection(
             });
         }
         CollectionEvent::FrameReceived { effect_id, asset } => {
+            if !id(&asset.asset_id) {
+                return Err(ErrorCode::InvalidField.into());
+            }
             let index = s
                 .outbox
                 .iter()
@@ -1192,6 +1305,18 @@ pub fn advance_collection(
                 || s.contains_asset(&asset.asset_id)
             {
                 return Err(ErrorCode::InvalidField.into());
+            } else if !s.manifest_fits(CollectionState::admission_bytes(
+                &CapturedImage {
+                    selection: selection.clone(),
+                    request_id: effect_id.clone(),
+                    target_id: target.clone(),
+                    requested_at_ms: requested,
+                    asset: asset.clone(),
+                },
+                &format!("asset:{}", asset.asset_id),
+            )) {
+                s.omit(&asset.asset_id, "manifest_size_exceeded", now);
+                s.close(now, "manifest_size_cap");
             } else if s.images.len() >= 20 || asset.bytes > 100 * 1024 * 1024 - s.image_bytes() {
                 s.omit(&asset.asset_id, "image_storage_exceeded", now);
                 s.close(now, "image_bytes_cap");
@@ -1216,6 +1341,9 @@ pub fn advance_collection(
             start_effect_id,
             asset,
         } => {
+            if !id(&asset.asset_id) {
+                return Err(ErrorCode::InvalidField.into());
+            }
             if !s.spec.audio_allowed||!s.outbox.iter().any(|c|matches!(&c.effect,CollectionEffect::StartAcquisition{id,..} if id==&start_effect_id)) {return Err(ErrorCode::InvalidState.into());}
             if !matches!(
                 s.phase,
@@ -1237,6 +1365,12 @@ pub fn advance_collection(
                 })
             {
                 return Err(ErrorCode::InvalidField.into());
+            } else if !s.manifest_fits(CollectionState::admission_bytes(
+                &asset,
+                &format!("asset:{}", asset.asset_id),
+            )) {
+                s.omit(&asset.asset_id, "manifest_size_exceeded", now);
+                s.close(now, "manifest_size_cap");
             } else if s.audio.len() >= 12 {
                 s.omit(&asset.asset_id, "audio_chunk_cap", now);
                 s.close(now, "audio_chunk_cap");
@@ -1255,11 +1389,21 @@ pub fn advance_collection(
             success,
             receipt_id,
         } => {
-            let i = s
-                .outbox
-                .iter()
-                .position(|c| c.effect.id() == effect_id && c.status != CommandStatus::Acknowledged)
-                .ok_or(ErrorCode::InvalidState)?;
+            let Some(i) = s.outbox.iter().position(|c| {
+                c.effect.id() == effect_id && c.status != CommandStatus::Acknowledged
+            }) else {
+                // A superseded idempotent store attempt may still report after
+                // the ContextSet was saved; it changes nothing.
+                if s.phase == CollectionPhase::Saved
+                    && s.outbox.iter().any(|c| {
+                        c.effect.id() == effect_id
+                            && matches!(c.effect, CollectionEffect::StoreContext { .. })
+                    })
+                {
+                    return Ok(s.finish());
+                }
+                return Err(ErrorCode::InvalidState.into());
+            };
             let effect = s.outbox[i].effect.clone();
             s.outbox[i].status = CommandStatus::Acknowledged;
             match effect {
@@ -1292,7 +1436,16 @@ pub fn advance_collection(
                     }
                 }
                 CollectionEffect::StoreContext { .. } => {
-                    if s.phase != CollectionPhase::Finalizing {
+                    // Every attempt carries the same manifest and idempotency
+                    // key. After restore an in-flight attempt is Unknown, so its
+                    // late outcome is accepted in SaveFailed too.
+                    if s.phase == CollectionPhase::Saved {
+                        return Ok(s.finish());
+                    }
+                    if !matches!(
+                        s.phase,
+                        CollectionPhase::Finalizing | CollectionPhase::SaveFailed
+                    ) {
                         return Err(ErrorCode::InvalidState.into());
                     }
                     if success {
@@ -1301,7 +1454,16 @@ pub fn advance_collection(
                         }
                         s.store_receipt = Some(receipt_id);
                         s.phase = CollectionPhase::Saved;
-                    } else {
+                        for c in &mut s.outbox {
+                            if matches!(c.effect, CollectionEffect::StoreContext { .. }) {
+                                c.status = CommandStatus::Acknowledged;
+                            }
+                        }
+                    } else if !s.outbox.iter().any(|c| {
+                        c.status == CommandStatus::Pending
+                            && matches!(c.effect, CollectionEffect::StoreContext { .. })
+                    }) {
+                        // An older attempt failing never abandons a pending retry.
                         s.phase = CollectionPhase::SaveFailed;
                     }
                 }
@@ -1316,13 +1478,13 @@ pub fn advance_collection(
                 }
             }
         }
-        CollectionEvent::RetrySave
+        CollectionEvent::RetrySave {}
             if s.phase == CollectionPhase::SaveFailed
                 && s.store_attempts() < MAX_STORE_ATTEMPTS =>
         {
             s.store()?
         }
-        CollectionEvent::RetryStop
+        CollectionEvent::RetryStop {}
             if s.phase == CollectionPhase::CleanupFailed
                 && s.stop_attempts() < MAX_STOP_ATTEMPTS =>
         {
@@ -1331,7 +1493,7 @@ pub fn advance_collection(
             let end = state.ended_at_ms.unwrap();
             s.close(end, state.reason.as_deref().unwrap_or("stop_failed"));
         }
-        CollectionEvent::RetrySave | CollectionEvent::RetryStop => {
+        CollectionEvent::RetrySave {} | CollectionEvent::RetryStop {} => {
             return Err(ErrorCode::InvalidState.into());
         }
         _ => {}
@@ -1429,7 +1591,7 @@ pub fn prepare_collection_effect(
             now,
             clock_domain,
             authority,
-            CollectionEvent::Tick,
+            CollectionEvent::Tick {},
         );
     }
     if matches!(
@@ -1445,7 +1607,7 @@ pub fn prepare_collection_effect(
             now,
             clock_domain,
             authority,
-            CollectionEvent::Tick,
+            CollectionEvent::Tick {},
         );
     }
     Ok(state.clone().finish())

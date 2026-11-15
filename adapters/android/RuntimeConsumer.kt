@@ -56,7 +56,7 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                 val measurement=JSONObject().put("method","firebase_cloud_count_tokens").put("sdkVersion",request.getString("sdkVersion"))
                     .put("modelId",profile.getString("cloudModel")).put("modelConfigDigest",profile.getString("configDigest"))
                     .put("payloadSha256",request.getJSONObject("payload").getString("sha256")).put("mediaSha256",JSONObject.NULL)
-                    .put("totalTokens",inputTokens ?: 1).put("startedAtMs",1100).put("finishedAtMs",1100).put("completeEnvelope",true).put("responseSha256","a".repeat(64))
+                    .put("totalTokens",inputTokens ?: 1).put("startedAtMs",observedAt).put("finishedAtMs",observedAt).put("completeEnvelope",true).put("responseSha256","a".repeat(64))
                 event.put("type","input_measured").put("measurements",JSONArray().put(measurement))
             }
             "invoke_sdk" -> {
@@ -69,7 +69,7 @@ private class SyntheticPorts(private val lostAck: Boolean = false, private val h
                 event.put("type", "sdk_completed").put("request", request).put("provenance", "in_cloud")
                     .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0).put("finishReason", "stop").put("output", output)
                     .put("observation", JSONObject().put("sdkVersion", "13.3.0").put("modelId", "gemini-3.5-flash-lite")
-                        .put("startedAtMs", request.getLong("dispatchedAtMs")).put("finishedAtMs", 1100).put("traceId", e.getString("id")).put("usage", JSONObject.NULL))
+                        .put("startedAtMs", request.getLong("dispatchedAtMs")).put("finishedAtMs", observedAt).put("traceId", e.getString("id")).put("usage", JSONObject.NULL))
             }
             "commit_artifact" -> event.put("type", "host_completed").put("success", true).put("receiptId", "synthetic-commit").put("records", JSONArray())
             "cancel_operation", "release_reservation" -> event.put("type", "cleanup_finished").put("success", true)
@@ -174,6 +174,18 @@ fun main(args: Array<String>) = runBlocking {
             recovered.restore("synthetic-goal-1")
             check(JSONObject(recovered.run()!!).getString("status") == "completed")
             check(ports.calls.get() == 2); check(journal.outcomes.size == 9)
+        }
+        for (refresh in listOf(false, true)) {
+            val clock=java.util.concurrent.atomic.AtomicLong(1100)
+            val gate=CompletableDeferred<Unit>();val journal=SyntheticJournal();val ports=SyntheticPorts(sdkGate=gate)
+            val runtime=MemoedRuntime(core,ports,journal,portScope,clock={clock.get()})
+            runtime.start(fixture.getJSONObject("spec").toString(),fixture.getJSONObject("configuration").toString())
+            val running=async { runtime.run() };withTimeout(5000) { ports.entered.await() }
+            clock.set(32000);ports.observedAt=32000
+            if(refresh) runtime.refresh() else runtime.run()
+            check(JSONObject(runtime.snapshot()!!).getJSONObject("state").getString("status")=="in_flight")
+            gate.complete(Unit);withTimeout(5000) { running.await() }
+            check(JSONObject(runtime.view()!!).getString("status")=="completed");check(ports.calls.get()==2)
         }
         val journal = SyntheticJournal(); val ports = SyntheticPorts()
         val original = MemoedRuntime(core, ports, journal, portScope) { 1100 }

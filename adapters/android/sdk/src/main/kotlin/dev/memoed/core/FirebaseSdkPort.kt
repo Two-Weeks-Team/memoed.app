@@ -25,12 +25,29 @@ class MemoedFirebaseSdkPort(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private class DeadlineClosed : Exception()
+    private companion object { const val HEX = "0123456789abcdef" }
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    /** serde_json string encoding (the Rust payload hash): escape only quote,
+     * backslash and C0 controls (short \b \t \n \f \r, otherwise \u00xx); every
+     * other Unicode scalar (U+2028, U+0085, DEL, emoji, combining marks) stays raw.
+     * org.json's quote() additionally escapes some of these on JVM/Android. */
+    private fun quote(s: String): String = buildString(s.length + 2) {
+        append('"')
+        for (c in s) when (c) {
+            '"' -> append("\\\""); '\\' -> append("\\\\")
+            '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t")
+            '\b' -> append("\\b"); '\u000c' -> append("\\f")
+            else -> if (c < ' ') append("\\u00").append(HEX[c.code shr 4]).append(HEX[c.code and 15]) else append(c)
+        }
+        append('"')
+    }
+    /** Core payloads carry objects, arrays, strings, integers, booleans and null
+     * only; integral numbers render the same as serde_json. */
     private fun canonical(value: Any?): String = when (value) {
         null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonical(value.get(it)) }
+        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { quote(it) + ":" + canonical(value.get(it)) }
         is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
-        is String -> JSONObject.quote(value).replace("\\/", "/")
+        is String -> quote(value)
         is Number -> JSONObject.numberToString(value)
         is Boolean -> value.toString()
         else -> error("UNSUPPORTED_JSON")

@@ -80,8 +80,13 @@ def run_snapshot(source,output,commands,env=None,cleanup=None):
                 resources=cleanup(clone,output)
                 if any(resources.get(key) is False for key in ['containerRemoved','createdImageRemoved']):result['success']=False
             except Exception as error:resources=dict(resourceCleanupError=str(error));result['success']=False
-        shutil.rmtree(temporary)
-        result['cleanup']=dict(cloneRemoved=not temporary.exists(),ownedProcessGroupsStopped=True,**resources)
+        try:shutil.rmtree(temporary)
+        except OSError as error:
+            # Never report a retained clone as clean: keep its path for owned follow-up removal.
+            resources=dict(resources,cloneRemovalError=f'{type(error).__name__}: {error}',retainedTemporaryPath=str(temporary))
+        removed=not temporary.exists()
+        if not removed:result['success']=False
+        result['cleanup']=dict(cloneRemoved=removed,ownedProcessGroupsStopped=True,**resources)
         result['finishedAt']=datetime.now(timezone.utc).isoformat()
         (output/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
@@ -109,6 +114,7 @@ def mac_commands(output):
       dict(name='browser-collector',argv=[py,'-m','unittest','discover','-s','scripts/core/browser','-p','test_serve.py','-v']),
       dict(name='browser-syntax',argv=['node','--check','scripts/core/browser/run.mjs']),
       dict(name='sdk-install',argv=['npm','ci','--prefix','scripts/core/sdk-smoke','--ignore-scripts','--no-audit','--no-fund']),
+      dict(name='companion-sdk-install',argv=['npm','ci','--prefix','adapters/windows/companion','--ignore-scripts','--no-audit','--no-fund']),
       dict(name='sdk-offline',argv=['bash','-c','node --test scripts/core/sdk-smoke/*.test.mjs']),
       dict(name='sdk-syntax',argv=['node','--check','scripts/core/sdk-smoke/run.mjs']),
       dict(name='runner-cleanup-regressions',argv=[py,'-m','unittest','discover','-s','scripts/core','-p','test_*.py','-v']),

@@ -12,6 +12,13 @@ fn field(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
+fn effect_field(s: &str) -> bool {
+    // A legal run ID may already occupy 128 bytes; Core appends ':' + u64.
+    !s.is_empty()
+        && s.len() <= 149
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
 fn valid_number(v: u64) -> bool {
     v <= MAX_REVISION
 }
@@ -290,6 +297,11 @@ impl RunState {
                             | "output_token_limit_exceeded"
                             | "attempt_budget_exhausted"
                             | "local_preparation_required"
+                            | "reservation_rejected"
+                            | "goal_route_budget_exceeded"
+                            | "request_envelope_exceeded"
+                            | "input_not_admitted"
+                            | "host_effect_failed"
                     )
             })
     }
@@ -380,6 +392,19 @@ impl RunState {
     }
     fn stop(&mut self, terminal: RunStatus) {
         self.terminal_after_cleanup = Some(terminal);
+        if matches!(
+            self.pending,
+            Some(
+                Effect::ReadTool { .. }
+                    | Effect::SearchSources { .. }
+                    | Effect::StoreOriginal { .. }
+                    | Effect::Synchronize { .. }
+                    | Effect::Export { .. }
+                    | Effect::CommitArtifact { .. }
+            )
+        ) {
+            self.interrupted_host_effect_id = self.pending.as_ref().map(|e| e.id().to_owned());
+        }
         if let Some(Effect::ReserveAttempts { id, .. }) = &self.pending
             && self.reservation_receipt.is_none()
         {
@@ -541,6 +566,8 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         last_server_sequence,
         reservations: vec![],
         host_failures: vec![],
+        host_completions: vec![],
+        interrupted_host_effect_id: None,
         input_request: None,
         input_measurements: vec![],
         local_input_unavailable: false,
@@ -632,6 +659,18 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
         || s.last_server_sequence < s.spec.scope.server_sequence
         || s.reservations.len() > 14
         || s.host_failures.len() > 64
+        || s.host_completions.len() > 64
+        || s.host_completions.iter().enumerate().any(|(i, c)| {
+            !effect_field(&c.effect_id)
+                || !field(&c.receipt_id)
+                || c.observed_at_ms > s.last_now_ms
+                || s.host_completions[..i]
+                    .iter()
+                    .any(|old| old.effect_id == c.effect_id)
+        })
+        || s.interrupted_host_effect_id
+            .as_deref()
+            .is_some_and(|id| !effect_field(id))
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -889,7 +928,7 @@ pub fn advance_run(
         }
         return Ok(s.finish());
     }
-    if matches!(event, RuntimeEvent::RetryCleanup) {
+    if matches!(event, RuntimeEvent::RetryCleanup {}) {
         if s.status != RunStatus::CleanupFailed {
             return Err(ErrorCode::InvalidState.into());
         }
@@ -918,7 +957,7 @@ pub fn advance_run(
         s.status = RunStatus::Cancelling;
         return Ok(s.finish());
     }
-    if matches!(event, RuntimeEvent::ContinuePartial) {
+    if matches!(event, RuntimeEvent::ContinuePartial {}) {
         if !s.can_continue() {
             return Err(ErrorCode::InvalidState.into());
         }
@@ -942,10 +981,35 @@ pub fn advance_run(
         }
         return Ok(s.finish());
     }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        success: true,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+    {
+        if !field(receipt_id)
+            || s.host_completions.len() >= 64
+            || s.host_completions.iter().any(|c| c.effect_id == *effect_id)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        s.host_completions.push(HostCompletionRecord {
+            effect_id: effect_id.clone(),
+            receipt_id: receipt_id.clone(),
+            observed_at_ms: now,
+        });
+        s.interrupted_host_effect_id = None;
+        s.reason = Some("completed_after_execution_authority_ended".into());
+        // An already emitted cancellation may still ACK, but cannot undo this
+        // fact. Do not publish its read payload or start another operation.
+        return Ok(s.finish());
+    }
     if s.cleanup_pending() || s.terminal() {
         return Err(ErrorCode::InvalidState.into());
     }
-    if matches!(event, RuntimeEvent::Cancel) {
+    if matches!(event, RuntimeEvent::Cancel {}) {
         s.stop(RunStatus::Cancelled);
         return Ok(s.finish());
     }
@@ -975,6 +1039,30 @@ pub fn advance_run(
         None
     };
     if let Some(terminal) = publication_veto {
+        if let RuntimeEvent::HostCompleted {
+            effect_id,
+            success: true,
+            receipt_id,
+            ..
+        } = &event
+            && matches!(&s.pending,
+                Some(Effect::ReadTool { id, .. } | Effect::SearchSources { id, .. }
+                    | Effect::StoreOriginal { id, .. } | Effect::Synchronize { id, .. }
+                    | Effect::Export { id, .. } | Effect::CommitArtifact { id, .. }) if id == effect_id)
+        {
+            if !field(receipt_id) || s.host_completions.len() >= 64 {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.host_completions.push(HostCompletionRecord {
+                effect_id: effect_id.clone(),
+                receipt_id: receipt_id.clone(),
+                observed_at_ms: now,
+            });
+            s.pending = None;
+            s.status = terminal;
+            s.reason = Some("completed_after_execution_authority_ended".into());
+            return Ok(s.finish());
+        }
         // A matching completed operation is no longer cancellable. Retain its
         // observed consumption/identity before withholding all result content.
         if !matches!(
@@ -1056,7 +1144,8 @@ pub fn advance_run(
                 s.ledger.observed_cloud += observed_cloud;
             }
             if observed_cloud > cloud_reserved
-                || (provenance == Provenance::InCloud && !s.spec.scope.cloud_ai)
+                || (provenance == Provenance::InCloud
+                    && (!s.spec.scope.cloud_ai || cloud_reserved == 0))
             {
                 s.status = RunStatus::PrivacyViolation;
                 s.reason = Some("unexpected_cloud_inference".into());
@@ -1285,6 +1374,11 @@ pub fn advance_run(
                     return Ok(s.finish());
                 }
             }
+            s.host_completions.push(HostCompletionRecord {
+                effect_id,
+                receipt_id: receipt_id.clone(),
+                observed_at_ms: now,
+            });
             if let Some(Effect::ReadTool { command, .. }) = &s.pending {
                 for record in &records {
                     let source = SourceRef {
@@ -1513,6 +1607,8 @@ pub fn advance_run(
                 reservation_id: "unreserved".into(),
                 payload,
                 envelope: p.input.clone(),
+                local_api_unavailable: mode == InferenceMode::PreferOnDevice
+                    && super::policy::sdk_cloud_fallback(&p),
             };
             s.input_request = None;
             s.input_measurements.clear();
@@ -1575,6 +1671,7 @@ pub fn advance_run(
                 media_sha256: super::request::media_digest(&request.media)?,
                 deadline_ms: request.deadline_ms,
                 envelope: request.envelope.clone(),
+                local_api_unavailable: request.local_api_unavailable,
             };
             let expires = now.saturating_add(30_000).min(s.deadline());
             s.ledger.reserved = selection.reserved_attempts;
@@ -1704,8 +1801,11 @@ pub fn advance_run(
                     &s.current_input_ref(task),
                 )?,
                 envelope: policy.input.clone(),
+                local_api_unavailable: mode == InferenceMode::PreferOnDevice
+                    && super::policy::sdk_cloud_fallback(policy),
             };
             if request.payload.sha256 != intent.payload_sha256
+                || request.local_api_unavailable != intent.local_api_unavailable
                 || request.step_index != intent.step_index
                 || request.mode != intent.mode
                 || request.task != intent.task
@@ -1758,16 +1858,16 @@ pub fn advance_run(
             s.status = RunStatus::Deferred;
             s.reason = Some("reservation_rejected".into());
         }
-        RuntimeEvent::Tick => {
+        RuntimeEvent::Tick {} => {
             let mut result = state.clone().finish();
             result.effect = None;
             return Ok(result);
         }
-        RuntimeEvent::Cancel
+        RuntimeEvent::Cancel {}
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
-        | RuntimeEvent::RetryCleanup
-        | RuntimeEvent::ContinuePartial
+        | RuntimeEvent::RetryCleanup {}
+        | RuntimeEvent::ContinuePartial {}
         | RuntimeEvent::ReconcileReservation { .. }
         | RuntimeEvent::CleanupFinished { .. } => {
             return Err(ErrorCode::InvalidState.into());
@@ -1835,7 +1935,7 @@ pub fn prepare_effect(
         s.stop(RunStatus::Expired);
         return Ok(s.finish());
     }
-    let mut result = advance_run(state, expected, now, authority, RuntimeEvent::Tick)?;
+    let mut result = advance_run(state, expected, now, authority, RuntimeEvent::Tick {})?;
     if result.state.revision == expected {
         result.effect = result.state.pending.clone();
     }

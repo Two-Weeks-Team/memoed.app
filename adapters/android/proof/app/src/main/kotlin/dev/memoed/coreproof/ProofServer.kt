@@ -11,7 +11,6 @@ import kotlin.concurrent.thread
  * network server: nothing listens on a TCP/IP interface of the device. */
 object ProofServer {
     const val SOCKET_NAME = "dev.memoed.coreproof.runtime"
-    private const val MAX_CONNECTIONS = 4
     private val gate = ProofSessionGate()
     @Volatile private var started = false
 
@@ -25,17 +24,19 @@ object ProofServer {
             }
             status("Waiting for local proof connection")
             val session = ProofSession(gate, FirebaseProofRunner(app), status = status)
+            val budget = ListenerBudget()
+            var closedBy: String? = null
             try {
-                var connections = 0
-                while (connections < MAX_CONNECTIONS) {
+                while (closedBy == null) {
                     val socket: LocalSocket = server.accept()
-                    connections++
+                    var peerAllowed = false
                     val consumed = socket.use { s ->
                         val uid = runCatching { s.peerCredentials.uid }.getOrDefault(-1)
+                        peerAllowed = uid in ALLOWED_PEER_UIDS
                         val io = LineIO(s.inputStream, s.outputStream) { ms -> s.soTimeout = ms }
                         runCatching { runBlocking { session.serve(io, uid) } }.getOrDefault(false)
                     }
-                    if (consumed) break
+                    closedBy = budget.afterConnection(consumed, peerAllowed)
                 }
             } catch (e: Exception) {
                 status("Socket closed: " + failureType(e))
@@ -43,6 +44,7 @@ object ProofServer {
                 runCatching { server.close() }
             }
             if (gate.consumed) status("Proof session ended; restart the app for another run")
+            else if (closedBy != null) status("Proof listener closed ($closedBy); restart the app for another run")
         }
     }
 }

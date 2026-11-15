@@ -64,6 +64,11 @@ pub struct HostCapabilities {
     pub no_cloud_guard_verified: bool,
     pub cloud_api: bool,
     pub app_check_ready: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub companion_api: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -218,17 +223,19 @@ impl PolicyDecision {
 fn known_contract(h: &HostCapabilities) -> bool {
     matches!(
         (h.platform, h.surface, h.sdk_version.as_str()),
-        (Platform::Chrome, Surface::FirebaseWeb, "13.3.0")
-            | (
-                Platform::Android,
-                Surface::FirebaseAndroid,
-                "18.2.0" | "18.2.0+ondevice16.0.0-beta08"
-            )
-            | (
-                Platform::Ios | Platform::Macos,
-                Surface::FirebaseApple,
-                "13.1.1" | "13.2.0"
-            )
+        (
+            Platform::Chrome | Platform::Windows,
+            Surface::FirebaseWeb,
+            "13.3.0"
+        ) | (
+            Platform::Android,
+            Surface::FirebaseAndroid,
+            "18.2.0" | "18.2.0+ondevice16.0.0-beta08"
+        ) | (
+            Platform::Ios | Platform::Macos,
+            Surface::FirebaseApple,
+            "13.1.1" | "13.2.0"
+        )
     )
 }
 pub(super) fn app_task_limits(task: Task) -> (u32, u32, u32, u16) {
@@ -285,6 +292,26 @@ fn local_input(p: &PolicyInput) -> bool {
         _ => false,
     }
 }
+fn node_companion(p: &PolicyInput) -> bool {
+    p.host.companion_api
+        && !p.host.local_api
+        && p.host.surface == Surface::FirebaseWeb
+        && p.host.sdk_version == "13.3.0"
+        && p.transport_id == "node-sdk-stdio-v1"
+}
+/// The pinned Web SDK captures no local adapter if the realm has no API.
+/// Its port must recheck that absence immediately before model construction.
+pub(super) fn sdk_cloud_fallback(p: &PolicyInput) -> bool {
+    p.mode == InferenceMode::PreferOnDevice
+        && p.local_allowed
+        && !p.host.local_api
+        && p.host.surface == Surface::FirebaseWeb
+        && p.host.sdk_version == "13.3.0"
+        && p.features.is_empty()
+        && local_input(p)
+        && ((p.host.platform == Platform::Chrome && p.host.secure_context)
+            || (p.host.platform == Platform::Windows && node_companion(p)))
+}
 fn identity(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -338,7 +365,7 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     if !task_envelope(p) {
         return PolicyDecision::blocked(TaskEnvelopeExceeded);
     }
-    if p.host.platform == Platform::Windows {
+    if p.host.platform == Platform::Windows && !node_companion(p) {
         let mut d = PolicyDecision::blocked(ExplicitCompanionRequired);
         if p.cloud_allowed && p.mode != OnlyOnDevice {
             d.status = PolicyStatus::NeedsCompanion;
@@ -347,6 +374,9 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     }
     if !known_contract(&p.host) {
         return PolicyDecision::blocked(SdkContractUnverified);
+    }
+    if p.host.platform == Platform::Windows && (!local_input(p) || !p.features.is_empty()) {
+        return PolicyDecision::blocked(ModelProfileUnsupported);
     }
     let local_available = p.local_allowed
         && p.host.local_api
@@ -393,6 +423,9 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
         OnlyOnDevice => local_route(),
         OnlyInCloud => cloud_route(),
         PreferOnDevice | PreferInCloud if !p.cloud_allowed => local_route(),
+        PreferOnDevice if sdk_cloud_fallback(p) => {
+            cloud_route().map(|_| (PreferOnDevice, Route::OfficialHybrid))
+        }
         PreferOnDevice | PreferInCloud
             if !local_available || !input_supported || !p.host.local_ready =>
         {

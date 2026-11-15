@@ -111,8 +111,9 @@ object StrictJson {
                             'b' -> b.append('\b'); 'f' -> b.append('\u000c'); 'n' -> b.append('\n')
                             'r' -> b.append('\r'); 't' -> b.append('\t')
                             'u' -> {
-                                if (i + 4 > s.length) throw JsonSyntaxError("escape")
-                                val code = s.substring(i, i + 4).toIntOrNull(16) ?: throw JsonSyntaxError("escape")
+                                // Exactly four hex digits; toIntOrNull(16) alone would accept a sign.
+                                if (i + 4 > s.length || !(i until i + 4).all { s[it] in '0'..'9' || s[it] in 'a'..'f' || s[it] in 'A'..'F' }) throw JsonSyntaxError("escape")
+                                val code = s.substring(i, i + 4).toInt(16)
                                 b.append(code.toChar()); i += 4
                             }
                             else -> throw JsonSyntaxError("escape")

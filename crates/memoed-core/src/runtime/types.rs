@@ -296,11 +296,11 @@ pub enum RuntimeEvent {
     ReservationRejected {
         effect_id: String,
     },
-    Cancel,
-    Tick,
-    RetryCleanup,
+    Cancel {},
+    Tick {},
+    RetryCleanup {},
     /// Continue remaining capture stages; never re-dispatch the failed stage.
-    ContinuePartial,
+    ContinuePartial {},
     ReconcileReservation {
         reservation_id: String,
         receipt_id: String,
@@ -366,6 +366,11 @@ pub struct RunState {
     pub last_server_sequence: u64,
     pub reservations: Vec<ReservationRecord>,
     pub host_failures: Vec<HostFailureRecord>,
+    /// Completed host I/O is durable even when its result cannot be published.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_completions: Vec<HostCompletionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_host_effect_id: Option<String>,
     #[serde(default)]
     pub input_request: Option<Box<RequestIdentity>>,
     #[serde(default)]
@@ -393,6 +398,13 @@ pub struct HostFailureRecord {
     pub error: HostFailure,
     pub observed_at_ms: u64,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostCompletionRecord {
+    pub effect_id: String,
+    pub receipt_id: String,
+    pub observed_at_ms: u64,
+}
 /// Constructed by Rust and echoed by the Shell. The host must bind its actual
 /// request bytes/configuration and durable outbox to this identity before I/O.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +429,8 @@ pub struct RequestIdentity {
     pub reservation_id: String,
     pub payload: BoundPayload,
     pub envelope: InputEnvelope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_api_unavailable: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -454,6 +468,8 @@ pub struct ReservationIntent {
     pub media_sha256: Option<String>,
     pub deadline_ms: u64,
     pub envelope: InputEnvelope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_api_unavailable: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

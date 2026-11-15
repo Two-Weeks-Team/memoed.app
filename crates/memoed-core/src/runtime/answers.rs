@@ -53,7 +53,10 @@ pub(super) fn validate_answer(
         .clone()
         .filter(|p| places.contains(p))
         .or_else(|| {
-            if requested.is_none() && places.len() == 1 {
+            // An omitted or unread requested place falls back to the same single
+            // current place as the deterministic template, so model wording can
+            // never downgrade a current user confirmation.
+            if places.len() == 1 {
                 places.iter().next().cloned()
             } else {
                 None
@@ -98,6 +101,8 @@ pub(super) fn validate_answer(
         }
         let reason = if requested.is_none() {
             "model_omitted_known_place"
+        } else if requested.as_deref() != Some(place.as_str()) {
+            "requested_place_not_in_read_sources"
         } else if candidate.visited != visited {
             "model_changed_confirmation_state"
         } else if !compatible {

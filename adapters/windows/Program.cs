@@ -25,6 +25,7 @@ internal static class Program
 {
     public static async Task Main(string[] args)
     {
+        if(args.Length==2 && args[0]=="--sdk-companion-proof") { await SdkCompanionProof.RunAsync(args[1]);return; }
         using var vectors = JsonDocument.Parse(File.ReadAllBytes(args.Single()));
         var count = 0;
         foreach (var vector in vectors.RootElement.EnumerateArray())
@@ -39,5 +40,6 @@ internal static class Program
         if (invalid?["error"]?["code"]?.GetValue<string>() != "invalid_utf8") throw new Exception("Invalid UTF8 accepted");
         Console.WriteLine($"C# P/Invoke: actual {(OperatingSystem.IsWindows() ? "Windows DLL" : "host native library")}, {count} shared vectors + invalid UTF8 PASS");
         await RuntimeConformance.RunAsync(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args.Single()))!, "runtime-begin.json"));
+        await SdkCompanionConformance.RunAsync(Path.GetFullPath(args.Single()));
     }
 }

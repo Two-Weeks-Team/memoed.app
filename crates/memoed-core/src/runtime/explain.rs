@@ -152,6 +152,16 @@ fn normalize_mapped(body: &str) -> Vec<(char, usize, usize)> {
     }
     out
 }
+/// Invisible format characters (Unicode General_Category=Cf, listed explicitly
+/// without a new dependency). They can split a contact/link/coordinate so the
+/// detectors scan a view without them; the display keeps them outside masks.
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2
+        | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F
+        | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
 fn is_ascii_word(c: Option<&char>) -> bool {
     c.is_some_and(char::is_ascii_alphanumeric)
 }
@@ -209,6 +219,15 @@ fn starts_with_exact(n: &[char], at: usize, pattern: &str) -> bool {
 fn token_start(n: &[char], at: usize) -> bool {
     at == 0 || n[at - 1] == ' ' || "([{<\"'“‘".contains(n[at - 1])
 }
+/// A token start or a value directly after a label separator (`참고:`, `url=`).
+fn value_start(n: &[char], at: usize) -> bool {
+    token_start(n, at) || ":=：＝".contains(n[at - 1])
+}
+/// Directly after a non-ASCII word char (`주소https://…`, `사진은/Users/…`), but
+/// never inside an ASCII word or a link/path that was not recognized.
+fn joined_start(n: &[char], at: usize) -> bool {
+    at > 0 && !n[at - 1].is_ascii() && n[at - 1].is_alphanumeric()
+}
 fn code_at(n: &[char], i: usize) -> Option<usize> {
     if starts_with_exact(n, i, "```") {
         let close = (i + 3..n.len()).find(|&j| starts_with_exact(n, j, "```"));
@@ -248,7 +267,8 @@ fn code_at(n: &[char], i: usize) -> Option<usize> {
 }
 fn url_at(s: &Scan, i: usize) -> Option<usize> {
     let n = s.n;
-    if !token_start(n, i) {
+    // An explicit scheme is unambiguous, so it may follow a label or Hangul.
+    if !value_start(n, i) && !joined_start(n, i) {
         return None;
     }
     let schemes = [
@@ -279,7 +299,7 @@ fn url_at(s: &Scan, i: usize) -> Option<usize> {
 /// non-host char, so host scans never overlap.
 fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
     let n = s.n;
-    if !token_start(n, i) || !n[i].is_ascii_alphanumeric() {
+    if !value_start(n, i) || !n[i].is_ascii_alphanumeric() {
         return None;
     }
     let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
@@ -336,7 +356,8 @@ fn email_spans(n: &[char]) -> Vec<(usize, usize)> {
 }
 fn path_at(s: &Scan, i: usize) -> Option<usize> {
     let n = s.n;
-    if !token_start(n, i) || !("/~.\\".contains(n[i]) || n[i].is_ascii_alphabetic()) {
+    let joined = !value_start(n, i);
+    if (joined && !joined_start(n, i)) || !("/~.\\".contains(n[i]) || n[i].is_ascii_alphabetic()) {
         return None;
     }
     let end = s.trimmed_end(i);
@@ -348,6 +369,27 @@ fn path_at(s: &Scan, i: usize) -> Option<usize> {
         && matches!(at(2), Some('\\' | '/'));
     // The search stops at the next '/', which is never past the next token start.
     let unix = n[i] == '/' && len > 2 && (i + 1..end).any(|k| n[k] == '/');
+    // Joined to Hangul (`강문/경포/속초`), only a well-known absolute root counts.
+    let unix = unix
+        && (!joined
+            || [
+                "/Users/",
+                "/home/",
+                "/private/",
+                "/var/",
+                "/tmp/",
+                "/storage/",
+                "/sdcard/",
+                "/data/",
+                "/mnt/",
+                "/Volumes/",
+                "/opt/",
+                "/usr/",
+                "/etc/",
+                "/root/",
+            ]
+            .iter()
+            .any(|p| starts_with_exact(n, i, p)));
     let relative = ["~/", "./", "../"]
         .iter()
         .any(|p| starts_with_exact(n, i, p) && p.len() <= len)
@@ -415,10 +457,18 @@ fn phone_at(n: &[char], i: usize) -> Option<usize> {
         return None;
     }
     let len = |k: usize| groups[k].len();
+    // NANP: area code and exchange start with 2–9 (`(555) 234-5678`,
+    // `555.234.5678`, `1-555-234-5678`). `123-456-7890` stays visible.
+    let nanp = |g: &[String]| {
+        g.len() == 3
+            && [3, 3, 4] == [g[0].len(), g[1].len(), g[2].len()]
+            && !g[0].starts_with(['0', '1'])
+            && !g[1].starts_with(['0', '1'])
+    };
     let accepted = if plus {
         (10..=15).contains(&total) && groups.len() >= 2 && len(groups.len() - 1) >= 3
     } else if !groups[0].starts_with('0') {
-        false
+        nanp(&groups) || (groups.len() == 4 && groups[0] == "1" && nanp(&groups[1..]))
     } else {
         match groups.len() {
             1 => (9..=11).contains(&total),
@@ -433,6 +483,16 @@ fn phone_at(n: &[char], i: usize) -> Option<usize> {
 /// (|value|, end, whether a `°`/N/S/E/W marker was present).
 fn coordinate_number(n: &[char], mut j: usize) -> Option<(f64, usize, bool)> {
     let mut text = String::new();
+    let mut marked = false;
+    // A leading hemisphere letter (`N 37.5665`, `E126.9780`).
+    if n.get(j).is_some_and(|c| "NSEW".contains(*c)) {
+        let digit = j + 1 + usize::from(n.get(j + 1) == Some(&' '));
+        if !n.get(digit).is_some_and(|c| fold_digit(*c).is_some()) {
+            return None;
+        }
+        j = digit;
+        marked = true;
+    }
     if j < n.len() && "-+－＋".contains(n[j]) {
         j += 1;
     }
@@ -454,13 +514,14 @@ fn coordinate_number(n: &[char], mut j: usize) -> Option<(f64, usize, bool)> {
     if j - frac_start < 4 {
         return None;
     }
-    let mut marked = false;
     if n.get(j) == Some(&'°') {
         j += 1;
         marked = true;
     }
-    if n.get(j).is_some_and(|c| "NSEW".contains(*c)) && !is_ascii_word(n.get(j + 1)) {
-        j += 1;
+    // A trailing hemisphere letter, directly or after one space (`37.5665° N`).
+    let letter = j + usize::from(n.get(j) == Some(&' '));
+    if n.get(letter).is_some_and(|c| "NSEW".contains(*c)) && !is_ascii_word(n.get(letter + 1)) {
+        j = letter + 1;
         marked = true;
     }
     Some((text.parse::<f64>().ok()?, j, marked))
@@ -486,7 +547,16 @@ fn coordinate_label_before(n: &[char], i: usize) -> bool {
         return false;
     }
     let label = n[k..end].iter().collect::<String>().to_lowercase();
-    ["위도", "경도", "lat", "lon", "lng", "latitude", "longitude"].contains(&label.as_str())
+    // A Korean topic/subject particle may follow the label (`위도는`, `경도가`).
+    let label = ["는", "은", "가", "이"]
+        .iter()
+        .find_map(|p| {
+            label
+                .strip_suffix(p)
+                .filter(|l| ["위도", "경도"].contains(l))
+        })
+        .unwrap_or(label.as_str());
+    ["위도", "경도", "lat", "lon", "lng", "latitude", "longitude"].contains(&label)
 }
 /// A clear latitude/longitude pair: both ≥4 decimals, in range (either order),
 /// and either marked with `°`/N/S/E/W or not both below 10, so small precise
@@ -500,7 +570,7 @@ fn coordinate_at(n: &[char], i: usize) -> Option<usize> {
     {
         return None;
     }
-    if !(fold_digit(n[i]).is_some() || "-+－＋".contains(n[i])) {
+    if !(fold_digit(n[i]).is_some() || "-+－＋NSEW".contains(n[i])) {
         return None;
     }
     let (a, j, marked_a) = coordinate_number(n, i)?;
@@ -740,10 +810,21 @@ struct DisplayExcerpt {
 fn display_excerpt(body: &str, locale: Locale) -> Option<DisplayExcerpt> {
     let mapped = normalize_mapped(body);
     let n = mapped.iter().map(|m| m.0).collect::<Vec<_>>();
-    let spans = redaction_spans(&n);
+    // Detect on a view without invisible format characters, then map each span
+    // back to display indices (format characters inside a span are masked too).
+    let visible = (0..n.len())
+        .filter(|&k| !is_format(n[k]))
+        .collect::<Vec<_>>();
+    let view = visible.iter().map(|&k| n[k]).collect::<Vec<_>>();
+    let spans = redaction_spans(&view)
+        .into_iter()
+        .map(|(s, e, reason)| (visible[s], visible[e - 1] + 1, reason))
+        .collect::<Vec<_>>();
     let mut out: Vec<char> = Vec::new();
     let mut redactions = Vec::new();
-    let (mut sentences, mut content, mut consumed) = (0, false, 0);
+    // The excerpt is appended to a card prefix (`prefix: excerpt`), so the
+    // prefix sentence is already open: a leading terminator closes it and counts.
+    let (mut sentences, mut content, mut consumed) = (0, true, 0);
     let mut next_span = spans.iter().peekable();
     let mut i = 0;
     while i < n.len() {
@@ -870,6 +951,12 @@ pub fn build_explain_packet(
             (Locale::En, _, crate::content::ContentPurpose::Plan) => {
                 "Plan (completion unconfirmed)"
             }
+            (Locale::Ko, true, crate::content::ContentPurpose::Reference) => {
+                "참고 자료 (방문은 별도 사용자 확인)"
+            }
+            (Locale::En, true, crate::content::ContentPurpose::Reference) => {
+                "Reference (visit confirmed separately)"
+            }
             (Locale::Ko, true, _) => "사용자가 확인한 방문 기록",
             (Locale::Ko, false, _) => "방문 미확인 참고 자료",
             (Locale::En, true, _) => "User-confirmed visit record",
@@ -910,7 +997,7 @@ pub fn build_explain_packet(
     let decisions = serde_json::to_value(&cards).map_err(|_| ErrorCode::InternalError)?;
     let mut packet = ExplainPacket {
         schema_version: 1,
-        policy_version: "explain-literal@3".into(),
+        policy_version: "explain-literal@4".into(),
         prompt_version: "explain-packet@1".into(),
         locale: spec.locale,
         query_digest: sha256(spec.input_text.as_deref().unwrap_or("").as_bytes()),

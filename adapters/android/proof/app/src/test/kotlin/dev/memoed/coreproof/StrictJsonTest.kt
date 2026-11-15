@@ -30,4 +30,11 @@ class StrictJsonTest {
             assertFalse(e.message!!.contains(TestFixtures.FAKE_TOKEN))
         }
     }
+    @Test fun unicodeEscapesRequireExactlyFourHexDigits() {
+        // Kotlin's toIntOrNull(16) accepts a sign; RFC 8259 allows only hex digits.
+        for (escape in listOf("\\u+041", "\\u-041", "\\u-000", "\\u 041", "\\u004", "\\u00g1")) {
+            rejects("{\"a\":\"" + escape + "\"}", "escape")
+        }
+        assertEquals("A\u00ff\uFFFF", (StrictJson.parse("{\"a\":\"\\u0041\\u00FF\\uffff\"}") as Map<*, *>)["a"])
+    }
 }

@@ -13,10 +13,13 @@ spec = importlib.util.spec_from_file_location('wasm_manifest', ROOT / 'scripts/c
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 identity = module.validate_build(root=ROOT)
+subprocess.run(['node', str(HERE / 'bundle-sdk.mjs')], cwd=ROOT, check=True)
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 files = {name: HERE / 'site' / name for name in ('index.html', 'style.css', 'app.mjs')}
 files.update({name: ROOT / 'adapters/web' / name for name in ('memoed.mjs', 'runtime.mjs', 'indexeddb-journal.mjs')})
 files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm')})
+files['local-sdk.mjs'] = ROOT / 'target/docs-sdk/local-sdk.mjs'
+files['firebase-sdk-LICENSE.txt'] = HERE / 'vendor/firebase-LICENSE.txt'
 files['example.json'] = ROOT / 'fixtures/core/runtime-content.json'
 files['native-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-native-sdk-proof.json'
 files['source-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-source-sdk-proof.json'
@@ -52,10 +55,10 @@ manifest = {'schemaVersion': 1, 'sourceHead': head, 'wasmBuildHead': identity['s
             'workingTreeDirty': bool(subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT)),
             'wasmProfile': identity['profile'], 'compilerPathsRemapped': identity['compilerPathsRemapped'],
             'publicationSourceHashes': {name: hashlib.sha256(source.read_bytes()).hexdigest() for name, source in files.items()},
-            'generatedInputHashes': {'fixtures/core/vectors.json': hashlib.sha256((ROOT / 'fixtures/core/vectors.json').read_bytes()).hexdigest()},
+            'generatedInputHashes': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in ('fixtures/core/vectors.json', 'docs-site/site/local-sdk.mjs', 'docs-site/bundle-sdk.mjs', 'docs-site/package-lock.json', 'scripts/core/sdk-smoke/package-lock.json', 'adapters/web/firebase-port.mjs')},
             'rustTreeSha256': identity['rustTreeSha256'], 'builtAt': datetime.now(timezone.utc).isoformat(),
-            'toolchains': {'rust': '1.100.0', 'wasmBindgen': '0.2.130', 'wrangler': '4.162.0'},
-            'example': 'real Rust WASM with synthetic SDK/Store ports; no inference request',
+            'toolchains': {'rust': '1.100.0', 'wasmBindgen': '0.2.130', 'wrangler': '4.162.0', 'esbuild': '0.28.2', 'firebase': '13.3.0'},
+            'example': 'default: real Rust WASM with synthetic SDK/Store; optional one local-only SDK call on an already-ready Chrome model, no credentials/cloud',
             'assets': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(destination.iterdir()) if p.is_file()}}
 (destination / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps({'sourceHead': head, 'rustTreeSha256': identity['rustTreeSha256'], 'publicFiles': len(manifest['assets']) + 1}))

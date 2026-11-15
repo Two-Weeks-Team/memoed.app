@@ -48,6 +48,9 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
   try{
    if(!measuring&&effect.inputVerified!==true)return fail('input_rejected',true);
    if(clock()>=r.deadlineMs||signal?.aborted)return fail('deadline',true);
+   const apiAbsent=r.localApiUnavailable===true;
+   const providerAbsent=()=> (typeof window==='undefined'?globalThis:window).LanguageModel===undefined;
+   if(apiAbsent&&(r.mode!=='prefer_on_device'||!providerAbsent()))return fail('unsupported',true);
    const content=r.payload.content;
    if(await digest(encoder.encode(JSON.stringify(ordered(content))))!==r.payload.sha256)return fail('invalid_response',true);
    if(r.mode==='only_on_device'&&!await localGuard(r))return fail('unsupported',true);
@@ -66,10 +69,20 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    const left=r.deadlineMs-clock();if(left<=0)return fail('deadline',true);
    bounded=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(left)]);
    const mode=firebaseAi.InferenceMode[r.mode.toUpperCase()];if(!mode)return fail('unsupported',true);
-   const model=firebaseAi.getGenerativeModel(await createAi(r),{
-    mode,inCloudParams:{model:r.modelProfile.cloudModel,generationConfig:config},
-    onDeviceParams:{createOptions:localCreateOptions(bounded),promptOptions:{responseConstraint:content.schema,signal:bounded}}
-   });
+   // A local tokenizer needs no Firebase object. The pinned hybrid SDK still
+   // requires an inCloudParams model for ONLY_ON_DEVICE construction; use an
+   // intentionally non-routable identifier if this local-only profile has none.
+   // No cloud measurement or cloud mode can use that placeholder.
+   let model;
+   const sdkModel=async()=>{
+    if(model)return model;
+    const ai=await createAi(r);
+    if(apiAbsent&&!providerAbsent())throw Object.assign(new Error('LOCAL_MEASUREMENT_UNAVAILABLE'),{code:'ai/unsupported'});
+    return model=firebaseAi.getGenerativeModel(ai,{
+     mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
+     onDeviceParams:{createOptions:localCreateOptions(bounded),promptOptions:{responseConstraint:content.schema,signal:bounded}}
+    });
+   };
    if(measuring){
    const measurements=[];
    const measurement=async(method,modelId,operation)=>{
@@ -82,18 +95,20 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    };
    // Local measurement never calls countTokens: the pinned hybrid SDK's
    // countTokens method reaches cloud for PREFER, even if generation is local.
-   if(r.mode!=='only_in_cloud'){
+   if(r.mode!=='only_in_cloud'&&!apiAbsent){
     measuringLocal=true;
     await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
     measuringLocal=false;
    }
    if(r.mode!=='only_on_device')await measurement('firebase_cloud_count_tokens',r.modelProfile.cloudModel,
-    ()=>model.countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
+    async()=>(await sdkModel()).countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
    return {type:'input_measured',effectId:effect.id,measurements};
    }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
+   const sdk=await sdkModel();
+   if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const startedAtMs=clock();await onDispatch(effect);invoked=true;
-   const result=await model.generateContent(parts,{signal:bounded});
+   const result=await sdk.generateContent(parts,{signal:bounded});
    const finishedAtMs=clock();const response=result.response;
    const local=response.inferenceSource===firebaseAi.InferenceSource.ON_DEVICE;
    const cloud=response.inferenceSource===firebaseAi.InferenceSource.IN_CLOUD;

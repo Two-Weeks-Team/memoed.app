@@ -14,8 +14,8 @@ const navLinks=[...document.querySelectorAll('nav a')];
 $('#nav-search').addEventListener('input',e=>{let matches=0;const query=e.target.value.trim().toLowerCase();for(const link of navLinks){const section=$(link.hash);link.hidden=!!query&&!section.textContent.toLowerCase().includes(query);if(!link.hidden)matches++;}$('#nav-empty').hidden=matches!==0;});
 const observer=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){for(const a of navLinks){if(a.hash==='#'+entry.target.id)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current');}}},{rootMargin:'-15% 0px -60% 0px'});
 for(const section of document.querySelectorAll('main section'))observer.observe(section);
-// Every example stays in this page. No API keys, external SDK or cloud endpoint
-// are part of the publication; CSP also limits connections to this origin.
+// This synthetic walkthrough makes no SDK call. The separate opt-in local SDK
+// example is credential-free; CSP limits all connections to this origin.
 let core,fixture,runtime,epoch=0,running=false,syntheticClock=1000;
 function render(view){$('#flow-status').textContent=view.status;$('#flow-output').textContent=pretty(view);$('#cancel-flow').disabled=!view.canCancel;}
 function trace(text){const li=document.createElement('li');li.textContent=text;$('#effect-trace').append(li);}

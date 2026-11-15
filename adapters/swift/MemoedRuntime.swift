@@ -142,9 +142,12 @@ public actor MemoedRuntime {
               spec["runId"] as? String == runID, spec["ownerId"] as? String == identity["ownerId"] as? String,
               let expected = state["revision"] as? UInt64, expected >= (previous["revision"] as! UInt64) else { throw MemoedRuntimeError.stateConflict }
         let authority = try await freshAuthority()
-        return try await accept(invoke(bytes(["schemaVersion": 1, "operation": "runtime_restore",
-                                           "state": state, "expectedRevision": expected,
-                                           "nowMs": clock(), "authority": object(authority)])), expected: expected, allowUnchanged: true)
+        let active = engine == .workflow && (state["pending"] as? [String: Any])?["id"].flatMap { $0 as? String }.flatMap { operations[$0] } != nil
+        var request: [String: Any] = ["schemaVersion": 1, "operation": active ? "runtime_advance" : "runtime_restore",
+                                      "state": state, "expectedRevision": expected,
+                                      "nowMs": clock(), "authority": try object(authority)]
+        if active { request["event"] = ["type": "tick"] }
+        return try await accept(invoke(bytes(request)), expected: expected, allowUnchanged: true)
     }
     public func checkInput(measurement: Data) async throws -> Data {
         await lock(); defer { unlock() }
@@ -189,6 +192,9 @@ public actor MemoedRuntime {
     private func beginEffect() async throws -> (String, Data, Task<Data, Error>)? {
         await lock(); defer { unlock() }
         guard let current else { return nil }
+        if let state = try object(current)["state"] as? [String: Any],
+           let pending = state["pending"] as? [String: Any],
+           let id = pending["id"] as? String, operations[id] != nil { return nil }
         let expected = try revision()
         let snapshot = try await freshAuthority()
         let response = try invoke(bytes(["schemaVersion": 1, "operation": "runtime_prepare_effect",
@@ -224,7 +230,8 @@ public actor MemoedRuntime {
         await lock(); defer { unlock() }
         let pending = try current.flatMap { try object($0)["state"] as? [String: Any] }?["pending"] as? [String: Any]
         let eventType = try object(event)["type"] as? String
-        if engine != .workflow || pending?["id"] as? String == id || eventType == "reservation_committed" {
+        let state = try current.flatMap { try object($0)["state"] as? [String: Any] }
+        if engine != .workflow || pending?["id"] as? String == id || eventType == "reservation_committed" || (eventType == "host_completed" && state?["interruptedHostEffectId"] as? String == id) {
             _ = try await advance(event)
         }
         return true

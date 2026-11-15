@@ -232,9 +232,9 @@ pub enum SourceReceipt {
     deny_unknown_fields
 )]
 pub enum SourceEvent {
-    Tick,
-    Cancel,
-    Retry,
+    Tick {},
+    Cancel {},
+    Retry {},
     Receipt {
         effect_id: String,
         receipt: SourceReceipt,
@@ -573,11 +573,11 @@ fn authority_matches(s: &SourceState, a: &SourceAuthority, now: u64) -> bool {
     } else {
         (v == base && !a.deleted)
             || (current
-                && matches!(
+                && (matches!(
                     s.pending,
                     Some(SourceEffect::CommitSource { .. })
                         | Some(SourceEffect::QueryReceipt { .. })
-                ))
+                ) || matches!(s.uncertain, Some(SourceEffect::CommitSource { .. }))))
     }
 }
 fn gate(s: &mut SourceState, now: u64, clock: &str, a: &SourceAuthority) {
@@ -850,6 +850,12 @@ fn acknowledge(
         .find(|c| c.effect == *effect && c.claimed && !c.acknowledged)
         .ok_or_else(invalid)?;
     c.acknowledged = true;
+    // A failed transport leaves the write uncertain, not undone. A matching
+    // receipt resolves that pause after the authority/deadline gate above.
+    if s.phase == SourcePhase::Paused && s.uncertain.as_ref() == Some(effect) {
+        s.phase = SourcePhase::Running;
+        s.reason = None;
+    }
     s.pending = None;
     s.retry = None;
     s.uncertain = None;
@@ -959,7 +965,7 @@ pub fn advance_source(
                 s.reason = Some("io_outcome_unknown".into());
             }
         }
-        SourceEvent::Cancel => {
+        SourceEvent::Cancel {} => {
             if let Some(p) = s.pending.take()
                 && s.outbox
                     .iter()
@@ -974,7 +980,7 @@ pub fn advance_source(
                 s.retry = None;
             }
         }
-        SourceEvent::Retry => {
+        SourceEvent::Retry {} => {
             gate(&mut s, now, clock, &a);
             if s.phase != SourcePhase::Paused || s.uncertain.is_some() {
                 return Err(invalid());
@@ -985,7 +991,7 @@ pub fn advance_source(
             s.reason = None;
             enqueue(&mut s, effect)?;
         }
-        SourceEvent::Tick => gate(&mut s, now, clock, &a),
+        SourceEvent::Tick {} => gate(&mut s, now, clock, &a),
     }
     // A terminal state cannot be revived by a late receipt.
     if matches!(

@@ -64,7 +64,8 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
    if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
    const snapshot=await authority(),expected=loaded.state.revision;
-   return accept(invoke({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
+   const active=engine==='workflow'&&operations.has(loaded.state.pending?.id);
+   return accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
   });return api.run();},
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
@@ -103,7 +104,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    await queue(async()=>{
     // A late result is retained in the durable journal for reconciliation; it
     // cannot overwrite cancelled/invalidated state or cause another SDK call.
-    if(engine==='workflow'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed')return;
+    if(engine==='workflow'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed'&&!(event.type==='host_completed'&&current?.state.interruptedHostEffectId===started.effect.id))return;
     await advance(event);
    });
    return true;

@@ -363,3 +363,120 @@ fn a_corrupted_base_revision_cannot_turn_a_correction_into_a_canonical_rollback(
         false
     );
 }
+
+// The Store has committed the new row even when its ACK was lost. Its fresh
+// authority must not make the outstanding commit impossible to reconcile.
+fn current_store_auth(r: &Value) -> Value {
+    let s = &r["state"];
+    let v = &s["version"];
+    json!({"ownerId":"owner1","sourceId":"s1","rowRevision":v["rowRevision"],"contentRevision":v["contentRevision"],"sourceEpoch":v["sourceEpoch"],"deleted":matches!(s["source"]["status"].as_str(),Some("deleted"|"access_revoked")),"observedAtMs":20})
+}
+#[test]
+fn unknown_source_commit_reconciles_against_the_actual_new_store_row() {
+    for kind in ["ingest", "correct_text", "delete", "revoke"] {
+        let mut mutation = json!({"type":kind,"source":source()});
+        if kind != "ingest" {
+            mutation["recordedAtMs"] = json!(1100);
+        }
+        if kind == "correct_text" {
+            mutation["body"] = json!("user correction");
+        }
+        let mut r = begin(mutation);
+        if kind == "ingest" {
+            r = ack(&prepare(&r));
+        }
+        r = prepare(&r);
+        let known = receipt(&r);
+        let id = r["state"]["pending"]["id"].clone();
+        let a = current_store_auth(&r);
+        let out = op(
+            &r,
+            "source_advance",
+            Some(json!({"type":"effect_failed","effectId":id,"error":"unknown"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        r = out["result"].clone();
+        let out = op(
+            &r,
+            "source_advance",
+            Some(json!({"type":"tick"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(out["result"]["view"]["phase"], "paused", "{kind}: {out}");
+        r = out["result"].clone();
+        let out = op(&r, "source_restore", None, a.clone(), 20);
+        r = out["result"].clone();
+        assert_eq!(
+            r["state"]["pending"]["kind"], "query_receipt",
+            "{kind}: {r}"
+        );
+        r = op(&r, "source_prepare_effect", None, a.clone(), 20)["result"].clone();
+        let out = op(
+            &r,
+            "source_advance",
+            Some(
+                json!({"type":"receipt_found","effectId":r["state"]["pending"]["id"],"receipt":known}),
+            ),
+            a.clone(),
+            20,
+        );
+        assert_eq!(out["ok"], true, "{kind}: {out}");
+        r = out["result"].clone();
+        assert_eq!(r["view"]["saved"], true);
+        assert_eq!(r["state"]["pending"]["kind"], "apply_index");
+        r = ack(&prepare(&r));
+        assert_eq!(r["view"]["phase"], "complete");
+        assert_eq!(r["view"]["indexed"], true);
+        if kind == "delete" || kind == "revoke" {
+            assert_eq!(r["view"]["purged"], true);
+        }
+        assert_eq!(
+            r["state"]["outbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["effect"]["kind"] == "commit_source")
+                .count(),
+            1
+        );
+    }
+}
+#[test]
+fn late_exact_original_or_index_receipt_resumes_a_paused_source_without_replay() {
+    for stage in ["stage_original", "apply_index"] {
+        let mut r = ingested();
+        if stage == "apply_index" {
+            r = ack(&prepare(&ack(&prepare(&r))));
+        }
+        r = prepare(&r);
+        assert_eq!(r["state"]["pending"]["kind"], stage);
+        let known = receipt(&r);
+        let id = r["state"]["pending"]["id"].clone();
+        r = send(
+            &r,
+            json!({"type":"effect_failed","effectId":id,"error":"unknown"}),
+        );
+        assert_eq!(r["view"]["phase"], "paused");
+        r = send(&r, json!({"type":"receipt","effectId":id,"receipt":known}));
+        assert!(r["state"]["uncertain"].is_null());
+        if stage == "stage_original" {
+            assert_eq!(r["view"]["phase"], "running");
+            assert_eq!(r["state"]["pending"]["kind"], "commit_source");
+        } else {
+            assert_eq!(r["view"]["phase"], "complete");
+            assert_eq!(r["view"]["indexed"], true);
+        }
+        assert_eq!(
+            r["state"]["outbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["effect"]["kind"] == stage)
+                .count(),
+            1
+        );
+    }
+}

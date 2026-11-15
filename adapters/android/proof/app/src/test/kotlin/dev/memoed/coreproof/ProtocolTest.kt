@@ -79,4 +79,43 @@ class ProtocolTest {
         assertEquals(listOf("cloud_generation" to true, "cloud_token_count_upper" to false, "cloud_generation" to false,
             "cloud_generation" to false, "cloud_generation" to false), recorded)
     }
+    /** A peer that sends one byte per [delayMs]; each single read stays short. */
+    private class SlowStream(text: String, private val delayMs: Long, private val tick: () -> Unit = {}) : java.io.InputStream() {
+        private val bytes = text.toByteArray(Charsets.UTF_8); private var at = 0
+        override fun read(): Int { if (at >= bytes.size) return -1; Thread.sleep(delayMs); tick(); return bytes[at++].toInt() and 0xff }
+    }
+    @Test fun aSlowPeerCannotStretchOneLineBeyondItsTotalTimeout() {
+        val timeouts = mutableListOf<Int>()
+        val io = LineIO(SlowStream("x".repeat(12) + "\n", 40), ByteArrayOutputStream()) { timeouts += it }
+        try { io.readLine(100, 150); fail("a 480 ms line passed a 150 ms bound") } catch (e: ProtocolError) { assertEquals("read_timeout_or_closed", e.code) }
+        // Every read gets only the remaining time, never the full bound again.
+        assertTrue(timeouts.size > 1); assertTrue(timeouts.zipWithNext().all { (a, b) -> b <= a })
+    }
+    @Test fun aPermitArrivingAfterTheAbsoluteDeadlineIsDenied() = runBlocking {
+        var now = 0L
+        val reply = "{\"permitted\":true}\n"
+        val io = LineIO(SlowStream(reply, 0) { now += 300 }, ByteArrayOutputStream())
+        val records = mutableListOf<Triple<String, Boolean, Long>>()
+        val channel = SocketPermitChannel(io, 1_000, { now }) { op, ok, at -> records += Triple(op, ok, at) }
+        assertFalse(channel.request("cloud_generation"))
+        assertEquals(false, records.single().second)
+    }
+    @Test fun refusedPeersDoNotUseConfigAttemptsAndTheListenerStillCloses() {
+        val budget = ListenerBudget(maxConfigAttempts = 4, maxRefusedPeers = 16)
+        repeat(15) { assertNull(budget.afterConnection(consumed = false, peerAllowed = false)) }
+        repeat(3) { assertNull(budget.afterConnection(consumed = false, peerAllowed = true)) }
+        assertEquals("config_attempt_limit", budget.afterConnection(consumed = false, peerAllowed = true))
+        val refused = ListenerBudget(maxConfigAttempts = 4, maxRefusedPeers = 16)
+        repeat(15) { refused.afterConnection(consumed = false, peerAllowed = false) }
+        assertEquals("refused_peer_limit", refused.afterConnection(consumed = false, peerAllowed = false))
+        assertEquals("session_used", ListenerBudget().afterConnection(consumed = true, peerAllowed = true))
+    }
+    @Test fun aNewlineReturnedAfterTheLineDeadlineIsRejected() {
+        var now=0L
+        val stream=object:java.io.InputStream() {override fun read():Int {now=1001;return '\n'.code}}
+        val io=LineIO(stream,ByteArrayOutputStream(),clock={now})
+        try {io.readLine(100,1000);fail("newline arrived after the absolute line deadline")}
+        catch(e:ProtocolError){assertEquals("read_timeout_or_closed",e.code)}
+    }
+
 }

@@ -51,7 +51,7 @@ internal static class RuntimeConformance
             return Task.FromResult(result.ToJsonString());
         }
     }
-    private sealed class Ports(bool lostAck = false, bool holdSdk = false, int? inputTokens = null) : IMemoedPorts
+    private sealed class Ports(bool lostAck = false, bool holdSdk = false, int? inputTokens = null, Task? sdkGate = null) : IMemoedPorts
     {
         public int Calls;
         public int Epoch = 1;
@@ -78,12 +78,13 @@ internal static class RuntimeConformance
                     var measurement=new JsonObject { ["method"]="firebase_cloud_count_tokens",["sdkVersion"]=measuredRequest["sdkVersion"]!.DeepClone(),
                         ["modelId"]=profile["cloudModel"]!.DeepClone(),["modelConfigDigest"]=profile["configDigest"]!.DeepClone(),
                         ["payloadSha256"]=measuredRequest["payload"]!["sha256"]!.DeepClone(),["mediaSha256"]=null,["totalTokens"]=inputTokens ?? 1,
-                        ["startedAtMs"]=1100,["finishedAtMs"]=1100,["completeEnvelope"]=true,["responseSha256"]=new string('a',64) };
+                        ["startedAtMs"]=ObservedAt,["finishedAtMs"]=ObservedAt,["completeEnvelope"]=true,["responseSha256"]=new string('a',64) };
                     result["type"]="input_measured";result["measurements"]=new JsonArray(measurement);break;
                 case "invoke_sdk":
                     var request = e["request"]!;
                     Interlocked.Increment(ref Calls); Entered.TrySetResult();
                     if (holdSdk) await Task.Delay(Timeout.Infinite, cancellation);
+                    if (sdkGate != null) await sdkGate.WaitAsync(cancellation);
                     var output = e["task"]!.GetValue<string>() == "plan"
                         ? new JsonObject { ["type"] = "plan", ["steps"] = new JsonArray() }
                         : new JsonObject { ["type"] = "explain", ["claim"] = new JsonObject { ["placeId"] = null, ["visited"] = false, ["sources"] = new JsonArray() } };
@@ -91,7 +92,7 @@ internal static class RuntimeConformance
                     result["observedLocal"] = 0; result["observedCloud"] = 1; result["verifiedUnused"] = 0;
                     result["finishReason"] = "stop"; result["output"] = output;
                     result["observation"] = new JsonObject { ["sdkVersion"] = "13.3.0", ["modelId"] = "gemini-3.5-flash-lite",
-                        ["startedAtMs"] = request["dispatchedAtMs"]!.DeepClone(), ["finishedAtMs"] = 1100, ["traceId"] = id, ["usage"] = null };
+                        ["startedAtMs"] = request["dispatchedAtMs"]!.DeepClone(), ["finishedAtMs"] = ObservedAt, ["traceId"] = id, ["usage"] = null };
                     break;
                 case "commit_artifact": result["type"] = "host_completed"; result["success"] = true; result["receiptId"] = "synthetic-commit"; result["records"] = new JsonArray(); break;
                 case "cancel_operation": case "release_reservation": result["type"] = "cleanup_finished"; result["success"] = true; break;
@@ -187,6 +188,17 @@ internal static class RuntimeConformance
             await recovered.RestoreAsync("synthetic-goal-1");
             Check(JsonNode.Parse((await recovered.RunAsync())!)!["status"]!.GetValue<string>() == "completed");
             Check(ports.Calls == 2); Check(journal.Outcomes == 9);
+        }
+        foreach(var refresh in new[] { false,true }) {
+            long now=1100;var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ports=new Ports(sdkGate:gate.Task);var journal=new Journal();
+            var runtime=new MemoedRuntime(Core,ports,journal,()=>Interlocked.Read(ref now));
+            await runtime.StartAsync(spec,config);var reentryRun=runtime.RunAsync();
+            await ports.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));Interlocked.Exchange(ref now,32000);ports.ObservedAt=32000;
+            if(refresh) await runtime.RefreshAsync();else await runtime.RunAsync();
+            Check(JsonNode.Parse((await runtime.SnapshotAsync())!)!["state"]!["status"]!.GetValue<string>()=="in_flight");
+            gate.SetResult();await reentryRun.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(JsonNode.Parse((await runtime.ViewAsync())!)!["status"]!.GetValue<string>()=="completed");Check(ports.Calls==2);
         }
         var expiredPorts = new Ports(); var expiredJournal = new Journal();
         var original = new MemoedRuntime(Core, expiredPorts, expiredJournal, () => 1100);

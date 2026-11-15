@@ -35,13 +35,22 @@ private actor SyntheticJournal: MemoedJournal {
     func outcomeCount() -> Int { outcomes.count }
     func crashNextCompletion() { crashOnCompletion = true }
 }
+private final class SyntheticClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: UInt64 = 1100
+    func read() -> UInt64 { lock.withLock { now } }
+    func set(_ value: UInt64) { lock.withLock { now = value } }
+}
 private actor SyntheticPorts: MemoedPorts {
     var calls = 0
     var epoch = 1, observedAt = 1100
     func setAuthority(epoch: Int, observedAt: Int) { self.epoch = epoch; self.observedAt = observedAt }
     let lostReservation: Bool
     let inputTokens: Int?
-    init(lostReservation: Bool = false, inputTokens: Int? = nil) { self.lostReservation = lostReservation; self.inputTokens = inputTokens }
+    let holdFirst: Bool
+    var held: CheckedContinuation<Void, Never>?
+    func releaseHeld() { held?.resume(); held = nil }
+    init(lostReservation: Bool = false, inputTokens: Int? = nil, holdFirst: Bool = false) { self.lostReservation = lostReservation; self.inputTokens = inputTokens; self.holdFirst = holdFirst }
     func authority() throws -> Data {
         try encode(["ownerId": "synthetic-owner", "scopeDigest": "synthetic-scope-1", "epoch": epoch,
                     "sourceRevision": 1, "cloudAi": true, "sync": false, "share": false,
@@ -60,12 +69,13 @@ private actor SyntheticPorts: MemoedPorts {
             let profile = request["modelProfile"] as! [String: Any], payload = request["payload"] as! [String: Any]
             let measurement: [String: Any] = ["method":"firebase_cloud_count_tokens", "sdkVersion":request["sdkVersion"]!,
                 "modelId":profile["cloudModel"]!, "modelConfigDigest":profile["configDigest"]!, "payloadSha256":payload["sha256"]!,
-                "mediaSha256":NSNull(), "totalTokens":inputTokens ?? 1, "startedAtMs":1100, "finishedAtMs":1100,
+                "mediaSha256":NSNull(), "totalTokens":inputTokens ?? 1, "startedAtMs":observedAt, "finishedAtMs":observedAt,
                 "completeEnvelope":true, "responseSha256":String(repeating:"a", count:64)]
             return try encode(["type":"input_measured", "effectId":id, "measurements":[measurement]])
         case "invoke_sdk":
             let request = e["request"] as! [String: Any]
             calls += 1
+            if holdFirst && calls == 1 { await withCheckedContinuation { held = $0 } }
             let output: [String: Any] = e["task"] as? String == "plan"
                 ? ["type": "plan", "steps": []]
                 : ["type": "explain", "claim": ["placeId": NSNull(), "visited": false, "sources": []]]
@@ -73,7 +83,7 @@ private actor SyntheticPorts: MemoedPorts {
                                "provenance": "in_cloud", "observedLocal": 0, "observedCloud": 1,
                                "verifiedUnused": 0, "finishReason": "stop", "output": output,
                                "observation": ["sdkVersion": "13.3.0", "modelId": "gemini-3.5-flash-lite",
-                                               "startedAtMs": request["dispatchedAtMs"]!, "finishedAtMs": 1100,
+                                               "startedAtMs": request["dispatchedAtMs"]!, "finishedAtMs": observedAt,
                                                "traceId": id, "usage": NSNull()]])
         case "commit_artifact": return try encode(["type": "host_completed", "effectId": id, "success": true, "receiptId": id, "records": []])
         case "cancel_operation", "release_reservation": return try encode(["type": "cleanup_finished", "effectId": id, "success": true])
@@ -181,6 +191,21 @@ private func sourceProtocolConformance(_ fixturePath:String) async throws {
                 let stillTwo = await ports.sdkCalls(); precondition(stillTwo == 2)
 
             }
+        }
+        for refresh in [false, true] {
+            let clock = SyntheticClock(), ports = SyntheticPorts(holdFirst: true), journal = SyntheticJournal()
+            let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { clock.read() })
+            _ = try await runtime.start(spec: encode(fixture["spec"]!), configuration: encode(fixture["configuration"]!))
+            let running = Task { try await runtime.run() }
+            while await ports.sdkCalls() == 0 { await Task.yield() }
+            clock.set(32000); await ports.setAuthority(epoch: 1, observedAt: 32000)
+            if refresh { _ = try await runtime.refresh() } else { _ = try await runtime.run() }
+            let pendingState = try object(await runtime.snapshot()!)["state"] as! [String: Any]
+            precondition(pendingState["status"] as? String == "in_flight")
+            await ports.releaseHeld(); _ = try await running.value
+            let view = try object(await runtime.snapshot()!)["view"] as! [String: Any]
+            precondition(view["status"] as? String == "completed")
+            let calls = await ports.sdkCalls(); precondition(calls == 2)
         }
         for tokens in [1, 99999] {
             let ports = SyntheticPorts(inputTokens: tokens), journal = SyntheticJournal()

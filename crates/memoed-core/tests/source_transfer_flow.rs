@@ -736,3 +736,83 @@ fn receipt_recovery_cannot_add_a_twenty_fifth_command_when_the_final_copy_is_rev
     );
     assert!(reviewed["result"]["state"]["pending"].is_null());
 }
+
+#[test]
+fn a_late_cancel_failure_cannot_erase_a_known_sync_or_handoff_receipt() {
+    for purpose in ["sync", "share"] {
+        let r = begin(input(purpose, true));
+        let a = authority(&r, purpose == "sync", purpose == "share", false);
+        let sent = prepare(&r, a.clone());
+        let target = sent["effect"]["id"].clone();
+        let r = op(
+            &sent,
+            "source_transfer_advance",
+            Some(json!({"type":"cancel"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let cancelling = prepare(&r["result"], a.clone());
+        let cancel_id = cancelling["effect"]["id"].clone();
+        let mut event = json!({"type":if purpose=="sync" {"sync_committed"} else {"handoff_accepted"},"effectId":target,"payloadSha256":sent["state"]["preview"]["payloadSha256"],"receiptId":"final-receipt"});
+        if purpose == "sync" {
+            event["serverSequence"] = json!(1);
+        }
+        let r = op(
+            &cancelling,
+            "source_transfer_advance",
+            Some(event),
+            a.clone(),
+            20,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = op(
+            &r["result"],
+            "source_transfer_advance",
+            Some(json!({"type":"effect_failed","effectId":cancel_id,"error":"unknown"})),
+            a,
+            20,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            r["result"]["view"]["phase"],
+            if purpose == "sync" {
+                "synced"
+            } else {
+                "handed_off"
+            },
+            "{r}"
+        );
+        assert_eq!(r["result"]["state"]["receiptId"], "final-receipt");
+        assert!(r["result"]["state"]["pending"].is_null());
+    }
+}
+#[test]
+fn an_old_copy_failure_cannot_replace_the_reviewed_dispatch_with_a_receipt_query() {
+    let copied = copied_original();
+    let a = authority(&copied, false, true, false);
+    let copy_id = copied["state"]["outbox"][0]["effect"]["id"].clone();
+    let reviewed = op(
+        &copied,
+        "source_transfer_advance",
+        Some(
+            json!({"type":"reviewed","payloadSha256":copied["state"]["preview"]["payloadSha256"]}),
+        ),
+        a.clone(),
+        20,
+    );
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    let r = &reviewed["result"];
+    assert_eq!(r["state"]["pending"]["kind"], "dispatch_transfer");
+    let failed = op(
+        r,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":copy_id,"error":"unknown"})),
+        a,
+        20,
+    );
+    assert_eq!(
+        failed["ok"], false,
+        "obsolete failure must be rejected: {failed}"
+    );
+}
