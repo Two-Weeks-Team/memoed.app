@@ -116,12 +116,13 @@ impl RunState {
             .find(|r| r.id == id)
             .ok_or(ErrorCode::InvalidState)?;
         let total = u32::from(local) + u32::from(cloud) + u32::from(unused);
-        if total == 0
-            || total > u32::from(r.unknown)
-            || u32::from(r.observed_cloud) + u32::from(cloud) > u32::from(r.cloud_maximum)
-        {
+        if total == 0 || total > u32::from(r.unknown) {
             return Err(ErrorCode::InvalidState.into());
         }
+        // Cloud use beyond the reservation's cloud bound (e.g. an ONLY local
+        // run) is still an observed fact. Record it, but never as success.
+        let violation = u32::from(r.observed_cloud) + u32::from(cloud) > u32::from(r.cloud_maximum)
+            || (cloud > 0 && !self.spec.scope.cloud_ai);
         r.unknown -= total as u16;
         r.observed_local += local;
         r.observed_cloud += cloud;
@@ -137,6 +138,16 @@ impl RunState {
         self.ledger.committed += local + cloud;
         self.ledger.observed_local += local;
         self.ledger.observed_cloud += cloud;
+        if violation {
+            self.reason = Some("unexpected_cloud_inference".into());
+            if self.status == super::RunStatus::CleanupFailed {
+                // Keep the failed cleanup retryable; its completion lands on
+                // the violation instead of a success-looking terminal.
+                self.terminal_after_cleanup = Some(super::RunStatus::PrivacyViolation);
+            } else {
+                self.status = super::RunStatus::PrivacyViolation;
+            }
+        }
         Ok(())
     }
 }

@@ -672,3 +672,434 @@ fn c9_ordinary_identifiers_keep_the_full_event_cap() {
     assert_eq!(m.end_reason, "event_count_cap");
     assert!(m.max_out + 64 * 1024 <= MAX_OUTPUT_BYTES, "{}", m.max_out);
 }
+
+// ---- 64d43ff review regressions (collection C1–C4) ----
+fn audio_asset(id: &str, lower: u64, upper: u64) -> Value {
+    json!({"assetId":id,"handle":"h1","sha256":"a".repeat(64),"bytes":1000,"mimeType":"audio/wav",
+        "timing":{"rawClockDomain":"mic","rawTicks":"123","rawUnit":"ticks","mappingId":"m1","mappedClockDomain":"host-monotonic",
+        "verified":true,"lowerMs":lower,"upperMs":upper}})
+}
+
+#[test]
+fn review_c1_superseded_stop_outcomes_are_facts_not_errors() {
+    let closed = send(&active(), 2500, json!({"type":"release"}));
+    let stop1 = closed["effect"]["id"].clone();
+    let rec = restore(&closed, 2550);
+    let stop2 = rec["effect"]["id"].clone();
+    assert_ne!(stop1, stop2);
+    // stop2 confirms the end; stop1's late success or failure changes nothing.
+    let after2 = completed(&rec, 2600, &stop2, true, "os-stopped-2");
+    assert_eq!(after2["ok"], true, "{after2}");
+    let after2 = after2["result"].clone();
+    assert_eq!(after2["view"]["phase"], "finalizing");
+    for ok in [true, false] {
+        let late = completed(
+            &after2,
+            2610,
+            &stop1,
+            ok,
+            if ok { "os-stopped-1" } else { "" },
+        );
+        assert_eq!(late["ok"], true, "{late}");
+        assert_eq!(late["result"]["view"]["phase"], "finalizing");
+        assert_eq!(
+            late["result"]["effect"], after2["effect"],
+            "sealed Store intent unchanged"
+        );
+        assert_eq!(
+            late["result"]["state"]["omissions"],
+            after2["state"]["omissions"]
+        );
+    }
+    // stop1 confirms first; stop2's late outcome changes nothing.
+    let after1 = completed(&rec, 2600, &stop1, true, "os-stopped-1")["result"].clone();
+    assert_eq!(after1["view"]["phase"], "finalizing");
+    let late = completed(&after1, 2610, &stop2, true, "os-stopped-2");
+    assert_eq!(late["ok"], true, "{late}");
+    assert_eq!(late["result"]["effect"], after1["effect"]);
+    // stop1 failing while the newer stop2 is outstanding keeps waiting for stop2.
+    let f1 = completed(&rec, 2600, &stop1, false, "")["result"].clone();
+    assert_eq!(f1["view"]["phase"], "acquisition_ended");
+    assert_eq!(f1["view"]["canRetryStop"], false);
+    let ok2 = completed(&f1, 2700, &stop2, true, "os-stopped-2")["result"].clone();
+    assert_eq!(ok2["view"]["phase"], "finalizing");
+    // The newest stop failing is still a cleanup failure with an explicit retry.
+    let f2 = completed(&rec, 2600, &stop2, false, "")["result"].clone();
+    assert_eq!(f2["view"]["phase"], "cleanup_failed");
+    assert_eq!(f2["view"]["canRetryStop"], true);
+    // After save a late stop outcome remains a no-op.
+    let saved =
+        completed(&after2, 2700, &after2["effect"]["id"], true, "store-1")["result"].clone();
+    assert_eq!(saved["view"]["phase"], "saved");
+    let late = completed(&saved, 2800, &stop1, true, "os-stopped-1");
+    assert_eq!(late["ok"], true, "{late}");
+    assert_eq!(late["result"]["view"]["phase"], "saved");
+    assert_eq!(
+        late["result"]["state"]["storeReceipt"],
+        saved["state"]["storeReceipt"]
+    );
+}
+
+#[test]
+fn review_c3_failed_store_attempts_do_not_mark_a_complete_saved_set_partial() {
+    let a = active();
+    let start = a["state"]["outbox"][0]["effect"]["id"].clone();
+    let a = send(
+        &a,
+        2450,
+        json!({"type":"audio_received","startEffectId":start,"asset":audio_asset("aud-1",2100,2400)}),
+    );
+    let closed = send(&a, 2500, json!({"type":"release"}));
+    let f = completed(&closed, 2600, &closed["effect"]["id"], true, "stopped")["result"].clone();
+    assert_eq!(f["view"]["partial"], false, "{}", f["view"]);
+    let first = f["effect"]["id"].clone();
+    let failed = send(
+        &f,
+        2700,
+        json!({"type":"effect_failed","effectId":first,"error":"unavailable"}),
+    );
+    assert_eq!(failed["view"]["phase"], "save_failed");
+    let retry = send(&failed, 2800, json!({"type":"retry_save"}));
+    let saved = completed(&retry, 2900, &retry["effect"]["id"], true, "stored")["result"].clone();
+    assert_eq!(saved["view"]["phase"], "saved");
+    assert_eq!(saved["view"]["partial"], false, "{}", saved["view"]);
+    assert!(omission_reasons(&saved["view"]["omissions"]).is_empty());
+    // Repeated late failures of the superseded attempt add nothing.
+    let mut s = saved.clone();
+    for i in 0..3 {
+        s = send(
+            &s,
+            3000 + i,
+            json!({"type":"effect_failed","effectId":first,"error":"unavailable"}),
+        );
+    }
+    assert!(omission_reasons(&s["view"]["omissions"]).is_empty());
+    assert_eq!(s["view"]["partial"], false);
+    // A failed data command before sealing is still an omission.
+    let a = active();
+    let r = send(
+        &a,
+        2100,
+        json!({"type":"request_frame","targetId":"window-a"}),
+    );
+    let frame = r["effect"]["id"].clone();
+    let r = send(
+        &r,
+        2200,
+        json!({"type":"effect_failed","effectId":frame,"error":"unavailable"}),
+    );
+    assert!(omission_reasons(&r["view"]["omissions"]).contains(&"host_unavailable".to_owned()));
+}
+
+#[test]
+fn review_c4_a_sample_after_the_sealed_manifest_is_kept_out_with_an_honest_reason() {
+    let closed = send(&active(), 2500, json!({"type":"release"}));
+    let start = closed["state"]["outbox"][0]["effect"]["id"].clone();
+    let f = completed(&closed, 2600, &closed["effect"]["id"], true, "stopped")["result"].clone();
+    assert_eq!(f["view"]["phase"], "finalizing");
+    let sealed = f["effect"]["manifest"].clone();
+    let a = send(
+        &f,
+        2610,
+        json!({"type":"audio_received","startEffectId":start,"asset":audio_asset("aud-final",2100,2400)}),
+    );
+    assert_eq!(a["state"]["audio"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        a["effect"]["manifest"], sealed,
+        "sealed Store intent unchanged"
+    );
+    let reasons = omission_reasons(&a["view"]["omissions"]);
+    assert!(
+        reasons.contains(&"received_after_store_sealed".to_owned()),
+        "{reasons:?}"
+    );
+    assert!(
+        !reasons.contains(&"outside_acquisition_interval".to_owned()),
+        "{reasons:?}"
+    );
+    // A sample outside the original interval keeps its original reason.
+    let b = send(
+        &f,
+        2610,
+        json!({"type":"audio_received","startEffectId":start,"asset":audio_asset("aud-out",2550,2590)}),
+    );
+    assert!(
+        omission_reasons(&b["view"]["omissions"])
+            .contains(&"outside_acquisition_interval".to_owned())
+    );
+}
+
+fn long_id(p: &str) -> String {
+    format!("{p}{}", "x".repeat(128 - p.len()))
+}
+struct CapCtx {
+    dom: String,
+    target: String,
+}
+impl CapCtx {
+    fn auth(&self, now: u64) -> Value {
+        json!({"ownerId":long_id("own-"),"scopeDigest":long_id("scp-"),"permissionEpoch":1,"targets":[self.target],
+        "audioAllowed":true,"imagesAllowed":true,"eventsAllowed":true,"observedAtMs":now,"revoked":false})
+    }
+    fn ok(&self, s: &Value, now: u64, ev: Value) -> Value {
+        let r = call(
+            json!({"schemaVersion":1,"operation":"collection_advance","state":s["state"],
+            "expectedRevision":s["state"]["revision"],"nowMs":now,"clockDomain":self.dom,"authority":self.auth(now),"event":ev}),
+        );
+        assert_eq!(
+            r["ok"],
+            true,
+            "{}",
+            &r.to_string()[..r.to_string().len().min(300)]
+        );
+        r["result"].clone()
+    }
+    fn input(&self, now: u64, ev: &str, g: &str, action: &str, routing: &str, x: i64) -> Value {
+        json!({"type":"input_observed","input":{"eventId":ev,"gestureId":g,"action":action,"routing":routing,
+            "targetId":self.target,"x":x,"y":x,"coordinateSpace":long_id("cs-"),
+            "timing":{"rawClockDomain":long_id("raw-"),"rawTicks":"1".repeat(32),"rawUnit":"ticks","mappingId":long_id("map-"),
+            "mappedClockDomain":self.dom,"verified":true,"lowerMs":now,"upperMs":now}}})
+    }
+}
+
+#[test]
+fn review_c2_a_manifest_cap_on_a_gesture_boundary_leaves_no_stale_cleanup() {
+    let c = CapCtx {
+        dom: long_id("clk-"),
+        target: long_id("t0-"),
+    };
+    let spec = json!({"runId":long_id("run-"),"ownerId":long_id("own-"),"clockDomain":c.dom,"pressedAtMs":1000,"stopAtMs":200000,
+        "scopeDigest":long_id("scp-"),"permissionEpoch":1,"targets":[c.target],"audioAllowed":true,"imagesAllowed":true,"eventsAllowed":true});
+    let b = call(
+        json!({"schemaVersion":1,"operation":"collection_begin","clockDomain":c.dom,"spec":spec}),
+    )["result"]
+        .clone();
+    let a = c.ok(&b, 2000, json!({"type":"tick"}));
+    let start = a["effect"]["id"].clone();
+    let mut s = c.ok(
+        &a,
+        2001,
+        json!({"type":"command_completed","effectId":start,"success":true,"receiptId":"started"}),
+    );
+    let (mut now, mut found_up, mut found_down) = (2002u64, false, false);
+    for i in 0..200u64 {
+        let mut base = s.clone();
+        if i >= 70 && !found_up {
+            for k in (1..=40usize).step_by(3) {
+                let pid = |p: &str| format!("{p}{}", "y".repeat(k));
+                let p1 = c.ok(
+                    &s,
+                    now,
+                    c.input(
+                        now,
+                        &pid(&format!("kd{i}-")),
+                        &pid(&format!("kg{i}-")),
+                        "down",
+                        "pass_through",
+                        1,
+                    ),
+                );
+                if p1["view"]["phase"] != "active" {
+                    continue;
+                }
+                let p2 = c.ok(
+                    &p1,
+                    now,
+                    c.input(
+                        now,
+                        &pid(&format!("ku{i}-")),
+                        &pid(&format!("kg{i}-")),
+                        "up",
+                        "pass_through",
+                        1,
+                    ),
+                );
+                if p2["view"]["phase"] != "active" {
+                    continue;
+                }
+                let q0 = c.ok(&p2, now, json!({"type":"set_region_mode","enabled":true}));
+                let q1 = c.ok(
+                    &q0,
+                    now + 1,
+                    c.input(
+                        now + 1,
+                        &long_id(&format!("rd{i}-")),
+                        &long_id(&format!("rg{i}-")),
+                        "down",
+                        "region_selection",
+                        10,
+                    ),
+                );
+                if q1["view"]["phase"] != "active" {
+                    continue;
+                }
+                let q2 = c.ok(
+                    &q1,
+                    now + 2,
+                    c.input(
+                        now + 2,
+                        &long_id(&format!("ru{i}-")),
+                        &long_id(&format!("rg{i}-")),
+                        "up",
+                        "region_selection",
+                        500,
+                    ),
+                );
+                if q2["view"]["phase"] != "active" {
+                    base = p2.clone();
+                    break;
+                }
+            }
+        }
+        let r0 = c.ok(&base, now, json!({"type":"set_region_mode","enabled":true}));
+        let r1 = c.ok(
+            &r0,
+            now + 1,
+            c.input(
+                now + 1,
+                &long_id(&format!("rd{i}-")),
+                &long_id(&format!("rg{i}-")),
+                "down",
+                "region_selection",
+                10,
+            ),
+        );
+        if r1["view"]["phase"] != "active" && !found_down {
+            found_down = true;
+            assert_eq!(r1["view"]["reason"], "manifest_size_cap");
+            // The refused down still owns its pointer: its up is consumed as cleanup.
+            assert_eq!(
+                r1["view"]["cleanupGesture"]["gestureId"],
+                long_id(&format!("rg{i}-"))
+            );
+            let up = c.ok(
+                &r1,
+                now + 2,
+                c.input(
+                    now + 2,
+                    &long_id(&format!("ru{i}-")),
+                    &long_id(&format!("rg{i}-")),
+                    "up",
+                    "region_selection",
+                    500,
+                ),
+            );
+            assert!(up["view"]["cleanupGesture"].is_null());
+            assert!(
+                !omission_reasons(&up["view"]["omissions"])
+                    .contains(&"input_after_acquisition".to_owned())
+            );
+        }
+        if r1["view"]["phase"] == "active" {
+            let r2 = c.ok(
+                &r1,
+                now + 2,
+                c.input(
+                    now + 2,
+                    &long_id(&format!("ru{i}-")),
+                    &long_id(&format!("rg{i}-")),
+                    "up",
+                    "region_selection",
+                    500,
+                ),
+            );
+            if r2["view"]["phase"] != "active" && !found_up {
+                found_up = true;
+                assert_eq!(r2["view"]["reason"], "manifest_size_cap");
+                // The physical gesture ended with this up; nothing is left to clean.
+                assert!(
+                    r2["view"]["cleanupGesture"].is_null(),
+                    "{}",
+                    r2["view"]["cleanupGesture"]
+                );
+                assert!(
+                    !omission_reasons(&r2["view"]["omissions"])
+                        .contains(&"gesture_interrupted".to_owned())
+                );
+                let stop = r2["effect"]["id"].clone();
+                let f = c.ok(&r2, now + 3, json!({"type":"command_completed","effectId":stop,"success":true,"receiptId":"stopped"}));
+                let f = if f["view"]["phase"] == "draining" {
+                    c.ok(&f, now + 3000, json!({"type":"tick"}))
+                } else {
+                    f
+                };
+                let sid = f["effect"]["id"].clone();
+                let saved = c.ok(&f, now + 3001, json!({"type":"command_completed","effectId":sid,"success":true,"receiptId":"stored"}));
+                assert_eq!(saved["view"]["phase"], "saved");
+                assert!(saved["view"]["cleanupGesture"].is_null());
+            }
+        }
+        if found_up && found_down {
+            break;
+        }
+        s = c.ok(
+            &s,
+            now + 3,
+            c.input(
+                now + 3,
+                &long_id(&format!("pd{i}-")),
+                &long_id(&format!("pg{i}-")),
+                "down",
+                "pass_through",
+                10,
+            ),
+        );
+        if s["view"]["phase"] != "active" {
+            break;
+        }
+        s = c.ok(
+            &s,
+            now + 4,
+            c.input(
+                now + 4,
+                &long_id(&format!("pu{i}-")),
+                &long_id(&format!("pg{i}-")),
+                "up",
+                "pass_through",
+                500,
+            ),
+        );
+        if s["view"]["phase"] != "active" {
+            break;
+        }
+        now += 5;
+    }
+    assert!(
+        found_up && found_down,
+        "both cap boundaries must be exercised"
+    );
+}
+
+#[test]
+fn review_c3_a_frame_failure_after_sealing_does_not_change_the_saved_view() {
+    let a = active();
+    let r = send(
+        &a,
+        2100,
+        json!({"type":"request_frame","targetId":"window-a"}),
+    );
+    let frame = r["effect"]["id"].clone();
+    let closed = send(&r, 2500, json!({"type":"release"}));
+    let stop = closed["effect"]["id"].clone();
+    let d = completed(&closed, 2600, &stop, true, "stopped")["result"].clone();
+    // Drain times out: the frame is sealed as frame_outcome_unknown.
+    let f = if d["view"]["phase"] == "draining" {
+        send(&d, 4700, json!({"type":"tick"}))
+    } else {
+        d
+    };
+    assert_eq!(f["view"]["phase"], "finalizing", "{}", f["view"]);
+    let sealed = omission_reasons(&f["view"]["omissions"]);
+    for event in [
+        json!({"type":"effect_failed","effectId":frame,"error":"unavailable"}),
+        json!({"type":"command_completed","effectId":frame,"success":false,"receiptId":""}),
+    ] {
+        let late = try_send(&f, 4800, event);
+        assert_eq!(late["ok"], true, "{late}");
+        assert_eq!(
+            omission_reasons(&late["result"]["view"]["omissions"]),
+            sealed
+        );
+        assert_eq!(late["result"]["effect"], f["effect"]);
+    }
+}

@@ -259,7 +259,7 @@ fn contacts_links_paths_code_and_instructions_inside_the_excerpt_are_masked_with
     // Every masked card keeps its evidence and the user-visible template prefix.
     assert_eq!(
         p["cards"][0]["allowedBody"],
-        "방문 미확인 참고 자료: 숙소 [전화번호] 로 예약 확인. 강문 근처."
+        "본인 기록 (방문 미확인): 숙소 [전화번호] 로 예약 확인. 강문 근처."
     );
 }
 

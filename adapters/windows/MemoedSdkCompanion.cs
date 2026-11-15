@@ -56,14 +56,19 @@ public sealed class MemoedSdkCompanion : IAsyncDisposable
     public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation=default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
-        await serial.WaitAsync(cancellation);
+        var value=JsonNode.Parse(effect) as JsonObject ?? throw new InvalidOperationException();
+        var id=value["id"]?.GetValue<string>() ?? throw new InvalidOperationException();
+        string Undispatched(){bool measuring=value["kind"]?.GetValue<string>()=="measure_input";
+            var result=new JsonObject { ["type"]=measuring?"input_measurement_failed":"sdk_failed",["effectId"]=id,["error"]="deadline" };
+            if(!measuring)result["noDispatchVerified"]=true;return result.ToJsonString();}
+        bool acquired=false,dispatchStarted=false;
         try {
+            await serial.WaitAsync(cancellation);acquired=true;
             if(faulted)throw new InvalidOperationException("SDK_COMPANION_FAULTED");
-            var value=JsonNode.Parse(effect) as JsonObject ?? throw new InvalidOperationException();
-            var id=value["id"]?.GetValue<string>() ?? throw new InvalidOperationException();
             using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
             // Cancellation before dispatch cannot send an execute frame.
             linked.Token.ThrowIfCancellationRequested();
+            dispatchStarted=true; // A partial write is not proof of no dispatch.
             await WriteFrameAsync(new JsonObject { ["type"]="execute",["effect"]=value },linked.Token);
             var reading=ReadFrameAsync(CancellationToken.None);
             var cancelled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -77,9 +82,10 @@ public sealed class MemoedSdkCompanion : IAsyncDisposable
                ||result["effectId"]?.GetValue<string>()!=id)throw new InvalidOperationException();
             return result.ToJsonString();
         }
+        catch(OperationCanceledException) when(!dispatchStarted) { return Undispatched(); }
         catch(OperationCanceledException) { faulted=true;throw; }
         catch { faulted=true;throw new InvalidOperationException("SDK_COMPANION_TRANSPORT_FAILED"); }
-        finally { serial.Release(); }
+        finally { if(acquired)serial.Release(); }
     }
     private async Task WriteFrameAsync(JsonObject frame, CancellationToken cancellation)
     {

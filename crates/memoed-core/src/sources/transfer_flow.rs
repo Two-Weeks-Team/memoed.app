@@ -432,10 +432,13 @@ fn enqueue_cleanup(s: &mut TransferState) -> CoreResult<()> {
     if s.cleanup_complete || s.prepared_copies.is_empty() {
         return Ok(());
     }
-    if s.pending
-        .as_ref()
-        .is_some_and(|p| matches!(p, TransferEffect::CleanupPreparedCopies { .. }))
-    {
+    if s.pending.as_ref().is_some_and(|p| {
+        matches!(
+            p,
+            TransferEffect::CleanupPreparedCopies { .. }
+                | TransferEffect::InspectPreparedCopies { .. }
+        )
+    }) {
         return Ok(());
     }
     if s.outbox.len() >= 24 {
@@ -571,7 +574,8 @@ fn validate(s: &TransferState) -> CoreResult<()> {
     if *id!=format!("{}:cleanup:{ordinal}",s.spec.run_id)||handles.is_empty()||unique.len()!=handles.len()||!*require_no_active_readers||handles.iter().any(|h|!owned.contains(h))||copies.iter().map(|c|c.handle.clone()).collect::<Vec<_>>()!=*handles||copies.iter().any(|c|!s.prepared_copies.contains(c)){return Err(bad());}
    },
    TransferEffect::InspectPreparedCopies{id,handles,copies}=>{
-    if *id!=format!("{}:inspect:{ordinal}",s.spec.run_id)||handles!=&cleanup_handles(s)||copies!=&s.prepared_copies{return Err(bad());}
+    let unique:std::collections::BTreeSet<_>=handles.iter().collect();
+    if *id!=format!("{}:inspect:{ordinal}",s.spec.run_id)||handles.is_empty()||unique.len()!=handles.len()||copies.iter().map(|c|c.handle.clone()).collect::<Vec<_>>()!=*handles||copies.iter().any(|c|!s.prepared_copies.contains(c)){return Err(bad());}
    },
    TransferEffect::QueryOriginalCopy{id,target_effect_id,idempotency_key}=>{
     if !id.starts_with(&format!("{}:copy-query:",s.spec.run_id))||!s.outbox.iter().any(|old|old.claimed&&matches!(&old.effect,TransferEffect::PrepareOriginalCopy{id:target,idempotency_key:key,..} if target==target_effect_id&&key==idempotency_key)){return Err(bad());}
@@ -617,7 +621,11 @@ fn authority_matches(s: &TransferState, a: &TransferAuthority, now: u64) -> bool
         && a.server_sequence <= MAX_REVISION
 }
 fn gate(s: &mut TransferState, now: u64, clock: &str, a: &TransferAuthority) {
-    if !authority_matches(s, a, now) {
+    let purpose_allowed = match s.spec.purpose {
+        TransferPurpose::Sync => a.sync,
+        TransferPurpose::Share => a.share,
+    };
+    if !authority_matches(s, a, now) || (!purpose_allowed && (s.dispatched || terminal(s.phase))) {
         s.publication_veto = true;
     }
     if s.phase == TransferPhase::Cancelling {
@@ -842,6 +850,28 @@ pub fn advance_transfer(
     gate(&mut s, now, clock, &a);
     match event {
         TransferEvent::Tick {} => {}
+        TransferEvent::OriginalCopyPrepared { effect_id, copy }
+            if s.prepared_copies
+                .iter()
+                .any(|known| known.source == copy.source) =>
+        {
+            let index = s
+                .prepared_copies
+                .iter()
+                .position(|known| known.source == copy.source)
+                .ok_or_else(bad)?;
+            if s.prepared_copies[index] != copy
+                || copy_effect(&s, index)?.id() != effect_id
+                || !s
+                    .outbox
+                    .iter()
+                    .any(|c| c.claimed && c.effect.id() == effect_id)
+            {
+                return Err(ErrorCode::OriginalMismatch.into());
+            }
+            // A receipt query can report the same copy after its original ACK.
+            // That historical observation must not replace the next operation.
+        }
         TransferEvent::OriginalCopyPrepared { effect_id, copy } => {
             let index = s.prepared_copies.len();
             if !s.outbox.iter().any(|c| {
@@ -864,7 +894,14 @@ pub fn advance_transfer(
             s.prepared_copies.push(copy);
             s.absent_copy_effect_ids.retain(|id| id != &effect_id);
             s.cleanup_complete = false;
-            s.pending = None;
+            let cleanup_pending = s.pending.clone().filter(|p| {
+                matches!(
+                    p,
+                    TransferEffect::CleanupPreparedCopies { .. }
+                        | TransferEffect::InspectPreparedCopies { .. }
+                )
+            });
+            s.pending = cleanup_pending;
             refresh_preview(&mut s)?;
             if s.phase == TransferPhase::AwaitingOriginalCopy && !s.publication_veto {
                 if s.preview.ready {
@@ -890,13 +927,19 @@ pub fn advance_transfer(
                     _ => None,
                 })
                 .ok_or_else(bad)?;
-            if unresolved_copy(&s).map(TransferEffect::id) != Some(target.as_str()) {
-                return Err(bad());
+            if s.pending.as_ref().map(TransferEffect::id) == Some(effect_id.as_str()) {
+                if unresolved_copy(&s).map(TransferEffect::id) != Some(target.as_str()) {
+                    return Err(bad());
+                }
+                s.absent_copy_effect_ids.push(target);
+                s.pending = None;
+                if s.phase == TransferPhase::Cancelled {
+                    s.reason = Some("cancelled_copy_not_found".into());
+                } else {
+                    s.phase = TransferPhase::Unknown;
+                    s.reason = Some("copy_absent_requires_new_explicit_transfer".into());
+                }
             }
-            s.absent_copy_effect_ids.push(target);
-            s.pending = None;
-            s.phase = TransferPhase::Unknown;
-            s.reason = Some("copy_absent_requires_new_explicit_transfer".into());
         }
         TransferEvent::Reviewed { payload_sha256 } => {
             if terminal(s.phase)
@@ -928,12 +971,18 @@ pub fn advance_transfer(
                         .iter()
                         .any(|c| matches!(c.effect, TransferEffect::CancelOperation { .. }))
                     {
-                        let effect = cancel_effect(&s);
-                        s.pending = Some(effect.clone());
-                        s.outbox.push(TransferCommand {
-                            effect,
-                            claimed: false,
-                        });
+                        if s.outbox.len() >= 24 {
+                            s.phase = TransferPhase::Unknown;
+                            s.reason = Some("local_command_limit_cancel_not_dispatched".into());
+                            s.pending = None;
+                        } else {
+                            let effect = cancel_effect(&s);
+                            s.pending = Some(effect.clone());
+                            s.outbox.push(TransferCommand {
+                                effect,
+                                claimed: false,
+                            });
+                        }
                     }
                 } else {
                     s.phase = TransferPhase::Cancelled;
@@ -965,12 +1014,11 @@ pub fn advance_transfer(
                 s.cleanup_failed = true;
                 s.reason = Some("owned_copy_cleanup_failed".into());
                 s.pending = None;
-            } else if s.receipt_id.is_none() {
+            } else if s.receipt_id.is_none()
+                && s.pending.as_ref().map(TransferEffect::id) == Some(effect_id.as_str())
+            {
                 // An old copy failure cannot displace a newer dispatch/query.
                 // A known delivery/handoff receipt also dominates cancel errors.
-                if s.pending.as_ref().map(TransferEffect::id) != Some(effect_id.as_str()) {
-                    return Err(bad());
-                }
                 s.phase = TransferPhase::Unknown;
                 s.reason = Some("transfer_outcome_unknown".into());
                 s.pending = None;
@@ -979,6 +1027,10 @@ pub fn advance_transfer(
                 {
                     enqueue_copy_query(&mut s, &effect)?;
                 }
+            } else if s.receipt_id.is_none()
+                && !matches!(effect, TransferEffect::PrepareOriginalCopy { .. })
+            {
+                return Err(bad());
             }
         }
         TransferEvent::HandoffAccepted {
@@ -1106,7 +1158,7 @@ pub fn advance_transfer(
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
-            s.cleanup_complete = remaining_handles.is_empty();
+            s.cleanup_complete = remaining_handles.is_empty() && *handles == cleanup_handles(&s);
             s.cleanup_failed = false;
             s.pending = None;
             s.reason = if s.cleanup_complete {
@@ -1132,15 +1184,7 @@ pub fn advance_transfer(
                     s.reason = Some("cancel_attempt_finished_remote_outcome_unknown".into());
                 } else {
                     s.phase = TransferPhase::Cancelled;
-                    let target = s
-                        .outbox
-                        .iter()
-                        .rev()
-                        .find(|c| {
-                            c.claimed
-                                && matches!(c.effect, TransferEffect::PrepareOriginalCopy { .. })
-                        })
-                        .map(|c| c.effect.clone());
+                    let target = unresolved_copy(&s).cloned();
                     if let Some(target) = target {
                         enqueue_copy_query(&mut s, &target)?;
                     } else {
@@ -1165,6 +1209,18 @@ pub fn restore_transfer(
 ) -> CoreResult<TransferResult> {
     check(&s, expected, now, clock)?;
     gate(&mut s, now, clock, &a);
+    if s.phase == TransferPhase::Cancelling
+        && !s
+            .outbox
+            .iter()
+            .any(|c| matches!(c.effect, TransferEffect::CancelOperation { .. }) && !c.claimed)
+    {
+        s.phase = TransferPhase::Unknown;
+        s.reason = Some("cancel_outcome_unknown_explicit_reconciliation_required".into());
+        if matches!(s.pending, Some(TransferEffect::CancelOperation { .. })) {
+            s.pending = None;
+        }
+    }
     if s.pending.as_ref().is_some_and(|p| {
         matches!(
             p,

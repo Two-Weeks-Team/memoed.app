@@ -9,6 +9,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProtocolTest {
+    @Test fun resultWriteResetsTheTimeoutLeftByARead() {
+        var socketTimeout=0
+        val output=object:ByteArrayOutputStream() {
+            override fun write(b:Int) {assertEquals(10_000,socketTimeout);super.write(b)}
+            override fun write(b:ByteArray,off:Int,len:Int) {assertEquals(10_000,socketTimeout);super.write(b,off,len)}
+        }
+        val io=LineIO(ByteArrayInputStream("ok\n".toByteArray()),output,{0}) {socketTimeout=it}
+        assertArrayEquals("ok".toByteArray(),io.readLine(16,1));assertEquals(1,socketTimeout)
+        io.writeLine("{}");assertEquals("{}\n",output.toString(Charsets.UTF_8))
+    }
     private class Wire(input: String) {
         val out = ByteArrayOutputStream()
         val io = LineIO(ByteArrayInputStream(input.toByteArray(Charsets.UTF_8)), out)

@@ -13,6 +13,9 @@ class PublicArtifactTests(unittest.TestCase):
         for asset,payload,expected in [
             (None,None,0),
             ('memoed_wasm_bg.wasm',b'/Users/synthetic-private/source.rs',1),
+            ('memoed_wasm_bg.wasm',b'/home/synthetic-private/source.rs',1),
+            ('index.html',b'C:\\Users\\synthetic-private\\source.rs',1),
+            ('index.html',b'"udid":"synthetic-private-device"',1),
             ('memoed_wasm_bg.wasm',b'AIza'+b'x'*30,1),
             ('index.html',b' .env.local ',1),
         ]:
@@ -24,5 +27,5 @@ class PublicArtifactTests(unittest.TestCase):
                     (root/'dist/manifest.json').write_text(json.dumps(manifest))
                 r=subprocess.run([sys.executable,str(root/'verify.py')],capture_output=True,text=True)
                 self.assertEqual(r.returncode,expected,r.stdout+r.stderr)
-                if expected:self.assertRegex(r.stdout+r.stderr,r'Private source marker|Credential-shaped content')
+                if expected:self.assertRegex(r.stdout+r.stderr,r'Private source marker|Credential-shaped content|Private device identity')
 if __name__=='__main__':unittest.main()

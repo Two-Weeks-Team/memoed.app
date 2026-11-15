@@ -33,6 +33,9 @@ class LineIO(
         }
     }
     @Synchronized fun writeLine(json: String) {
+        // Android LocalSocket's SO_TIMEOUT also changes the send timeout. A
+        // near-deadline read must not leave the final result with a 1ms write.
+        setReadTimeoutMs(10_000)
         output.write(json.toByteArray(Charsets.UTF_8)); output.write('\n'.code); output.flush()
     }
 }

@@ -182,6 +182,17 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     }
     Ok(())
 }
+fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
+    Some(match effect {
+        Effect::ReadTool { .. } => RecoveryKind::ReadTool,
+        Effect::SearchSources { .. } => RecoveryKind::SearchSources,
+        Effect::StoreOriginal { .. } => RecoveryKind::StoreOriginal,
+        Effect::Synchronize { .. } => RecoveryKind::Synchronize,
+        Effect::Export { .. } => RecoveryKind::Export,
+        Effect::CommitArtifact { .. } => RecoveryKind::CommitArtifact,
+        _ => return None,
+    })
+}
 impl RunState {
     fn id(&self) -> String {
         format!("{}:{}", self.spec.run_id, self.revision)
@@ -284,27 +295,31 @@ impl RunState {
             && self.cleanup_target.is_none()
             && self.pending.is_none()
             && self.current_task().is_some()
-            && self.reason.as_deref().is_some_and(|r| {
-                r.starts_with("sdk_")
-                    || matches!(
-                        r,
-                        "invalid_task_output"
-                            | "unverifiable_or_incomplete_inference"
-                            | "input_token_limit_exceeded"
-                            | "measurement_identity_mismatch"
-                            | "measurement_route_unverified"
-                            | "local_output_tokens_unverified"
-                            | "output_token_limit_exceeded"
-                            | "attempt_budget_exhausted"
-                            | "local_preparation_required"
-                            | "reservation_rejected"
-                            | "goal_route_budget_exceeded"
-                            | "request_envelope_exceeded"
-                            | "input_not_admitted"
-                            | "host_effect_failed"
-                    )
-            })
+            && self.reason.as_deref().is_some_and(continuable_reason)
     }
+}
+/// Reasons after which a Capture run offers explicit partial continuation.
+fn continuable_reason(r: &str) -> bool {
+    r.starts_with("sdk_")
+        || matches!(
+            r,
+            "invalid_task_output"
+                | "unverifiable_or_incomplete_inference"
+                | "input_token_limit_exceeded"
+                | "measurement_identity_mismatch"
+                | "measurement_route_unverified"
+                | "local_output_tokens_unverified"
+                | "output_token_limit_exceeded"
+                | "attempt_budget_exhausted"
+                | "local_preparation_required"
+                | "reservation_rejected"
+                | "goal_route_budget_exceeded"
+                | "request_envelope_exceeded"
+                | "input_not_admitted"
+                | "host_effect_failed"
+        )
+}
+impl RunState {
     fn omit_current(&mut self, input_ref: String) {
         if let (Some(task), Some(reason)) = (self.current_task(), &self.reason)
             && !self
@@ -360,7 +375,7 @@ impl RunState {
             reason: self.reason.clone(),
             can_continue: self.can_continue(),
             can_cancel: !self.terminal() && !self.cleanup_pending(),
-            can_retry_cleanup: self.status == RunStatus::CleanupFailed,
+            can_retry_cleanup: self.status == RunStatus::CleanupFailed && self.pending.is_none(),
             can_reconcile: self.pending.is_none() && self.ledger.unknown > 0,
             current_task: self.current_task(),
             processed_steps: self.step_index,
@@ -371,11 +386,67 @@ impl RunState {
             verified_at_ms: matches!(self.status, RunStatus::Completed | RunStatus::Partial)
                 .then_some(self.last_now_ms),
         };
+        let recovery_effects = self.recovery_effects();
         RuntimeResult {
             effect: self.pending.clone(),
             state: self,
             view,
+            recovery_effects,
         }
+    }
+    /// Non-pending outcomes Core accepts exactly once (see `RuntimeResult`).
+    /// SDK results and the current outbox are never projected.
+    fn recovery_effects(&self) -> Vec<RecoveryEffect> {
+        let pending = self.pending.as_ref().map(Effect::id);
+        let mut out = Vec::new();
+        // A subset of the late `ReservationCommitted` acceptance in
+        // `advance_run`: only after cleanup, so a projected receipt never
+        // replaces a live cleanup outbox.
+        if self.terminal() && self.pending.is_none() {
+            for r in &self.reservations {
+                if r.receipt_id.is_none() && r.unknown > 0 && pending != Some(r.id.as_str()) {
+                    out.push(RecoveryEffect {
+                        effect_id: r.id.clone(),
+                        kind: RecoveryKind::ReserveAttempts,
+                        accepted_event_types: vec!["reservation_committed".into()],
+                    });
+                }
+            }
+        }
+        if let (Some(id), Some(kind)) = (
+            &self.interrupted_host_effect_id,
+            self.interrupted_host_effect_kind
+                .or_else(|| self.legacy_interrupted_kind()),
+        ) && pending != Some(id.as_str())
+        {
+            out.push(RecoveryEffect {
+                effect_id: id.clone(),
+                kind,
+                accepted_event_types: vec!["host_completed".into()],
+            });
+        }
+        out
+    }
+    /// A checkpoint written before `interruptedHostEffectKind` existed keeps
+    /// only the id. Derive the kind only where the Core step makes it exact:
+    /// a ReadTool emission always increments `read_count`, and a final effect
+    /// is emitted only after the last step. A read after the last step and a
+    /// final effect are indistinguishable, so that case is not projected.
+    fn legacy_interrupted_kind(&self) -> Option<RecoveryKind> {
+        self.interrupted_host_effect_id.as_ref()?;
+        if self.current_task().is_some() {
+            return (self.read_count > 0).then_some(RecoveryKind::ReadTool);
+        }
+        if self.read_count > 0 {
+            return None;
+        }
+        Some(match self.spec.kind {
+            WorkflowKind::Search => RecoveryKind::SearchSources,
+            WorkflowKind::Ingest => RecoveryKind::StoreOriginal,
+            WorkflowKind::Sync => RecoveryKind::Synchronize,
+            WorkflowKind::Export => RecoveryKind::Export,
+            _ => RecoveryKind::CommitArtifact,
+        })
     }
     fn release_effect(&self, receipt_id: String, disposition: ReservationDisposition) -> Effect {
         let reservation_id = self
@@ -404,6 +475,7 @@ impl RunState {
             )
         ) {
             self.interrupted_host_effect_id = self.pending.as_ref().map(|e| e.id().to_owned());
+            self.interrupted_host_effect_kind = self.pending.as_ref().and_then(host_recovery_kind);
         }
         if let Some(Effect::ReserveAttempts { id, .. }) = &self.pending
             && self.reservation_receipt.is_none()
@@ -568,6 +640,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         host_failures: vec![],
         host_completions: vec![],
         interrupted_host_effect_id: None,
+        interrupted_host_effect_kind: None,
         input_request: None,
         input_measurements: vec![],
         local_input_unavailable: false,
@@ -671,6 +744,8 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
         || s.interrupted_host_effect_id
             .as_deref()
             .is_some_and(|id| !effect_field(id))
+        || (s.interrupted_host_effect_kind.is_some() && s.interrupted_host_effect_id.is_none())
+        || s.interrupted_host_effect_kind == Some(RecoveryKind::ReserveAttempts)
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -909,6 +984,10 @@ pub fn advance_run(
                 .terminal_after_cleanup
                 .take()
                 .unwrap_or(RunStatus::Cancelled);
+            if s.status == RunStatus::PrivacyViolation {
+                // A cleanup failure on the way cannot replace the violation.
+                s.reason = Some("unexpected_cloud_inference".into());
+            }
             if release.is_some() {
                 s.reservation_receipt = None;
                 s.permit_expires_at_ms = None;
@@ -929,10 +1008,21 @@ pub fn advance_run(
         return Ok(s.finish());
     }
     if matches!(event, RuntimeEvent::RetryCleanup {}) {
-        if s.status != RunStatus::CleanupFailed {
+        // A claimed cleanup whose outcome was lost (host crash) is never
+        // re-executed under its claimed id. After the original absolute
+        // deadline the same idempotent cleanup may be reissued explicitly.
+        let stranded = s.cleanup_pending() && now >= s.deadline();
+        // A live (non-stranded) cleanup outbox is never reissued.
+        let failed = s.status == RunStatus::CleanupFailed && s.pending.is_none();
+        if !failed && !stranded {
             return Err(ErrorCode::InvalidState.into());
         }
-        let target = s.cleanup_target.as_ref().ok_or(ErrorCode::InvalidState)?;
+        let target = if stranded {
+            s.pending.as_ref()
+        } else {
+            s.cleanup_target.as_ref()
+        }
+        .ok_or(ErrorCode::InvalidState)?;
         let id = s.id();
         s.pending = Some(match target {
             Effect::CancelOperation {
@@ -954,7 +1044,10 @@ pub fn advance_run(
             },
             _ => return Err(ErrorCode::InvalidState.into()),
         });
-        s.status = RunStatus::Cancelling;
+        // A release already recorded with its terminal status keeps it.
+        if !(stranded && s.terminal() && s.status != RunStatus::CleanupFailed) {
+            s.status = RunStatus::Cancelling;
+        }
         return Ok(s.finish());
     }
     if matches!(event, RuntimeEvent::ContinuePartial {}) {
@@ -1001,10 +1094,50 @@ pub fn advance_run(
             observed_at_ms: now,
         });
         s.interrupted_host_effect_id = None;
-        s.reason = Some("completed_after_execution_authority_ended".into());
+        // Keep an existing reason (e.g. `cleanup_failed`); the receipt above
+        // is the durable record of this fact.
+        if s.reason.is_none() {
+            s.reason = Some("completed_after_execution_authority_ended".into());
+        }
         // An already emitted cancellation may still ACK, but cannot undo this
         // fact. Do not publish its read payload or start another operation.
+        s.interrupted_host_effect_kind = None;
         return Ok(s.finish());
+    }
+    if let RuntimeEvent::HostCompleted {
+        effect_id,
+        success: false,
+        receipt_id,
+        ..
+    } = &event
+        && s.interrupted_host_effect_id.as_ref() == Some(effect_id)
+    {
+        // A definitive late failure is the same single fact: nothing was
+        // applied. Retain it without publishing, refunding or a new operation.
+        if !field(receipt_id) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        // The bounded record may be full; the single fact still settles the
+        // interrupted effect so it is never projected again.
+        if s.host_failures.len() < 64 {
+            s.host_failures.push(HostFailureRecord {
+                effect_id: effect_id.clone(),
+                error: HostFailure::Unknown,
+                observed_at_ms: now,
+            });
+        }
+        s.interrupted_host_effect_id = None;
+        s.interrupted_host_effect_kind = None;
+        if s.reason.is_none() {
+            s.reason = Some("failed_after_execution_authority_ended".into());
+        }
+        return Ok(s.finish());
+    }
+    if matches!(event, RuntimeEvent::Tick {}) && (s.cleanup_pending() || s.terminal()) {
+        // A freshness check cannot change cleanup or a terminal state.
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
     }
     if s.cleanup_pending() || s.terminal() {
         return Err(ErrorCode::InvalidState.into());
@@ -1061,6 +1194,19 @@ pub fn advance_run(
             s.pending = None;
             s.status = terminal;
             s.reason = Some("completed_after_execution_authority_ended".into());
+            return Ok(s.finish());
+        }
+        // A definitive Store rejection proves the reservation never existed:
+        // settle it unused instead of booking UNKNOWN and cancelling it.
+        if let RuntimeEvent::ReservationRejected { effect_id } = &event
+            && matches!(&s.pending, Some(Effect::ReserveAttempts { id, .. }) if id == effect_id)
+        {
+            s.settle_reservation(0, 0, s.ledger.reserved);
+            s.ledger.reserved = 0;
+            s.ledger.cloud_reserved = 0;
+            s.pending = None;
+            s.stop(terminal);
+            s.reason = Some("reservation_rejected".into());
             return Ok(s.finish());
         }
         // A matching completed operation is no longer cancellable. Retain its
@@ -1449,14 +1595,11 @@ pub fn advance_run(
             if task == Task::Explain
                 && let Some(packet) = &s.artifact.explain_packet
             {
-                let sources = packet
-                    .cards
-                    .iter()
-                    .map(|c| c.source.clone())
-                    .collect::<Vec<_>>();
+                // The answer is judged over every actually read source, not only
+                // the ≤8 display cards: an omitted card can hold the confirmation.
                 s.artifact.answer = Some(super::answers::template_answer(
                     &s.spec.records,
-                    &sources,
+                    &s.artifact.sources,
                     "literal_projection",
                 )?);
                 s.artifact.explanations = super::template_lines(packet);
@@ -1549,6 +1692,18 @@ pub fn advance_run(
                 future.remaining_goal_attempts = future.remaining_goal_attempts.min(s.remaining());
                 future.remaining_stage_attempts = future.remaining_stage_attempts.min(stage_limit);
                 let future_selection = select_policy(&future);
+                // A Capture step blocked for a reason that offers explicit
+                // partial continuation is omittable, so it defers only when it
+                // is reached and never discards the ready current step. Any
+                // other blocked step still stops the run before paid work.
+                let future_reason = serde_json::to_value(future_selection.reason)
+                    .map_err(|_| ErrorCode::InternalError)?;
+                if future_selection.status != PolicyStatus::Ready
+                    && s.spec.kind == WorkflowKind::Capture
+                    && future_reason.as_str().is_some_and(continuable_reason)
+                {
+                    continue;
+                }
                 if future_selection.status != PolicyStatus::Ready {
                     s.status = RunStatus::Deferred;
                     s.reason = Some(
@@ -1893,7 +2048,9 @@ pub fn prepare_effect(
         return Err(ErrorCode::InvalidField.into());
     }
     if state.cleanup_pending() || state.terminal() {
-        return Ok(state.clone().finish());
+        let mut result = state.clone().finish();
+        result.view.can_retry_cleanup |= state.cleanup_pending() && now >= state.deadline();
+        return Ok(result);
     }
     if let Some(Effect::InvokeSdk { request, .. }) = &state.pending {
         let admission =

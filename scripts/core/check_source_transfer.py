@@ -229,4 +229,4 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    bridge.run_and_close(run, bridge.close_owned_wasm)

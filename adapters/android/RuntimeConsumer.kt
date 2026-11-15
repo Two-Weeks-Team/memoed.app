@@ -199,6 +199,24 @@ fun main(args: Array<String>) = runBlocking {
         val cancelled = JSONObject(cancelling.snapshot()!!).getJSONObject("state")
         check(cancelled.getString("status") == "cancelled");check(cancelled.getJSONObject("ledger").getInt("unknown") == 1);check(blocked.calls.get() == 1)
         run {
+            val gate=CompletableDeferred<Unit>();val entered=CompletableDeferred<Unit>();val durable=SyntheticJournal();val base=SyntheticPorts()
+            val held=object:MemoedPorts {
+                override suspend fun authority()=base.authority()
+                override suspend fun execute(effect:String,context:MemoedExecutionContext):String {
+                    val e=JSONObject(effect)
+                    if(e.getString("kind")!="reserve_attempts")return base.execute(effect,context)
+                    entered.complete(Unit)
+                    return withContext(NonCancellable) {gate.await();JSONObject().put("type","reservation_committed").put("effectId",e.getString("id")).put("receiptId","late-actual-reservation").toString()}
+                }
+            }
+            val r=MemoedRuntime(core,held,durable,portScope,clock={1100})
+            r.start(fixture.getJSONObject("spec").toString(),fixture.getJSONObject("configuration").toString())
+            val running=async {r.run()};withTimeout(5000){entered.await()};r.cancel();gate.complete(Unit);withTimeout(5000){running.await()};r.run()
+            val state=JSONObject(r.snapshot()!!).getJSONObject("state")
+            check(state.getString("status")=="cancelled");check(state.getJSONObject("ledger").getInt("unknown")==0) {"LATE_COMMITTED_RESERVATION_WAS_LOST"}
+            check("reservation_committed" in durable.recordedTypes());check(base.calls.get()==0)
+        }
+        run {
             val gate = CompletableDeferred<Unit>();val journal = SyntheticJournal();val ports = SyntheticPorts(sdkGate = gate)
             val observedCompletion = CompletableDeferred<Unit>()
             val runtime = MemoedRuntime(core, ports, journal, portScope,

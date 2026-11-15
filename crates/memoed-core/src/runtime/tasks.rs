@@ -191,16 +191,71 @@ fn numeric_literals(text: &str) -> Vec<&str> {
         })
         .collect()
 }
+/// Whether `c` ends a sentence, judged on the displayed text: `before` is the
+/// text already written, `next`/`after_next` the following displayed chars.
+/// A `.` directly followed by an ASCII lowercase letter or digit is internal
+/// (`1.2`, `e.g`, `naver.com`), and so is one after a one-letter initial
+/// before an uppercase letter (`U.S`). A `.` closing an abbreviation token (ASCII letters
+/// with an internal dot such as `e.g.`/`U.S.`, or one of a small fixed list
+/// such as `vs.`/`etc.`) followed by a space and a lowercase ASCII letter
+/// continues the sentence. This is a bounded boundary rule, not
+/// natural-language sentence analysis; ordinary words always end a sentence.
+pub(super) fn ends_sentence(
+    before: &[char],
+    c: char,
+    next: Option<char>,
+    after_next: Option<char>,
+) -> bool {
+    if "!?。！？".contains(c) {
+        return true;
+    }
+    if c != '.' {
+        return false;
+    }
+    // Internal only before a lowercase letter or digit (`1.2`, `e.g`,
+    // `node.js`), or before an uppercase letter after a one-letter initial
+    // (`U.S`). `sentence.Next` stays a boundary.
+    let initial = matches!(before, [l] if l.is_ascii_alphabetic())
+        || matches!(before, [.., p, l] if l.is_ascii_alphabetic() && (p.is_whitespace() || *p == '.'));
+    if next.is_some_and(|n| {
+        n.is_ascii_lowercase() || n.is_ascii_digit() || (n.is_ascii_uppercase() && initial)
+    }) {
+        return false;
+    }
+    if next == Some(' ') && after_next.is_some_and(|n| n.is_ascii_lowercase()) {
+        let token = before
+            .iter()
+            .rev()
+            .take_while(|c| !c.is_whitespace())
+            .take(9)
+            .copied()
+            .collect::<Vec<_>>();
+        let word = token.iter().rev().collect::<String>().to_ascii_lowercase();
+        let abbreviation = !token.is_empty()
+            && token.len() <= 8
+            && token.iter().all(|c| c.is_ascii_alphabetic() || *c == '.')
+            && (token.contains(&'.')
+                || ["vs", "etc", "cf", "approx", "fig", "mr", "mrs", "ms", "dr"]
+                    .contains(&word.as_str()));
+        if abbreviation {
+            return false;
+        }
+    }
+    true
+}
 pub(super) fn sentence_count(text: &str) -> usize {
     let chars = text.chars().collect::<Vec<_>>();
     let mut count = 0;
     let mut content = false;
     for (i, c) in chars.iter().enumerate() {
-        let decimal = *c == '.'
-            && i > 0
-            && chars[i - 1].is_ascii_digit()
-            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
-        if ".!?。！？".contains(*c) && !decimal {
+        if ".!?。！？".contains(*c)
+            && ends_sentence(
+                &chars[..i],
+                *c,
+                chars.get(i + 1).copied(),
+                chars.get(i + 2).copied(),
+            )
+        {
             if content {
                 count += 1;
                 content = false;

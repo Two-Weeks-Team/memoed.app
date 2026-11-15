@@ -371,6 +371,10 @@ pub struct RunState {
     pub host_completions: Vec<HostCompletionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_host_effect_id: Option<String>,
+    /// Original kind of `interrupted_host_effect_id`, so a restarted host can
+    /// match its journaled outcome exactly (`loadOutcome(id, kind)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_host_effect_kind: Option<RecoveryKind>,
     #[serde(default)]
     pub input_request: Option<Box<RequestIdentity>>,
     #[serde(default)]
@@ -606,4 +610,28 @@ pub struct RuntimeResult {
     pub state: RunState,
     pub effect: Option<Effect>,
     pub view: RuntimeView,
+    /// Already dispatched, non-pending effects whose single journaled outcome
+    /// Core still accepts. A host applies at most one stored outcome per entry;
+    /// it never re-executes them. The current outbox is excluded (`effect`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_effects: Vec<RecoveryEffect>,
+}
+/// Kind of an effect whose late outcome may be re-applied after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryKind {
+    ReserveAttempts,
+    ReadTool,
+    SearchSources,
+    StoreOriginal,
+    Synchronize,
+    Export,
+    CommitArtifact,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryEffect {
+    pub effect_id: String,
+    pub kind: RecoveryKind,
+    pub accepted_event_types: Vec<String>,
 }

@@ -38,6 +38,12 @@ test('collection restart closes the old interval and stops the old sensor token 
  h.setNow(5000);const restored=h.make();await restored.restore(fixture.spec.runId);await restored.run();
  assert.equal(restored.view.phase,'saved');assert.equal(restored.state.endedAtMs,2000);assert.equal(h.executed.filter(e=>e.kind==='start_acquisition').length,1);
 });
+test('refresh in the same live collection keeps acquisition active until explicit release',async()=>{
+ const h=setup(),r=h.runtime;await r.start(fixture.spec);h.setNow(2000);await r.send({type:'tick'});await r.run();
+ h.setNow(2500);await r.refresh();assert.equal(r.view.phase,'active');assert.equal(r.state.endedAtMs,null);
+ assert.equal(h.executed.filter(e=>e.kind==='stop_acquisition').length,0);
+ h.setNow(3000);await r.send({type:'release'});await r.run();assert.equal(r.view.phase,'saved');assert.equal(r.state.endedAtMs,3000);
+});
 test('a collection host requires an explicit monotonic clock before creating a session',()=>{
  const h=setup();assert.throws(()=>hosts.createMemoedCollection({core,ports:h.ports,journal:h.journal,clockDomain:fixture.spec.clockDomain}),/MONOTONIC_CLOCK_REQUIRED/);
 });

@@ -3009,3 +3009,749 @@ fn completed_host_receipts_remain_restorable_for_the_maximum_legal_run_id() {
         "legal completed state must remain valid: {checked}"
     );
 }
+
+// ---- 64d43ff review regressions (runtime RT1–RT7, H4 recovery projection) ----
+fn android_capture_begin() -> Value {
+    let mut spec = capture_spec();
+    spec["operation"] = json!("runtime_begin");
+    spec["spec"].as_object_mut().unwrap().remove("policies");
+    spec["spec"].as_object_mut().unwrap().remove("audioChunks");
+    let p = policy()["policy"].clone();
+    let mut host = p["host"].clone();
+    host["platform"] = json!("android");
+    host["surface"] = json!("firebase_android");
+    host["sdkVersion"] = json!("18.2.0+ondevice16.0.0-beta08");
+    spec["configuration"] = json!({"host":host,"mode":"prefer_on_device","localAllowed":true,
+        "transportId":p["transportId"],"modelProfile":p["modelProfile"],
+        "bounds":[
+          {"mode":"prefer_on_device","maximum":2,"cloudMaximum":1,"evidenceId":"synthetic-android-hybrid","configDigest":"config-1"},
+          {"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-android-cloud","configDigest":"config-1"}]});
+    spec
+}
+fn core_op(state: &Value, operation: &str, now: u64, event: Option<Value>) -> Value {
+    let mut q = json!({"schemaVersion":1,"operation":operation,"state":state,
+        "expectedRevision":state["revision"],"nowMs":now,
+        "authority":{"ownerId":"owner-1","scopeDigest":"digest-1","epoch":4,
+            "sourceRevision":7,"cloudAi":state["spec"]["scope"]["cloudAi"],"sync":false,"share":false,
+            "deleted":false,"observedAtMs":now,"leaseGeneration":1,"serverSequence":10,
+            "sourceVersions":state["spec"]["scope"]["sourceVersions"]}});
+    if let Some(e) = event {
+        q["event"] = e;
+    }
+    run(&q)
+}
+
+#[test]
+fn rt1_a_blocked_future_capture_step_does_not_drop_the_ready_current_asr() {
+    let r = run(&android_capture_begin());
+    assert_eq!(r["ok"], true, "{r}");
+    // The future memo policy alone is exhausted; the current ASR policy is ready.
+    let memo = run(
+        &json!({"schemaVersion":1,"operation":"runtime_policy","policy":r["result"]["state"]["spec"]["policies"][1]}),
+    );
+    assert_eq!(memo["result"]["status"], "blocked");
+    let a = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_ne!(
+        a["result"]["state"]["status"], "deferred",
+        "{}",
+        a["result"]["state"]
+    );
+    assert_eq!(
+        a["result"]["effect"]["kind"], "reserve_attempts",
+        "{}",
+        a["result"]
+    );
+    assert_eq!(a["result"]["view"]["currentTask"], "capture_asr");
+    assert_eq!(a["result"]["state"]["inputRequest"]["task"], "capture_asr");
+}
+
+#[test]
+fn rt2_a_claimed_cleanup_whose_outcome_was_lost_can_be_reissued_after_the_deadline() {
+    let r = in_flight();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation");
+    let s = c["result"]["state"].clone();
+    let lost = c["result"]["effect"]["id"].clone();
+    // Before the original deadline a live host may still own the cleanup.
+    let early = core_op(
+        &s,
+        "runtime_advance",
+        2000,
+        Some(json!({"type":"retry_cleanup"})),
+    );
+    assert_eq!(early["error"]["code"], "invalid_state", "{early}");
+    let p = core_op(&s, "runtime_prepare_effect", 2000, None);
+    assert_eq!(p["result"]["view"]["canRetryCleanup"], false);
+    // After the deadline the stranded claim gets an explicit, fresh cleanup id.
+    let p = core_op(&s, "runtime_restore", 50_000, None);
+    assert_eq!(p["result"]["state"]["revision"], s["revision"]);
+    assert_eq!(p["result"]["view"]["canRetryCleanup"], true);
+    let retry = core_op(
+        &s,
+        "runtime_advance",
+        50_000,
+        Some(json!({"type":"retry_cleanup"})),
+    );
+    assert_eq!(retry["ok"], true, "{retry}");
+    let e = &retry["result"]["effect"];
+    assert_eq!(e["kind"], "cancel_operation");
+    assert_ne!(e["id"], lost);
+    assert_eq!(e["targetEffectId"], c["result"]["effect"]["targetEffectId"]);
+    assert_eq!(retry["result"]["state"]["ledger"]["logicalCalls"], 1);
+    // The stale outcome of the lost claim cannot settle the new cleanup.
+    let stale = advance(
+        &retry["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":lost,"success":true}),
+        50_100,
+    );
+    assert_eq!(stale["error"]["code"], "invalid_state");
+    let r = advance(
+        &retry["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":e["id"],"success":true}),
+        50_200,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "release_reservation");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":r["result"]["effect"]["id"],"success":true}),
+        50_300,
+    );
+    assert_eq!(r["result"]["state"]["status"], "cancelled");
+    assert_eq!(r["result"]["state"]["ledger"]["unknown"], 1);
+}
+
+#[test]
+fn rt3_a_definitive_reservation_rejection_under_a_veto_is_unused_not_unknown() {
+    let r = reserved_flow();
+    let id = r["result"]["effect"]["id"].clone();
+    let out = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_rejected","effectId":id}),
+        46_000,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(
+        out["result"]["effect"].is_null(),
+        "{}",
+        out["result"]["effect"]
+    );
+    assert_eq!(out["result"]["state"]["status"], "expired");
+    assert_eq!(out["result"]["state"]["ledger"]["unknown"], 0);
+    assert_eq!(out["result"]["state"]["ledger"]["reserved"], 0);
+    assert_eq!(
+        out["result"]["state"]["reservations"][0]["verifiedUnused"],
+        1
+    );
+    // An unconfirmed reservation under the same veto stays UNKNOWN and is cancelled.
+    let t = advance(&r["result"]["state"], json!({"type":"tick"}), 46_000);
+    assert_eq!(t["result"]["effect"]["kind"], "cancel_operation");
+    assert_eq!(t["result"]["state"]["ledger"]["unknown"], 1);
+}
+
+#[test]
+fn rt4_a_tick_during_cleanup_or_after_terminal_is_a_noop() {
+    let r = in_flight();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let t = advance(&c["result"]["state"], json!({"type":"tick"}), 1350);
+    assert_eq!(t["ok"], true, "{t}");
+    assert_eq!(
+        t["result"]["state"]["revision"],
+        c["result"]["state"]["revision"]
+    );
+    assert!(t["result"]["effect"].is_null());
+    assert_eq!(
+        t["result"]["state"]["pending"],
+        c["result"]["state"]["pending"]
+    );
+    let done = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1400,
+    );
+    let done = advance(
+        &done["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":done["result"]["effect"]["id"],"success":true}),
+        1500,
+    );
+    assert_eq!(done["result"]["state"]["status"], "cancelled");
+    let t = advance(&done["result"]["state"], json!({"type":"tick"}), 1600);
+    assert_eq!(t["ok"], true, "{t}");
+    assert_eq!(
+        t["result"]["state"]["revision"],
+        done["result"]["state"]["revision"]
+    );
+    // Other events after terminal remain rejected.
+    let x = advance(&done["result"]["state"], json!({"type":"cancel"}), 1600);
+    assert_eq!(x["error"]["code"], "invalid_state");
+}
+
+fn interrupted_ingest() -> (Value, Value, Value) {
+    let mut spec = start_spec();
+    spec["spec"]["kind"] = json!("ingest");
+    let r = run(&spec);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "store_original");
+    let store_id = r["result"]["effect"]["id"].clone();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    assert_eq!(c["result"]["state"]["interruptedHostEffectId"], store_id);
+    (r, c, store_id)
+}
+
+#[test]
+fn rt5_a_late_failed_completion_of_an_interrupted_host_effect_is_retained() {
+    let (_, c, store_id) = interrupted_ingest();
+    let late = advance(
+        &c["result"]["state"],
+        json!({"type":"host_completed","effectId":store_id,"success":false,"receiptId":"store-failed","records":[]}),
+        1250,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    assert!(late["result"]["state"]["interruptedHostEffectId"].is_null());
+    assert_eq!(
+        late["result"]["state"]["pending"],
+        c["result"]["state"]["pending"]
+    );
+    assert_eq!(
+        late["result"]["state"]["reason"],
+        "failed_after_execution_authority_ended"
+    );
+    assert!(late["result"]["state"]["hostCompletions"].is_null());
+    // Exactly one fact per interrupted effect: a repeat or a contradicting success is rejected.
+    for success in [false, true] {
+        let again = advance(
+            &late["result"]["state"],
+            json!({"type":"host_completed","effectId":store_id,"success":success,"receiptId":"store-x","records":[]}),
+            1260,
+        );
+        assert_eq!(again["error"]["code"], "invalid_state");
+    }
+    // After cleanup the late failure is accepted the same way and does not publish.
+    let done = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1300,
+    );
+    let late = advance(
+        &done["result"]["state"],
+        json!({"type":"host_completed","effectId":store_id,"success":false,"receiptId":"store-failed","records":[]}),
+        1350,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    assert_eq!(late["result"]["state"]["status"], "cancelled");
+    assert!(late["result"]["view"]["artifact"].is_null());
+}
+
+#[test]
+fn rt6_cloud_use_observed_after_a_local_only_run_is_recorded_as_a_privacy_violation() {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["mode"] = json!("only_on_device");
+        bind_policy(p);
+    }
+    let r = flight_from_spec(spec);
+    assert_eq!(r["result"]["effect"]["request"]["mode"], "only_on_device");
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1400,
+    );
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1500,
+    );
+    assert_eq!(c["result"]["state"]["status"], "cancelled");
+    let rid = c["result"]["state"]["reservations"][0]["id"].clone();
+    assert_eq!(c["result"]["state"]["reservations"][0]["cloudMaximum"], 0);
+    let rec = advance(
+        &c["result"]["state"],
+        json!({"type":"reconcile_reservation","reservationId":rid,"receiptId":"host-observed-cloud","observedLocal":0,"observedCloud":1,"verifiedUnused":0}),
+        1600,
+    );
+    assert_eq!(rec["ok"], true, "{rec}");
+    let s = &rec["result"]["state"];
+    assert_eq!(s["status"], "privacy_violation");
+    assert_eq!(s["reason"], "unexpected_cloud_inference");
+    assert_eq!(s["ledger"]["observedCloud"], 1);
+    assert_eq!(s["ledger"]["unknown"], 0);
+    assert_eq!(
+        s["reservations"][0]["reconciliations"][0]["observedCloud"],
+        1
+    );
+    assert!(rec["result"]["view"]["artifact"].is_null());
+    // The same receipt cannot be counted twice.
+    let again = advance(
+        s,
+        json!({"type":"reconcile_reservation","reservationId":rid,"receiptId":"host-observed-cloud","observedLocal":0,"observedCloud":1,"verifiedUnused":0}),
+        1700,
+    );
+    assert_eq!(again["error"]["code"], "invalid_state");
+    // A permitted local observation still reconciles without a violation.
+    let ok = advance(
+        &c["result"]["state"],
+        json!({"type":"reconcile_reservation","reservationId":rid,"receiptId":"host-observed-local","observedLocal":1,"observedCloud":0,"verifiedUnused":0}),
+        1600,
+    );
+    assert_eq!(ok["result"]["state"]["status"], "cancelled");
+}
+
+#[test]
+fn h4_restore_projects_only_unapplied_non_pending_outcomes_for_recovery() {
+    // A reservation cancelled before its receipt: the receipt may already be journaled.
+    let r = reserved_flow();
+    let reserve = r["result"]["effect"].clone();
+    assert!(
+        r["result"]["recoveryEffects"].is_null(),
+        "pending outcomes use the outbox"
+    );
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    let expected = json!([{"effectId":reserve["id"],"kind":"reserve_attempts","acceptedEventTypes":["reservation_committed"]}]);
+    // A live cleanup outbox is never replaced by a projected receipt.
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation");
+    assert!(
+        c["result"]["recoveryEffects"].is_null(),
+        "{}",
+        c["result"]["recoveryEffects"]
+    );
+    let done = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1300,
+    );
+    assert_eq!(done["result"]["state"]["status"], "cancelled");
+    // Repeated restores of the persisted terminal state are unchanged and idempotent.
+    for now in [1400u64, 1500] {
+        let p = core_op(&done["result"]["state"], "runtime_restore", now, None);
+        assert_eq!(
+            p["result"]["state"]["revision"],
+            done["result"]["state"]["revision"]
+        );
+        assert_eq!(p["result"]["recoveryEffects"], expected);
+    }
+    let applied = advance(
+        &done["result"]["state"],
+        json!({"type":"reservation_committed","effectId":reserve["id"],"receiptId":"late-receipt"}),
+        1600,
+    );
+    assert_eq!(applied["result"]["effect"]["kind"], "release_reservation");
+    assert!(applied["result"]["recoveryEffects"].is_null());
+    let dup = advance(
+        &applied["result"]["state"],
+        json!({"type":"reservation_committed","effectId":reserve["id"],"receiptId":"late-receipt"}),
+        1700,
+    );
+    assert_eq!(dup["error"]["code"], "invalid_state");
+    // An interrupted host effect projects its original kind until its one fact is applied.
+    let (_, c, store_id) = interrupted_ingest();
+    assert_eq!(
+        c["result"]["recoveryEffects"],
+        json!([{"effectId":store_id,"kind":"store_original","acceptedEventTypes":["host_completed"]}])
+    );
+    let done = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        1300,
+    );
+    assert_eq!(done["result"]["recoveryEffects"][0]["effectId"], store_id);
+    let applied = advance(
+        &done["result"]["state"],
+        json!({"type":"host_completed","effectId":store_id,"success":true,"receiptId":"store-late","records":[]}),
+        1400,
+    );
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert!(applied["result"]["recoveryEffects"].is_null());
+    assert_eq!(applied["result"]["state"]["status"], "cancelled");
+    // An SDK outbox is never projected for automatic recovery.
+    let f = in_flight();
+    let c = advance(&f["result"]["state"], json!({"type":"cancel"}), 1300);
+    assert!(
+        c["result"]["recoveryEffects"].is_null(),
+        "{}",
+        c["result"]["recoveryEffects"]
+    );
+}
+
+fn local_only_flight() -> Value {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["mode"] = json!("only_on_device");
+        bind_policy(p);
+    }
+    flight_from_spec(spec)
+}
+
+#[test]
+fn rt1_a_future_capture_step_blocked_for_a_non_continuable_reason_still_stops_before_paid_work() {
+    let mut spec = capture_spec();
+    spec["spec"]["policies"][1]["mode"] = json!("only_in_cloud");
+    spec["spec"]["policies"][1]["cloudAllowed"] = json!(false);
+    bind_policy(&mut spec["spec"]["policies"][1]);
+    let memo = run(
+        &json!({"schemaVersion":1,"operation":"runtime_policy","policy":spec["spec"]["policies"][1]}),
+    );
+    assert_eq!(memo["result"]["reason"], "cloud_not_allowed");
+    let r = run(&spec);
+    let a = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(a["result"]["state"]["status"], "deferred");
+    assert_eq!(a["result"]["state"]["reason"], "cloud_not_allowed");
+    assert!(a["result"]["effect"].is_null());
+    assert_eq!(a["result"]["state"]["ledger"]["committed"], 0);
+    assert_eq!(a["result"]["state"]["ledger"]["reserved"], 0);
+}
+
+#[test]
+fn rt2_a_stranded_release_under_a_terminal_status_is_reissued_after_the_deadline() {
+    // (1) Late commit at the deadline: expired + release.
+    let r = reserved_flow();
+    let id = r["result"]["effect"]["id"].clone();
+    let c = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":id,"receiptId":"late-r"}),
+        46_000,
+    );
+    assert_eq!(c["result"]["effect"]["kind"], "release_reservation");
+    assert_eq!(c["result"]["state"]["status"], "expired");
+    // (2) Late receipt after cancellation: cancelled + release.
+    let x = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    let x = advance(
+        &x["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":x["result"]["effect"]["id"],"success":true}),
+        1300,
+    );
+    let x = advance(
+        &x["result"]["state"],
+        json!({"type":"reservation_committed","effectId":id,"receiptId":"late-r"}),
+        1400,
+    );
+    assert_eq!(x["result"]["effect"]["kind"], "release_reservation");
+    for (state, terminal) in [
+        (c["result"]["state"].clone(), "expired"),
+        (x["result"]["state"].clone(), "cancelled"),
+    ] {
+        let lost = state["pending"]["id"].clone();
+        let p = core_op(&state, "runtime_restore", 50_000, None);
+        assert_eq!(p["result"]["view"]["canRetryCleanup"], true, "{terminal}");
+        let retry = core_op(
+            &state,
+            "runtime_advance",
+            50_000,
+            Some(json!({"type":"retry_cleanup"})),
+        );
+        assert_eq!(retry["ok"], true, "{retry}");
+        let e = &retry["result"]["effect"];
+        assert_eq!(e["kind"], "release_reservation");
+        assert_ne!(e["id"], lost);
+        assert_eq!(e["receiptId"], "late-r");
+        assert_eq!(retry["result"]["state"]["status"], terminal);
+        let done = advance(
+            &retry["result"]["state"],
+            json!({"type":"cleanup_finished","effectId":e["id"],"success":true}),
+            50_100,
+        );
+        assert_eq!(done["result"]["state"]["status"], terminal);
+        assert_eq!(done["result"]["view"]["cleanupRequired"], false);
+    }
+}
+
+#[test]
+fn rt6_a_violation_observed_after_a_failed_cleanup_keeps_the_cleanup_retryable() {
+    let r = local_only_flight();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":false}),
+        1400,
+    );
+    assert_eq!(f["result"]["state"]["status"], "cleanup_failed");
+    let rid = f["result"]["state"]["reservations"][0]["id"].clone();
+    let rec = advance(
+        &f["result"]["state"],
+        json!({"type":"reconcile_reservation","reservationId":rid,"receiptId":"host-observed-cloud","observedLocal":0,"observedCloud":1,"verifiedUnused":0}),
+        1500,
+    );
+    assert_eq!(rec["ok"], true, "{rec}");
+    assert_eq!(rec["result"]["state"]["status"], "cleanup_failed");
+    assert_eq!(
+        rec["result"]["state"]["reason"],
+        "unexpected_cloud_inference"
+    );
+    assert_eq!(rec["result"]["state"]["ledger"]["observedCloud"], 1);
+    assert_eq!(rec["result"]["view"]["canRetryCleanup"], true);
+    let mut s = advance(
+        &rec["result"]["state"],
+        json!({"type":"retry_cleanup"}),
+        1600,
+    );
+    for now in [1700u64, 1800] {
+        if s["result"]["effect"].is_null() {
+            break;
+        }
+        s = advance(
+            &s["result"]["state"],
+            json!({"type":"cleanup_finished","effectId":s["result"]["effect"]["id"],"success":true}),
+            now,
+        );
+    }
+    assert_eq!(s["result"]["state"]["status"], "privacy_violation");
+    assert_eq!(s["result"]["view"]["cleanupRequired"], false);
+    assert!(s["result"]["view"]["artifact"].is_null());
+}
+
+#[test]
+fn rt5_a_late_failure_keeps_an_existing_reason_and_records_the_fact() {
+    let (_, c, store_id) = interrupted_ingest();
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"effect_failed","effectId":c["result"]["effect"]["id"],"error":"unknown"}),
+        1300,
+    );
+    assert_eq!(f["result"]["state"]["status"], "cleanup_failed");
+    let before = f["result"]["state"]["reason"].clone();
+    assert_eq!(before, "cleanup_failed");
+    let late = advance(
+        &f["result"]["state"],
+        json!({"type":"host_completed","effectId":store_id,"success":false,"receiptId":"store-failed","records":[]}),
+        1350,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    assert_eq!(late["result"]["state"]["reason"], before);
+    let failures = late["result"]["state"]["hostFailures"].as_array().unwrap();
+    assert!(
+        failures.iter().any(|h| h["effectId"] == store_id),
+        "{failures:?}"
+    );
+    assert_eq!(late["result"]["view"]["canRetryCleanup"], true);
+}
+
+#[test]
+fn h4_a_legacy_interrupted_id_without_kind_restores_with_a_derived_projection() {
+    let (_, c, store_id) = interrupted_ingest();
+    let mut legacy = c["result"]["state"].clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("interruptedHostEffectKind");
+    let p = core_op(&legacy, "runtime_restore", 1300, None);
+    assert_eq!(p["ok"], true, "{p}");
+    // No reads and no remaining step: the interrupted effect is exactly the final one.
+    assert_eq!(
+        p["result"]["recoveryEffects"],
+        json!([{"effectId":store_id,"kind":"store_original","acceptedEventTypes":["host_completed"]}])
+    );
+    // The late fact is still accepted through the original interrupted path.
+    let late = advance(
+        &legacy,
+        json!({"type":"host_completed","effectId":store_id,"success":true,"receiptId":"store-late","records":[]}),
+        1350,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    // A kind without its id is never valid.
+    let mut bad = c["result"]["state"].clone();
+    bad.as_object_mut()
+        .unwrap()
+        .remove("interruptedHostEffectId");
+    let p = core_op(&bad, "runtime_restore", 1300, None);
+    assert_eq!(p["error"]["code"], "invalid_state");
+}
+
+#[test]
+fn h4_checkpoints_serialized_by_64d43ff_restore_and_project_only_exact_kinds() {
+    // Produced by the unmodified 64d43ff Core (no interruptedHostEffectKind field).
+    let doc: Value =
+        serde_json::from_str(include_str!("data/legacy-64d43ff-interrupted.json")).unwrap();
+    for (case, expected) in [
+        ("storeOriginal", Some("store_original")),
+        ("readBeforeLastStep", Some("read_tool")),
+        // A read after the last step cannot be told from a final effect: no projection.
+        ("readAfterLastStep", None),
+    ] {
+        let state = &doc[case]["state"];
+        let id = &doc[case]["effectId"];
+        assert!(state.get("interruptedHostEffectKind").is_none(), "{case}");
+        let first = core_op(state, "runtime_restore", 1400, None);
+        assert_eq!(first["ok"], true, "{case}: {first}");
+        assert_eq!(
+            first["result"]["state"]["revision"], state["revision"],
+            "{case}"
+        );
+        let again = core_op(state, "runtime_restore", 1500, None);
+        assert_eq!(
+            again["result"]["recoveryEffects"], first["result"]["recoveryEffects"],
+            "{case}"
+        );
+        match expected {
+            Some(kind) => assert_eq!(
+                first["result"]["recoveryEffects"],
+                json!([{"effectId":id,"kind":kind,"acceptedEventTypes":["host_completed"]}]),
+                "{case}"
+            ),
+            None => assert!(first["result"]["recoveryEffects"].is_null(), "{case}"),
+        }
+        // The single late fact is accepted once in every case, then never again.
+        let late = advance(
+            state,
+            json!({"type":"host_completed","effectId":id,"success":true,"receiptId":"legacy-late","records":[]}),
+            1600,
+        );
+        assert_eq!(late["ok"], true, "{case}: {late}");
+        assert!(late["result"]["recoveryEffects"].is_null(), "{case}");
+        let dup = advance(
+            &late["result"]["state"],
+            json!({"type":"host_completed","effectId":id,"success":true,"receiptId":"legacy-late-2","records":[]}),
+            1700,
+        );
+        assert_eq!(dup["error"]["code"], "invalid_state", "{case}");
+        // The pending cleanup still completes normally.
+        let pending = &late["result"]["state"]["pending"];
+        assert_eq!(pending["kind"], "cancel_operation", "{case}");
+    }
+}
+
+#[test]
+fn rt6_the_violation_reason_survives_a_cleanup_failure_on_the_way_to_privacy_violation() {
+    let r = local_only_flight();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":false}),
+        1400,
+    );
+    let rid = f["result"]["state"]["reservations"][0]["id"].clone();
+    let rec = advance(
+        &f["result"]["state"],
+        json!({"type":"reconcile_reservation","reservationId":rid,"receiptId":"host-observed-cloud","observedLocal":0,"observedCloud":1,"verifiedUnused":0}),
+        1500,
+    );
+    let retry = advance(
+        &rec["result"]["state"],
+        json!({"type":"retry_cleanup"}),
+        1600,
+    );
+    let failed = advance(
+        &retry["result"]["state"],
+        json!({"type":"effect_failed","effectId":retry["result"]["effect"]["id"],"error":"unknown"}),
+        1700,
+    );
+    assert_eq!(failed["result"]["state"]["status"], "cleanup_failed");
+    let mut s = advance(
+        &failed["result"]["state"],
+        json!({"type":"retry_cleanup"}),
+        1800,
+    );
+    for now in [1900u64, 2000] {
+        if s["result"]["effect"].is_null() {
+            break;
+        }
+        s = advance(
+            &s["result"]["state"],
+            json!({"type":"cleanup_finished","effectId":s["result"]["effect"]["id"],"success":true}),
+            now,
+        );
+    }
+    assert_eq!(s["result"]["state"]["status"], "privacy_violation");
+    assert_eq!(s["result"]["state"]["reason"], "unexpected_cloud_inference");
+}
+
+#[test]
+fn rt5_a_full_failure_record_still_settles_the_interrupted_effect_once() {
+    let (_, c, store_id) = interrupted_ingest();
+    let mut state = c["result"]["state"].clone();
+    state["hostFailures"] = json!(
+        (0..64)
+            .map(|_| json!({"effectId":"run-1:1","error":"unknown","observedAtMs":1000}))
+            .collect::<Vec<_>>()
+    );
+    let late = advance(
+        &state,
+        json!({"type":"host_completed","effectId":store_id,"success":false,"receiptId":"store-failed","records":[]}),
+        1250,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    assert!(late["result"]["state"]["interruptedHostEffectId"].is_null());
+    assert!(late["result"]["recoveryEffects"].is_null());
+    assert_eq!(
+        late["result"]["state"]["hostFailures"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+}
+
+#[test]
+fn rt2_a_live_release_under_cleanup_failed_is_reissued_only_after_the_deadline() {
+    let r = reserved_flow();
+    let id = r["result"]["effect"]["id"].clone();
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), 1200);
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":false}),
+        1300,
+    );
+    assert_eq!(f["result"]["state"]["status"], "cleanup_failed");
+    let l = advance(
+        &f["result"]["state"],
+        json!({"type":"reservation_committed","effectId":id,"receiptId":"late-r"}),
+        1400,
+    );
+    assert_eq!(l["result"]["effect"]["kind"], "release_reservation");
+    assert_eq!(
+        l["result"]["view"]["canRetryCleanup"], false,
+        "a live outbox is not retryable"
+    );
+    let early = advance(&l["result"]["state"], json!({"type":"retry_cleanup"}), 2000);
+    assert_eq!(early["error"]["code"], "invalid_state");
+    let p = core_op(&l["result"]["state"], "runtime_restore", 50_000, None);
+    assert_eq!(p["result"]["view"]["canRetryCleanup"], true);
+    let retry = core_op(
+        &l["result"]["state"],
+        "runtime_advance",
+        50_000,
+        Some(json!({"type":"retry_cleanup"})),
+    );
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert_eq!(retry["result"]["state"]["status"], "cancelling");
+    assert_eq!(retry["result"]["view"]["canRetryCleanup"], false);
+    let done = advance(
+        &retry["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":retry["result"]["effect"]["id"],"success":true}),
+        50_100,
+    );
+    assert_eq!(done["result"]["view"]["cleanupRequired"], false);
+    assert_eq!(done["result"]["state"]["status"], "cancelled");
+}
+
+#[test]
+fn rt5_a_late_success_keeps_an_existing_reason_and_its_receipt() {
+    let (_, c, store_id) = interrupted_ingest();
+    let f = advance(
+        &c["result"]["state"],
+        json!({"type":"effect_failed","effectId":c["result"]["effect"]["id"],"error":"unknown"}),
+        1300,
+    );
+    assert_eq!(f["result"]["state"]["reason"], "cleanup_failed");
+    let late = advance(
+        &f["result"]["state"],
+        json!({"type":"host_completed","effectId":store_id,"success":true,"receiptId":"store-late","records":[]}),
+        1350,
+    );
+    assert_eq!(late["ok"], true, "{late}");
+    assert_eq!(late["result"]["state"]["reason"], "cleanup_failed");
+    assert_eq!(
+        late["result"]["state"]["hostCompletions"][0]["receiptId"],
+        "store-late"
+    );
+}

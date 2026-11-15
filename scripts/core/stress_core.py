@@ -17,9 +17,10 @@ import struct
 import subprocess
 import sys
 import time
+from owned_wasm import close_process
 
 ROOT=Path(__file__).resolve().parents[2]
-GENERATOR_VERSION=1
+GENERATOR_VERSION=2
 SCHEMA=1
 LIMIT=4*1024*1024
 
@@ -126,7 +127,8 @@ def campaigns(seed):
     next_state=copy.deepcopy(state);next_state['revision']=6;next_state['correction']['status']='withdrawn';next_state['correction']['withdrawnAt']=stamp
     yield transition('withdraw_place',dict(type='withdraw_place_correction',withdrawnAt=stamp),next_state);state=next_state
     yield case('projection/withdrawn_place',envelope('project',record=state,expectedRevision=6),ok(dict(sourceSearchable=True,resolvedPlaceId=None,confirmedVisitPlaceId=None,originalId=oid,revision=6,placeId=place,placeBasis='interpretation',visitStatus='withdrawn',period=None)))
-    next_state=copy.deepcopy(state)|dict(revision=7,deleted=True)
+    next_state=copy.deepcopy(state)|dict(revision=7,deleted=True,interpretation=None,correction=None,visit=None)
+    next_state.pop('content',None)
     yield transition('delete',dict(type='delete'),next_state);state=next_state
     for name,request in [('apply',envelope('apply',record=state,originalId=oid,expectedRevision=7,event=dict(type='interpret',**interpretation))),('project',envelope('project',record=state,expectedRevision=7)),('dependency',envelope('validate_dependencies',records=[state],sources=[ref(7)]))]:
         yield case('deleted/'+name,request,err('deleted'))
@@ -218,7 +220,8 @@ def state_campaign(seed):
             if next_state['visit']:next_state['visit']['status']='withdrawn'
         elif action in ['delete','wrong_original']:
             event=dict(type='delete');next_state['deleted']=True
-            if next_state['visit']:next_state['visit']['status']='withdrawn'
+            next_state.update(interpretation=None,correction=None,visit=None)
+            next_state.pop('content',None)
             if action=='wrong_original':target=oid+'-wrong'
         if target!=oid:error='original_mismatch'
         elif state['deleted']:error='deleted'
@@ -258,9 +261,8 @@ class Wasm:
         if 'error' in value:raise RuntimeError(value['error'])
         return value
     def close(self):
-        self.process.stdin.close()
-        try:self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
+        process,self.process=self.process,None
+        if process is not None:close_process(process,5)
 
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def percentile(values,p):return sorted(values)[max(0,math.ceil(len(values)*p)-1)] if values else None
@@ -271,6 +273,7 @@ def run_campaigns(native_path,wasm_path,output,seeds=100,stop_on_failure=False):
     native=Native(native_path);wasm=Wasm(wasm_path)
     summary=dict(generatorVersion=GENERATOR_VERSION,seeds=seeds,startedAt=datetime.now(timezone.utc).isoformat(),sourceHead=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),cargoLockSha256=digest(ROOT/'Cargo.lock'),generatorSha256=digest(__file__),nativeSha256=digest(native_path),wasmGlueSha256=digest(wasm_path),host=dict(system=platform.system(),machine=platform.machine(),python=platform.python_version()),cases=0,failedCases=0,seedResults=[],families={},expectedOutcomes={})
     unique=set();latencies={'native':[],'wasm':[]}
+    body_error=cleanup_error=None
     try:
         with gzip.open(output/'cases.jsonl.gz','wt',encoding='utf8',compresslevel=6) as trace:
             for seed in range(seeds):
@@ -294,12 +297,20 @@ def run_campaigns(native_path,wasm_path,output,seeds=100,stop_on_failure=False):
                     if stop_on_failure and not passed:break
                 summary['seedResults'].append(dict(seed=seed,cases=count,failed=failures))
                 if stop_on_failure and failures:break
-    finally:wasm.close()
-    summary['uniqueInputs']=len(unique);summary['completedSeeds']=len(summary['seedResults']);summary['status']='PASS' if summary['failedCases']==0 and summary['completedSeeds']==seeds else 'FAIL';summary['finishedAt']=datetime.now(timezone.utc).isoformat()
+    except BaseException as error:body_error=error
+    finally:
+        try:wasm.close()
+        except BaseException as error:cleanup_error=error
+    if body_error is not None:summary['bodyError']=dict(type=type(body_error).__name__,message=str(body_error))
+    if cleanup_error is not None:summary['cleanupError']=dict(type=type(cleanup_error).__name__,message=str(cleanup_error))
+    summary['uniqueInputs']=len(unique);summary['completedSeeds']=len(summary['seedResults']);summary['status']='PASS' if summary['failedCases']==0 and summary['completedSeeds']==seeds and body_error is None and cleanup_error is None else 'FAIL';summary['finishedAt']=datetime.now(timezone.utc).isoformat()
     summary['timingNs']={key:dict(n=len(values),median=statistics.median(values),p95=percentile(values,.95),max=max(values)) for key,values in latencies.items() if values}
     summary['traceSha256']=digest(output/'cases.jsonl.gz');summary['scope']='deterministic synthetic campaigns, not an IID production failure-rate or inference-quality estimate'
     (output/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
     print(json.dumps({k:summary[k] for k in ['status','completedSeeds','cases','uniqueInputs','failedCases']},ensure_ascii=False),flush=True)
+    if body_error is not None:
+        if cleanup_error is not None:raise BaseExceptionGroup('campaign and teardown failed',[body_error,cleanup_error])
+        raise body_error
     return summary
 
 def main():

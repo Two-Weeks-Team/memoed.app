@@ -21,6 +21,10 @@ pub enum PrepareCoverage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrepareItem {
     pub kind: PrepareKind,
+    /// Independent of `kind`: a reference stays a reference even when the
+    /// user separately confirmed the visit.
+    #[serde(default)]
+    pub confirmed_visit: bool,
     pub source: SourceRef,
     pub evidence_ids: Vec<String>,
     pub depends_on: SourceVersion,
@@ -58,9 +62,12 @@ pub fn build_prepare(
             .as_ref()
             .map(|c| c.purpose)
             .unwrap_or_default();
+        let confirmed_visit = projection.confirmed_visit_place_id.is_some();
         let kind = if purpose == ContentPurpose::Plan {
             PrepareKind::Plan
-        } else if projection.confirmed_visit_place_id.is_some() {
+        } else if purpose == ContentPurpose::Reference {
+            PrepareKind::Reference
+        } else if confirmed_visit {
             PrepareKind::Experience
         } else {
             PrepareKind::Reference
@@ -87,6 +94,7 @@ pub fn build_prepare(
             .clone();
         items.push(PrepareItem {
             kind,
+            confirmed_visit,
             source: source.clone(),
             evidence_ids: evidence
                 .map(|e| vec![e.stable_id.clone()])
@@ -99,12 +107,12 @@ pub fn build_prepare(
             },
             hold_reason,
             body: card.map(|c| c.allowed_body.clone()).unwrap_or_else(|| {
-                match (spec.locale, projection.confirmed_visit_place_id.is_some()) {
-                    (super::Locale::Ko, true) => "사용자가 확인한 방문 기록".into(),
-                    (super::Locale::Ko, false) => "방문 미확인 참고 자료".into(),
-                    (super::Locale::En, true) => "User-confirmed visit record".into(),
-                    (super::Locale::En, false) => "Reference with no confirmed visit".into(),
-                }
+                super::explain::card_prefix(
+                    spec.locale,
+                    confirmed_visit,
+                    record.content.as_ref().map(|c| c.purpose),
+                )
+                .into()
             }),
         });
     }

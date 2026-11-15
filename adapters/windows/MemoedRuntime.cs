@@ -125,7 +125,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             if(state["spec"]!["runId"]!.GetValue<string>()!=identity["runId"]!.GetValue<string>() || state["spec"]!["ownerId"]!.GetValue<string>()!=identity["ownerId"]!.GetValue<string>()) throw new InvalidOperationException("RUN_ID_MISMATCH");
             if(state["revision"]!.GetValue<long>()<previous["revision"]!.GetValue<long>()) throw new InvalidOperationException("JOURNAL_REVISION_ROLLBACK");
             var expected=state["revision"]!.GetValue<long>();var authority=await AuthorityAsync();
-            var active=engine==MemoedEngine.Workflow && state["pending"]?["id"]?.GetValue<string>() is string activeId && operations.ContainsKey(activeId);
+            var active=engine==MemoedEngine.Collection || (state["pending"]?["id"]?.GetValue<string>() is string activeId && operations.ContainsKey(activeId));
             var request=new JsonObject { ["schemaVersion"]=1,["operation"]=active ? "runtime_advance" : "runtime_restore",
                 ["state"]=Clone(state),["expectedRevision"]=expected,["nowMs"]=Now,["authority"]=authority };
             if(active) request["event"]=new JsonObject { ["type"]="tick" };
@@ -152,6 +152,12 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         await serial.WaitAsync();
         try
         {
+            if(current?["recoveryEffects"] is JsonArray recovery)foreach(var reference in recovery) {
+                var refId=reference!["effectId"]!.GetValue<string>();if(operations.ContainsKey(refId))continue;
+                var recoveryText=await journal.LoadOutcomeAsync(refId,reference["kind"]!.GetValue<string>());if(recoveryText==null)continue;
+                var recordedEvent=Object(recoveryText);
+                if(reference["acceptedEventTypes"]!.AsArray().Any(t=>t!.GetValue<string>()==recordedEvent["type"]!.GetValue<string>())) {await AdvanceAsync(recordedEvent);return true;}
+            }
             if (current?["state"]?["pending"] == null) return false;
             var state = current["state"]!;
             var previous = state["pending"]!;

@@ -812,6 +812,20 @@ impl CollectionState {
             && input.timing.raw_ticks.len() <= 32
             && input.timing.raw_ticks.bytes().all(|b| b.is_ascii_digit())
     }
+    /// A sample inside the original interval that arrives after the Store
+    /// manifest was sealed is not admitted (the sealed intent never changes),
+    /// but it is not mislabelled as outside the acquisition interval.
+    fn late_sample_reason(&self, timing: &AcquisitionTiming) -> &'static str {
+        if matches!(
+            self.phase,
+            CollectionPhase::Finalizing | CollectionPhase::Saved | CollectionPhase::SaveFailed
+        ) && self.interval_valid(timing)
+        {
+            "received_after_store_sealed"
+        } else {
+            "outside_acquisition_interval"
+        }
+    }
     fn unresolved_frames(&self) -> bool {
         self.outbox.iter().any(|c| {
             matches!(c.effect, CollectionEffect::CaptureFrame { .. })
@@ -1059,16 +1073,34 @@ pub fn advance_collection(
             if !omission_id(&effect_id) {
                 return Err(ErrorCode::InvalidField.into());
             }
-            s.omit(
-                &effect_id,
-                match error {
-                    crate::runtime::HostFailure::Unavailable => "host_unavailable",
-                    crate::runtime::HostFailure::PermissionDenied => "host_permission_denied",
-                    crate::runtime::HostFailure::Conflict => "host_conflict",
-                    crate::runtime::HostFailure::Unknown => "host_unknown",
-                },
-                now,
+            // A failed Stop/Store attempt loses no collected data (phase and
+            // retry state record it), and after the manifest is sealed a late
+            // failure cannot make the saved set partial.
+            let data_command = s.outbox.iter().any(|c| {
+                c.effect.id() == effect_id
+                    && c.status != CommandStatus::Acknowledged
+                    && matches!(
+                        c.effect,
+                        CollectionEffect::StartAcquisition { .. }
+                            | CollectionEffect::CaptureFrame { .. }
+                    )
+            });
+            let sealed = matches!(
+                s.phase,
+                CollectionPhase::Finalizing | CollectionPhase::Saved | CollectionPhase::SaveFailed
             );
+            if data_command && !sealed {
+                s.omit(
+                    &effect_id,
+                    match error {
+                        crate::runtime::HostFailure::Unavailable => "host_unavailable",
+                        crate::runtime::HostFailure::PermissionDenied => "host_permission_denied",
+                        crate::runtime::HostFailure::Conflict => "host_conflict",
+                        crate::runtime::HostFailure::Unknown => "host_unknown",
+                    },
+                    now,
+                );
+            }
             CollectionEvent::CommandCompleted {
                 effect_id,
                 success: false,
@@ -1178,7 +1210,32 @@ pub fn advance_collection(
                     // Like the count caps, a full manifest ends acquisition;
                     // every admitted event is kept.
                     s.omit_once(&input.gesture_id, "manifest_size_exceeded", now);
+                    let ends_current = input.action == InputAction::Up
+                        && s.gesture.as_ref().is_some_and(|g| {
+                            g.gesture_id == input.gesture_id
+                                && g.routing == input.routing
+                                && g.target_id == input.target_id
+                                && g.coordinate_space == input.coordinate_space
+                        });
+                    let begins = input.action == InputAction::Down
+                        && s.gesture.is_none()
+                        && input.routing == s.input_routing;
+                    if ends_current {
+                        // The physical gesture is over; nothing remains to clean up.
+                        s.gesture = None;
+                    }
                     s.close(now, "manifest_size_cap");
+                    if begins {
+                        // Its up will still arrive and is consumed as cleanup.
+                        s.cleanup_gesture = Some(CaptureGesture {
+                            gesture_id: input.gesture_id.clone(),
+                            routing: input.routing,
+                            target_id: input.target_id.clone(),
+                            coordinate_space: input.coordinate_space.clone(),
+                            x: input.x,
+                            y: input.y,
+                        });
+                    }
                     return Ok(s.finish());
                 }
                 match input.action {
@@ -1296,7 +1353,8 @@ pub fn advance_collection(
                 || !s.interval_valid(&asset.timing)
                 || asset.timing.lower_ms < requested
             {
-                s.omit(&asset.asset_id, "outside_acquisition_interval", now);
+                let reason = s.late_sample_reason(&asset.timing);
+                s.omit(&asset.asset_id, reason, now);
             } else if !s.asset_valid(&asset)
                 || !matches!(
                     asset.mime_type.as_str(),
@@ -1353,7 +1411,8 @@ pub fn advance_collection(
             ) || !s.authority_matches(authority, now)
                 || !s.interval_valid(&asset.timing)
             {
-                s.omit(&asset.asset_id, "outside_acquisition_interval", now);
+                let reason = s.late_sample_reason(&asset.timing);
+                s.omit(&asset.asset_id, reason, now);
             } else if !s.asset_valid(&asset)
                 || !matches!(asset.mime_type.as_str(), "audio/wav" | "audio/pcm")
                 || asset.timing.upper_ms <= asset.timing.lower_ms
@@ -1413,13 +1472,30 @@ pub fn advance_collection(
                     }
                 }
                 CollectionEffect::StopAcquisition { .. } => {
+                    // Another stop attempt already confirmed the end; a late
+                    // outcome of a superseded attempt changes nothing.
+                    if matches!(
+                        s.phase,
+                        CollectionPhase::Draining
+                            | CollectionPhase::Finalizing
+                            | CollectionPhase::Saved
+                            | CollectionPhase::SaveFailed
+                    ) {
+                        return Ok(s.finish());
+                    }
                     if !matches!(
                         s.phase,
                         CollectionPhase::AcquisitionEnded | CollectionPhase::CleanupFailed
                     ) {
                         return Err(ErrorCode::InvalidState.into());
                     }
-                    if success {
+                    let newer_stop_outstanding = s.outbox[i + 1..].iter().any(|c| {
+                        matches!(c.effect, CollectionEffect::StopAcquisition { .. })
+                            && c.status != CommandStatus::Acknowledged
+                    });
+                    if !success && newer_stop_outstanding {
+                        // An older attempt failing never abandons a newer stop.
+                    } else if success {
                         for c in &mut s.outbox {
                             if c.status == CommandStatus::Pending {
                                 c.status = CommandStatus::Unknown;
@@ -1471,7 +1547,16 @@ pub fn advance_collection(
                     if success {
                         return Err(ErrorCode::InvalidState.into());
                     }
-                    s.omit(&effect_id, "frame_failed", now);
+                    // After the manifest is sealed a late frame failure cannot
+                    // change the saved set (its outcome is already recorded).
+                    if !matches!(
+                        s.phase,
+                        CollectionPhase::Finalizing
+                            | CollectionPhase::Saved
+                            | CollectionPhase::SaveFailed
+                    ) {
+                        s.omit(&effect_id, "frame_failed", now);
+                    }
                     if s.frame_requests() >= MAX_FRAME_REQUESTS {
                         s.close(now, "command_count_cap");
                     }

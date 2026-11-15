@@ -33,8 +33,10 @@ for p in ROOT.iterdir():
         text = text.replace(path_table, ' ' * len(path_table))
     if re.search(r'AIza[\w-]{25,}|-----BEGIN .*PRIVATE KEY-----|ya29\.[\w-]+|(?:eyJ[\w-]+\.){2}[\w-]+', text):
         raise SystemExit('Credential-shaped content: ' + p.name)
-    if any(marker in text for marker in ('/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
+    if any(marker in text for marker in ('/Users/', '/home/', 'C:\\Users\\', 'C:/Users/', '.env.local', 'target/runtime-goal', '/handoffs/', 'private checkpoint')):
         raise SystemExit('Private source marker: ' + p.name)
+    if re.search(r'"(?:udid|adbSerial|deviceId)"\s*:\s*"[^"]+"', text):
+        raise SystemExit('Private device identity: ' + p.name)
 
 class Guide(HTMLParser):
     def __init__(self):

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from owned_wasm import close_process, run_and_close
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((ROOT / 'fixtures/core/source-flow.json').read_text())
@@ -30,6 +31,16 @@ native.restype = NativeResult
 calls = 0
 wasm_process = None
 proof_surfaces = 'CLI/native'
+
+
+def close_owned_wasm():
+    global wasm_process
+    process, wasm_process = wasm_process, None
+    atexit.unregister(close_owned_wasm)
+    if process is not None:
+        close_process(process)
+
+
 if '--wasm' in sys.argv:
     import wasm_manifest
     identity = wasm_manifest.validate_build(ROOT)
@@ -38,17 +49,6 @@ if '--wasm' in sys.argv:
     program = "const r=require('node:readline').createInterface({input:process.stdin});const w=require('./adapters/web/pkg/memoed_wasm.js');r.on('line',s=>process.stdout.write(Buffer.from(w.process_bytes(new TextEncoder().encode(s))).toString('utf8')+'\\n'));"
     wasm_process = subprocess.Popen(['node', '-e', program], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8')
     proof_surfaces += '/WASM'
-
-    def close_owned_wasm():
-        wasm_process.stdin.close()
-        try:
-            status = wasm_process.wait(timeout=3)
-            if status != 0:
-                raise RuntimeError('owned WASM proof process failed')
-        except subprocess.TimeoutExpired:
-            wasm_process.kill()
-            wasm_process.wait(timeout=3)
-            raise RuntimeError('owned WASM proof process exceeded shutdown deadline')
 
     atexit.register(close_owned_wasm)
 
@@ -193,8 +193,8 @@ class ProofStore:
             db.close()
 
 
-def transition(store, result, operation, event=None):
-    fields = dict(state=result['state'], expectedRevision=result['state']['revision'], nowMs=20, clockDomain='proof-clock', authority=store.authority(result))
+def transition(store, result, operation, event=None, now_ms=20):
+    fields = dict(state=result['state'], expectedRevision=result['state']['revision'], nowMs=now_ms, clockDomain='proof-clock', authority=store.authority(result))
     if event is not None:
         fields['event'] = event
     return store.persist(core(operation, **fields))
@@ -289,8 +289,48 @@ def run():
             assert all(path.stat().st_mode & 0o077 == 0 for path in root.iterdir())
         store.close()
     assert not root.exists()
+    # Exercise the terminal cleanup path against actual reopened SQLite/FTS and
+    # owned files. Only exact receipt reads/purge may run after cancel/deadline.
+    for mutation in ('delete', 'revoke'):
+        for cancelled in (False, True):
+            for lost_ack in (False, True):
+                with tempfile.TemporaryDirectory(prefix='memoed-tombstone-cleanup-') as temporary:
+                    cleanup_root = Path(temporary)
+                    store = ProofStore(cleanup_root)
+                    try:
+                        result = begin(store, 'cleanup-input', dict(type='ingest', source=FIXTURE['source']))
+                        for _ in range(3):
+                            result = step(store, result)
+                        result = begin(store, 'terminal-purge', dict(type=mutation, source=result['state']['source'], recordedAtMs=1794691000002))
+                        result = transition(store, result, 'source_prepare_effect')
+                        event = store.execute(result['effect'])
+                        if not lost_ack:
+                            result = transition(store, result, 'source_advance', event)
+                        now = 20 if cancelled else 1000
+                        result = transition(store, result, 'source_advance' if cancelled else 'source_restore', dict(type='cancel') if cancelled else None, now)
+                        assert result['view']['phase'] == ('cancelled' if cancelled else 'expired')
+                        store.close()
+                        store = ProofStore(cleanup_root)
+                        result = json.loads(store.main.execute('SELECT body FROM journals WHERE id=?', ('terminal-purge',)).fetchone()[0])
+                        result = transition(store, result, 'source_restore', now_ms=now)
+                        executed = []
+                        for _ in range(2):
+                            result = transition(store, result, 'source_prepare_effect', now_ms=now)
+                            if not result['effect']:
+                                break
+                            executed.append(result['effect']['kind'])
+                            assert result['effect']['kind'] in ('query_receipt', 'apply_index')
+                            result = transition(store, result, 'source_advance', store.execute(result['effect']), now)
+                        assert result['view']['purged'] and result['view']['phase'] == ('cancelled' if cancelled else 'expired')
+                        assert executed == (['query_receipt', 'apply_index'] if lost_ack else ['apply_index'])
+                        assert store.cache.execute('SELECT count(*) FROM search').fetchone()[0] == 0
+                        assert not (cleanup_root / 'owned-original.blob').exists()
+                        assert FIXTURE['originalText'] not in ''.join(row[0] for row in store.main.execute('SELECT body FROM journals'))
+                    finally:
+                        store.close()
+                assert not cleanup_root.exists()
     print(f'{calls} identical actual {proof_surfaces} decisions; SQLite TX+WAL/FTS+atomic file; commit ACK-loss/reopen/receipt-only recovery; correction/reindex; tombstone/purge/owned cleanup PASS. Synthetic local Store, no Firebase/OS protection certification.')
 
 
 if __name__ == '__main__':
-    run()
+    run_and_close(run, close_owned_wasm)

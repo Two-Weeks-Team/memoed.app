@@ -51,11 +51,17 @@ internal static class SdkCompanionConformance
         int pid;
         await using(var port=await MemoedSdkCompanion.StartAsync(node,entry,new JsonObject { ["type"]="initialize",["syntheticSecret"]="NEVER_ECHO_THIS_INITIALIZATION" })) {
             pid=port.OwnedProcessId!.Value;
+            using(var before=new CancellationTokenSource()) {
+                before.Cancel();var unused=JsonNode.Parse(await port.ExecuteAsync(Effect("never-dispatched").ToJsonString(),before.Token))!;
+                if(unused["type"]!.GetValue<string>()!="sdk_failed"||!unused["noDispatchVerified"]!.GetValue<bool>())throw new Exception("COMPANION_PRE_DISPATCH_CANCEL");
+            }
             var result=JsonNode.Parse(await port.ExecuteAsync(Effect("owned-1").ToJsonString(),CancellationToken.None))!;
             if(result["effectId"]!.GetValue<string>()!="owned-1"||result["error"]!.GetValue<string>()!="unsupported")throw new Exception("COMPANION_EXACT_EVENT");
             using var cancelled=new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
             var ended=JsonNode.Parse(await port.ExecuteAsync(Effect("owned-2",true).ToJsonString(),cancelled.Token))!;
             if(ended["error"]!.GetValue<string>()!="deadline"||ended["noDispatchVerified"]!.GetValue<bool>())throw new Exception("COMPANION_CANCEL");
+            var following=JsonNode.Parse(await port.ExecuteAsync(Effect("owned-after-cancel").ToJsonString(),CancellationToken.None))!;
+            if(following["effectId"]!.GetValue<string>()!="owned-after-cancel")throw new Exception("COMPANION_CANCEL_POISONED_FOLLOWING_CALL");
         }
         try { using var process=System.Diagnostics.Process.GetProcessById(pid);if(!process.HasExited)throw new Exception("COMPANION_CHILD_LEAK"); }
         catch(ArgumentException) { }

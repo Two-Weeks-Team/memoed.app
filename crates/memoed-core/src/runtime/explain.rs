@@ -135,10 +135,8 @@ fn normalize_mapped(body: &str) -> Vec<(char, usize, usize)> {
     let mut pending_space: Option<(usize, usize)> = None;
     for (at, c) in body.char_indices() {
         let end = at + c.len_utf8();
-        let c = match c {
-            '|' | '"' | '\'' => ' ',
-            _ => c,
-        };
+        // `|` is the canonical line separator; quotes/apostrophes are text.
+        let c = if c == '|' { ' ' } else { c };
         if c.is_whitespace() {
             pending_space.get_or_insert((at, end));
             continue;
@@ -152,21 +150,27 @@ fn normalize_mapped(body: &str) -> Vec<(char, usize, usize)> {
     }
     out
 }
-/// Invisible format characters (Unicode General_Category=Cf, listed explicitly
-/// without a new dependency). They can split a contact/link/coordinate so the
-/// detectors scan a view without them; the display keeps them outside masks.
+/// Invisible characters: Unicode General_Category=Cf plus the remaining
+/// Default_Ignorable_Code_Point ranges (combining grapheme joiner, Hangul
+/// fillers, variation selectors, Mongolian FVS, tag/reserved plane-14 block),
+/// listed explicitly without a new dependency. They can split a
+/// contact/link/coordinate, so the detectors scan a view without them; the
+/// display keeps them outside masks.
 fn is_format(c: char) -> bool {
     matches!(c as u32,
-        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2
-        | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F
-        | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
-        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+        0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891
+        | 0x08E2 | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF0..=0xFFF8 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 fn is_ascii_word(c: Option<&char>) -> bool {
     c.is_some_and(char::is_ascii_alphanumeric)
 }
 /// Trailing sentence punctuation excluded from a token-shaped span.
 const TRAILING: &str = ".,;:!?)]}>。、，！？";
+/// Closing quotes that end a bare host (`"naver.com"에서`, `hana.io's`).
+const CLOSING_QUOTES: &str = "\"'”’";
 /// Precomputed token boundaries so every detector is O(1) amortized per position
 /// and a maximum-size body without spaces is scanned in linear time.
 struct Scan<'a> {
@@ -291,23 +295,45 @@ fn url_at(s: &Scan, i: usize) -> Option<usize> {
     if !n.get(after).is_some_and(|c| *c != ' ') {
         return None;
     }
-    let end = s.trimmed_end(i);
+    let end = trim_closing_quotes(n, after, s.trimmed_end(i));
     (end > after).then_some(end)
+}
+/// A link's closing quote (and punctuation before it) stays visible text.
+fn trim_closing_quotes(n: &[char], floor: usize, mut end: usize) -> usize {
+    while end > floor && CLOSING_QUOTES.contains(n[end - 1]) {
+        end -= 1;
+        while end > floor && TRAILING.contains(n[end - 1]) {
+            end -= 1;
+        }
+    }
+    end
 }
 /// Bare `host.tld/path` or `host.tld` with a well-known TLD (ASCII host only).
 /// The host scan stops at the first non-host char, and token starts follow a
 /// non-host char, so host scans never overlap.
 fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
     let n = s.n;
-    if !value_start(n, i) || !n[i].is_ascii_alphanumeric() {
+    // Like an explicit scheme, a host may directly follow Hangul (`링크는naver.me/…`).
+    if !(value_start(n, i) || joined_start(n, i)) || !n[i].is_ascii_alphanumeric() {
         return None;
     }
     let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
     let h = (i..n.len()).find(|&k| !host_char(n[k])).unwrap_or(n.len());
-    let end = s.trimmed_end(i);
+    let mut end = s.trimmed_end(i);
+    let mut joined = !value_start(n, i);
     let (host_end, has_path) = if n.get(h) == Some(&'/') && h < end {
+        end = trim_closing_quotes(n, h, end);
         (h, true)
     } else if end <= h {
+        (end, false)
+    } else if (!n[h].is_ascii() && n[h].is_alphanumeric()) || CLOSING_QUOTES.contains(n[h]) {
+        // A joined particle (`hanacorp.co.kr에서`) or a closing quote ends the
+        // host, not the match.
+        joined |= !CLOSING_QUOTES.contains(n[h]);
+        end = (i..h)
+            .rev()
+            .find(|&k| !TRAILING.contains(n[k]))
+            .map_or(i, |k| k + 1);
         (end, false)
     } else {
         return None;
@@ -319,11 +345,21 @@ fn bare_domain_at(s: &Scan, i: usize) -> Option<usize> {
         "com", "net", "org", "kr", "io", "co", "me", "ly", "app", "dev", "test", "example", "info",
         "biz", "gov", "edu", "jp", "cn", "uk", "us", "ai", "gg", "to", "page", "site", "link",
     ];
+    // Joined to Hangul, generic technical suffixes (`ASP.NET으로`, `Socket.IO를`,
+    // `Next.js/React`) are names, not links: require a narrower known TLD.
+    let joined_known = [
+        "com", "org", "kr", "co", "me", "ly", "info", "biz", "gov", "edu", "jp", "cn", "uk", "us",
+        "page", "site", "link",
+    ];
     (labels.len() >= 2
         && labels.iter().all(|l| !l.is_empty())
         && (2..=24).contains(&tld.len())
         && tld.chars().all(|c| c.is_ascii_alphabetic())
-        && (has_path || known.contains(&tld.as_str())))
+        && if joined {
+            joined_known.contains(&tld.as_str()) || (has_path && known.contains(&tld.as_str()))
+        } else {
+            has_path || known.contains(&tld.as_str())
+        })
     .then_some(end)
 }
 fn email_at(n: &[char], at: usize) -> Option<(usize, usize)> {
@@ -395,7 +431,25 @@ fn path_at(s: &Scan, i: usize) -> Option<usize> {
         .any(|p| starts_with_exact(n, i, p) && p.len() <= len)
         && len > 2;
     let unc = starts_with_exact(n, i, "\\\\") && len > 3;
-    (drive || unix || relative || unc).then_some(end)
+    if !(drive || unix || relative || unc) {
+        return None;
+    }
+    let mut end = end;
+    // `C:\Program Files\Hana\x.txt`: a backslash path continues through a
+    // following token only while that token itself contains a backslash.
+    if (drive && at(2) == Some('\\')) || unc {
+        let mut t = s.token_end(i);
+        while end == t && t + 1 < n.len() {
+            let next_end = s.trimmed_end(t + 1);
+            if !(t + 1..next_end).any(|k| n[k] == '\\') {
+                break;
+            }
+            end = next_end;
+            t = s.token_end(t + 1);
+        }
+    }
+    // A quoted path keeps its closing quote visible.
+    Some(trim_closing_quotes(n, i + 1, end))
 }
 /// ASCII digit for an ASCII or full-width digit.
 fn fold_digit(c: char) -> Option<char> {
@@ -414,7 +468,7 @@ fn phone_at(n: &[char], i: usize) -> Option<usize> {
     if (i > 0
         && (n[i - 1].is_ascii_alphanumeric()
             || fold_digit(n[i - 1]).is_some()
-            || "+-.＋－．".contains(n[i - 1])))
+            || "+-.＋－．‐‑‒–—−".contains(n[i - 1])))
         || !(fold_digit(n[i]).is_some() || "+(＋（".contains(n[i]))
     {
         return None;
@@ -428,7 +482,8 @@ fn phone_at(n: &[char], i: usize) -> Option<usize> {
         // At most three separator chars between digit groups; before the first
         // group only an opening parenthesis is accepted.
         let sep_start = j;
-        while j < n.len() && "-. ()－．（）".contains(n[j]) && j - sep_start < 3 {
+        while j < n.len() && "-. ()－．（）‐‑‒–—−".contains(n[j]) && j - sep_start < 3
+        {
             j += 1;
         }
         if groups.is_empty() && n[sep_start..j].iter().any(|c| !"(（".contains(*c)) {
@@ -671,15 +726,17 @@ fn credential_at(s: &Scan, i: usize) -> Option<usize> {
     }
     let end = s.trimmed_end(i);
     let value = &n[i..end];
+    // A quoted header value (`"Bearer …"`) ends at its closing quote.
+    let bearer_end = trim_closing_quotes(n, i, end);
     if i >= 7
         && starts_with_ci(n, i - 7, "bearer ")
         && (i == 7 || !n[i - 8].is_alphanumeric())
-        && value.len() >= 16
-        && value
+        && bearer_end - i >= 16
+        && n[i..bearer_end]
             .iter()
             .all(|c| credential_char(*c) || "._~+/=".contains(*c))
     {
-        return Some(end);
+        return Some(bearer_end);
     }
     let mut k = i;
     while k > 0 && k + 2 > i && n[k - 1] == ' ' {
@@ -803,7 +860,7 @@ struct DisplayExcerpt {
     truncated: bool,
     redactions: Vec<ExcerptRedaction>,
 }
-/// Selects the display excerpt (≤96 chars, ≤2 sentences, same decimal rule as
+/// Selects the display excerpt (≤96 chars, ≤2 sentences, the same boundary as
 /// `sentence_count`) from the masked body. A label that would not fit ends the
 /// excerpt instead of exposing a fragment of the value. Returns None when no
 /// plain alphanumeric text remains.
@@ -855,13 +912,19 @@ fn display_excerpt(body: &str, locale: Locale) -> Option<DisplayExcerpt> {
         let c = n[i];
         out.push(c);
         consumed = i + 1;
-        // Same decimal rule as `sentence_count`, judged on the displayed neighbours.
-        let decimal = c == '.'
-            && out.len() >= 2
-            && out[out.len() - 2].is_ascii_digit()
-            && n.get(i + 1).is_some_and(char::is_ascii_digit)
-            && !next_span.peek().is_some_and(|sp| sp.0 == i + 1);
-        if ".!?。！？".contains(c) && !decimal {
+        // The canonical `sentence_count` boundary, judged on the displayed
+        // neighbours: a masked span is displayed as its `[label]`.
+        let mut displayed = |j: usize| {
+            if next_span.peek().is_some_and(|sp| sp.0 == j) {
+                Some('[')
+            } else {
+                n.get(j).copied()
+            }
+        };
+        let (next, after_next) = (displayed(i + 1), displayed(i + 2));
+        if ".!?。！？".contains(c)
+            && super::tasks::ends_sentence(&out[..out.len() - 1], c, next, after_next)
+        {
             if content {
                 sentences += 1;
                 content = false;
@@ -891,6 +954,28 @@ fn display_excerpt(body: &str, locale: Locale) -> Option<DisplayExcerpt> {
         truncated: consumed < n.len(),
         redactions,
     })
+}
+/// Card label: source purpose and the separate user visit confirmation are
+/// independent axes. An unconfirmed own record is not relabelled a reference.
+/// `purpose` is None for a metadata-only record whose purpose is unknown.
+pub(super) fn card_prefix(
+    locale: Locale,
+    confirmed: bool,
+    purpose: Option<crate::content::ContentPurpose>,
+) -> &'static str {
+    use crate::content::ContentPurpose::{OwnRecord, Plan, Reference};
+    match (locale, confirmed, purpose) {
+        (Locale::Ko, _, Some(Plan)) => "준비 계획 (완료 미확인)",
+        (Locale::En, _, Some(Plan)) => "Plan (completion unconfirmed)",
+        (Locale::Ko, true, Some(Reference)) => "참고 자료 (방문은 별도 사용자 확인)",
+        (Locale::En, true, Some(Reference)) => "Reference (visit confirmed separately)",
+        (Locale::Ko, true, _) => "사용자가 확인한 방문 기록",
+        (Locale::En, true, _) => "User-confirmed visit record",
+        (Locale::Ko, false, Some(OwnRecord)) => "본인 기록 (방문 미확인)",
+        (Locale::En, false, Some(OwnRecord)) => "Own record (visit unconfirmed)",
+        (Locale::Ko, false, _) => "방문 미확인 참고 자료",
+        (Locale::En, false, _) => "Reference with no confirmed visit",
+    }
 }
 pub fn build_explain_packet(
     spec: &RunSpec,
@@ -946,22 +1031,11 @@ pub fn build_explain_packet(
             .as_ref()
             .map(|c| c.purpose)
             .unwrap_or_default();
-        let prefix = match (spec.locale, confirmed, purpose) {
-            (Locale::Ko, _, crate::content::ContentPurpose::Plan) => "준비 계획 (완료 미확인)",
-            (Locale::En, _, crate::content::ContentPurpose::Plan) => {
-                "Plan (completion unconfirmed)"
-            }
-            (Locale::Ko, true, crate::content::ContentPurpose::Reference) => {
-                "참고 자료 (방문은 별도 사용자 확인)"
-            }
-            (Locale::En, true, crate::content::ContentPurpose::Reference) => {
-                "Reference (visit confirmed separately)"
-            }
-            (Locale::Ko, true, _) => "사용자가 확인한 방문 기록",
-            (Locale::Ko, false, _) => "방문 미확인 참고 자료",
-            (Locale::En, true, _) => "User-confirmed visit record",
-            (Locale::En, false, _) => "Reference with no confirmed visit",
-        };
+        let prefix = card_prefix(
+            spec.locale,
+            confirmed,
+            record.content.as_ref().map(|c| c.purpose),
+        );
         let allowed_body = evidence
             .as_ref()
             .map_or_else(|| prefix.to_owned(), |e| format!("{prefix}: {}", e.text));
@@ -997,7 +1071,7 @@ pub fn build_explain_packet(
     let decisions = serde_json::to_value(&cards).map_err(|_| ErrorCode::InternalError)?;
     let mut packet = ExplainPacket {
         schema_version: 1,
-        policy_version: "explain-literal@4".into(),
+        policy_version: "explain-literal@5".into(),
         prompt_version: "explain-packet@1".into(),
         locale: spec.locale,
         query_digest: sha256(spec.input_text.as_deref().unwrap_or("").as_bytes()),

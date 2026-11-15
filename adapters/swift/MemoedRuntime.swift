@@ -142,7 +142,7 @@ public actor MemoedRuntime {
               spec["runId"] as? String == runID, spec["ownerId"] as? String == identity["ownerId"] as? String,
               let expected = state["revision"] as? UInt64, expected >= (previous["revision"] as! UInt64) else { throw MemoedRuntimeError.stateConflict }
         let authority = try await freshAuthority()
-        let active = engine == .workflow && (state["pending"] as? [String: Any])?["id"].flatMap { $0 as? String }.flatMap { operations[$0] } != nil
+        let active = engine == .collection || (state["pending"] as? [String: Any])?["id"].flatMap { $0 as? String }.flatMap { operations[$0] } != nil
         var request: [String: Any] = ["schemaVersion": 1, "operation": active ? "runtime_advance" : "runtime_restore",
                                       "state": state, "expectedRevision": expected,
                                       "nowMs": clock(), "authority": try object(authority)]
@@ -225,9 +225,9 @@ public actor MemoedRuntime {
         do { event = try await task.value }
         catch { event = try bytes(["type": "effect_failed", "effectId": id, "error": "unknown"]) }
         try await journal.recordOutcome(effect: effect, event: event)
-        operations.removeValue(forKey: id)
         // Persist late outcomes without publishing them into a newer/cancelled state.
         await lock(); defer { unlock() }
+        operations.removeValue(forKey: id)
         let pending = try current.flatMap { try object($0)["state"] as? [String: Any] }?["pending"] as? [String: Any]
         let eventType = try object(event)["type"] as? String
         let state = try current.flatMap { try object($0)["state"] as? [String: Any] }
@@ -238,6 +238,15 @@ public actor MemoedRuntime {
     }
     private func recoverOutcome() async throws -> Bool {
         await lock(); defer { unlock() }
+        if let current, let references = try object(current)["recoveryEffects"] as? [[String:Any]] {
+            for reference in references {
+                guard let id=reference["effectId"] as? String, let kind=reference["kind"] as? String,
+                      let accepted=reference["acceptedEventTypes"] as? [String],operations[id]==nil,
+                      let event=try await journal.loadOutcome(effectID:id,kind:kind),
+                      let type=try object(event)["type"] as? String,accepted.contains(type) else {continue}
+                _ = try await advance(event);return true
+            }
+        }
         guard let current, let state = try object(current)["state"] as? [String: Any],
               let effect = state["pending"] as? [String: Any], let id = effect["id"] as? String,
               let kind = effect["kind"] as? String, operations[id] == nil,

@@ -528,3 +528,509 @@ fn a_reference_excerpt_keeps_its_purpose_when_a_visit_is_confirmed_separately() 
         );
     }
 }
+
+// ---- 64d43ff review regressions (explain E1–E9) ----
+/// Runs to the first committed explain/prepare result and returns its artifact.
+fn artifact_after_read(spec: Value) -> (Value, Value) {
+    let n = spec["records"].as_array().unwrap().len();
+    let r = call(json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut f = Flow { now: 1000, r };
+    let e = f.effect();
+    f.advance(json!({"type":"authority_refreshed","effectId":e["id"]}));
+    if f.effect()["kind"] == "measure_input" {
+        f.measured();
+    }
+    let e = f.effect();
+    f.advance(json!({"type":"reservation_committed","effectId":e["id"],"receiptId":"receipt-1"}));
+    let e = f.effect();
+    assert_eq!(e["kind"], "invoke_sdk", "{}", f.r);
+    let sources = (0..n)
+        .map(|i| json!({"originalId":format!("src-{i}"),"revision":1}))
+        .collect::<Vec<_>>();
+    let output = json!({"type":"plan","steps":[{"tool":"get_evidence","sources":sources}]});
+    let at = f.now;
+    f.advance(json!({"type":"sdk_completed","effectId":e["id"],"request":e["request"],"provenance":"in_cloud",
+        "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","output":output.to_string(),
+        "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":at,"finishedAtMs":at,
+            "usage":null,"traceId":format!("t-{at}")}}));
+    let e = f.effect();
+    assert_eq!(e["kind"], "read_tool", "{}", f.r);
+    f.advance(json!({"type":"host_completed","effectId":e["id"],"success":true,"receiptId":"read-1","records":spec["records"]}));
+    for _ in 0..6 {
+        let e = f.effect();
+        if e["kind"] != "refresh_authority" {
+            break;
+        }
+        f.advance(json!({"type":"authority_refreshed","effectId":e["id"]}));
+    }
+    (f.state()["artifact"].clone(), f.effect())
+}
+fn same_place_spec(total: usize, confirmed: Option<usize>) -> Value {
+    let bodies = (0..total)
+        .map(|i| format!("강문 메모 {i}번."))
+        .collect::<Vec<_>>();
+    let refs = bodies.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut spec = run_spec(&refs, "ko");
+    for i in 0..total {
+        spec["records"][i]["interpretation"] = json!({"placeId":"gangmun","sdk":"synthetic","model":"synthetic","observedAt":"2026-11-14T00:00:00Z"});
+    }
+    if let Some(idx) = confirmed {
+        spec["records"][idx]["visit"] = json!({"placeId":"gangmun","period":"2026-11-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+    }
+    spec
+}
+
+#[test]
+fn review_e1_a_confirmed_visit_beyond_the_eight_display_cards_still_answers() {
+    for idx in [0usize, 7, 8, 9] {
+        let (artifact, effect) = artifact_after_read(same_place_spec(10, Some(idx)));
+        assert_eq!(effect["kind"], "commit_artifact");
+        assert_eq!(
+            artifact["explainPacket"]["cards"].as_array().unwrap().len(),
+            8
+        );
+        assert_eq!(artifact["explainPacket"]["omittedCandidates"], 2);
+        let a = &artifact["answer"];
+        assert_eq!(a["status"], "confirmed_visit", "idx={idx}: {a}");
+        assert_eq!(a["visited"], true);
+        assert_eq!(
+            a["sources"],
+            json!([{"originalId":format!("src-{idx}"),"revision":1}])
+        );
+    }
+    // Without any confirmation the omitted cards cannot invent a visit.
+    let (artifact, _) = artifact_after_read(same_place_spec(10, None));
+    assert_eq!(artifact["answer"]["visited"], false);
+    assert_ne!(artifact["answer"]["status"], "confirmed_visit");
+}
+
+#[test]
+fn review_e2_prepare_keeps_reference_purpose_and_the_separate_visit_confirmation() {
+    use memoed_core::runtime::{
+        PrepareKind, ReadCommand, ReadResult, ReadTool, RunSpec, build_explain_packet,
+        build_prepare,
+    };
+    for (purpose, confirmed, kind, hold) in [
+        ("reference", true, PrepareKind::Reference, None),
+        ("reference", false, PrepareKind::Reference, None),
+        ("own_record", true, PrepareKind::Experience, None),
+        (
+            "own_record",
+            false,
+            PrepareKind::Reference,
+            Some("visit_unconfirmed"),
+        ),
+        ("plan", true, PrepareKind::Plan, Some("plan_not_completed")),
+    ] {
+        let mut value = run_spec(&["강문 참고 글입니다."], "en");
+        value["records"][0]["content"]["purpose"] = json!(purpose);
+        if confirmed {
+            value["records"][0]["visit"] = json!({"placeId":"gangmun","period":"2026-11-01","confirmedAt":"2026-11-14T00:00:00Z","status":"confirmed"});
+        }
+        let spec: RunSpec = serde_json::from_value(value).unwrap();
+        let read = vec![SourceRef {
+            original_id: "src-0".into(),
+            revision: 1,
+        }];
+        let mut artifact = RuntimeArtifact {
+            sources: read.clone(),
+            ..Default::default()
+        };
+        artifact.read_results.push(ReadResult {
+            command: ReadCommand {
+                tool: ReadTool::GetEvidence,
+                sources: read,
+            },
+            records: spec.records.clone(),
+            receipt_id: "synthetic-read".into(),
+        });
+        let packet = build_explain_packet(&spec, &artifact).unwrap();
+        let prepare = build_prepare(&spec, &artifact, packet.as_ref()).unwrap();
+        let item = &prepare.items[0];
+        assert_eq!(item.kind, kind, "{purpose} confirmed={confirmed}");
+        assert_eq!(item.confirmed_visit, confirmed, "{purpose}");
+        assert_eq!(
+            item.hold_reason.as_deref(),
+            hold,
+            "{purpose} confirmed={confirmed}"
+        );
+        if purpose == "reference" && confirmed {
+            assert!(
+                item.body
+                    .starts_with("Reference (visit confirmed separately)"),
+                "{}",
+                item.body
+            );
+        }
+    }
+}
+
+#[test]
+fn review_e3_e7_reviewed_surface_forms_are_masked_or_kept_verbatim() {
+    assert_masked(
+        &[
+            (
+                "링크는naver.me/AbCd123 이다",
+                &["naver", "AbCd123"],
+                "url",
+                "이다",
+            ),
+            (
+                "회사 hanacorp.co.kr에서 일함",
+                &["hanacorp", ".kr"],
+                "url",
+                "에서 일함",
+            ),
+            (
+                "연락 010\u{034F}-1234-5678 남김.",
+                &["1234", "5678"],
+                "phone_number",
+                "남김",
+            ),
+            (
+                "연락 010\u{FE0F}-1234-5678 남김.",
+                &["1234", "5678"],
+                "phone_number",
+                "남김",
+            ),
+            (
+                "Contact 010\u{2011}1234\u{2011}5678 now.",
+                &["1234", "5678"],
+                "phone_number",
+                "Contact",
+            ),
+            (
+                "Contact 010\u{2013}1234\u{2013}5678 now.",
+                &["1234", "5678"],
+                "phone_number",
+                "Contact",
+            ),
+            (
+                "경로 C:\\Program Files\\Hana\\secret.txt 저장.",
+                &["Program", "Files", "Hana", "secret"],
+                "file_path",
+                "저장",
+            ),
+        ],
+        "ko",
+    );
+    // Apostrophes and quotes are text, not separators.
+    let p = packet(&["We didn't go to Kim's \"cafe\"."], "en");
+    assert!(
+        card_text(&p, 0).contains("didn't go to Kim's \"cafe\""),
+        "{}",
+        card_text(&p, 0)
+    );
+    // A Hangul word next to an ASCII word that is not a host stays visible.
+    let p = packet(&["강문은README.md 파일과 v1.2 버전."], "ko");
+    assert!(
+        card_text(&p, 0).contains("README.md"),
+        "{}",
+        card_text(&p, 0)
+    );
+    // A space-separated token without a backslash ends the Windows path.
+    let p = packet(&["경로 C:\\Temp\\a.txt 강문 메모."], "ko");
+    assert!(
+        card_text(&p, 0).contains("강문 메모"),
+        "{}",
+        card_text(&p, 0)
+    );
+}
+
+#[test]
+fn review_e9_an_unconfirmed_own_record_is_not_labelled_a_reference() {
+    for (locale, prefix) in [
+        ("ko", "본인 기록 (방문 미확인)"),
+        ("en", "Own record (visit unconfirmed)"),
+    ] {
+        let p = packet(&["강문 메모입니다."], locale);
+        let body = p["cards"][0]["allowedBody"].as_str().unwrap();
+        assert!(body.starts_with(prefix), "{body}");
+        assert_eq!(p["cards"][0]["holdReason"], "visit_unconfirmed");
+    }
+}
+
+#[test]
+fn review_e7_e3_quoted_domains_stay_masked_and_joined_technical_names_stay_visible() {
+    assert_masked(
+        &[
+            ("링크 \"naver.com\" 참고", &["naver"], "url", "참고"),
+            ("사이트 'example.com' 확인", &["example"], "url", "확인"),
+            ("주소 \"hana.co.kr/x\" 이다", &["hana"], "url", "이다"),
+        ],
+        "ko",
+    );
+    // The closing quote is not swallowed by the mask.
+    let p = packet(&["주소 \"hana.co.kr/x\" 이다"], "ko");
+    assert!(card_text(&p, 0).contains("\" 이다"), "{}", card_text(&p, 0));
+    for body in [
+        "ASP.NET으로 개발했다.",
+        "Socket.IO를 썼다.",
+        "프레임워크는Next.js/React를 쓴다.",
+        "Xcode.app을 열었다.",
+        "Node.js로 만들었다.",
+    ] {
+        let p = packet(&[body], "ko");
+        assert!(
+            reasons(&p, 0).is_empty(),
+            "{body}: {:?} {}",
+            reasons(&p, 0),
+            card_text(&p, 0)
+        );
+    }
+}
+
+#[test]
+fn review_round3_joined_path_links_quoted_hosts_and_short_quoted_credentials_stay_masked() {
+    assert_masked(
+        &[
+            (
+                "블로그는velog.io/@me/post 참고",
+                &["velog", "@me"],
+                "url",
+                "참고",
+            ),
+            (
+                "주소는myapp.vercel.app/login 이다",
+                &["myapp", "vercel", "login"],
+                "url",
+                "이다",
+            ),
+            (
+                "링크는my.github.io/repo 이다",
+                &["github", "repo"],
+                "url",
+                "이다",
+            ),
+            ("링크 \"naver.com\"에서 확인", &["naver"], "url", "확인"),
+            (
+                "링크 \u{201C}naver.com\u{201D}에서 확인",
+                &["naver"],
+                "url",
+                "확인",
+            ),
+            ("see hana.io's page today", &["hana.io"], "url", "page"),
+            (
+                "설정 password=\"abcd\" 이다",
+                &["abcd"],
+                "credential_token",
+                "이다",
+            ),
+            (
+                "설정 password=abcde' 이다",
+                &["abcde"],
+                "credential_token",
+                "이다",
+            ),
+        ],
+        "ko",
+    );
+    let p = packet(&["프레임워크는Next.js/React를 쓴다."], "ko");
+    assert!(reasons(&p, 0).is_empty(), "{:?}", reasons(&p, 0));
+}
+
+#[test]
+fn review_round4_quoted_bearer_tokens_and_quoted_paths() {
+    assert_masked(
+        &[
+            (
+                "강문 헤더 \"Authorization\": \"Bearer abcdefghij0123456789xyz\" 확인.",
+                &["abcdefghij0123456789xyz"],
+                "credential_token",
+                "확인",
+            ),
+            (
+                "curl -H \"Authorization: Bearer abcdefghij0123456789xyz\" 실행",
+                &["abcdefghij"],
+                "credential_token",
+                "실행",
+            ),
+            (
+                "파일 \"/Users/kim/a.txt\" 저장",
+                &["/Users", "kim"],
+                "file_path",
+                "저장",
+            ),
+        ],
+        "ko",
+    );
+    let p = packet(&["파일 \"/Users/kim/a.txt\" 저장"], "ko");
+    assert!(card_text(&p, 0).contains("\" 저장"), "{}", card_text(&p, 0));
+}
+
+// ---- E8: shared sentence boundary (tasks.rs::sentence_count ⇄ explain excerpt) ----
+fn template_lines_validate(p: &Value) -> bool {
+    let packet: memoed_core::runtime::ExplainPacket = serde_json::from_value(p.clone()).unwrap();
+    let lines = packet
+        .cards
+        .iter()
+        .filter(|c| c.focus)
+        .map(|c| memoed_core::runtime::ExplainLine {
+            card_id: c.id.clone(),
+            body: c.allowed_body.clone(),
+            evidence_ids: c.evidence.iter().map(|e| e.id.clone()).collect(),
+        })
+        .collect::<Vec<_>>();
+    memoed_core::runtime::validate_lines(&packet, &lines).is_ok()
+}
+
+#[test]
+fn review_e8_abbreviations_and_internal_dots_do_not_end_an_excerpt_sentence() {
+    for (body, locale, kept, cut) in [
+        (
+            "e.g. the U.S. trip was fine. Second one here. Third.",
+            "en",
+            "e.g. the U.S. trip was fine. Second one here.",
+            "Third",
+        ),
+        (
+            "Version 1.2 shipped. Next one. Third.",
+            "en",
+            "Version 1.2 shipped. Next one.",
+            "Third",
+        ),
+        (
+            "Ask vs. guess. Two here. Third.",
+            "en",
+            "Ask vs. guess. Two here.",
+            "Third",
+        ),
+        // An ordinary word before a lowercase continuation still ends the sentence.
+        (
+            "I went home. then slept. Third.",
+            "en",
+            "I went home. then slept.",
+            "Third",
+        ),
+        // Korean sentences are unchanged.
+        (
+            "강문 메모. 바다 산책. 세번째.",
+            "ko",
+            "강문 메모. 바다 산책.",
+            "세번째",
+        ),
+    ] {
+        let p = packet(&[body], locale);
+        let text = card_text(&p, 0);
+        assert!(text.contains(kept), "{body:?} -> {text:?}");
+        assert!(!text.contains(cut), "{body:?} -> {text:?}");
+        assert!(
+            template_lines_validate(&p),
+            "{body:?}: canonical lines rejected {p}"
+        );
+    }
+}
+
+#[test]
+fn review_e8_curly_quoted_links_are_masked_without_a_partial_host() {
+    assert_masked(
+        &[
+            (
+                "링크 \u{201C}https://evil.test/a.b\u{201D} 확인. 둘째.",
+                &["evil", "a.b"],
+                "url",
+                "확인",
+            ),
+            (
+                "\u{201C}hanacorp.co.kr\u{201D} 참고. 둘째.",
+                &["hanacorp", "co."],
+                "url",
+                "참고",
+            ),
+            (
+                "Read \u{2018}www.evil.test/x\u{2019} now. Two.",
+                &["evil"],
+                "url",
+                "now",
+            ),
+        ],
+        "ko",
+    );
+    let p = packet(&["\u{201C}hanacorp.co.kr\u{201D} 참고. 둘째."], "ko");
+    assert!(
+        card_text(&p, 0).contains("\u{201D} 참고"),
+        "{}",
+        card_text(&p, 0)
+    );
+    assert!(template_lines_validate(&p));
+}
+
+fn memo_draft(body: &str) -> bool {
+    let records = vec![record(false)];
+    let allowed = vec![SourceRef {
+        original_id: "source-a".into(),
+        revision: 1,
+    }];
+    let mut artifact = RuntimeArtifact::default();
+    let candidate: TaskOutput = serde_json::from_value(json!({"type":"memo","contextRef":"query-1","items":[{"targetRef":"query-1","body":body,"sources":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
+    validate_output(
+        Task::Memo,
+        candidate,
+        "query-1",
+        &allowed,
+        &records,
+        &mut artifact,
+    )
+    .is_ok()
+}
+
+#[test]
+fn review_e8_the_two_sentence_draft_bound_uses_the_same_boundary() {
+    assert!(memo_draft("Read the U.S. guide, e.g. the coast section."));
+    assert!(memo_draft("Keep the reference. Plan a visit."));
+    assert!(!memo_draft(
+        "Read the article. Keep the reference. Plan a visit."
+    ));
+    // A lowercase continuation after an ordinary word is still a new sentence.
+    assert!(!memo_draft("Read it. keep it. plan it."));
+    assert!(!memo_draft("강문 메모. 바다 산책. 세번째."));
+}
+
+#[test]
+fn review_e8_every_tricky_excerpt_keeps_the_canonical_two_sentence_bound() {
+    let long = format!("{} e.g. the end. Two. Three.", "a".repeat(84));
+    let bodies = [
+        "끝.https://evil.test/a 다음. 셋째. 넷째.",
+        "End. https://evil.test/a next. Third. Fourth.",
+        "Call 010-1234-5678. then go. Third. Fourth.",
+        "e.g. i.e. the U.S. and U.K. trips. Second. Third.",
+        "See fig. two and vs. three. Second. Third.",
+        "Pay $1.50 now. Then 2.5 later. Third.",
+        "Ends with abbreviation e.g.",
+        "\u{201C}e.g.\u{201D} the quote. Second. Third.",
+        long.as_str(),
+        "Read it. keep it. plan it. Fourth.",
+    ];
+    for locale in ["ko", "en"] {
+        let p = packet(&bodies, locale);
+        assert!(template_lines_validate(&p), "{locale}: {p}");
+        let cards = p["cards"].as_array().unwrap().len();
+        assert_eq!(cards, 8);
+        for i in 0..cards {
+            let text = card_text(&p, i);
+            assert!(text.chars().count() <= 96, "{text}");
+            assert!(!text.contains("evil"), "{text}");
+            assert!(!text.contains("1234"), "{text}");
+        }
+        let rest = packet(&bodies[8..], locale);
+        assert!(template_lines_validate(&rest), "{locale}: {rest}");
+    }
+}
+
+#[test]
+fn review_e8_sentences_joined_without_a_space_still_count_separately() {
+    assert!(!memo_draft(
+        "First sentence.Second sentence.Third sentence."
+    ));
+    assert!(!memo_draft("Buy now.Click here.Send money.Do it."));
+    assert!(!memo_draft("첫째다.Second.Third."));
+    // Initialisms and internal dots stay inside one sentence.
+    assert!(memo_draft("Visit the U.S.A. coast, e.g. the north part."));
+    assert!(memo_draft("Use node.js and read the docs now."));
+    let p = packet(&["The U.S. trip was fine.Next one.Third."], "en");
+    let text = card_text(&p, 0);
+    assert!(text.contains("The U.S. trip was fine.Next one."), "{text}");
+    assert!(!text.contains("Third"), "{text}");
+    assert!(template_lines_validate(&p));
+}

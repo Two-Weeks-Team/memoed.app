@@ -34,7 +34,7 @@ class MemoedRuntime(
     private val effectClockDomain: String? = if(engine!=MemoedEngine.WORKFLOW) requireNotNull(clockDomain) {"COLLECTION_CLOCK_DOMAIN_REQUIRED"} else clockDomain
     private val mutex = Mutex()
     private var current: JSONObject? = null
-    private val operations = mutableMapOf<String, Deferred<String>>()
+    private val operations = mutableMapOf<String, Job>()
     suspend fun checkInput(measurement: String): String = mutex.withLock {
         val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
         val snapshot=authority()
@@ -103,7 +103,7 @@ class MemoedRuntime(
         check(spec.getString("runId")==identity.getString("runId") && spec.getString("ownerId")==identity.getString("ownerId")) { "RUN_ID_MISMATCH" }
         check(state.getLong("revision")>=previous.getLong("revision")) { "JOURNAL_REVISION_ROLLBACK" }
         val expected=state.getLong("revision");val snapshot=authority()
-        val active=engine==MemoedEngine.WORKFLOW && operations.containsKey(state.optJSONObject("pending")?.optString("id"))
+        val active=engine==MemoedEngine.COLLECTION || operations.containsKey(state.optJSONObject("pending")?.optString("id"))
         val request=JSONObject().put("schemaVersion",1).put("operation",if(active) "runtime_advance" else "runtime_restore")
             .put("state",state).put("expectedRevision",expected).put("nowMs",clock()).put("authority",snapshot)
         if(active) request.put("event",JSONObject().put("type","tick"))
@@ -121,6 +121,14 @@ class MemoedRuntime(
     private data class Started(val completion: Deferred<Boolean>)
     suspend fun step(): Boolean {
         val recovered = mutex.withLock {
+            val recovery=current?.optJSONArray("recoveryEffects")
+            if(recovery!=null)for(i in 0 until recovery.length()) {
+                val ref=recovery.getJSONObject(i);val id=ref.getString("effectId")
+                if(operations.containsKey(id))continue
+                val recorded=journal.loadOutcome(id,ref.getString("kind"))?:continue
+                val event=JSONObject(recorded);val accepted=ref.getJSONArray("acceptedEventTypes")
+                if((0 until accepted.length()).any {accepted.getString(it)==event.getString("type")}) {advance(event);return@withLock true}
+            }
             val effect = current?.getJSONObject("state")?.optJSONObject("pending") ?: return@withLock false
             val id = effect.getString("id")
             if (operations.containsKey(id)) return@withLock false
@@ -142,15 +150,21 @@ class MemoedRuntime(
             if (operations.containsKey(id) || !journal.claim(id,checked.getJSONObject("state").getLong("revision"))) return@withLock null
             if (effect.getString("kind") == "cancel_operation") operations[effect.getString("targetEffectId")]?.cancel()
             val encoded = effect.toString()
-            val task = scope.async(start = CoroutineStart.LAZY) { ports.execute(encoded, MemoedExecutionContext { checkInput(it) }) }
+            // A cancelled worker can still finish an atomic NonCancellable Store
+            // commit. Its typed return value must survive the Job's cancellation.
+            val outcome=CompletableDeferred<String>()
+            fun failure()=JSONObject().put("type","effect_failed").put("effectId",id).put("error","unknown").toString()
+            val task = scope.launch(start = CoroutineStart.LAZY) {
+                val event=try {ports.execute(encoded, MemoedExecutionContext { checkInput(it) })} catch (_: Exception) {failure()}
+                outcome.complete(event)
+            }
+            task.invokeOnCompletion {if(!outcome.isCompleted)outcome.complete(failure())}
             operations[id] = task
             // Both I/O and its completion collector belong to the host scope.
             // Cancelling a UI waiter must not invent an effect failure or lose
             // a later SDK result/reservation receipt.
             val completion = scope.async(start = CoroutineStart.LAZY) {
-                val event = try { task.await() } catch (_: Exception) {
-                    JSONObject().put("type", "effect_failed").put("effectId", id).put("error", "unknown").toString()
-                }
+                val event = outcome.await()
                 withContext(NonCancellable) {
                     journal.recordOutcome(encoded, event)
                     mutex.withLock {

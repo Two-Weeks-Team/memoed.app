@@ -64,7 +64,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
    if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
    const snapshot=await authority(),expected=loaded.state.revision;
-   const active=engine==='workflow'&&operations.has(loaded.state.pending?.id);
+   const active=engine==='collection'||operations.has(loaded.state.pending?.id);
    return accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
   });return api.run();},
   checkInput(measurement){return queue(async()=>{
@@ -77,6 +77,11 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
   send(event){return queue(()=>advance(copy(event)));},
   async step(){
    const started=await queue(async()=>{
+    for(const ref of current?.recoveryEffects??[]){
+     if(operations.has(ref.effectId))continue;
+     const recorded=await journal.loadOutcome(ref.effectId,ref.kind);
+     if(recorded&&ref.acceptedEventTypes.includes(recorded.type)){await advance(copy(recorded));return {recovered:true};}
+    }
     if(!current?.state.pending)return null;
     const pending=current.state.pending;
     if(operations.has(pending.id))return {claimed:false};
@@ -100,8 +105,8 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    if(!started||!started.claimed)return false;
    const {event}=await started.completion;
    await journal.recordOutcome(started.effect,copy(event));
-   operations.delete(started.effect.id);
    await queue(async()=>{
+    operations.delete(started.effect.id);
     // A late result is retained in the durable journal for reconciliation; it
     // cannot overwrite cancelled/invalidated state or cause another SDK call.
     if(engine==='workflow'&&current?.state.pending?.id!==started.effect.id&&event.type!=='reservation_committed'&&!(event.type==='host_completed'&&current?.state.interruptedHostEffectId===started.effect.id))return;
@@ -109,7 +114,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    });
    return true;
   },
-  async run(){for(let i=0;i<64;i++){if(!current?.state.pending||!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
+  async run(){for(let i=0;i<64;i++){if(!await api.step())return api.view;}throw new Error('HOST_PUMP_LIMIT');},
   async cancel(){await api.send({type:'cancel'});return api.run();}
  };
  return api;

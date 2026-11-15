@@ -788,6 +788,318 @@ fn a_late_cancel_failure_cannot_erase_a_known_sync_or_handoff_receipt() {
     }
 }
 #[test]
+fn purpose_consent_off_with_the_same_epoch_withholds_late_and_restored_receipts() {
+    for purpose in ["sync", "share"] {
+        for after_ack in [false, true] {
+            let r = begin(input(purpose, true));
+            let a = authority(&r, purpose == "sync", purpose == "share", false);
+            let mut r = prepare(&r, a);
+            let mut event = json!({"type":if purpose=="sync"{"sync_committed"}else{"handoff_accepted"},"effectId":r["effect"]["id"],"payloadSha256":r["effect"]["payloadSha256"],"receiptId":"historical-receipt"});
+            if purpose == "sync" {
+                event["serverSequence"] = json!(1);
+            }
+            if after_ack {
+                r = op(
+                    &r,
+                    "source_transfer_advance",
+                    Some(event.clone()),
+                    authority(&r, purpose == "sync", purpose == "share", false),
+                    20,
+                )["result"]
+                    .clone();
+            }
+            let mut off = authority(&r, false, false, true);
+            off["serverSequence"] = r["state"]["lastServerSequence"].clone();
+            let out = op(
+                &r,
+                if after_ack {
+                    "source_transfer_restore"
+                } else {
+                    "source_transfer_advance"
+                },
+                if after_ack { None } else { Some(event) },
+                off,
+                20,
+            );
+            assert_eq!(out["ok"], true, "{out}");
+            assert_eq!(
+                out["result"]["view"]["current"], false,
+                "{purpose}/after={after_ack}: {out}"
+            );
+            assert_eq!(out["result"]["state"]["receiptId"], "historical-receipt");
+            assert_eq!(out["result"]["view"]["delivered"], false);
+        }
+    }
+}
+fn cancelling_copy() -> (Value, Value, Value, Value) {
+    let mut spec = input("share", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let r = begin(spec);
+    let a = authority(&r, false, true, false);
+    let r = prepare(&r, a.clone());
+    let copy = r["effect"].clone();
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    let r = prepare(&r, a.clone());
+    let cancel = r["effect"].clone();
+    (r, a, copy, cancel)
+}
+#[test]
+fn cancellation_finished_does_not_query_a_copy_already_observed_and_cleaned() {
+    let (mut r, a, copy, cancel) = cancelling_copy();
+    let metadata = json!({"source":copy["source"],"originalSha256":copy["originalSha256"],"sha256":copy["originalSha256"],"bytes":copy["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"late-owned-copy"});
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_prepared","effectId":copy["id"],"copy":metadata})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    r = prepare(&out["result"], a.clone());
+    r=op(&r,"source_transfer_advance",Some(json!({"type":"copies_cleaned","effectId":r["effect"]["id"],"removedHandles":["late-owned-copy"]})),a.clone(),20)["result"].clone();
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancellation_finished","effectId":cancel["id"]})),
+        a,
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["result"]["view"]["phase"], "cancelled");
+    assert!(out["result"]["state"]["pending"].is_null(), "{out}");
+    assert_eq!(out["result"]["view"]["cleanupRequired"], false);
+}
+#[test]
+fn cancelled_copy_failure_preserves_cancellation_and_absent_receipt_settles_it() {
+    let (r, a, copy, cancel) = cancelling_copy();
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":copy["id"],"error":"unknown"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let r = out["result"].clone();
+    assert_eq!(r["state"]["pending"]["id"], cancel["id"]);
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancellation_finished","effectId":cancel["id"]})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    let r = prepare(&r, a.clone());
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_absent","effectId":r["effect"]["id"]})),
+        a,
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["result"]["view"]["phase"], "cancelled");
+    assert!(out["result"]["state"]["pending"].is_null());
+}
+#[test]
+fn a_lost_cancel_outcome_exposes_explicit_reconciliation_instead_of_permanent_cancelling() {
+    let (r, a, _, _) = cancelling_copy();
+    let out = op(&r, "source_transfer_restore", None, a.clone(), 20);
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["result"]["view"]["phase"], "unknown", "{out}");
+    let out = op(
+        &out["result"],
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        a,
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(
+        out["result"]["state"]["pending"]["kind"],
+        "query_original_copy"
+    );
+}
+fn two_originals() -> Value {
+    let mut spec = input("share", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let mut second = spec["sources"][0].clone();
+    second["id"] = json!("second-original");
+    spec["sources"].as_array_mut().unwrap().push(second);
+    let mut selection = spec["intent"]["selections"][0].clone();
+    selection["sourceId"] = json!("second-original");
+    spec["intent"]["selections"]
+        .as_array_mut()
+        .unwrap()
+        .push(selection);
+    begin(spec)
+}
+fn copied(effect: &Value, handle: &str) -> Value {
+    json!({"type":"original_copy_prepared","effectId":effect["id"],"copy":{"source":effect["source"],"originalSha256":effect["originalSha256"],"sha256":effect["originalSha256"],"bytes":effect["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":handle}})
+}
+#[test]
+fn late_copy_does_not_invalidate_an_older_inspection_or_complete_its_cleanup() {
+    let mut r = two_originals();
+    let mut a = authority(&r, false, true, false);
+    r = prepare(&r, a.clone());
+    let first = r["effect"].clone();
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(copied(&first, "first-copy")),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    a = authority(&r, false, true, false);
+    r = prepare(&r, a.clone());
+    let second = r["effect"].clone();
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":second["id"],"error":"unknown"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    r = prepare(&r, a.clone());
+    r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+    r = prepare(&r, a.clone());
+    let inspect = r["effect"].clone();
+    assert_eq!(inspect["kind"], "inspect_prepared_copies");
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(copied(&second, "second-copy")),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    a = authority(&r, false, true, false);
+    let out = op(&r, "source_transfer_prepare_effect", None, a.clone(), 20);
+    assert_eq!(out["ok"], true, "{out}");
+    r = out["result"].clone();
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(
+            json!({"type":"copy_cleanup_observed","effectId":inspect["id"],"remainingHandles":[]}),
+        ),
+        a.clone(),
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    r = out["result"].clone();
+    assert_eq!(r["view"]["cleanupRequired"], true);
+    assert_eq!(r["state"]["cleanupComplete"], false);
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    r = prepare(&r, a);
+    assert_eq!(r["effect"]["kind"], "cleanup_prepared_copies");
+    assert!(
+        r["effect"]["handles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("second-copy"))
+    );
+}
+#[test]
+fn cancelling_a_copy_at_the_command_limit_never_emits_a_twenty_fifth_command() {
+    let mut r = two_originals();
+    let mut a = authority(&r, false, true, false);
+    r = prepare(&r, a.clone());
+    let first = r["effect"].clone();
+    while r["state"]["outbox"].as_array().unwrap().len() < 23 {
+        r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+        r = prepare(&r, a.clone());
+    }
+    r = op(
+        &r,
+        "source_transfer_advance",
+        Some(copied(&first, "first-copy")),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    a = authority(&r, false, true, false);
+    r = prepare(&r, a.clone());
+    assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 24);
+    let out = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    r = out["result"].clone();
+    assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 24, "{r}");
+    assert_eq!(r["view"]["current"], false);
+    assert_eq!(r["view"]["cleanupRequired"], true);
+    let out = op(&r, "source_transfer_prepare_effect", None, a, 20);
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out["result"]["effect"].is_null());
+}
+#[test]
+fn late_copy_query_results_do_not_replace_the_next_copy_after_a_known_receipt() {
+    for found in [false, true] {
+        let mut r = two_originals();
+        let mut a = authority(&r, false, true, false);
+        r = prepare(&r, a.clone());
+        let first = r["effect"].clone();
+        r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+        r = prepare(&r, a.clone());
+        let query = r["effect"]["id"].clone();
+        r = op(
+            &r,
+            "source_transfer_advance",
+            Some(copied(&first, "first-copy")),
+            a,
+            20,
+        )["result"]
+            .clone();
+        a = authority(&r, false, true, false);
+        let next = r["state"]["pending"].clone();
+        let event = if found {
+            copied(&first, "first-copy")
+        } else {
+            json!({"type":"original_copy_absent","effectId":query})
+        };
+        let out = op(&r, "source_transfer_advance", Some(event), a, 20);
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["result"]["state"]["pending"], next);
+        assert_eq!(
+            out["result"]["state"]["preparedCopies"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+#[test]
 fn an_old_copy_failure_cannot_replace_the_reviewed_dispatch_with_a_receipt_query() {
     let copied = copied_original();
     let a = authority(&copied, false, true, false);
@@ -811,8 +1123,9 @@ fn an_old_copy_failure_cannot_replace_the_reviewed_dispatch_with_a_receipt_query
         a,
         20,
     );
+    assert_eq!(failed["ok"], true, "{failed}");
     assert_eq!(
-        failed["ok"], false,
-        "obsolete failure must be rejected: {failed}"
+        failed["result"]["state"]["pending"], r["state"]["pending"],
+        "obsolete failure must not replace the dispatch: {failed}"
     );
 }

@@ -372,6 +372,252 @@ fn current_store_auth(r: &Value) -> Value {
     json!({"ownerId":"owner1","sourceId":"s1","rowRevision":v["rowRevision"],"contentRevision":v["contentRevision"],"sourceEpoch":v["sourceEpoch"],"deleted":matches!(s["source"]["status"].as_str(),Some("deleted"|"access_revoked")),"observedAtMs":20})
 }
 #[test]
+fn receipt_absence_does_not_discard_a_later_exact_owned_commit() {
+    for retry_first in [false, true] {
+        let mut r = prepare(&ack(&prepare(&ingested())));
+        let original = r["state"]["pending"].clone();
+        let known = receipt(&r);
+        r = op(&r, "source_restore", None, auth(&r), 20)["result"].clone();
+        r = prepare(&r);
+        r = send(
+            &r,
+            json!({"type":"receipt_absent","effectId":r["state"]["pending"]["id"]}),
+        );
+        if retry_first {
+            r = send(&r, json!({"type":"retry"}));
+            r = prepare(&r);
+        }
+        let out = op(
+            &r,
+            "source_advance",
+            Some(json!({"type":"receipt","effectId":original["id"],"receipt":known})),
+            current_store_auth(&r),
+            20,
+        );
+        assert_eq!(out["ok"], true, "retry={retry_first}: {out}");
+        r = out["result"].clone();
+        assert_eq!(r["view"]["saved"], true);
+        assert_eq!(r["state"]["pending"]["kind"], "apply_index");
+        r = ack(&prepare(&r));
+        assert_eq!(r["view"]["indexed"], true);
+    }
+}
+
+#[test]
+fn tombstone_purge_remains_recoverable_after_cancel_or_deadline() {
+    for kind in ["delete", "revoke"] {
+        for cancelled in [false, true] {
+            for lost_commit_ack in [false, true] {
+                let mut r = prepare(&begin(
+                    json!({"type":kind,"source":source(),"recordedAtMs":1100}),
+                ));
+                let known = receipt(&r);
+                if !lost_commit_ack {
+                    r = ack(&r);
+                }
+                let now = if cancelled { 20 } else { 1000 };
+                let mut a = current_store_auth(&r);
+                a["observedAtMs"] = json!(now);
+                r = if cancelled {
+                    op(
+                        &r,
+                        "source_advance",
+                        Some(json!({"type":"cancel"})),
+                        a.clone(),
+                        now,
+                    )
+                } else {
+                    op(&r, "source_restore", None, a.clone(), now)
+                }["result"]
+                    .clone();
+                assert_eq!(
+                    r["view"]["phase"],
+                    if cancelled { "cancelled" } else { "expired" }
+                );
+                let out = op(&r, "source_restore", None, a.clone(), now);
+                assert_eq!(out["ok"], true, "{out}");
+                r = out["result"].clone();
+                let out = op(&r, "source_prepare_effect", None, a.clone(), now);
+                assert_eq!(out["ok"], true, "{out}");
+                r = out["result"].clone();
+                if lost_commit_ack {
+                    assert_eq!(r["effect"]["kind"], "query_receipt", "{r}");
+                    let out = op(
+                        &r,
+                        "source_advance",
+                        Some(
+                            json!({"type":"receipt_found","effectId":r["effect"]["id"],"receipt":known}),
+                        ),
+                        a.clone(),
+                        now,
+                    );
+                    assert_eq!(out["ok"], true, "{out}");
+                    r = out["result"].clone();
+                    r = op(&r, "source_prepare_effect", None, a.clone(), now)["result"].clone();
+                }
+                assert_eq!(
+                    r["effect"]["kind"], "apply_index",
+                    "{kind}/cancel={cancelled}/lost={lost_commit_ack}: {r}"
+                );
+                assert_eq!(r["effect"]["removeOriginal"], true);
+                let out = op(
+                    &r,
+                    "source_advance",
+                    Some(
+                        json!({"type":"receipt","effectId":r["effect"]["id"],"receipt":receipt(&r)}),
+                    ),
+                    a,
+                    now,
+                );
+                assert_eq!(out["ok"], true, "{out}");
+                assert_eq!(out["result"]["view"]["purged"], true);
+                assert_eq!(
+                    out["result"]["view"]["phase"],
+                    if cancelled { "cancelled" } else { "expired" }
+                );
+            }
+        }
+    }
+}
+#[test]
+fn a_terminal_tombstone_at_the_command_cap_keeps_its_phase_after_restore_and_late_purge() {
+    for kind in ["delete", "revoke"] {
+        for cancelled in [false, true] {
+            let mut r = prepare(&ack(&prepare(&begin(
+                json!({"type":kind,"source":source(),"recordedAtMs":1100}),
+            ))));
+            let index_id = r["effect"]["id"].clone();
+            let index_receipt = receipt(&r);
+            while r["state"]["outbox"].as_array().unwrap().len() < 24 {
+                let out = op(&r, "source_restore", None, auth(&r), 20);
+                assert_eq!(out["ok"], true, "{out}");
+                r = prepare(&out["result"]);
+            }
+            let now = if cancelled { 20 } else { 1000 };
+            let mut a = auth(&r);
+            a["observedAtMs"] = json!(now);
+            let phase = if cancelled { "cancelled" } else { "expired" };
+            let out = if cancelled {
+                op(
+                    &r,
+                    "source_advance",
+                    Some(json!({"type":"cancel"})),
+                    a.clone(),
+                    now,
+                )
+            } else {
+                op(&r, "source_restore", None, a.clone(), now)
+            };
+            assert_eq!(out["ok"], true, "{out}");
+            r = out["result"].clone();
+            assert_eq!(r["view"]["phase"], phase);
+            let out = op(&r, "source_restore", None, a.clone(), now);
+            assert_eq!(out["ok"], true, "{out}");
+            r = out["result"].clone();
+            assert_eq!(r["view"]["phase"], phase, "{kind}: {r}");
+            assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 24);
+            assert_eq!(r["view"]["recoveryRequired"], true);
+            assert!(r["state"]["pending"].is_null());
+            let out = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"receipt","effectId":index_id,"receipt":index_receipt})),
+                a,
+                now,
+            );
+            assert_eq!(out["ok"], true, "{out}");
+            assert_eq!(out["result"]["view"]["phase"], phase);
+            assert_eq!(out["result"]["view"]["purged"], true);
+            assert_eq!(out["result"]["view"]["recoveryRequired"], false);
+        }
+    }
+}
+#[test]
+fn stopping_after_receipt_absence_keeps_the_tombstone_reconciliation_identity() {
+    for kind in ["delete", "revoke"] {
+        for cancelled in [false, true] {
+            let mut r = prepare(&begin(
+                json!({"type":kind,"source":source(),"recordedAtMs":1100}),
+            ));
+            let known = receipt(&r);
+            r = op(&r, "source_restore", None, auth(&r), 20)["result"].clone();
+            r = prepare(&r);
+            r = send(
+                &r,
+                json!({"type":"receipt_absent","effectId":r["effect"]["id"]}),
+            );
+            let now = if cancelled { 20 } else { 1000 };
+            let mut base = auth(&r);
+            base["observedAtMs"] = json!(now);
+            r = op(
+                &r,
+                if cancelled {
+                    "source_advance"
+                } else {
+                    "source_restore"
+                },
+                if cancelled {
+                    Some(json!({"type":"cancel"}))
+                } else {
+                    None
+                },
+                base,
+                now,
+            )["result"]
+                .clone();
+            assert_eq!(r["view"]["recoveryRequired"], true, "{r}");
+            let mut current = current_store_auth(&r);
+            current["observedAtMs"] = json!(now);
+            r = op(&r, "source_restore", None, current.clone(), now)["result"].clone();
+            r = op(&r, "source_prepare_effect", None, current.clone(), now)["result"].clone();
+            assert_eq!(r["effect"]["kind"], "query_receipt", "{r}");
+            r = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"receipt_found","effectId":r["effect"]["id"],"receipt":known})),
+                current.clone(),
+                now,
+            )["result"]
+                .clone();
+            r = op(&r, "source_prepare_effect", None, current.clone(), now)["result"].clone();
+            assert_eq!(r["effect"]["kind"], "apply_index", "{r}");
+            let out = op(
+                &r,
+                "source_advance",
+                Some(json!({"type":"receipt","effectId":r["effect"]["id"],"receipt":receipt(&r)})),
+                current,
+                now,
+            );
+            assert_eq!(out["ok"], true, "{out}");
+            assert_eq!(out["result"]["view"]["purged"], true);
+        }
+    }
+}
+#[test]
+fn a_late_receipt_query_cannot_replace_the_next_stage_after_an_exact_ack() {
+    for found in [false, true] {
+        let mut r = prepare(&ingested());
+        let first = r["state"]["pending"].clone();
+        let known = receipt(&r);
+        r = op(&r, "source_restore", None, auth(&r), 20)["result"].clone();
+        r = prepare(&r);
+        let query = r["effect"]["id"].clone();
+        r = send(
+            &r,
+            json!({"type":"receipt","effectId":first["id"],"receipt":known}),
+        );
+        let next = r["state"]["pending"].clone();
+        let event = if found {
+            json!({"type":"receipt_found","effectId":query,"receipt":known})
+        } else {
+            json!({"type":"receipt_absent","effectId":query})
+        };
+        let out = op(&r, "source_advance", Some(event), auth(&r), 20);
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["result"]["state"]["pending"], next);
+    }
+}
+#[test]
 fn unknown_source_commit_reconciles_against_the_actual_new_store_row() {
     for kind in ["ingest", "correct_text", "delete", "revoke"] {
         let mut mutation = json!({"type":kind,"source":source()});

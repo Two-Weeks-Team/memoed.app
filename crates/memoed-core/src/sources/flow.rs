@@ -332,7 +332,9 @@ fn view(s: &SourceState) -> SourceView {
         indexed: s.indexed && s.phase == SourcePhase::Complete,
         purged: s.indexed && removed(&s.source),
         can_retry: s.phase == SourcePhase::Paused && s.retry.is_some() && s.outbox.len() < 24,
-        recovery_required: s.uncertain.is_some() || (s.committed && !s.indexed),
+        recovery_required: s.uncertain.is_some()
+            || (s.committed && !s.indexed)
+            || tombstone_cleanup(s),
         reason: s.reason.clone(),
     }
 }
@@ -362,8 +364,10 @@ fn key(s: &SourceState, stage: &str) -> String {
 }
 fn enqueue(s: &mut SourceState, effect: SourceEffect) -> CoreResult<()> {
     if s.outbox.len() >= 24 {
-        s.phase = SourcePhase::Paused;
-        s.reason = Some("local_attempt_limit".into());
+        if matches!(s.phase, SourcePhase::Running | SourcePhase::Paused) {
+            s.phase = SourcePhase::Paused;
+            s.reason = Some("local_attempt_limit".into());
+        }
         s.pending = None;
         return Ok(());
     }
@@ -417,6 +421,95 @@ fn index_effect(s: &SourceState) -> CoreResult<SourceEffect> {
         remove_original: o.remove_original,
         purge_scopes: o.purge_scopes,
     })
+}
+// A dispatched tombstone TX may need only receipt inspection and deletion of
+// its owned derived data after the user's business operation has ended.
+fn tombstone_cleanup(s: &SourceState) -> bool {
+    removed(&s.source)
+        && !s.indexed
+        && s.outbox
+            .iter()
+            .any(|c| c.claimed && matches!(c.effect, SourceEffect::CommitSource { .. }))
+}
+fn cleanup_effect(s: &SourceState, effect: &SourceEffect) -> bool {
+    tombstone_cleanup(s)
+        && match effect {
+            SourceEffect::ApplyIndex {
+                remove_original, ..
+            } => *remove_original,
+            SourceEffect::QueryReceipt { target_id, .. } => s.outbox.iter().any(|c| {
+                c.effect.id() == target_id
+                    && c.claimed
+                    && matches!(
+                        c.effect,
+                        SourceEffect::CommitSource { .. } | SourceEffect::ApplyIndex { .. }
+                    )
+            }),
+            _ => false,
+        }
+}
+fn retain_tombstone_target(s: &mut SourceState) {
+    if tombstone_cleanup(s) && s.uncertain.is_none() {
+        s.uncertain = s.retry.take().or_else(|| {
+            s.outbox
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.claimed
+                        && !c.acknowledged
+                        && matches!(
+                            c.effect,
+                            SourceEffect::CommitSource { .. } | SourceEffect::ApplyIndex { .. }
+                        )
+                })
+                .map(|c| c.effect.clone())
+        });
+    } else {
+        s.retry = None;
+    }
+}
+fn ensure_tombstone_cleanup(
+    s: &mut SourceState,
+    a: &SourceAuthority,
+    now: u64,
+    query_retry: bool,
+) -> CoreResult<()> {
+    // Also read older terminal journals whose retry pointer was lost: the
+    // immutable claimed outbox still identifies the exact receipt to inspect.
+    if tombstone_cleanup(s) && s.pending.is_none() && s.uncertain.is_none() && s.retry.is_none() {
+        retain_tombstone_target(s);
+    }
+    if !tombstone_cleanup(s)
+        || !authority_matches(s, a, now)
+        || s.pending.is_some()
+        || s.outbox.len() >= 24
+    {
+        return Ok(());
+    }
+    if s.uncertain.is_none()
+        && let Some(retry) = &s.retry
+    {
+        if matches!(retry, SourceEffect::ApplyIndex { .. }) {
+            s.retry = None;
+        } else if query_retry {
+            s.uncertain = s.retry.take();
+        } else {
+            return Ok(());
+        }
+    }
+    let effect = if let Some(target) = s.uncertain.as_ref() {
+        SourceEffect::QueryReceipt {
+            id: next_id(s),
+            idempotency_key: key(s, "receipt"),
+            target_id: target.id().into(),
+            target_key: target.key().into(),
+        }
+    } else if s.committed {
+        index_effect(s)?
+    } else {
+        return Ok(());
+    };
+    enqueue(s, effect)
 }
 fn validate_state(s: &SourceState) -> CoreResult<()> {
     validate_source(&s.source)?;
@@ -533,7 +626,7 @@ fn validate_state(s: &SourceState) -> CoreResult<()> {
     }
     if let Some(p) = &s.pending
         && (!s.outbox.iter().any(|c| c.effect == *p && !c.acknowledged)
-            || s.phase != SourcePhase::Running)
+            || (s.phase != SourcePhase::Running && !cleanup_effect(s, p)))
     {
         return Err(invalid());
     }
@@ -577,7 +670,8 @@ fn authority_matches(s: &SourceState, a: &SourceAuthority, now: u64) -> bool {
                     s.pending,
                     Some(SourceEffect::CommitSource { .. })
                         | Some(SourceEffect::QueryReceipt { .. })
-                ) || matches!(s.uncertain, Some(SourceEffect::CommitSource { .. }))))
+                ) || matches!(s.uncertain, Some(SourceEffect::CommitSource { .. }))
+                    || matches!(s.retry, Some(SourceEffect::CommitSource { .. }))))
     }
 }
 fn gate(s: &mut SourceState, now: u64, clock: &str, a: &SourceAuthority) {
@@ -609,7 +703,7 @@ fn gate(s: &mut SourceState, now: u64, clock: &str, a: &SourceAuthority) {
         }
         s.phase = phase;
         s.reason = Some(reason.into());
-        s.retry = None;
+        retain_tombstone_target(s);
     }
 }
 pub fn begin_source(spec: SourceRunSpec) -> CoreResult<SourceResult> {
@@ -763,7 +857,11 @@ pub fn prepare_source_effect(
 ) -> CoreResult<SourceResult> {
     check(&s, expected, now, clock)?;
     gate(&mut s, now, clock, &a);
-    let effect = if let Some(p) = s.pending.as_ref() {
+    ensure_tombstone_cleanup(&mut s, &a, now, true)?;
+    let executable = s.phase == SourcePhase::Running
+        || (authority_matches(&s, &a, now)
+            && s.pending.as_ref().is_some_and(|p| cleanup_effect(&s, p)));
+    let effect = if let Some(p) = s.pending.as_ref().filter(|_| executable) {
         let c = s
             .outbox
             .iter_mut()
@@ -847,12 +945,26 @@ fn acknowledge(
     let c = s
         .outbox
         .iter_mut()
-        .find(|c| c.effect == *effect && c.claimed && !c.acknowledged)
+        .find(|c| c.effect == *effect && c.claimed)
         .ok_or_else(invalid)?;
+    if c.acknowledged {
+        return Ok(());
+    }
     c.acknowledged = true;
+    for command in &mut s.outbox {
+        if command.claimed && command.effect.key() == effect.key() {
+            command.acknowledged = true;
+        }
+    }
     // A failed transport leaves the write uncertain, not undone. A matching
     // receipt resolves that pause after the authority/deadline gate above.
-    if s.phase == SourcePhase::Paused && s.uncertain.as_ref() == Some(effect) {
+    if s.phase == SourcePhase::Paused
+        && (s
+            .uncertain
+            .as_ref()
+            .is_some_and(|e| e.key() == effect.key())
+            || s.retry.as_ref().is_some_and(|e| e.key() == effect.key()))
+    {
         s.phase = SourcePhase::Running;
         s.reason = None;
     }
@@ -891,52 +1003,63 @@ pub fn advance_source(
     // Record a matching completed I/O even if cancellation/authority won the race.
     // The gate then prevents any newly emitted work or latest-result publication.
     let old_phase = s.phase;
+    let receipt_absent = matches!(&event, SourceEvent::ReceiptAbsent { .. });
     match event {
         SourceEvent::Receipt { effect_id, receipt } => {
             let effect = s
                 .outbox
                 .iter()
-                .find(|c| c.effect.id() == effect_id && c.claimed && !c.acknowledged)
+                .find(|c| c.effect.id() == effect_id && c.claimed)
                 .ok_or_else(invalid)?
                 .effect
                 .clone();
-            if s.pending.as_ref() != Some(&effect) && s.uncertain.as_ref() != Some(&effect) {
-                return Err(invalid());
-            }
             gate(&mut s, now, clock, &a);
             acknowledge(&mut s, &effect, &receipt)?;
         }
         SourceEvent::ReceiptFound { effect_id, receipt } => {
-            let pending = s.pending.as_ref().ok_or_else(invalid)?;
-            if pending.id() != effect_id || !matches!(pending, SourceEffect::QueryReceipt { .. }) {
-                return Err(invalid());
-            }
             let command = s
                 .outbox
                 .iter_mut()
-                .find(|c| c.effect.id() == effect_id && c.claimed && !c.acknowledged)
+                .find(|c| c.effect.id() == effect_id && c.claimed)
                 .ok_or_else(invalid)?;
+            let SourceEffect::QueryReceipt { target_id, .. } = &command.effect else {
+                return Err(invalid());
+            };
+            let target_id = target_id.clone();
             command.acknowledged = true;
-            let target = s.uncertain.clone().ok_or_else(invalid)?;
+            let target = s
+                .outbox
+                .iter()
+                .find(|c| c.effect.id() == target_id && c.claimed)
+                .ok_or_else(invalid)?
+                .effect
+                .clone();
             gate(&mut s, now, clock, &a);
             acknowledge(&mut s, &target, &receipt)?;
         }
         SourceEvent::ReceiptAbsent { effect_id } => {
-            if !matches!(&s.pending,Some(SourceEffect::QueryReceipt{id,..}) if id==&effect_id) {
-                return Err(invalid());
-            }
+            let current =
+                matches!(&s.pending,Some(SourceEffect::QueryReceipt{id,..}) if id==&effect_id);
             let command = s
                 .outbox
                 .iter_mut()
-                .find(|c| c.effect.id() == effect_id && c.claimed && !c.acknowledged)
+                .find(|c| {
+                    c.effect.id() == effect_id
+                        && c.claimed
+                        && matches!(c.effect, SourceEffect::QueryReceipt { .. })
+                })
                 .ok_or_else(invalid)?;
             command.acknowledged = true;
             gate(&mut s, now, clock, &a);
-            s.pending = None;
-            if s.phase == SourcePhase::Running {
+            if current {
+                s.pending = None;
+            }
+            if current && (s.phase == SourcePhase::Running || tombstone_cleanup(&s)) {
                 s.retry = s.uncertain.take();
-                s.phase = SourcePhase::Paused;
-                s.reason = Some("receipt_absent_explicit_retry_required".into());
+                if s.phase == SourcePhase::Running {
+                    s.phase = SourcePhase::Paused;
+                    s.reason = Some("receipt_absent_explicit_retry_required".into());
+                }
             }
         }
         SourceEvent::EffectFailed {
@@ -977,7 +1100,7 @@ pub fn advance_source(
             if s.phase != SourcePhase::Complete {
                 s.phase = SourcePhase::Cancelled;
                 s.reason = Some("cancelled".into());
-                s.retry = None;
+                retain_tombstone_target(&mut s);
             }
         }
         SourceEvent::Retry {} => {
@@ -993,14 +1116,18 @@ pub fn advance_source(
         }
         SourceEvent::Tick {} => gate(&mut s, now, clock, &a),
     }
-    // A terminal state cannot be revived by a late receipt.
+    // A terminal state cannot resume business writes. Its already-dispatched
+    // tombstone may still require bounded receipt inspection and local purge.
     if matches!(
         old_phase,
         SourcePhase::Cancelled | SourcePhase::Expired | SourcePhase::Invalidated
     ) {
         s.phase = old_phase;
-        s.pending = None;
+        if !s.pending.as_ref().is_some_and(|p| cleanup_effect(&s, p)) {
+            s.pending = None;
+        }
     }
+    ensure_tombstone_cleanup(&mut s, &a, now, !receipt_absent)?;
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;
@@ -1016,7 +1143,10 @@ pub fn restore_source(
 ) -> CoreResult<SourceResult> {
     check(&s, expected, now, clock)?;
     gate(&mut s, now, clock, &a);
-    if s.phase == SourcePhase::Running || s.phase == SourcePhase::Paused {
+    if s.phase == SourcePhase::Running
+        || s.phase == SourcePhase::Paused
+        || (tombstone_cleanup(&s) && authority_matches(&s, &a, now))
+    {
         if let Some(p) = &s.pending
             && s.outbox
                 .iter()
@@ -1037,8 +1167,10 @@ pub fn restore_source(
         if s.pending.is_none()
             && let Some(target) = s.uncertain.clone()
         {
-            s.phase = SourcePhase::Running;
-            s.reason = Some("reconciling_receipt".into());
+            if matches!(s.phase, SourcePhase::Running | SourcePhase::Paused) {
+                s.phase = SourcePhase::Running;
+                s.reason = Some("reconciling_receipt".into());
+            }
             let effect = SourceEffect::QueryReceipt {
                 id: next_id(&s),
                 idempotency_key: key(&s, "receipt"),
@@ -1048,6 +1180,7 @@ pub fn restore_source(
             enqueue(&mut s, effect)?;
         }
     }
+    ensure_tombstone_cleanup(&mut s, &a, now, true)?;
     s.revision = inc(s.revision)?;
     if clock == s.spec.clock_domain {
         s.last_now_ms = now;

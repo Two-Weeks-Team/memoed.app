@@ -66,6 +66,24 @@ test('a crash after durable SDK completion recovers that event once without invo
  assert.equal(recovered.state.ledger.committed,2);assert.equal(recovered.state.ledger.unknown,0);
  assert.equal(h.j.outcomes.filter(row=>row.effect.kind==='invoke_sdk').length,2);
 });
+test('restart replays a durably recorded non-pending reservation receipt after cancellation',async()=>{
+ const h=setup(),execute=h.ports.execute;let entered,finish;
+ const waiting=new Promise(resolve=>{entered=resolve;});
+ h.ports.execute=async(effect,context)=>{
+  if(effect.kind!=='reserve_attempts')return execute(effect,context);
+  entered();return new Promise(resolve=>{finish=()=>resolve({type:'reservation_committed',effectId:effect.id,receiptId:'late-durable-reservation'});});
+ };
+ await h.r.start(fixture.spec,fixture.configuration);const running=h.r.run();await waiting;
+ await h.r.cancel();assert.equal(h.r.view.status,'cancelled');
+ const commit=h.j.commit;let crashed=false;
+ h.j.commit=async(expected,result)=>{if(!crashed&&result.state.reservations.some(r=>r.receiptId==='late-durable-reservation')){crashed=true;throw new Error('CRASH_AFTER_LATE_OUTCOME');}return commit(expected,result);};
+ finish();await assert.rejects(running,/CRASH_AFTER_LATE_OUTCOME/);
+ const restored=createMemoedRuntime({core,ports:h.ports,journal:h.j,clock:()=>h.now});await restored.restore(fixture.spec.runId);await restored.run();
+ assert.equal(restored.view.status,'cancelled');assert.equal(restored.state.ledger.unknown,0);
+ assert.equal(restored.state.reservations[0].receiptId,'late-durable-reservation');assert.equal(h.sdkCalls,0);
+ const released=h.j.outcomes.filter(row=>row.effect.kind==='release_reservation').length;
+ await restored.refresh();assert.equal(h.j.outcomes.filter(row=>row.effect.kind==='release_reservation').length,released);
+});
 test('read-only input diagnostics never collide with a recorded measurement recovered after a crash',async()=>{
  const h=setup(),execute=h.ports.execute;
  h.ports.execute=async(effect,context)=>{
