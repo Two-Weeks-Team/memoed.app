@@ -19,6 +19,7 @@ files.update({name: ROOT / 'adapters/web' / name for name in ('memoed.mjs', 'run
 files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm')})
 files['example.json'] = ROOT / 'fixtures/core/runtime-content.json'
 files['native-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-native-sdk-proof.json'
+files['source-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-source-sdk-proof.json'
 for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm'):
     if hashlib.sha256(files[name].read_bytes()).hexdigest() != identity['assets'][name]:
         raise SystemExit('Generated asset hash changed: ' + name)
