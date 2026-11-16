@@ -1,0 +1,11 @@
+{
+  "name": "memoed-authority-dependencies",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Locked dependency preparation for M1-03; server entrypoint is not implemented",
+  "engines": {"node": "26.13.1", "npm": "11.20.0"},
+  "packageManager": "npm@11.20.0",
+  "dependencies": {"firebase-admin": "14.5.1"},
+  "overrides": {"@grpc/grpc-js": "1.14.7"}
+}

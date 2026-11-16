@@ -3,7 +3,7 @@ set -euo pipefail
 mkdir -p target/core-java
 case "$(uname -s)" in
  Darwin)
-  jdk="$(/usr/libexec/java_home)"
+  jdk="${JAVA_HOME:-$(/usr/libexec/java_home)}"
   platform=darwin
   libname=libmemoed_jni.dylib
   shared=-dynamiclib
@@ -16,6 +16,9 @@ case "$(uname -s)" in
   ;;
  *) echo 'Use check_consumers.py for the Windows DLL consumer'; exit 1;;
 esac
+export JAVA_HOME="$jdk"
+export PATH="$jdk/bin:$PATH"
+java -version
 cc -std=c11 -Wall -Wextra -Werror adapters/native/smoke.c -L target/debug -lmemoed_native -Wl,-rpath,"$PWD/target/debug" -o target/core-c
 target/core-c
 cc -std=c11 -Wall -Wextra -Werror -fPIC "$shared" -I "$jdk/include" -I "$jdk/include/$platform" adapters/android/memoed_jni.c -L target/debug -lmemoed_native -Wl,-rpath,"$PWD/target/debug" -o "target/debug/$libname"
