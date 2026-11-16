@@ -1,3 +1,4 @@
+import {trackedDiffDigest} from './git_digest.mjs';
 import {syntheticTokenMeasurement} from './synthetic_token_measurement.mjs';
 /** Independent lifecycle invariants across actual CLI and WASM. SDK/Store ports
  * are synthetic; this campaign performs no provider calls or account access. */
@@ -89,5 +90,5 @@ for(let seed=1;seed<=count;seed++){
 const raw=results.map(r=>JSON.stringify(r)).join('\n')+'\n';await writeFile(directory+'/results.jsonl',raw);
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const sourceHashes={};for(const file of ['Cargo.lock','adapters/web/runtime.mjs','scripts/core/synthetic_token_measurement.mjs','target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),'adapters/web/pkg/memoed_wasm_bg.wasm'])sourceHashes[file]=sha(await readFile(root+file));
-const summary={sourceHead:execFileSync('git',['rev-parse','HEAD'],{cwd:root}).toString().trim(),trackedDiffSha256:sha(execFileSync('git',['diff','--binary','HEAD'],{cwd:root})),sourceHashes,runnerSha256:sha(await readFile(fileURLToPath(import.meta.url))),startedAt,finishedAt:new Date().toISOString(),seeds:count,uniqueSyntheticInputs:count,executions:count*2,transports:['actual CLI','actual WASM'],providerCalls:0,authority:'synthetic',failures,resultsSha256:sha(raw),cases:Object.fromEntries(kinds.map(k=>[k,results.filter(r=>r.kind===k).length]))};
+const summary={sourceHead:execFileSync('git',['rev-parse','HEAD'],{cwd:root}).toString().trim(),trackedDiffSha256:await trackedDiffDigest(root),sourceHashes,runnerSha256:sha(await readFile(fileURLToPath(import.meta.url))),startedAt,finishedAt:new Date().toISOString(),seeds:count,uniqueSyntheticInputs:count,executions:count*2,transports:['actual CLI','actual WASM'],providerCalls:0,authority:'synthetic',failures,resultsSha256:sha(raw),cases:Object.fromEntries(kinds.map(k=>[k,results.filter(r=>r.kind===k).length]))};
 await writeFile(directory+'/summary.json',JSON.stringify(summary,null,2)+'\n');console.log(JSON.stringify(summary));if(failures)process.exitCode=1;

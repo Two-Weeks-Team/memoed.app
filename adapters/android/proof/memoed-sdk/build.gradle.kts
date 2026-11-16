@@ -32,4 +32,4 @@ dependencies {
     implementation("com.google.firebase:firebase-ai-ondevice:16.0.0-beta08")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }
-dependencyLocking { lockAllConfigurations() }
+dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
