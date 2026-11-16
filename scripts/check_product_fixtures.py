@@ -146,7 +146,10 @@ def validate(root, manifest, purpose='dev'):
     expected = {p.relative_to(root).as_posix() for base in ASSET_ROOTS for p in (root / base).rglob('*') if p.is_file()}
     if set(paths) != expected:
         errors.append('asset closure mismatch: missing/extra ' + str(sorted(set(paths) ^ expected)))
+    authored_languages={'ko.wav':['ko'],'ko.txt':['ko'],'en.wav':['en'],'en.txt':['en'],'COPYING':['en'],'NOTICE.md':['en'],'generation.json':['ko','en'],'speech-sources.tar.gz':['ko','en']}
     for asset in assets:
+        if asset['path'].startswith('preview/public/first-value/') and asset['language'] != authored_languages.get(PurePosixPath(asset['path']).name):
+            errors.append('authored asset language declaration: ' + asset['path'])
         try:
             data = exact_path(root, asset['path']).read_bytes()
             if len(data) != asset['bytes'] or hashlib.sha256(data).hexdigest() != asset['sha256']:

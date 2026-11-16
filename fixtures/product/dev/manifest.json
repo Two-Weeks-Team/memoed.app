@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baselineId": "memoed-v55-m0-04.3",
+  "baselineId": "memoed-v55-m0-04.4",
   "namespace": "product-dev",
   "synthetic": true,
   "purpose": "Internal acceptance fixtures; not independent held-out, personal activity or live inference",
@@ -686,7 +686,6 @@
     {
       "path": "preview/public/first-value/COPYING",
       "language": [
-        "ko",
         "en"
       ],
       "bytes": 35147,
@@ -697,7 +696,6 @@
     {
       "path": "preview/public/first-value/NOTICE.md",
       "language": [
-        "ko",
         "en"
       ],
       "bytes": 2545,
@@ -712,7 +710,6 @@
       "role": "source-original",
       "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
       "language": [
-        "ko",
         "en"
       ]
     },
@@ -723,7 +720,6 @@
       "role": "source-original",
       "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
       "language": [
-        "ko",
         "en"
       ]
     },
@@ -745,8 +741,7 @@
       "role": "source-original",
       "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
       "language": [
-        "ko",
-        "en"
+        "ko"
       ]
     },
     {
@@ -756,8 +751,7 @@
       "role": "source-original",
       "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
       "language": [
-        "ko",
-        "en"
+        "ko"
       ]
     },
     {
