@@ -1,0 +1,1166 @@
+{
+  "schemaVersion": 1,
+  "baselineId": "memoed-v55-m0-04.2",
+  "namespace": "product-dev",
+  "synthetic": true,
+  "purpose": "Internal acceptance fixtures; not independent held-out, personal activity or live inference",
+  "schema": "fixtures/schema/product.schema.json",
+  "traceability": "fixtures/product/traceability.json",
+  "sourceCommit": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0",
+  "languages": [
+    "ko",
+    "en"
+  ],
+  "hosts": [
+    "ios",
+    "android",
+    "chrome",
+    "mac",
+    "win"
+  ],
+  "sources": [
+    {
+      "id": "first-voice",
+      "revision": 1,
+      "kind": "voice",
+      "original": {
+        "ko": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+        "en": "Quiet waves at Gangmun. Bring a notebook next weekend."
+      },
+      "analysis": "ready",
+      "originalAvailable": true,
+      "occurredAt": null,
+      "place": null,
+      "media": {
+        "ko": "/first-value/ko.wav",
+        "en": "/first-value/en.wav"
+      },
+      "anchor": {
+        "ko": {
+          "startMs": 0,
+          "endMs": 5900
+        },
+        "en": {
+          "startMs": 0,
+          "endMs": 3714
+        }
+      },
+      "provenance": "synthetic-self-recording-example",
+      "rights": "Authored fixture text: MIT; generated WAV originals: GPL-3.0-or-later with complete corresponding sources/notice/license in preview/public/first-value",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "id": "first-note",
+      "revision": 1,
+      "kind": "note",
+      "original": {
+        "ko": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+        "en": "Quiet waves at Gangmun. Bring a notebook next weekend."
+      },
+      "analysis": "ready",
+      "originalAvailable": true,
+      "occurredAt": null,
+      "place": null,
+      "provenance": "synthetic-self-recording-example",
+      "rights": "Authored fixture text: MIT; generated WAV originals: GPL-3.0-or-later with complete corresponding sources/notice/license in preview/public/first-value",
+      "language": [
+        "ko",
+        "en"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "path": "preview/public/media/brand/manifest.json",
+      "bytes": 2979,
+      "sha256": "8173b34e3518a13336600625cf5e853e32d6bb40d5a58348e3cd5adb5c162563",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/brand/memoed-badge-color.svg",
+      "bytes": 493,
+      "sha256": "9ddf1be928941d69f7d20297ffcc2502973568265444bc2ae88b6f85d220c621",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/brand/memoed-badge.svg",
+      "bytes": 378,
+      "sha256": "3bb67a800370a9b79eb798ca5cbf9d065fa190c9751731b61ea1d02e238d2c0a",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/brand/memoed-nib-color.svg",
+      "bytes": 452,
+      "sha256": "6e7ca4d365022cb0aaf36551a67340f948acfbd74fd8e0faee59da3b98f1cfe2",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/brand/memoed-nib.svg",
+      "bytes": 432,
+      "sha256": "e53ff415dc815efe020a90620ddc930aa71a3a10dbbc793a9eee70d953e57dc3",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/capture/manifest.json",
+      "bytes": 3613,
+      "sha256": "735c10eaa7533b1962b014c4df5e19a72438cca6dd91bc216cc6fc325839c27f",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/capture/parking.webp",
+      "bytes": 265168,
+      "sha256": "9776f3b067b05081e90ce3e10eba05be4a8e9bfdd5511ae1d44ad22e6803e8d5",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/capture/room.webp",
+      "bytes": 78844,
+      "sha256": "238cb856a6aa38379fc6a8d8ecc2d731939e76bf93ebd794d5d2b2f13935fcf6",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/capture/terrain-map.webp",
+      "bytes": 41186,
+      "sha256": "1be51856762d9749f41fbe774e446ac011093c8bee64941a41a79a0b35c27f37",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/gangmun-0817-thumb.jpg",
+      "bytes": 54619,
+      "sha256": "f98d570dacf9fed8ff9277c3d3a071b59b7b34d4341530e0f4cc67e8f578b5eb",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/gangmun-0817.jpg",
+      "bytes": 149250,
+      "sha256": "c332a3adcc84c3668a512ee06aeec234bec50153fda5275b73bd956eb3d42b54",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/gyeongpo-0816-thumb.jpg",
+      "bytes": 29508,
+      "sha256": "4f708ea42adbb05fd148a34d9b9c0ff8dc8523090f05cb83e6705a77d82d2411",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/gyeongpo-0816-waves.mp4",
+      "bytes": 1371522,
+      "sha256": "389ce47b53e6edb181d23d3e5088d592f21f8954622bc12d848c47cb643d1f9c",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/gyeongpo-0816.jpg",
+      "bytes": 106661,
+      "sha256": "fd63c8775be1c49823296361c483fcd61d8977c91460de48b4034c266f1fc412",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/hero-shoreline.jpg",
+      "bytes": 188497,
+      "sha256": "c1fe72a37bf9be2eac228dfde72e6767a27db8b8c5f429dfc002991d4886da88",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/hyeopjae-0503-thumb.jpg",
+      "bytes": 22426,
+      "sha256": "1acf3668b0fc2de65843b4f06893f293b50c4330aea951e2f399add0084dab2c",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/hyeopjae-0503.jpg",
+      "bytes": 73332,
+      "sha256": "c864e7bfb22d83194f6981c6d556e0ce8d3da5d802730be244055e1dcfbd9388",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/manifest.json",
+      "bytes": 10416,
+      "sha256": "ecb58ab79c05128c686cc0d6c04344f09766a396222adf50fbe23dda262b15e3",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/sageunjin-shared-thumb.jpg",
+      "bytes": 35418,
+      "sha256": "6b4c219ccf6b85b445bc94d3d9cd2125d290abf2ae227bd806da53958498acd7",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/sageunjin-shared.jpg",
+      "bytes": 126383,
+      "sha256": "e1eb834e8074e26db9d15e10a5e706d92230a9167f575c5c707dbb5a625d6492",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/sokcho-0620-thumb.jpg",
+      "bytes": 22266,
+      "sha256": "115562fcd7e7e8dae81e0f2850c2005ee19ef472973c07bc5df9479e6e493c49",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/sokcho-0620.jpg",
+      "bytes": 73644,
+      "sha256": "d3281353f0fb84ede8f580c5614d3063fe3a3fe8930e4d8c3c41e54215772276",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/manifest.json",
+      "bytes": 6366,
+      "sha256": "c3d94d95aa9227581fbf6ccd91f8c13ec4e72f287f4bf8ab59b650c1727bd62a",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/memory-paper.webp",
+      "bytes": 33534,
+      "sha256": "9226cd81dcbb2f0db82fba2780cdea4705f05d59e84bf1c45da2661fd2f40f32",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/memory-sand-paper.webp",
+      "bytes": 75364,
+      "sha256": "6176b7150363c62ea31354874ee2ca9f506d1e5c79621bd361fb324192f7b5d5",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/memory-sand.webp",
+      "bytes": 246062,
+      "sha256": "7dfcffe68e114406a025361923d92392550633b25943b574f5aa12f9911462d2",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/prep-card.webp",
+      "bytes": 47080,
+      "sha256": "0ae0a349def95ed95114c6859aaa93e413474359aef9cd98e80e6094a4dd9436",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/textures/tray-note.webp",
+      "bytes": 12190,
+      "sha256": "f902e581fc9dfeb383c9ee265b54129a80c7f76cd0c7cf7e903e8abdc3c2b10c",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/unclear-beach-thumb.jpg",
+      "bytes": 12844,
+      "sha256": "01e8090d403140a7963d01e3364497bf826a4e3af9e0d2484c856ebab44cb0cc",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/unclear-beach.jpg",
+      "bytes": 46114,
+      "sha256": "dbc26e13f52406e7f8615b7d4c7e23cdf5c783fbe13f1105999689f598de6a6c",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/web/checklist.jpg",
+      "bytes": 338974,
+      "sha256": "a7277cf70c31f7becd15f1073e4e9d0d9fecf4f2bb1fb3be1c22872618fb61fd",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/web/manifest.json",
+      "bytes": 1321,
+      "sha256": "6fa4a285f53f6081d1db205ff9b898735536cc739f674ed147f407db9673f1d3",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/media/web/sunrise.jpg",
+      "bytes": 186695,
+      "sha256": "2fa651e2f9c2206881728eac4e24b77d8d63f0012a144e86a3436f3663115791",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/capture.correct.wav",
+      "bytes": 336028,
+      "sha256": "debc7111986068a3c6b340ae8a1356854b498bb2fb25c4a9cf414d0da47672e0",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/capture.open.wav",
+      "bytes": 476188,
+      "sha256": "b479d7d59b79ccee1fc213c88eadeb227ff0fb8c3cbc9c9c175405baa266b936",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/capture.save.wav",
+      "bytes": 539548,
+      "sha256": "62b95bb0a24157d4a2a459c408439418f95c327efb0bf9a3aee3b85c89d6b499",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/evidence.explain.wav",
+      "bytes": 470428,
+      "sha256": "f96214beac383f3a13a0c0304cc0b6f34298eda375c482f54da4cd59126b1b30",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/evidence.open.wav",
+      "bytes": 468508,
+      "sha256": "77555d59aa67277b01d2a00b36179c658fdb221e5c5f2204d4bee5e0ed984046",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/manifest.json",
+      "bytes": 33538,
+      "sha256": "68019832f6d5636dca590eaeacaf3f29a6a34b422d743ad7ebd20ef4640aae32",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/memory.open.wav",
+      "bytes": 554908,
+      "sha256": "03d85da593125c73a7640e3569c46b15dcf26f174561044995e333134f06803d",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/page.save.wav",
+      "bytes": 432028,
+      "sha256": "85692cd4906c9af0b491d2a041ccf648e2422dd295560f0c3c80d04c36037364",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/page.sync.wav",
+      "bytes": 326428,
+      "sha256": "4978e233f4b00c4b0dd17010b2bb41e30cb6f29df9cb555e12406ee9fe2e0590",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/phone.check.wav",
+      "bytes": 151708,
+      "sha256": "a250545ac0c9e21d7fd0ac621f7c6ec3904a37ddbe9fd47e47aa7da8c2da8262",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/place.correct.wav",
+      "bytes": 255388,
+      "sha256": "7d3a359c9c23a62ed3751ac742a2164eb2d3ec7f484366b6b5804203c32255f3",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/place.rebuild.wav",
+      "bytes": 224668,
+      "sha256": "5cc78e0f3d28fa2a04645f856dc6005176b8faf13e64619f7db98571d8d0f717",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/prep.reexplain.wav",
+      "bytes": 568348,
+      "sha256": "c802487fdfd2dd204a2557cf6dc9e0384c82b77c54d296dabd906e6f955ac485",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/prep.start.wav",
+      "bytes": 458908,
+      "sha256": "34be035e62e19cb8502493207e7c6585e6bffd53b6409edc295046afc2805c10",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/privacy.device.wav",
+      "bytes": 441628,
+      "sha256": "fb2e0a3bcc168f394f7745c94fb6f1a452f0ae9c05d28c1ac9ede6020775e80f",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/question.ask.wav",
+      "bytes": 529948,
+      "sha256": "e16b4def32fd00f20b83cdc3381a62eb1b73474b7ff66664530178d2839f8a46",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/routes.inspect.wav",
+      "bytes": 368668,
+      "sha256": "fc931fba1d959942ddacf9dd05e992babf1403e3570979973825f503ad2a4f34",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/share.handoff.wav",
+      "bytes": 222748,
+      "sha256": "18eb6ade950f87676da93fd4d8ef2e92a05a8019ca4f26dd6284073e4fae6da9",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/share.preview.wav",
+      "bytes": 257308,
+      "sha256": "ee65b3ffb8fa2824c6cf995d212dbb9ef98f26e4ebb802c2ff0c06ce5ee56ed7",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/narration-a/voice.save.wav",
+      "bytes": 322588,
+      "sha256": "d3fff9c27601b3a94cbe30341aa175cfde210d315a4a118bd34b82d0a190cd2a",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-lite-tts-action.wav",
+      "bytes": 289948,
+      "sha256": "275c9fc12e7afbb6836df9d1cc476c9111839194c2e301d285e9155466ccf193",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-lite-tts-dates.wav",
+      "bytes": 380188,
+      "sha256": "5e8c61838cad8840c86273078433f8b724cb8c2a9d990655d61e76084c70e431",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-lite-tts-names.wav",
+      "bytes": 360988,
+      "sha256": "3f0acc71996ac4a965f144d270801565e40d05bd6374c6cf23d5d74c0da5e58e",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-tts-action.wav",
+      "bytes": 322588,
+      "sha256": "d3fff9c27601b3a94cbe30341aa175cfde210d315a4a118bd34b82d0a190cd2a",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-tts-dates.wav",
+      "bytes": 418588,
+      "sha256": "92b35918f95a18be3f15ce84787779161cb21055a9a7e41d296c76033da83c49",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/gemini-3.8-flash-tts-names.wav",
+      "bytes": 370588,
+      "sha256": "dd30b4982b801da7099c9a9a3249123ebe2c317fa987a3066c9df320650c015f",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/index.html",
+      "bytes": 12501,
+      "sha256": "d010603ac47906867410f29f56bbcc8542dccd23621ffbedbea3dfd6831f5399",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/tts-quality/result.json",
+      "bytes": 10994,
+      "sha256": "7fbbe5f4d5a4d21cd14cb3e4bd1ba4cd050b9710924778f8133ffe690ac1d470",
+      "role": "preserved-preview-asset",
+      "rights": "See adjacent original provenance manifest; no new external clearance",
+      "language": [
+        "und"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/COPYING",
+      "language": [
+        "ko",
+        "en"
+      ],
+      "bytes": 35147,
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "role": "rights-notice",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive"
+    },
+    {
+      "path": "preview/public/first-value/NOTICE.md",
+      "language": [
+        "ko",
+        "en"
+      ],
+      "bytes": 2545,
+      "sha256": "75f5a5d4cd0dffa22c937d816bbe45ad105e639cd9b050890bedaca45af3d7e8",
+      "role": "rights-notice",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive"
+    },
+    {
+      "path": "preview/public/first-value/en.txt",
+      "bytes": 55,
+      "sha256": "1a41cbba0fb8186cfa281ff6c8bbbf0b040692caff821f2ac7cadec4dfc8a8fe",
+      "role": "source-original",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/en.wav",
+      "bytes": 163820,
+      "sha256": "98af758c45aad1b3b3fb1cf867c3dab7e468f72314e6e7a8e6a36ee0498d9957",
+      "role": "source-original",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/generation.json",
+      "bytes": 3947,
+      "sha256": "d282091c2757e54440f48906de5e0e27bcb2868557fd856e8a1933700d30279c",
+      "role": "source-original",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/ko.txt",
+      "bytes": 92,
+      "sha256": "a81ab22db2d5e0caf2c5a5d930b87172ed44fa80b4344624eb087a2e95422f62",
+      "role": "source-original",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/ko.wav",
+      "bytes": 260248,
+      "sha256": "ce49926bb964d93a46d3056aee37105177f493032a41ddec6b8c26eb5bd6ce91",
+      "role": "source-original",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
+      "language": [
+        "ko",
+        "en"
+      ]
+    },
+    {
+      "path": "preview/public/first-value/speech-sources.tar.gz",
+      "language": [
+        "ko",
+        "en"
+      ],
+      "bytes": 23017646,
+      "sha256": "10026b5ea55d8ae18a301235207207cbd0f88d4e5f271033de047363fde8ef41",
+      "role": "authoring-source",
+      "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive"
+    }
+  ],
+  "cases": [
+    {
+      "id": "empty",
+      "state": "empty",
+      "label": {
+        "ko": "기록 없음",
+        "en": "No records"
+      },
+      "sourceId": null,
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "first-note",
+      "state": "saved",
+      "label": {
+        "ko": "자기 메모 하나",
+        "en": "One note"
+      },
+      "sourceId": "first-note",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "first-voice",
+      "state": "saved",
+      "label": {
+        "ko": "합성 원음 하나",
+        "en": "One synthetic voice clip"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "unprocessed",
+      "state": "saved",
+      "label": {
+        "ko": "분석 대기",
+        "en": "Awaiting analysis"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "partial",
+      "state": "saved",
+      "label": {
+        "ko": "일부 분석",
+        "en": "Partial analysis"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "failed",
+      "state": "saved",
+      "label": {
+        "ko": "분석 실패",
+        "en": "Analysis failed"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "blocked",
+      "state": "saved",
+      "label": {
+        "ko": "분석 허용 안 함",
+        "en": "Analysis not allowed"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "missing-original",
+      "state": "saved",
+      "label": {
+        "ko": "원본 없음",
+        "en": "Original missing"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "offline",
+      "state": "saved",
+      "label": {
+        "ko": "오프라인",
+        "en": "Offline"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "denied",
+      "state": "saved",
+      "label": {
+        "ko": "수집 거부",
+        "en": "Collection denied"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "revoked",
+      "state": "saved",
+      "label": {
+        "ko": "허용 철회",
+        "en": "Permission revoked"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "correction",
+      "state": "saved",
+      "label": {
+        "ko": "정정 후",
+        "en": "After correction"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "deleted",
+      "state": "empty",
+      "label": {
+        "ko": "삭제 후",
+        "en": "After deletion"
+      },
+      "sourceId": null,
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "unknown-date",
+      "state": "saved",
+      "label": {
+        "ko": "날짜 불명",
+        "en": "Unknown date"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "am-plan",
+      "state": "saved",
+      "label": {
+        "ko": "확인된 오늘 계획",
+        "en": "Confirmed plan today"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "pm-today",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 저장한 기록",
+        "en": "Record saved today"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "timezone",
+      "state": "saved",
+      "label": {
+        "ko": "시간대 변경",
+        "en": "Timezone change"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "proposal-paused",
+      "state": "saved",
+      "label": {
+        "ko": "제안 일시정지",
+        "en": "Proposals paused"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    }
+  ],
+  "measurement": {
+    "personalParticipants": 0,
+    "personalValue": 0,
+    "voluntaryReuse": 0,
+    "runtime": "in-memory synthetic; no event export"
+  },
+  "limits": [
+    "No sensor, SDK, production storage/sync, OS notification or human-effect evidence",
+    "Original asset budgets in old fixtures are simulated payloads, not actual file bytes",
+    "The two new WAV fixtures use native eSpeak NG with bundled GPL license/complete generation sources; unrelated historical asset rights and final submission clearance remain separate"
+  ]
+}

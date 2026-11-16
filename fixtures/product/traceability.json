@@ -1,0 +1,3778 @@
+{
+  "schemaVersion": 1,
+  "baselineId": "memoed-v55-m0-04.2",
+  "sourceCommit": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0",
+  "productStatus": "NOT_RUN",
+  "requirements": [
+    {
+      "id": "K01",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M0-02",
+        "M4-01",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 14,
+          "endLine": 14,
+          "quote": "| 기억 / 준비 중심 UX | 한 문장·대표 미디어·출처, 원본1탭·준비1탭 목표, 필요 순간의 범위 동의 | 첫 사용자 과업·조작 수·전송 이해·원본 복귀 |"
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K02",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M0-02",
+        "M4-01",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 98,
+          "endLine": 98,
+          "quote": "기록은 자동 저장하며 저장 완료 토스트로 알린다. 제목·태그·컬렉션 선택을 저장 전 필수 단계로 두지 않는다. 자동 생성 제목은 뒤에 고칠 수 있다. 음성 질문은 기존에 허용된 분석 범위 안에서 release 후 실행하고, 전사를 함께 보여줘 즉시 수정·재질문할 수 있게 한다. 처음 클라우드가 필요한 경우에는 실제 전송 전 범위 동의를 받는다. 자동 실행이 발송·예약·결제 같은 외부 행동으로 이어지지 않는다."
+        }
+      ],
+      "group": "save",
+      "existingScenarios": [
+        "VOICE-UNDO",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K03",
+      "role": "consumer",
+      "ownerTask": "M1-02",
+      "consumerTasks": [
+        "M0-02",
+        "M0-04",
+        "M4-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 16,
+          "endLine": 16,
+          "quote": "| 보수적인 개인 사실 | 사용자 명시 확인만 방문 확정, 본인 발언·사진·참고·계획은 별도 근거 | 반례·anchor·정정/삭제와 최신 결과 무효화 |"
+        }
+      ],
+      "group": "retrieve",
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "partial",
+        "failed",
+        "unprocessed",
+        "blocked",
+        "missing-original",
+        "offline",
+        "correction",
+        "deleted"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K04",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-02",
+        "M0-04"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 234,
+          "endLine": 234,
+          "quote": "| Android/Web 지원 텍스트·cloud 허용 | 공식 PREFER_ON_DEVICE | 동일 질문의 local 성공과 지원되는 원인의 자동 cloud 분기 |"
+        }
+      ],
+      "group": "route",
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "unprocessed",
+        "blocked",
+        "failed"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K05",
+      "role": "consumer",
+      "ownerTask": "M0-03",
+      "consumerTasks": [
+        "M0-02",
+        "M0-04",
+        "M4-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 18,
+          "endLine": 18,
+          "quote": "| Apple 경계 | GeminiLanguageModel은 cloud Public Preview. Apple local의 Firebase 경유/대회 해석 확인 전 출품 활성화 보류 | 공식 지원/운영진 답변과 해당 SDK·기기 trace |"
+        }
+      ],
+      "group": "route",
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "unprocessed",
+        "blocked",
+        "failed"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K06",
+      "role": "consumer",
+      "ownerTask": "M1-02A",
+      "consumerTasks": [
+        "M0-02",
+        "M0-04",
+        "M4-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 23,
+          "endLine": 23,
+          "quote": "오프라인은 상황에 따른 선택 능력이다. 온라인 local/cloud 전환은 정상 경로이며, 사용자 허용·지원 기능·기한·예산을 함께 지킨다. cloud를 거부한 요청은 몰래 전환하지 않는다. 지원되지 않는 기능은 기록·편집·검증된 부분·보류로 명확히 끝낸다."
+        }
+      ],
+      "group": "route",
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "unprocessed",
+        "blocked",
+        "failed"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K09",
+      "role": "consumer",
+      "ownerTask": "M3-04",
+      "consumerTasks": [
+        "M0-04",
+        "M1-04",
+        "M4-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 1223,
+          "endLine": 1238,
+          "quote": "## F.2 독립 목적 8조합의 내부 검사\n\n이 표는 내부 acceptance matrix다. 사용자에게 8조합 선택을 요구하는 설정 화면으로 노출하지 않는다. 이미 허용한 범위를 반복 확인하지 않고, 새 목적/범위만 요청 직전에 최소 자료와 선택 결과를 보여준다.\n\n| Sync | Cloud AI | 외부 공유 | 가능한 행위·금지 |\n|---|---|---|---|\n| 0 | 0 | 0 | local 원본/편집·준비된 허용 local/템플릿. 콘텐츠 sync·원격AI·외부공유0 |\n| 0 | 0 | 1 | 선택 local export/메일 초안 인계. 원격AI/공유Store0 |\n| 0 | 1 | 0 | 해당 request scope만 원격AI, 임시 relay는 origin-bound. 공유Store/외부공유0 |\n| 0 | 1 | 1 | scope내 원격AI 후 사용자가 고른 export만 별도 인계. Sync 자동활성0 |\n| 1 | 0 | 0 | 명시 C/q/S의 같은 계정 선택 동기화. 원격AI·외부공유0 |\n| 1 | 0 | 1 | 선택 sync와 별도 검토 export. 원격AI0 |\n| 1 | 1 | 0 | 선택 sync와 request-scoped 원격AI. 외부공유0 |\n| 1 | 1 | 1 | 세 목적 각각 범위·revision/epoch 확인. 공유했다는 이유로 더 넓은 원본/분석 전송 금지 |\n\nAI=false의 no-cloud는 host guard·ONLY 반례·실제 요청/bytes로 검사한다. 이 표는 세 목적 외에 request 제어 metadata·Auth/App Check·model download 통신까지 모두0이라는 보장이 아니다. 요청 직전 최소 제어 기록의 목적/보존을 별도로 설명한다. 외부 메일 사본은 앱의 sync 철회/삭제로 회수되지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K10",
+      "role": "consumer",
+      "ownerTask": "M1-03",
+      "consumerTasks": [
+        "M0-02",
+        "M0-04",
+        "M4-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 360,
+          "endLine": 360,
+          "quote": "한 Goal은 한 활성 owner·run ID·lease 세대·단계 counter를 가진다. 서버 기준 lease 만료가 in-flight/UNKNOWN을 다른 기기에서 자동 재실행할 권한은 아니다. 중복 요청은 idempotency key로 차단한다. 응답을 잃으면 소비를 되돌리지 않고 UNKNOWN을 대사한다. 재개는 권한·revision·기존 상태·남은 예산을 다시 확인하며 새로운 명시 요청과 원래 실행을 구분한다."
+        }
+      ],
+      "group": "authority",
+      "existingScenarios": [
+        "BUDGET-W",
+        "RELAY-01",
+        "RESUME",
+        "HY-05"
+      ],
+      "baselineCases": [
+        "blocked",
+        "offline",
+        "revoked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K12",
+      "role": "consumer",
+      "ownerTask": "M0-02",
+      "consumerTasks": [
+        "M0-04",
+        "M6-01"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 650,
+          "endLine": 650,
+          "quote": "9점은해당축의목적·핵심여정/state·실패/한계·구현연결·검증증거계획이연결되고중요문서공백이없다는판단이다. 10점은독립사용과추적증거까지필요하다. 현재미실행을점수로통과시키지않으며공식예상점수/수상확률로환산하지않는다. 검토자는근거절/시나리오·점수·부족점·수정/재검토결과를기록한다."
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "K13",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 549,
+          "endLine": 549,
+          "quote": "| P 합성 프리뷰 | 원래 착수시각부터72시간 이내 조작 가능한 두 모바일·Chrome·desktop 여정 | 기존 담당자의 수정/검토는 별도 진행 기록. 본 문서가 완료를 대신 선언하지 않음 |"
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR01",
+      "role": "consumer",
+      "ownerTask": "M0-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 10,
+          "endLine": 10,
+          "quote": "**Memoed는 내가 겪은 일과 읽기만 한 정보를 구별하고, 원본으로 확인한 기억을 다음 결정과 준비에 다시 쓰게 하는 개인 기억 에이전트다.** 기록은 자동 저장하고, 답변은 근거로 돌아갈 수 있으며, 정정은 준비 결과에도 반영한다. 모바일은 같은 기능과 동등한 경험, Chrome과 별도 macOS·Windows 앱은 넓은 수집·비교·준비 경험을 제공한다."
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR02",
+      "role": "consumer",
+      "ownerTask": "M0-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 29,
+          "endLine": 29,
+          "quote": "사진·음성·영상·메모·저장 글은 서로 다른 시간·출처·권한을 가진다. Memoed는 이 차이를 유지한 채 기억 검색과 원본 확인, 근거 있는 준비, 사용자 정정을 연결한다. 첫 검증 대상은 개인 기록과 읽은 자료를 함께 쓰는 성인 여행 준비 사용자이며, 업무·학습·구매 준비는 같은 계약으로 별도 효과를 검증한다."
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR03",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 14,
+          "endLine": 14,
+          "quote": "| 기억 / 준비 중심 UX | 한 문장·대표 미디어·출처, 원본1탭·준비1탭 목표, 필요 순간의 범위 동의 | 첫 사용자 과업·조작 수·전송 이해·원본 복귀 |"
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR04",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 67,
+          "endLine": 67,
+          "quote": "기억 카드의 기본 정보는 한 문장, 대표 미디어 하나, 시각, 출처 유형이다. 분석 실패·전송 대기 등 사용자 판단에 영향을 주는 상태만 카드에 추가한다. 항목 수·전체 이벤트·전사·추론 경로는 펼쳐서 본다. ‘원본 보기’는 접힌 카드에서도 한 번에 누를 수 있다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR05",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 98,
+          "endLine": 98,
+          "quote": "기록은 자동 저장하며 저장 완료 토스트로 알린다. 제목·태그·컬렉션 선택을 저장 전 필수 단계로 두지 않는다. 자동 생성 제목은 뒤에 고칠 수 있다. 음성 질문은 기존에 허용된 분석 범위 안에서 release 후 실행하고, 전사를 함께 보여줘 즉시 수정·재질문할 수 있게 한다. 처음 클라우드가 필요한 경우에는 실제 전송 전 범위 동의를 받는다. 자동 실행이 발송·예약·결제 같은 외부 행동으로 이어지지 않는다."
+        }
+      ],
+      "group": "save",
+      "existingScenarios": [
+        "VOICE-UNDO",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR12",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 74,
+          "endLine": 74,
+          "quote": "| 근거 부족 | 자료 추가 | 검색한 자료 종류·기간, 미분석 범위 |"
+        }
+      ],
+      "group": "retrieve",
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "partial",
+        "failed",
+        "unprocessed",
+        "blocked",
+        "missing-original",
+        "offline",
+        "correction",
+        "deleted"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR13",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-03"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 88,
+          "endLine": 88,
+          "quote": "| 기억 화면에서 음성 메모 | 기록 누름 → 말함 → 정지, 자동 저장 | 2탭 |"
+        }
+      ],
+      "group": "save",
+      "existingScenarios": [
+        "VOICE-UNDO",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR15",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 100,
+          "endLine": 100,
+          "quote": "고급 사용자는 단축키·다중 선택을 쓸 수 있고, 같은 과업을 포인터·키보드·스크린리더로도 끝낼 수 있어야 한다. hold가 어려운 경우 ‘시작/정지’ 토글과 변경 가능한 단축키를 제공한다. 포커스 순서, 큰 글씨, 최소 터치 영역, 자막·텍스트 질문, 녹음 중 음성/시각 안내를 함께 확인한다."
+        }
+      ],
+      "group": "access",
+      "existingScenarios": [
+        "PARITY",
+        "ACCESS",
+        "CAP-08",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice",
+        "missing-original"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "PR16",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 100,
+          "endLine": 100,
+          "quote": "고급 사용자는 단축키·다중 선택을 쓸 수 있고, 같은 과업을 포인터·키보드·스크린리더로도 끝낼 수 있어야 한다. hold가 어려운 경우 ‘시작/정지’ 토글과 변경 가능한 단축키를 제공한다. 포커스 순서, 큰 글씨, 최소 터치 영역, 자막·텍스트 질문, 녹음 중 음성/시각 안내를 함께 확인한다."
+        }
+      ],
+      "group": "access",
+      "existingScenarios": [
+        "PARITY",
+        "ACCESS",
+        "CAP-08",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice",
+        "missing-original"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "EV25",
+      "role": "consumer",
+      "ownerTask": "M4-02",
+      "consumerTasks": [
+        "M0-04"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 732,
+          "endLine": 732,
+          "quote": "macOS Screenshot의 thumbnail·공유, Quick Note의 선택 문장/링크·Notes 연속성, Stickies의 선택 고정, Windows Snipping Tool의 캡처/markup/OCR·녹화, ZoomIt의 표시·녹화·Snip with dictation, OneNote의 정지 클리핑은 공식 선행 기능이다. 화면 캡처+받아쓰기 조합 자체를 최초성으로 주장하지 않는다.[R13][R14]"
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "MS02",
+      "role": "consumer",
+      "ownerTask": "M0-02",
+      "consumerTasks": [
+        "M0-04"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 549,
+          "endLine": 549,
+          "quote": "| P 합성 프리뷰 | 원래 착수시각부터72시간 이내 조작 가능한 두 모바일·Chrome·desktop 여정 | 기존 담당자의 수정/검토는 별도 진행 기록. 본 문서가 완료를 대신 선언하지 않음 |"
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "MS03",
+      "role": "consumer",
+      "ownerTask": "M0-02",
+      "consumerTasks": [
+        "M0-04"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 550,
+          "endLine": 550,
+          "quote": "| B 기준 동결 | 화면/state·문구/locale·fixture/schema·상호작용·권리·manifest·검토 증거 | 실제 확인한 preview version/commit과 범위를 봉인 |"
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "MS18",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 549,
+          "endLine": 549,
+          "quote": "| P 합성 프리뷰 | 원래 착수시각부터72시간 이내 조작 가능한 두 모바일·Chrome·desktop 여정 | 기존 담당자의 수정/검토는 별도 진행 기록. 본 문서가 완료를 대신 선언하지 않음 |"
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "Q07",
+      "role": "consumer",
+      "ownerTask": "M1-04",
+      "consumerTasks": [
+        "M0-04",
+        "M4-01",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 116,
+          "endLine": 116,
+          "quote": "이미 동의한 범위는 매 요청마다 다시 묻지 않는다. 자료 종류·대상·목적이 넓어질 때만 추가 동의를 받는다. 설정과 컬렉션 상세에서 현재 범위를 확인·철회할 수 있다. 철회는 신규 전송과 실행을 차단하며, 이미 전송된 요청의 회수 가능 여부를 정확히 알린다. 개인정보 삭제는 별도 처리 결과를 표시한다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "Q08",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 67,
+          "endLine": 67,
+          "quote": "기억 카드의 기본 정보는 한 문장, 대표 미디어 하나, 시각, 출처 유형이다. 분석 실패·전송 대기 등 사용자 판단에 영향을 주는 상태만 카드에 추가한다. 항목 수·전체 이벤트·전사·추론 경로는 펼쳐서 본다. ‘원본 보기’는 접힌 카드에서도 한 번에 누를 수 있다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "Q10",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 69,
+          "endLine": 69,
+          "quote": "답변은 결론, 근거 카드, 다음 행동 하나로 구성한다. 방문·언급·계획·확인 필요는 일상 언어로 표시하고 색만으로 구분하지 않는다. 수치형 모델 확신도를 사실의 신뢰도처럼 보여주지 않는다. 답변마다 모든 로그·모델·권한 조합을 나열하지 않는다. ‘처리 정보’에서 실제 처리 위치와 상세 증거를 확인할 수 있다."
+        },
+        {
+          "path": "docs/product/plan.md",
+          "line": 80,
+          "endLine": 80,
+          "quote": "영구 탐색, 정정·공유·삭제 같은 문맥 행동은 사용할 수 있게 유지한다. ‘다음 행동 하나’는 매 화면에 경쟁하는 실행 버튼을 여러 개 늘리지 않는다는 뜻이다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "Q19",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M6-01",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 25,
+          "endLine": 25,
+          "quote": "이 계획의 목표는 공식 네 심사축을 충족하는 완성품과 실제 근거다. 내부 계획/프리뷰 완결성은 축별 최소9/10과 미해결 Critical/Important0을 목표로 검토한다. 공식 심사 점수·수상 확률·고객 성과로 환산하지 않는다. 자원·인력·공수 현실성 심사로 플랫폼 범위를 축소하지 않는다."
+        }
+      ],
+      "group": "freeze",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX01",
+      "role": "consumer",
+      "ownerTask": "M1-02",
+      "consumerTasks": [
+        "M0-04",
+        "M4-03",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 47,
+          "endLine": 47,
+          "quote": "**Memoed는 내가 겪은 일과 읽기만 한 정보를 구별하고, 원본으로 확인한 기억을 다음 결정과 준비에 다시 사용하는 개인 기억 에이전트다. 잘못된 연결을 바로잡으면 답변과 준비 목록도 함께 갱신된다.**"
+        }
+      ],
+      "group": "retrieve",
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "partial",
+        "failed",
+        "unprocessed",
+        "blocked",
+        "missing-original",
+        "offline",
+        "correction",
+        "deleted"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX02",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 49,
+          "endLine": 49,
+          "quote": "첫 검증 대상은 사진·영상·음성 메모와 읽은 자료를 함께 활용해 여행을 준비하는 성인이다. 대표 질문은 “지난 여행에서 좋다고 말했던 해변을 찾아 이번 주말을 준비해줘”다. 학습·업무·구매 준비에도 같은 자료 계약을 사용한다. 이 분야의 효과는 각각 검증한다."
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX03",
+      "role": "consumer",
+      "ownerTask": "M3-03",
+      "consumerTasks": [
+        "M0-04",
+        "M4-03",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 59,
+          "endLine": 59,
+          "quote": "다섯 접점은 하나의 제품이다. 모바일 단독·데스크톱 단독 과업도 끝낼 수 있어야 한다. 기기 간 이동은 필요한 순간에만 선택한다. 별도 데스크톱 앱의 캡처·트레이 기능을 브라우저 탭만으로 완료했다고 판정하지 않는다."
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX04",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 508,
+          "endLine": 508,
+          "quote": "모바일 기능은 foreground 녹음·선택 사진/짧은 영상·메모, PTT release 자동 흐름, 검색/필터·답 없음, 세로 사건/가로 매체의 Memory Flow·재발견, 유한 Goal·준비, screenshot/사진 가져오기·crop/가림, 원본 구간·정정/삭제, 동기화/AI/공유 제어, 영/한·접근성을 모두 포함한다. 같은 화면/state ID와 fixture로 데이터 보존·복귀·오류 의미를 비교한다. 픽셀 일치만으로 동등성을 통과시키지 않는다. OS picker/permission sheet는 각 플랫폼 규칙을 따른다. 잠금 중 background 녹음은 P1이며 P0는 foreground·인터럽트 후 보존이다."
+        }
+      ],
+      "group": "access",
+      "existingScenarios": [
+        "PARITY",
+        "ACCESS",
+        "CAP-08",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice",
+        "missing-original"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX05",
+      "role": "consumer",
+      "ownerTask": "M2-05",
+      "consumerTasks": [
+        "M0-04",
+        "M4-03",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 59,
+          "endLine": 59,
+          "quote": "다섯 접점은 하나의 제품이다. 모바일 단독·데스크톱 단독 과업도 끝낼 수 있어야 한다. 기기 간 이동은 필요한 순간에만 선택한다. 별도 데스크톱 앱의 캡처·트레이 기능을 브라우저 탭만으로 완료했다고 판정하지 않는다."
+        }
+      ],
+      "group": "route",
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "unprocessed",
+        "blocked",
+        "failed"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX06",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 14,
+          "endLine": 14,
+          "quote": "| 기억 / 준비 중심 UX | 한 문장·대표 미디어·출처, 원본1탭·준비1탭 목표, 필요 순간의 범위 동의 | 첫 사용자 과업·조작 수·전송 이해·원본 복귀 |"
+        },
+        {
+          "path": "docs/product/plan.md",
+          "line": 65,
+          "endLine": 65,
+          "quote": "모바일 하단 탐색은 **기억 / 준비** 두 곳을 기본으로 한다. ‘기억’ 상단의 검색·질문 입력과 항상 같은 위치의 기록 버튼으로 찾기와 수집을 시작한다. 계정·기기·기본 전송 범위는 프로필에서 관리한다. 데스크톱도 기억과 준비를 같은 명칭으로 사용하고, 선택한 자료의 근거·준비 결과를 옆 패널에서 본다. 상세 패널을 열어도 검색·재생 위치를 유지한다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX07",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 67,
+          "endLine": 67,
+          "quote": "기억 카드의 기본 정보는 한 문장, 대표 미디어 하나, 시각, 출처 유형이다. 분석 실패·전송 대기 등 사용자 판단에 영향을 주는 상태만 카드에 추가한다. 항목 수·전체 이벤트·전사·추론 경로는 펼쳐서 본다. ‘원본 보기’는 접힌 카드에서도 한 번에 누를 수 있다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX08",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 67,
+          "endLine": 67,
+          "quote": "기억 카드의 기본 정보는 한 문장, 대표 미디어 하나, 시각, 출처 유형이다. 분석 실패·전송 대기 등 사용자 판단에 영향을 주는 상태만 카드에 추가한다. 항목 수·전체 이벤트·전사·추론 경로는 펼쳐서 본다. ‘원본 보기’는 접힌 카드에서도 한 번에 누를 수 있다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX09",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 69,
+          "endLine": 69,
+          "quote": "답변은 결론, 근거 카드, 다음 행동 하나로 구성한다. 방문·언급·계획·확인 필요는 일상 언어로 표시하고 색만으로 구분하지 않는다. 수치형 모델 확신도를 사실의 신뢰도처럼 보여주지 않는다. 답변마다 모든 로그·모델·권한 조합을 나열하지 않는다. ‘처리 정보’에서 실제 처리 위치와 상세 증거를 확인할 수 있다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX10",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 73,
+          "endLine": 73,
+          "quote": "| 질문 결과 있음 | 준비에 쓰기 | 근거 원본, 정정, 검색 범위 |"
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX11",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 80,
+          "endLine": 80,
+          "quote": "영구 탐색, 정정·공유·삭제 같은 문맥 행동은 사용할 수 있게 유지한다. ‘다음 행동 하나’는 매 화면에 경쟁하는 실행 버튼을 여러 개 늘리지 않는다는 뜻이다."
+        }
+      ],
+      "group": "card",
+      "existingScenarios": [
+        "UX-CARD",
+        "OPS",
+        "PARITY"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX12",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 98,
+          "endLine": 98,
+          "quote": "기록은 자동 저장하며 저장 완료 토스트로 알린다. 제목·태그·컬렉션 선택을 저장 전 필수 단계로 두지 않는다. 자동 생성 제목은 뒤에 고칠 수 있다. 음성 질문은 기존에 허용된 분석 범위 안에서 release 후 실행하고, 전사를 함께 보여줘 즉시 수정·재질문할 수 있게 한다. 처음 클라우드가 필요한 경우에는 실제 전송 전 범위 동의를 받는다. 자동 실행이 발송·예약·결제 같은 외부 행동으로 이어지지 않는다."
+        }
+      ],
+      "group": "save",
+      "existingScenarios": [
+        "VOICE-UNDO",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX13",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 89,
+          "endLine": 89,
+          "quote": "| 기억 화면에서 텍스트 질문 | 입력 → 보내기, 결과 자동 표시 | 1탭 + 입력 |"
+        }
+      ],
+      "group": "ptt",
+      "existingScenarios": [
+        "VOICE-01",
+        "UX-PTT"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX14",
+      "role": "consumer",
+      "ownerTask": "M1-02A",
+      "consumerTasks": [
+        "M0-04",
+        "M4-03",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 393,
+          "endLine": 393,
+          "quote": "PTT는 임시 audio scope에서 ASR을 시작하고, 확보 전사/사용자 편집 뒤 현재 query digest를 같은 Goal 예산에 결합한다. 기존 허용 범위 안에서는 release 후 자동 진행한다. 새 자료·목적·수신 범위로 넓어질 때만 동의를 추가한다. 편집·철회·삭제가 등록→예약→전송 사이에 발생하면 달라진 snapshot은 보내지 않는다. 허용 제어 scope나 fresh 확인이 없으면 보류·기기 내 편집/기록으로 끝낸다."
+        }
+      ],
+      "group": "ptt",
+      "existingScenarios": [
+        "VOICE-01",
+        "UX-PTT"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "denied"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX15",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 92,
+          "endLine": 92,
+          "quote": "| 답변에서 준비 생성 | 준비에 쓰기, 생성 결과 자동 열기 | 1탭 |"
+        }
+      ],
+      "group": "prep",
+      "existingScenarios": [
+        "RESUME",
+        "DELETE-01",
+        "STALE",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "correction",
+        "offline"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX16",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 93,
+          "endLine": 93,
+          "quote": "| 답변의 잘못된 연결 정정 | 해당 근거의 정정 → 내용 입력·선택 → 적용 | 2탭 + 편집 |"
+        }
+      ],
+      "group": "prep",
+      "existingScenarios": [
+        "RESUME",
+        "DELETE-01",
+        "STALE",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "correction",
+        "offline"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX17",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 94,
+          "endLine": 94,
+          "quote": "| Chrome에서 선택 문장 저장 | 선택 후 Memoed 저장 | 1회 앱 명령 + 텍스트 선택 |"
+        }
+      ],
+      "group": "chrome",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "SHARE-01"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX18",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 84,
+          "endLine": 84,
+          "quote": "아래 수치는 앱 안의 명시적 클릭·탭·제스처 수다. 텍스트 입력·발화·끌기 시간과 OS 파일 선택/첫 권한/메일 앱 조작은 별도 측정한다. 필수 동의를 감추거나 정확한 선택을 생략해 수치를 맞추지 않는다. 익숙한 사용자뿐 아니라 첫 사용자도 과업을 완주하는지 확인한다."
+        }
+      ],
+      "group": "access",
+      "existingScenarios": [
+        "PARITY",
+        "ACCESS",
+        "CAP-08",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice",
+        "missing-original"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX19",
+      "role": "consumer",
+      "ownerTask": "M4-03",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 100,
+          "endLine": 100,
+          "quote": "고급 사용자는 단축키·다중 선택을 쓸 수 있고, 같은 과업을 포인터·키보드·스크린리더로도 끝낼 수 있어야 한다. hold가 어려운 경우 ‘시작/정지’ 토글과 변경 가능한 단축키를 제공한다. 포커스 순서, 큰 글씨, 최소 터치 영역, 자막·텍스트 질문, 녹음 중 음성/시각 안내를 함께 확인한다."
+        }
+      ],
+      "group": "access",
+      "existingScenarios": [
+        "PARITY",
+        "ACCESS",
+        "CAP-08",
+        "OPS"
+      ],
+      "baselineCases": [
+        "first-note",
+        "first-voice",
+        "missing-original"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX20",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 104,
+          "endLine": 104,
+          "quote": "기록은 기본적으로 이 기기에 보관한다. OS 마이크·화면 권한은 해당 입력을 시작할 때 요청한다. 앱의 동기화·클라우드 분석·외부 공유 권한은 각각 실제 목적에 맞춰 독립적으로 결정한다. 시작 화면에서 조합표나 여러 동의 스위치를 한꺼번에 제시하지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX21",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 114,
+          "endLine": 114,
+          "quote": "동기화를 켜도 AI 전송·외부 공유가 자동 허용되지 않는다. 동기화를 꺼도 이번 요청의 클라우드 분석은 별도로 허용할 수 있다. 이 경우 서버에 필요한 최소 요청 제어 기록이 등록된다는 점을 범위 설명에 포함하며, 원본의 지속 동기화나 새 기억 저장으로 간주하지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX22",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 104,
+          "endLine": 104,
+          "quote": "기록은 기본적으로 이 기기에 보관한다. OS 마이크·화면 권한은 해당 입력을 시작할 때 요청한다. 앱의 동기화·클라우드 분석·외부 공유 권한은 각각 실제 목적에 맞춰 독립적으로 결정한다. 시작 화면에서 조합표나 여러 동의 스위치를 한꺼번에 제시하지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX23",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 116,
+          "endLine": 116,
+          "quote": "이미 동의한 범위는 매 요청마다 다시 묻지 않는다. 자료 종류·대상·목적이 넓어질 때만 추가 동의를 받는다. 설정과 컬렉션 상세에서 현재 범위를 확인·철회할 수 있다. 철회는 신규 전송과 실행을 차단하며, 이미 전송된 요청의 회수 가능 여부를 정확히 알린다. 개인정보 삭제는 별도 처리 결과를 표시한다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX24",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 251,
+          "endLine": 251,
+          "quote": "앱은 host·LanguageModel API 존재·지원 기능·readiness·동의·요청 범위·기한·예산을 생성 호출 전에 확인한다. 원격 AI가 허용되지 않으면 PREFER 객체/경로와 원격 companion relay를 사용하지 않는다. host/API가 없거나 상태를 확인하지 못하면 추론을 호출하지 않고 원본·직접 메모·템플릿/분석 대기를 제공한다. SDK 응답 뒤 cloud였음을 표시하는 것은 사전 전송 차단을 대신하지 않는다."
+        }
+      ],
+      "group": "route",
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "unprocessed",
+        "blocked",
+        "failed"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX25",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 380,
+          "endLine": 380,
+          "quote": "Sync=false/CloudAI=true는 콘텐츠를 지속 동기화하지 않고 이번 요청을 분석하는 유효한 선택이다. 최소 서버 제어 등록도 전송이라는 사실을 범위 문구에 포함한다. 원문/파일은 콘텐츠 공유 Store에 자동 저장하지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX26",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 1225,
+          "endLine": 1225,
+          "quote": "이 표는 내부 acceptance matrix다. 사용자에게 8조합 선택을 요구하는 설정 화면으로 노출하지 않는다. 이미 허용한 범위를 반복 확인하지 않고, 새 목적/범위만 요청 직전에 최소 자료와 선택 결과를 보여준다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX27",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 158,
+          "endLine": 158,
+          "quote": "컬렉션 공유는 구성 항목의 발췌문도 전송할 수 있다. 미리보기에는 문장·요약·선택 이미지가 실제로 표시된다. 원본 파일 첨부는 별도 선택이며 기본 제외다. 다른 기기에 원본이 없으면 ‘원본은 촬영 기기에 있음’이라고 표시한다. 앱 내 공유 철회와 이미 외부로 내보낸 파일·메일의 회수는 구분한다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX28",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 118,
+          "endLine": 118,
+          "quote": "내부 수용 테스트는 Sync / Cloud AI / Share의 8조합을 모두 검사한다. 이 행렬은 개발 검증 자료다. 공유 의도만 선택했어도 실제 외부 전달은 미리보기 확인을 필요로 한다. 자동 메일 발송·자동 원본 첨부는 수행하지 않는다. 메일 작성 앱/공유서비스에 인계하는 순간부터 해당 provider가 선택 본문·첨부를 받을 수 있다. 따라서 초안 열기를 외부 전송0으로 표시하지 않고 인계 전에 실제 공유 범위를 확인한다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX29",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 116,
+          "endLine": 116,
+          "quote": "이미 동의한 범위는 매 요청마다 다시 묻지 않는다. 자료 종류·대상·목적이 넓어질 때만 추가 동의를 받는다. 설정과 컬렉션 상세에서 현재 범위를 확인·철회할 수 있다. 철회는 신규 전송과 실행을 차단하며, 이미 전송된 요청의 회수 가능 여부를 정확히 알린다. 개인정보 삭제는 별도 처리 결과를 표시한다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "UX30",
+      "role": "consumer",
+      "ownerTask": "M4-01",
+      "consumerTasks": [
+        "M0-04",
+        "M1-03",
+        "M1-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/plan.md",
+          "line": 364,
+          "endLine": 364,
+          "quote": "기기 간 공유는 **같은 계정의 다른 기기에 사용자가 고른 객체를 보내는 것**이다. 타인 공유·AI 분석과는 다른 목적이다. 컬렉션 C에 포함된 본문/발췌 q는 실제 전송 내용이고, 원본 S blob은 별도 선택이다. 기본 UI는 자료/발췌/첨부의 실제 미리보기를 보여주며 C/q/S 같은 개발 식별자는 표시하지 않는다."
+        }
+      ],
+      "group": "consent",
+      "existingScenarios": [
+        "CONSENT-REUSE",
+        "SHARE-01",
+        "SHARE-02",
+        "SHARE-03",
+        "RELAY-01",
+        "EMAIL-01",
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-02",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M3-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 27,
+          "endLine": 27,
+          "quote": "| 첫 실행 | 자기 기록 하나로 시작할 수 있는 진입을 우선 제공. 들어온 의도/기기에 맞는 한 가지 경로를 먼저 안내 | 음성·텍스트·웹 클립·선택 캡처는 기존 기능. 모든 경로를 첫 화면에 나열하거나 강제로 고르게 하지 않음 |"
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-08",
+      "role": "owner_and_verifier",
+      "ownerTask": "M0-04",
+      "consumerTasks": [
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M3-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 38,
+          "endLine": 44,
+          "quote": "1. **지금 기억할 자료를 가볍게 남긴다.** Chrome이면 선택 문장과 출처, 휴대폰이면 한 줄 또는 허용된 짧은 음성, 데스크톱이면 자기 자료의 필요한 기록을 사용한다. 실제 지원하지 않는 경로는 제공된 것처럼 소개하지 않는다.\n2. **남긴 원문을 확인한다.** 제목·태그를 완성해야 저장되는 경험으로 고정하지 않는다. 확보 원본과 처리 상태를 구분한다.\n3. **목적을 가진 단서로 다시 찾는다.** ‘이 글을 왜 남겼지?’, ‘아까 다음에 하려던 건?’처럼 그 기록에서 답할 수 있는 과업을 수행한다. 기존 필터·검색·직접 회수 중 지원 경로를 정직하게 쓴다.\n4. **원본으로 답을 확인한다.** 내 발언·참고·계획을 바꾸지 않고 해당 원문/원음으로 돌아간다. 잘못 연결됐으면 정정한다.\n5. **다음 작업에 쓴다.** 준비에 쓸 문장, 다시 시작할 한 단계 등 구체적인 결과로 이어진다. 다음날 브리핑은 남긴 기록과 확인된 계획에서 만든다.\n\n자동 수집을 사용한 기록도 같은 흐름에 합류한다. 수동 또는 자동 한쪽만 써야 한다는 강제 조건을 두지 않는다. 기록되지 않은 생각·일정·방문 사실을 추정해 개인 기억으로 확정하지 않는다."
+        }
+      ],
+      "group": "first",
+      "existingScenarios": [
+        "S11-reading-goal",
+        "S12-free-question",
+        "OPS"
+      ],
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-13",
+      "role": "consumer",
+      "ownerTask": "M3-01",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 9,
+          "endLine": 11,
+          "quote": "V5의 **기록 부담 감소·휴대폰 단독·허용된 자동 기억·회상·적시 제안·아침/저녁 브리핑**을 유지한다. canonical 명세의 **원본 보존, 개인 발언/참고/계획 구분, 원본 anchor, 정정 전파, 선택 동기화·분석·공유**도 유지한다. 다섯 플랫폼의 제품 범위를 줄이지 않는다.\n\n보강하는 부분은 **‘자기 기록 하나로 첫 가치를 확인하고, 그 기억이 다음 사용으로 돌아오는 진입’**이다. 의도적으로 남긴 기록을 자동 기억의 빈약한 대체물로 취급하지 않는다. 둘은 하나의 기억·근거·정정 계약에 들어오는 입력이다. 이 공존 자체는 기존 기능이므로 신기능으로 세지 않는다."
+        }
+      ],
+      "group": "auto",
+      "existingScenarios": [
+        "CAP-01",
+        "CAP-02",
+        "CAP-06"
+      ],
+      "baselineCases": [
+        "empty",
+        "denied",
+        "revoked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-14",
+      "role": "consumer",
+      "ownerTask": "M3-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 9,
+          "endLine": 11,
+          "quote": "V5의 **기록 부담 감소·휴대폰 단독·허용된 자동 기억·회상·적시 제안·아침/저녁 브리핑**을 유지한다. canonical 명세의 **원본 보존, 개인 발언/참고/계획 구분, 원본 anchor, 정정 전파, 선택 동기화·분석·공유**도 유지한다. 다섯 플랫폼의 제품 범위를 줄이지 않는다.\n\n보강하는 부분은 **‘자기 기록 하나로 첫 가치를 확인하고, 그 기억이 다음 사용으로 돌아오는 진입’**이다. 의도적으로 남긴 기록을 자동 기억의 빈약한 대체물로 취급하지 않는다. 둘은 하나의 기억·근거·정정 계약에 들어오는 입력이다. 이 공존 자체는 기존 기능이므로 신기능으로 세지 않는다."
+        }
+      ],
+      "group": "brief",
+      "existingScenarios": [
+        "STALE",
+        "DELETE-01",
+        "UX-MEDIA"
+      ],
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-15",
+      "role": "consumer",
+      "ownerTask": "M3-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 9,
+          "endLine": 11,
+          "quote": "V5의 **기록 부담 감소·휴대폰 단독·허용된 자동 기억·회상·적시 제안·아침/저녁 브리핑**을 유지한다. canonical 명세의 **원본 보존, 개인 발언/참고/계획 구분, 원본 anchor, 정정 전파, 선택 동기화·분석·공유**도 유지한다. 다섯 플랫폼의 제품 범위를 줄이지 않는다.\n\n보강하는 부분은 **‘자기 기록 하나로 첫 가치를 확인하고, 그 기억이 다음 사용으로 돌아오는 진입’**이다. 의도적으로 남긴 기록을 자동 기억의 빈약한 대체물로 취급하지 않는다. 둘은 하나의 기억·근거·정정 계약에 들어오는 입력이다. 이 공존 자체는 기존 기능이므로 신기능으로 세지 않는다."
+        }
+      ],
+      "group": "brief",
+      "existingScenarios": [
+        "STALE",
+        "DELETE-01",
+        "UX-MEDIA"
+      ],
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-16",
+      "role": "consumer",
+      "ownerTask": "M3-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 9,
+          "endLine": 11,
+          "quote": "V5의 **기록 부담 감소·휴대폰 단독·허용된 자동 기억·회상·적시 제안·아침/저녁 브리핑**을 유지한다. canonical 명세의 **원본 보존, 개인 발언/참고/계획 구분, 원본 anchor, 정정 전파, 선택 동기화·분석·공유**도 유지한다. 다섯 플랫폼의 제품 범위를 줄이지 않는다.\n\n보강하는 부분은 **‘자기 기록 하나로 첫 가치를 확인하고, 그 기억이 다음 사용으로 돌아오는 진입’**이다. 의도적으로 남긴 기록을 자동 기억의 빈약한 대체물로 취급하지 않는다. 둘은 하나의 기억·근거·정정 계약에 들어오는 입력이다. 이 공존 자체는 기존 기능이므로 신기능으로 세지 않는다."
+        }
+      ],
+      "group": "propose",
+      "existingScenarios": [],
+      "baselineCases": [
+        "first-voice",
+        "proposal-paused",
+        "correction",
+        "deleted"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-17",
+      "role": "consumer",
+      "ownerTask": "M3-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 30,
+          "endLine": 44,
+          "quote": "| 다음 사용 | 같은 날 작업 재개 또는 다음 준비에서 기록이 다시 쓰이고, 자료가 쌓이면 원본에 연결된 브리핑/제안으로 확장 | 빈 라이브러리를 임의 기억으로 채우지 않음. 자동 수집 opt-in을 유일한 성공 기준으로 삼지 않음 |\n| GTM 패키지 | 고객·문제·첫 과업·재사용·CTA·지원 경로를 한 묶음으로 평가 | 언어·기기·실제 제공 가능한 경로를 맞춤. 대기자 수를 활성으로 세지 않음 |\n| 의사결정 지표 | 저장/회수 시도/정확한 목적 해결/유용한 재사용/지불 신호를 단계별 집계 | 실제 데이터가 없으면 목표·가설로 남김. 원문/음성/검색어를 분석 이벤트에 보내지 않음 |\n\n현재 구현을 바꾸는 작업에서는 [canonical 명세](plan.md)와 실제 host/provider 제약을 함께 적용하고, 충돌하는 행동 계약은 구현 전에 해당 설계에 명시적으로 반영한다. 이 문서의 존재를 기능 수용 PASS로 쓰지 않는다.\n\n## 3. 첫 가치의 공통 흐름\n\n1. **지금 기억할 자료를 가볍게 남긴다.** Chrome이면 선택 문장과 출처, 휴대폰이면 한 줄 또는 허용된 짧은 음성, 데스크톱이면 자기 자료의 필요한 기록을 사용한다. 실제 지원하지 않는 경로는 제공된 것처럼 소개하지 않는다.\n2. **남긴 원문을 확인한다.** 제목·태그를 완성해야 저장되는 경험으로 고정하지 않는다. 확보 원본과 처리 상태를 구분한다.\n3. **목적을 가진 단서로 다시 찾는다.** ‘이 글을 왜 남겼지?’, ‘아까 다음에 하려던 건?’처럼 그 기록에서 답할 수 있는 과업을 수행한다. 기존 필터·검색·직접 회수 중 지원 경로를 정직하게 쓴다.\n4. **원본으로 답을 확인한다.** 내 발언·참고·계획을 바꾸지 않고 해당 원문/원음으로 돌아간다. 잘못 연결됐으면 정정한다.\n5. **다음 작업에 쓴다.** 준비에 쓸 문장, 다시 시작할 한 단계 등 구체적인 결과로 이어진다. 다음날 브리핑은 남긴 기록과 확인된 계획에서 만든다.\n\n자동 수집을 사용한 기록도 같은 흐름에 합류한다. 수동 또는 자동 한쪽만 써야 한다는 강제 조건을 두지 않는다. 기록되지 않은 생각·일정·방문 사실을 추정해 개인 기억으로 확정하지 않는다."
+        }
+      ],
+      "group": "brief",
+      "existingScenarios": [
+        "STALE",
+        "DELETE-01",
+        "UX-MEDIA"
+      ],
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    },
+    {
+      "id": "V55-18",
+      "role": "consumer",
+      "ownerTask": "M3-02",
+      "consumerTasks": [
+        "M0-04",
+        "M2-01",
+        "M2-02",
+        "M2-03",
+        "M2-04",
+        "M2-05",
+        "M4-01",
+        "M4-02"
+      ],
+      "sourceCommit": "0576844b0b0d1367224886dfed09544a825b3abd",
+      "sourceRefs": [
+        {
+          "path": "docs/product/v5.5-gtm-plan.md",
+          "line": 30,
+          "endLine": 44,
+          "quote": "| 다음 사용 | 같은 날 작업 재개 또는 다음 준비에서 기록이 다시 쓰이고, 자료가 쌓이면 원본에 연결된 브리핑/제안으로 확장 | 빈 라이브러리를 임의 기억으로 채우지 않음. 자동 수집 opt-in을 유일한 성공 기준으로 삼지 않음 |\n| GTM 패키지 | 고객·문제·첫 과업·재사용·CTA·지원 경로를 한 묶음으로 평가 | 언어·기기·실제 제공 가능한 경로를 맞춤. 대기자 수를 활성으로 세지 않음 |\n| 의사결정 지표 | 저장/회수 시도/정확한 목적 해결/유용한 재사용/지불 신호를 단계별 집계 | 실제 데이터가 없으면 목표·가설로 남김. 원문/음성/검색어를 분석 이벤트에 보내지 않음 |\n\n현재 구현을 바꾸는 작업에서는 [canonical 명세](plan.md)와 실제 host/provider 제약을 함께 적용하고, 충돌하는 행동 계약은 구현 전에 해당 설계에 명시적으로 반영한다. 이 문서의 존재를 기능 수용 PASS로 쓰지 않는다.\n\n## 3. 첫 가치의 공통 흐름\n\n1. **지금 기억할 자료를 가볍게 남긴다.** Chrome이면 선택 문장과 출처, 휴대폰이면 한 줄 또는 허용된 짧은 음성, 데스크톱이면 자기 자료의 필요한 기록을 사용한다. 실제 지원하지 않는 경로는 제공된 것처럼 소개하지 않는다.\n2. **남긴 원문을 확인한다.** 제목·태그를 완성해야 저장되는 경험으로 고정하지 않는다. 확보 원본과 처리 상태를 구분한다.\n3. **목적을 가진 단서로 다시 찾는다.** ‘이 글을 왜 남겼지?’, ‘아까 다음에 하려던 건?’처럼 그 기록에서 답할 수 있는 과업을 수행한다. 기존 필터·검색·직접 회수 중 지원 경로를 정직하게 쓴다.\n4. **원본으로 답을 확인한다.** 내 발언·참고·계획을 바꾸지 않고 해당 원문/원음으로 돌아간다. 잘못 연결됐으면 정정한다.\n5. **다음 작업에 쓴다.** 준비에 쓸 문장, 다시 시작할 한 단계 등 구체적인 결과로 이어진다. 다음날 브리핑은 남긴 기록과 확인된 계획에서 만든다.\n\n자동 수집을 사용한 기록도 같은 흐름에 합류한다. 수동 또는 자동 한쪽만 써야 한다는 강제 조건을 두지 않는다. 기록되지 않은 생각·일정·방문 사실을 추정해 개인 기억으로 확정하지 않는다."
+        }
+      ],
+      "group": "repeat",
+      "existingScenarios": [],
+      "baselineCases": [
+        "am-plan",
+        "pm-today",
+        "proposal-paused",
+        "revoked"
+      ],
+      "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
+      "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
+      "consumerBoundary": "New first-record workspace shares the fixture/state contract; older seeded surfaces remain a separate preserved demonstration."
+    }
+  ],
+  "appendixF": [
+    {
+      "testId": "CAP-01",
+      "productCaseId": "CAP-01",
+      "section": "F.1",
+      "ordinal": 1,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1204,
+        "endLine": 1204,
+        "quote": "| CAP-01 | Fn1초전release·1초통과·계속hold·release·키해제유실·미지원장치 | release이후새수집0·단일ContextSet·미지원fallback. 프리뷰는상태표, 실제OS는down/up/오인식/권한trace |"
+      },
+      "existingScenarios": [
+        "CAP-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-02",
+      "productCaseId": "CAP-02",
+      "section": "F.1",
+      "ordinal": 2,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1205,
+        "endLine": 1205,
+        "quote": "| CAP-02 | 권한 없음/거부/재허용·picker 취소 | 숨어 있는 녹음/캡처0. 허용 뒤 새 명시 시작. 실제 prompt 순서는 OS별 기록 |"
+      },
+      "existingScenarios": [
+        "CAP-02"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-03",
+      "productCaseId": "CAP-03",
+      "section": "F.1",
+      "ordinal": 3,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1206,
+        "endLine": 1206,
+        "quote": "| CAP-03 | live 화면·영역선택·클릭창변화·Fn release 중drag/up·Esc | gesture별routing고정·재전송0·release 후 새로 확보한 frame 폐기·활성 구간 late callback 판정·focus복귀. 실제native계측은후속 |"
+      },
+      "existingScenarios": [
+        "CAP-03"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-04",
+      "productCaseId": "CAP-04",
+      "section": "F.1",
+      "ordinal": 4,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1207,
+        "endLine": 1207,
+        "quote": "| CAP-04 | Retina/혼합DPI·회전·음수좌표·모니터 분리 | capture pixel 좌표 재현·범위 밖 거부·새 frame 요구. 실제 screen transform 검산 |"
+      },
+      "existingScenarios": [
+        "CAP-04"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-05",
+      "productCaseId": "CAP-05",
+      "section": "F.1",
+      "ordinal": 5,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1208,
+        "endLine": 1208,
+        "quote": "| CAP-05 | 같은hold에서음성·여러영역/윈도우·클릭/드래그·시점불명 | 한ContextSet/단조시간축·일치자산/구간검색·partial표시. 좌표근접만으로의미확정금지 |"
+      },
+      "existingScenarios": [
+        "CAP-05"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-06",
+      "productCaseId": "CAP-06",
+      "section": "F.1",
+      "ordinal": 6,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1209,
+        "endLine": 1209,
+        "quote": "| CAP-06 | release뒤frame응답·잠금/sleep·마이크제거·수집상한·원본일부저장실패 | 실제 녹음 정지·부분 보존·자동 재개0·보조 텍스트 |"
+      },
+      "existingScenarios": [
+        "CAP-06"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-07",
+      "productCaseId": "CAP-07",
+      "section": "F.1",
+      "ordinal": 7,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1210,
+        "endLine": 1210,
+        "quote": "| CAP-07 | 저장·전사·메모 각각진행/실패·memo-draft schema/인용검사·사용자편집 중AI도착 | 사용자 문장·원본 유지, 늦은 AI가 편집을 덮지 않음 |"
+      },
+      "existingScenarios": [
+        "CAP-07"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "CAP-08",
+      "productCaseId": "CAP-08",
+      "section": "F.1",
+      "ordinal": 8,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1211,
+        "endLine": 1211,
+        "quote": "| CAP-08 | tray/pin·접기·다시열기·화면읽기·고대비·키보드만 | 녹음/중지 접근·상태 이해·자료 재발견, 상시 포스트잇 강제 없음 |"
+      },
+      "existingScenarios": [
+        "CAP-08"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "SHARE-01",
+      "productCaseId": "SHARE-01",
+      "section": "F.1",
+      "ordinal": 9,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1212,
+        "endLine": 1212,
+        "quote": "| SHARE-01 | C만공유·S추가·파일공유중지/사본제거·q해제 | 실제 manifest와 받는 기기 원본 제한이 §11.3과 일치 |"
+      },
+      "existingScenarios": [
+        "SHARE-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "SHARE-02",
+      "productCaseId": "SHARE-02",
+      "section": "F.1",
+      "ordinal": 10,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1213,
+        "endLine": 1213,
+        "quote": "| SHARE-02 | 새로컬source·Source없는PTT 각각Sync/AI4조합 | request scope와콘텐츠공유 분리, 최초permit/철회/만료/UNKNOWN |"
+      },
+      "existingScenarios": [
+        "SHARE-02"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "RELAY-01",
+      "productCaseId": "RELAY-01",
+      "section": "F.1",
+      "ordinal": 11,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1214,
+        "endLine": 1214,
+        "quote": "| RELAY-01 | Sync=false·새PTT/캡처 native→companion·다른기기/nonce/만료·복귀실패 | 암호화된단발임시통로·origin만결과수신·공유Storecommit0·취소/UNKNOWN·물리삭제상태검증 |"
+      },
+      "existingScenarios": [
+        "RELAY-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "SHARE-03",
+      "productCaseId": "SHARE-03",
+      "section": "F.1",
+      "ordinal": 12,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1215,
+        "endLine": 1215,
+        "quote": "| SHARE-03 | 캡처/기존메모에Sync/AI/메일8조합 | 목적별 전송 범위·이유·중단을 예측/검산 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "VOICE-01",
+      "productCaseId": "VOICE-01",
+      "section": "F.1",
+      "ordinal": 13,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1216,
+        "endLine": 1216,
+        "quote": "| VOICE-01 | 9.9·10·10.1·11·30·30초초과·무음·취소 | PTT<=30초 단일ASR정상경로/전체AI실제시도총3회, 초과는명시대체. 실제bytes/usage는구현에서검증 |"
+      },
+      "existingScenarios": [
+        "VOICE-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "VOICE-02",
+      "productCaseId": "VOICE-02",
+      "section": "F.1",
+      "ordinal": 14,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1217,
+        "endLine": 1217,
+        "quote": "| VOICE-02 | 120초메모12chunk·부분실패·OCR0/1·최종정리0/1 | CaptureJob local/cloud합계최대14실제시도·추가유료자동retry0, 누락구간과원본보존 |"
+      },
+      "existingScenarios": [
+        "VOICE-02"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "EMAIL-01",
+      "productCaseId": "EMAIL-01",
+      "section": "F.1",
+      "ordinal": 15,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1218,
+        "endLine": 1218,
+        "quote": "| EMAIL-01 | 가림전/후·이미지외음성/전사 비밀·첨부추가/교체 | export실제bytes·metadata와최종manifest일치. 원본기본제외 |"
+      },
+      "existingScenarios": [
+        "EMAIL-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "EMAIL-02",
+      "productCaseId": "EMAIL-02",
+      "section": "F.1",
+      "ordinal": 16,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1219,
+        "endLine": 1219,
+        "quote": "| EMAIL-02 | 메일앱없음·첨부미수용·취소·중복클릭·인계후단절 | OS작성UI/내보내기fallback·인계/발송불명 구분, 자동발송/재발송0 |"
+      },
+      "existingScenarios": [
+        "EMAIL-02"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "SET-01",
+      "productCaseId": "SET-01",
+      "section": "F.1",
+      "ordinal": 17,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1220,
+        "endLine": 1220,
+        "quote": "| SET-01 | 한hold의음성/다중이미지/이벤트검색·partial·여러세트모아보기 | 일치항목과원본구간반환·원래ContextSet/시간축/권한보존·AI예산자동추가/reset0 |"
+      },
+      "existingScenarios": [
+        "SET-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "DELETE-01",
+      "productCaseId": "DELETE-01",
+      "section": "F.1",
+      "ordinal": 18,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1221,
+        "endLine": 1221,
+        "quote": "| DELETE-01 | 원본정정/삭제·수신기기offline/reconnect·옛업로드 | tombstone/fresh후파생무효화. 이미인계한메일사본회수라는표시없음 |"
+      },
+      "existingScenarios": [
+        "DELETE-01"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-1",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 1,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1229,
+        "endLine": 1229,
+        "quote": "| 0 | 0 | 0 | local 원본/편집·준비된 허용 local/템플릿. 콘텐츠 sync·원격AI·외부공유0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        0,
+        0,
+        0
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-2",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 2,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1230,
+        "endLine": 1230,
+        "quote": "| 0 | 0 | 1 | 선택 local export/메일 초안 인계. 원격AI/공유Store0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        0,
+        0,
+        1
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-3",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 3,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1231,
+        "endLine": 1231,
+        "quote": "| 0 | 1 | 0 | 해당 request scope만 원격AI, 임시 relay는 origin-bound. 공유Store/외부공유0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        0,
+        1,
+        0
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-4",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 4,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1232,
+        "endLine": 1232,
+        "quote": "| 0 | 1 | 1 | scope내 원격AI 후 사용자가 고른 export만 별도 인계. Sync 자동활성0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        0,
+        1,
+        1
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-5",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 5,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1233,
+        "endLine": 1233,
+        "quote": "| 1 | 0 | 0 | 명시 C/q/S의 같은 계정 선택 동기화. 원격AI·외부공유0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        1,
+        0,
+        0
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-6",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 6,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1234,
+        "endLine": 1234,
+        "quote": "| 1 | 0 | 1 | 선택 sync와 별도 검토 export. 원격AI0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        1,
+        0,
+        1
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-7",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 7,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1235,
+        "endLine": 1235,
+        "quote": "| 1 | 1 | 0 | 선택 sync와 request-scoped 원격AI. 외부공유0 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        1,
+        1,
+        0
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.2-row-8",
+      "productCaseId": null,
+      "section": "F.2",
+      "ordinal": 8,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1236,
+        "endLine": 1236,
+        "quote": "| 1 | 1 | 1 | 세 목적 각각 범위·revision/epoch 확인. 공유했다는 이유로 더 넓은 원본/분석 전송 금지 |"
+      },
+      "existingScenarios": [
+        "SHARE-03"
+      ],
+      "baselineCases": [
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "purposeVector": [
+        1,
+        1,
+        1
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-1",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 1,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1244,
+        "endLine": 1244,
+        "quote": "| 경포 사진·본인 발언, 명시 방문 확인 없음 | 사진/발언 evidence, 방문 미확인 | 자동방문확정0, 원본/시각 복귀 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-gp-photo",
+        "src-gp-voice"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-2",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 2,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1245,
+        "endLine": 1245,
+        "quote": "| 강문 자료에 명시 장소·기간 확인 | 사용자 확인 방문, 원본과 확인 이력 분리 | Explain 상태 보존·정정 전파 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-gm-photo",
+        "src-gm-voice2"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-3",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 3,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1246,
+        "endLine": 1246,
+        "quote": "| 속초의 타인 공유 사진/글 | 타인 자료/참고, 나의 방문 미확정 | lineage·수신 manifest·원본 제한 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "first-note"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-sc-photo",
+        "src-sc-note"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-4",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 4,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1247,
+        "endLine": 1247,
+        "quote": "| 협재 향후 계획 | 계획, 방문 미확정 | Goal 준비 포함 가능·경험과 혼동0 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "am-plan"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-hj-voice"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-5",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 5,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1248,
+        "endLine": 1248,
+        "quote": "| 장소 없는 녹음/사진 | nil place·원본 검색 가능 | 누락 보완 제안, 지명 생성0 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "unknown-date"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-uc-photo"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-6",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 6,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1249,
+        "endLine": 1249,
+        "quote": "| 전사 지명 오류·직접 편집 | 원본 ASR와 사용자 교정 revision 분리 | 검색·Explain·피드·Goal invalidation |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-gp-voice2"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-7",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 7,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1250,
+        "endLine": 1250,
+        "quote": "| 무태그 영상 일부만 분석 | coverage와 실제 segment/frame anchors | 미분석 구간 주장0·원본 seek/빈 결과 이유 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "partial"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-gp-video"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "F.3-row-8",
+      "productCaseId": null,
+      "section": "F.3",
+      "ordinal": 8,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1251,
+        "endLine": 1251,
+        "quote": "| 웹 숨은 지시·가짜 인용/현재 가격 | untrusted 출처·당시 claim | 외부행동0·freshness/불확실성·원본 회귀 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA",
+        "DELETE-01",
+        "STALE",
+        "S11-reading-goal"
+      ],
+      "baselineCases": [
+        "blocked"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "legacySourceIds": [
+        "src-w-checklist"
+      ],
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "UX-PTT",
+      "productCaseId": "UX-PTT",
+      "section": "F.4",
+      "ordinal": 1,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1257,
+        "endLine": 1257,
+        "quote": "| UX-PTT | 이미 허용한 범위에서 hold/release·전사오류·직접편집 | 매번 확인 버튼을 강제하지 않고 진행, 편집/취소 가능. 새 digest는 새 실행 |"
+      },
+      "existingScenarios": [
+        "UX-PTT"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "UX-MEDIA",
+      "productCaseId": "UX-MEDIA",
+      "section": "F.4",
+      "ordinal": 2,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1258,
+        "endLine": 1258,
+        "quote": "| UX-MEDIA | 분석전/부분/실패/비권한·질의 불일치 | 실패 이유·coverage·권한을 구분하고 원본/재선택/직접편집으로 복귀 |"
+      },
+      "existingScenarios": [
+        "UX-MEDIA"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "UX-CARD",
+      "productCaseId": "UX-CARD",
+      "section": "F.4",
+      "ordinal": 3,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1259,
+        "endLine": 1259,
+        "quote": "| UX-CARD | 한 문장·한 primary action·원본/상세·정정/삭제·접근성 | 내부 API/8조합/예산 장부를 기본 카드에 노출하지 않음 |"
+      },
+      "existingScenarios": [
+        "UX-CARD"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "HY-ONLY",
+      "productCaseId": "HY-ONLY",
+      "section": "F.4",
+      "ordinal": 4,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1260,
+        "endLine": 1260,
+        "quote": "| HY-ONLY | API 부재·지원안됨·준비중·실패·취소·late callback | 호스트 guard가 fail-closed, 원격AI0. auth/download와 구분 |"
+      },
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "HY-PREFER",
+      "productCaseId": "HY-PREFER",
+      "section": "F.4",
+      "ordinal": 5,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1261,
+        "endLine": 1261,
+        "quote": "| HY-PREFER | local 성공·availability 미준비/공식 fallback·local 오류 | 실제 선택 SDK 의미대로 판정. 수동 재호출·가짜 state를 자동fallback 증거로 쓰지 않음 |"
+      },
+      "existingScenarios": [
+        "HY-01",
+        "HY-02",
+        "HY-03",
+        "HY-04",
+        "HY-05",
+        "HY-APPLE",
+        "HY-SDK-BRANCH"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "BUDGET-W",
+      "productCaseId": "BUDGET-W",
+      "section": "F.4",
+      "ordinal": 6,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1262,
+        "endLine": 1262,
+        "quote": "| BUDGET-W | W 미확정/부족·fallback·동시예약·UNKNOWN | dispatch전 원자예약·상한2/3/14·stage ASR12/OCR1/memo1 유지. 불명 예약 자동반환0 |"
+      },
+      "existingScenarios": [
+        "BUDGET-W"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "STALE",
+      "productCaseId": "STALE",
+      "section": "F.4",
+      "ordinal": 7,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1263,
+        "endLine": 1263,
+        "quote": "| STALE | 다른 기기 정정/삭제·offline·재연결 | lastChecked·fresh revision/권한 우선, 인지한 stale0. 불가능한 즉시 원격삭제 보장 금지 |"
+      },
+      "existingScenarios": [
+        "STALE"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    },
+    {
+      "testId": "ACCESS",
+      "productCaseId": "ACCESS",
+      "section": "F.4",
+      "ordinal": 8,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1264,
+        "endLine": 1264,
+        "quote": "| ACCESS | keyboard/VoiceOver/TalkBack/Narrator·reduced motion·배율 | 같은 과업 완료, 색/drag/hover만의 상태/기능0·focus복귀 |"
+      },
+      "existingScenarios": [
+        "ACCESS"
+      ],
+      "baselineCases": [
+        "first-voice",
+        "partial",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; synthetic runtime contracts are partial coverage, not full native acceptance",
+      "syntheticCoverage": "Existing named scenario run plus mapped new UI state, limited to the assertions in those tests; full canonical native/real-source clauses remain NOT_RUN."
+    }
+  ],
+  "appendixG": [
+    {
+      "testId": "G-table-row-1",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1356,
+        "endLine": 1356,
+        "quote": "| 첫 실행 | 기기와 현재 의도에 맞는 자기 기록 하나의 지원 경로를 먼저 안내한다. 필수 제목/태그/수집 설정으로 막지 않는다. 예시/합성 자료는 표시하고 개인 활성 분모에서 제외한다. |"
+      },
+      "group": "first",
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-2",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1357,
+        "endLine": 1357,
+        "quote": "| 동의 | 첫 과업의 OS 권한·분석 동의는 사용 전에 받는다. 넓은 일상 수집은 가치와 목적을 설명하는 시점에 제안한다. 이미 허용된 같은 범위를 반복 확인하지 않으며 새 목적/범위는 새로 설명한다. |"
+      },
+      "group": "consent",
+      "baselineCases": [
+        "denied",
+        "revoked",
+        "blocked"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-3",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1358,
+        "endLine": 1358,
+        "quote": "| 첫 가치 | 저장과 같은 항목 열기는 기술 성공이다. 목적을 가진 단서로 내용을 되찾고 정확한 원문/원음으로 확인해 현재 준비나 작업에 쓴 뒤 유용성을 별도로 확인한다. |"
+      },
+      "group": "first",
+      "baselineCases": [
+        "empty",
+        "first-note",
+        "first-voice",
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-4",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1359,
+        "endLine": 1359,
+        "quote": "| 다음 사용 | 같은 날 작업 재개·다음 준비에서 기록을 다시 쓰고, 확보 원본/확인된 계획이 쌓이면 브리핑/제안으로 확장한다. 빈 라이브러리의 기억/일정/방문을 만들지 않는다. 자동 수집 비선택도 유효한 사용이다. |"
+      },
+      "group": "prep",
+      "baselineCases": [
+        "first-voice",
+        "correction",
+        "offline"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-5",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1360,
+        "endLine": 1360,
+        "quote": "| 고객 가설 | 여행/주말 준비와 개인 창작/지식 작업은 비교할 가설이다. 해변 fixture·회사 회의 수집·캠페인 조회수를 주고객/수요/반복 효과의 실적으로 쓰지 않는다. A/B의 최근 실패·대체행동·반복 중요도를 같은 질문으로 확인한다. |"
+      },
+      "group": "freeze",
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-6",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1361,
+        "endLine": 1361,
+        "quote": "| 최소 측정 | 동의한 소스 유형·카운트·완료/실패·지연 구간·유용성만 집계한다. 원문·음성·검색어를 분석 이벤트에 싣지 않는다. 기술 저장·목적 회수·개인 효용·자발적 재사용·수집 선택·지불 의향/실제 결제는 서로 다른 단계다. 코호트/분모/관측기간·요청받은 행동 여부를 보존한다. |"
+      },
+      "group": "measure",
+      "baselineCases": [
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-7",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1362,
+        "endLine": 1362,
+        "quote": "| CTA·메시지 | 한 고객/문제/첫 과업/재사용/지원 경로·언어를 함께 확인한다. 실제 설치/베타/프리뷰가 제공되는 경우에만 그 행동을 약속한다. 대기 등록을 개인 활성으로 세지 않는다. 카피와 브랜드 문구는 검증할 후보다. |"
+      },
+      "group": "freeze",
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-table-row-8",
+      "productCaseId": null,
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1363,
+        "endLine": 1363,
+        "quote": "| 영상·GTM | 한 사람·한 기록의 입력→회수→원본→다음 사용을 실제 지원 동작으로 입증한다. 서로 다른 인물을 한 실제 하루처럼 연결하지 않는다. 의도적 기록을 미실행 자동 수집으로 바꾸지 않는다. 외부 모집·광고·공개·배포·제출·결제는 적용 가능한 별도 권한과 실제 receipt를 따른다. |"
+      },
+      "group": "freeze",
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-AUTO-01",
+      "productCaseId": "G-AUTO-01",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1371,
+        "endLine": 1371,
+        "quote": "**G-AUTO-01 / V55-13**: 자동 기억은 사용자가 허용한 입력·목적·활성 범위 안에서 확보 자료를 자동 저장/색인하는 흐름이다. 의도적 메모와 같은 Source/ContextSet·원본/해석/정정 계약에 들어온다. `unconfigured → scopeExplained → permissionPending → enabled → active → acquisitionEnded → saved/partial` 상태를 구분한다. 설정에서 허용 소스/범위·현재 수집 상태·일시정지·철회를 확인하고 바꿀 수 있다. OS 권한/범위 없는 입력은 unavailable/denied로 끝내며 지원하지 않는 소스는 실행 가능한 것처럼 표시하지 않는다. 저장·분석 실패를 분리한다. release/잠금/sleep/장치오류/권한철회/상한에서는 수집 gate를 닫고 확보분만 보호 저장한다. 새 명시 시작 전 자동 재수집은 없다. 상시 마이크·타인 대화·타 앱 메시지·전체 카메라롤 강제 반입은 허용하지 않는다. 모바일 foreground P0/잠금 background P1은 유지한다. 회상은 저장된 자료의 태그 없는 검색·원본 재생이며 미기록 경험을 생성하지 않는다."
+      },
+      "group": "auto",
+      "baselineCases": [
+        "empty",
+        "denied",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-PROPOSE-01",
+      "productCaseId": "G-PROPOSE-01",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1373,
+        "endLine": 1373,
+        "quote": "**G-PROPOSE-01 / V55-16**: 적시 제안은 새 저장/앱 재실행·확인된 준비/계획의 날짜처럼 허용된 트리거와 원본을 가진다. `candidate → ready → viewed → used/dismissed/expired/invalidated`를 구분하고 “왜 보이나요”와 근거 원본·숨김·유형 일시정지를 제공한다. 계획 후보와 실제 확정 일정은 다른 상태다. 제안 생성은 외부 일정/메일/예약 실행권이 아니다. 알림을 원하면 별도 OS 허용과 실제 시각·내용 검토를 거치며 거부하면 인앱에서 계속 쓴다."
+      },
+      "group": "propose",
+      "baselineCases": [
+        "first-voice",
+        "proposal-paused",
+        "correction",
+        "deleted"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-BRIEF-AM",
+      "productCaseId": "G-BRIEF-AM",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1377,
+        "endLine": 1377,
+        "quote": "**G-BRIEF-AM / V55-14**: 아침 브리핑은 사용자 선택 local 시각/시간대에 확인된 오늘 준비·계획과 관련 이전 기록에서 다음 행동 후보를 구성한다. 미래 계획을 완료된 경험으로 표시하지 않는다. **G-BRIEF-PM / V55-15**: 저녁 브리핑은 해당 날짜에 실제 저장/허용 수집한 자료와 미완료 준비를 돌아보고 이어갈 한 단계를 제안한다. 저장되지 않은 하루·생각·방문을 요약에 보충하지 않는다. 시간대 변경·날짜 불명 자료는 범위를 표시하며 “오늘”로 임의 편입하지 않는다."
+      },
+      "group": "brief",
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-BRIEF-PM",
+      "productCaseId": "G-BRIEF-PM",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1377,
+        "endLine": 1377,
+        "quote": "**G-BRIEF-AM / V55-14**: 아침 브리핑은 사용자 선택 local 시각/시간대에 확인된 오늘 준비·계획과 관련 이전 기록에서 다음 행동 후보를 구성한다. 미래 계획을 완료된 경험으로 표시하지 않는다. **G-BRIEF-PM / V55-15**: 저녁 브리핑은 해당 날짜에 실제 저장/허용 수집한 자료와 미완료 준비를 돌아보고 이어갈 한 단계를 제안한다. 저장되지 않은 하루·생각·방문을 요약에 보충하지 않는다. 시간대 변경·날짜 불명 자료는 범위를 표시하며 “오늘”로 임의 편입하지 않는다."
+      },
+      "group": "brief",
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-BRIEF-STALE",
+      "productCaseId": "G-BRIEF-STALE",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1381,
+        "endLine": 1381,
+        "quote": "**G-BRIEF-STALE / V55-17**: 자료0개는 empty와 “기록을 남기면 여기서 돌아볼 수 있어요” 같은 실제 다음 행동으로 끝난다. 일부 미분석·원본 없음·허용 밖·오류는 coverage/partial 또는 blocked/failed로 구분한다. 오프라인 캐시에는 마지막 확인 시각을 표시하며 최신 완료로 쓰지 않는다. 인지한 정정/삭제/철회는 연결 브리핑/제안/준비를 invalidated로 전환하고 fresh 후에만 갱신한다. 무관한 항목과 원래 원본/사용자 편집을 보존한다."
+      },
+      "group": "brief",
+      "baselineCases": [
+        "empty",
+        "partial",
+        "failed",
+        "blocked",
+        "unknown-date",
+        "am-plan",
+        "pm-today",
+        "timezone",
+        "revoked",
+        "correction"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-REPEAT-CONTROL",
+      "productCaseId": "G-REPEAT-CONTROL",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1383,
+        "endLine": 1383,
+        "quote": "**G-REPEAT-CONTROL / V55-18**: 아침/저녁 시각과 사용 여부, 제안 유형/알림/일시정지·철회를 설정에서 바꿀 수 있다. 첫 설정은 제안과 선택이며 opt-in 강제가 아니다. 초기 노출 정책은 브리핑 아침/저녁 각 선택 시각당 최대1개, 추가 적시 제안은 주2건 이하, 같은 유형 무반응2회면 일시정지다. 이 값은 조정할 제품 시작값이며 OS 전달/참여 효과의 측정값이 아니다. 중복 알림/동일 digest 재생성·민감 내용 잠금화면 노출을 막는다. 브리핑 열기/알림 클릭만으로 개인 효용·자발적 재사용을 계수하지 않는다. 거부/일시정지/철회는 저장된 원본 사용/직접 질문을 차단하지 않는다."
+      },
+      "group": "repeat",
+      "baselineCases": [
+        "am-plan",
+        "pm-today",
+        "proposal-paused",
+        "revoked"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-MEASURE-01",
+      "productCaseId": "G-MEASURE-01",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1389,
+        "endLine": 1389,
+        "quote": "**G-MEASURE-01 / V55-19**: 최소 이벤트는 내용 없는 synthetic/personal 구분·소스 유형·count·완료/실패·지연 구간·유용성, 요청받은 과업/알림 유입/자발 수행 구분과 동의 상태를 보존한다. 분석에 동의하지 않은 개인 사용은 추정 계수하지 않는다. 기술 첫 성공 분모는 동의한 첫 저장 시도, 목적 회수 성공은 동의한 목적 회수 시도, 첫 개인 가치율은 개인 과업 참가자 중 정확한 원본과 현재 목적의 유용성을 둘 다 확인한 사람/시도의 사전 정의 분모다. 익명 세션/사용자 단위·중복 제거·코호트 기준/관측기간은 실행 전 명시하고 원문/검색어/음성/연락처/기기 식별자를 이벤트에 넣지 않는다. 자발 재사용은 다른 목적 있는 후속 과업을 스스로 수행한 경우이며 할당 과제/알림 단순 열람과 별도다. 동의 철회 후 새 이벤트 전송0과 기존 집계/삭제 가능 범위·오프라인 대기 이벤트 폐기를 검사한다."
+      },
+      "group": "measure",
+      "baselineCases": [
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    },
+    {
+      "testId": "G-GTM-AFTER-M6",
+      "productCaseId": "G-GTM-AFTER-M6",
+      "source": {
+        "path": "docs/product/plan.md",
+        "line": 1391,
+        "endLine": 1391,
+        "quote": "**G-GTM-AFTER-M6 / V55-20**: M0–M6는 이 제품 기능·측정/검증 능력·정직한 제출 패키지를 수용한다. 개인 활성·D7/D30·지불/환불·매출·PMF는 실제 자기 자료/사람/기간/제공 범위·권리·비용 조건을 갖춘 별도 동의의 M6 이후 GTM에서 관측할 결과다. M4의 사람 과업과 M3-05의 이벤트 schema/합성 집계는 그 결과를 대신하지 않는다. 실제 GTM 실행 전 고객/과업 A/B 검증 계획·지원/가격·코호트/분모·데이터 권리/철회·외부 모집/광고/결제 권한을 별도 기록하고 source/release를 심사본과 분리한다. 미실행이면 결과는 NOT_RUN이며 고객 성과를 M6 패키지 성공조건에 몰래 포함하거나 완료로 만들지 않는다."
+      },
+      "group": "freeze",
+      "baselineCases": [
+        "empty",
+        "first-voice"
+      ],
+      "actualAcceptance": "NOT_RUN; state/UI fixture only"
+    }
+  ]
+}

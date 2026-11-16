@@ -1,0 +1,410 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "baselineId": {
+      "const": "memoed-v55-m0-04.2"
+    },
+    "namespace": {
+      "enum": [
+        "product-dev",
+        "product-demo"
+      ]
+    },
+    "synthetic": {
+      "const": true
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema": {
+      "const": "fixtures/schema/product.schema.json"
+    },
+    "traceability": {
+      "const": "fixtures/product/traceability.json"
+    },
+    "sourceCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "languages": {
+      "const": [
+        "ko",
+        "en"
+      ]
+    },
+    "hosts": {
+      "const": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "enum": [
+              "voice",
+              "note",
+              "photo",
+              "video",
+              "web",
+              "capture"
+            ]
+          },
+          "original": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "analysis": {
+            "enum": [
+              "ready",
+              "unprocessed",
+              "partial",
+              "failed",
+              "blocked"
+            ]
+          },
+          "originalAvailable": {
+            "type": "boolean"
+          },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "anchor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ko",
+              "en"
+            ],
+            "properties": {
+              "ko": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "startMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "startMs",
+                  "endMs"
+                ]
+              },
+              "en": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "startMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "startMs",
+                  "endMs"
+                ]
+              }
+            }
+          },
+          "provenance": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rights": {
+            "type": "string",
+            "minLength": 1
+          },
+          "language": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ko",
+                "en",
+                "und"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "kind",
+          "original",
+          "analysis",
+          "originalAvailable",
+          "occurredAt",
+          "place",
+          "provenance",
+          "rights",
+          "language"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "voice"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "media",
+                "anchor"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "role": {
+            "enum": [
+              "source-original",
+              "preserved-preview-asset",
+              "authoring-source",
+              "rights-notice"
+            ]
+          },
+          "rights": {
+            "type": "string",
+            "minLength": 1
+          },
+          "language": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ko",
+                "en",
+                "und"
+              ]
+            }
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "sha256",
+          "role",
+          "rights",
+          "language"
+        ]
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 18,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "sourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosts": {
+            "const": [
+              "ios",
+              "android",
+              "chrome",
+              "mac",
+              "win"
+            ]
+          },
+          "languages": {
+            "const": [
+              "ko",
+              "en"
+            ]
+          },
+          "evidence": {
+            "const": "synthetic-only"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "label",
+          "sourceId",
+          "hosts",
+          "languages",
+          "evidence"
+        ]
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "personalParticipants": {
+          "const": 0
+        },
+        "personalValue": {
+          "const": 0
+        },
+        "voluntaryReuse": {
+          "const": 0
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "personalParticipants",
+        "personalValue",
+        "voluntaryReuse",
+        "runtime"
+      ]
+    },
+    "limits": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "baselineId",
+    "namespace",
+    "synthetic",
+    "purpose",
+    "schema",
+    "traceability",
+    "sourceCommit",
+    "languages",
+    "hosts",
+    "sources",
+    "assets",
+    "cases",
+    "measurement",
+    "limits"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.example/fixtures/product.schema.json",
+  "title": "Memoed synthetic product baseline v1"
+}
