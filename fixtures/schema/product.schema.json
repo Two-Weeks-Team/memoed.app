@@ -6,7 +6,7 @@
       "const": 1
     },
     "baselineId": {
-      "const": "memoed-v55-m0-04.2"
+      "const": "memoed-v55-m0-04.3"
     },
     "namespace": {
       "enum": [
@@ -286,7 +286,7 @@
     },
     "cases": {
       "type": "array",
-      "minItems": 18,
+      "minItems": 23,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -406,5 +406,298 @@
   ],
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://memoed.example/fixtures/product.schema.json",
-  "title": "Memoed synthetic product baseline v1"
+  "title": "Memoed synthetic product baseline v1",
+  "$defs": {
+    "sourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "quote"
+      ]
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "baselineId": {
+          "const": "memoed-v55-m0-04.3"
+        },
+        "sourceCommit": {
+          "const": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0"
+        },
+        "productStatus": {
+          "const": "NOT_RUN"
+        },
+        "requirements": {
+          "type": "array",
+          "minItems": 65,
+          "maxItems": 65,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "enum": [
+                  "consumer",
+                  "owner_and_verifier"
+                ]
+              },
+              "ownerTask": {
+                "type": "string",
+                "minLength": 1
+              },
+              "consumerTasks": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "sourceCommit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "sourceRefs": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/sourceRef"
+                }
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1
+              },
+              "existingScenarios": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "syntheticCheck": {
+                "type": "string",
+                "minLength": 1
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              },
+              "consumerBoundary": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "role",
+              "ownerTask",
+              "consumerTasks",
+              "sourceCommit",
+              "sourceRefs",
+              "group",
+              "existingScenarios",
+              "baselineCases",
+              "syntheticCheck",
+              "actualAcceptance",
+              "consumerBoundary"
+            ]
+          }
+        },
+        "appendixF": {
+          "type": "array",
+          "minItems": 42,
+          "maxItems": 42,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "testId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "productCaseId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "enum": [
+                  "F.1",
+                  "F.2",
+                  "F.3",
+                  "F.4"
+                ]
+              },
+              "ordinal": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "source": {
+                "$ref": "#/$defs/sourceRef"
+              },
+              "existingScenarios": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              },
+              "legacySourceIds": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "purposeVector": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "enum": [
+                    0,
+                    1
+                  ]
+                }
+              },
+              "syntheticCoverage": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "testId",
+              "productCaseId",
+              "section",
+              "ordinal",
+              "source",
+              "existingScenarios",
+              "baselineCases",
+              "actualAcceptance",
+              "syntheticCoverage"
+            ]
+          }
+        },
+        "appendixG": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "testId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "productCaseId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "$ref": "#/$defs/sourceRef"
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              }
+            },
+            "required": [
+              "testId",
+              "productCaseId",
+              "source",
+              "group",
+              "baselineCases",
+              "actualAcceptance"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "baselineId",
+        "sourceCommit",
+        "productStatus",
+        "requirements",
+        "appendixF",
+        "appendixG"
+      ]
+    }
+  }
 }

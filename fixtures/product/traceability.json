@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baselineId": "memoed-v55-m0-04.2",
+  "baselineId": "memoed-v55-m0-04.3",
   "sourceCommit": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0",
   "productStatus": "NOT_RUN",
   "requirements": [
@@ -2286,7 +2286,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
       "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
@@ -2331,7 +2336,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
       "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
@@ -2411,7 +2421,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "syntheticCheck": "preview/tests/first-value-ui.mjs + preview/tests/logic-check.mjs",
       "actualAcceptance": "NOT_RUN; original owner task retains native/SDK/people responsibility",
@@ -3673,7 +3688,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "actualAcceptance": "NOT_RUN; state/UI fixture only"
     },
@@ -3697,7 +3717,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "actualAcceptance": "NOT_RUN; state/UI fixture only"
     },
@@ -3721,7 +3746,12 @@
         "pm-today",
         "timezone",
         "revoked",
-        "correction"
+        "correction",
+        "today-partial",
+        "today-blocked",
+        "today-failed",
+        "today-missing-original",
+        "today-offline"
       ],
       "actualAcceptance": "NOT_RUN; state/UI fixture only"
     },

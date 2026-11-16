@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baselineId": "memoed-v55-m0-04.2",
+  "baselineId": "memoed-v55-m0-04.3",
   "namespace": "product-demo",
   "synthetic": true,
   "purpose": "Internal acceptance fixtures; not independent held-out, personal activity or live inference",
@@ -729,8 +729,8 @@
     },
     {
       "path": "preview/public/first-value/generation.json",
-      "bytes": 3947,
-      "sha256": "d282091c2757e54440f48906de5e0e27bcb2868557fd856e8a1933700d30279c",
+      "bytes": 4149,
+      "sha256": "4afdc0aa967baa67918f66c8b9ee9929935086839037066391a38c73bcbe1f80",
       "role": "source-original",
       "rights": "GPL-3.0-or-later WAV fixtures; authored text/recipe MIT; bundled upstream source notices retained; see NOTICE.md/COPYING/source archive",
       "language": [
@@ -1136,6 +1136,111 @@
       "label": {
         "ko": "제안 일시정지",
         "en": "Proposals paused"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "today-partial",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 · 일부 분석",
+        "en": "Today · partial analysis"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "today-blocked",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 · 분석 허용 안 함",
+        "en": "Today · analysis not allowed"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "today-failed",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 · 분석 실패",
+        "en": "Today · analysis failed"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "today-missing-original",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 · 원본 없음",
+        "en": "Today · original missing"
+      },
+      "sourceId": "first-voice",
+      "hosts": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ],
+      "languages": [
+        "ko",
+        "en"
+      ],
+      "evidence": "synthetic-only"
+    },
+    {
+      "id": "today-offline",
+      "state": "saved",
+      "label": {
+        "ko": "오늘 · 오프라인",
+        "en": "Today · offline"
       },
       "sourceId": "first-voice",
       "hosts": [
