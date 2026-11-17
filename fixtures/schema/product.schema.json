@@ -1,0 +1,697 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "baselineId": {
+      "const": "memoed-v55-m0-04.5"
+    },
+    "namespace": {
+      "enum": [
+        "product-dev",
+        "product-demo"
+      ]
+    },
+    "synthetic": {
+      "const": true
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema": {
+      "const": "fixtures/schema/product.schema.json"
+    },
+    "traceability": {
+      "const": "fixtures/product/traceability.json"
+    },
+    "sourceCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "languages": {
+      "const": [
+        "ko",
+        "en"
+      ]
+    },
+    "hosts": {
+      "const": [
+        "ios",
+        "android",
+        "chrome",
+        "mac",
+        "win"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "enum": [
+              "voice",
+              "note",
+              "photo",
+              "video",
+              "web",
+              "capture"
+            ]
+          },
+          "original": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "analysis": {
+            "enum": [
+              "ready",
+              "unprocessed",
+              "partial",
+              "failed",
+              "blocked"
+            ]
+          },
+          "originalAvailable": {
+            "type": "boolean"
+          },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "anchor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ko",
+              "en"
+            ],
+            "properties": {
+              "ko": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "startMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "startMs",
+                  "endMs"
+                ]
+              },
+              "en": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "startMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "startMs",
+                  "endMs"
+                ]
+              }
+            }
+          },
+          "provenance": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rights": {
+            "type": "string",
+            "minLength": 1
+          },
+          "language": {
+            "const": [
+              "ko",
+              "en"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "kind",
+          "original",
+          "analysis",
+          "originalAvailable",
+          "occurredAt",
+          "place",
+          "provenance",
+          "rights",
+          "language"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "voice"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "media",
+                "anchor"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "role": {
+            "enum": [
+              "source-original",
+              "preserved-preview-asset",
+              "authoring-source",
+              "rights-notice"
+            ]
+          },
+          "rights": {
+            "type": "string",
+            "minLength": 1
+          },
+          "language": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ko",
+                "en",
+                "und"
+              ]
+            }
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "sha256",
+          "role",
+          "rights",
+          "language"
+        ]
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 23,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ko": {
+                "type": "string",
+                "minLength": 1
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "ko",
+              "en"
+            ]
+          },
+          "sourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosts": {
+            "const": [
+              "ios",
+              "android",
+              "chrome",
+              "mac",
+              "win"
+            ]
+          },
+          "languages": {
+            "const": [
+              "ko",
+              "en"
+            ]
+          },
+          "evidence": {
+            "const": "synthetic-only"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "label",
+          "sourceId",
+          "hosts",
+          "languages",
+          "evidence"
+        ]
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "personalParticipants": {
+          "const": 0
+        },
+        "personalValue": {
+          "const": 0
+        },
+        "voluntaryReuse": {
+          "const": 0
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "personalParticipants",
+        "personalValue",
+        "voluntaryReuse",
+        "runtime"
+      ]
+    },
+    "limits": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "baselineId",
+    "namespace",
+    "synthetic",
+    "purpose",
+    "schema",
+    "traceability",
+    "sourceCommit",
+    "languages",
+    "hosts",
+    "sources",
+    "assets",
+    "cases",
+    "measurement",
+    "limits"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.example/fixtures/product.schema.json",
+  "title": "Memoed synthetic product baseline v1",
+  "$defs": {
+    "sourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "quote"
+      ]
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "baselineId": {
+          "const": "memoed-v55-m0-04.5"
+        },
+        "sourceCommit": {
+          "const": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0"
+        },
+        "productStatus": {
+          "const": "NOT_RUN"
+        },
+        "requirements": {
+          "type": "array",
+          "minItems": 65,
+          "maxItems": 65,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "enum": [
+                  "consumer",
+                  "owner_and_verifier"
+                ]
+              },
+              "ownerTask": {
+                "type": "string",
+                "minLength": 1
+              },
+              "consumerTasks": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "sourceCommit": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "sourceRefs": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/sourceRef"
+                }
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1
+              },
+              "existingScenarios": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "syntheticCheck": {
+                "type": "string",
+                "minLength": 1
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              },
+              "consumerBoundary": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "role",
+              "ownerTask",
+              "consumerTasks",
+              "sourceCommit",
+              "sourceRefs",
+              "group",
+              "existingScenarios",
+              "baselineCases",
+              "syntheticCheck",
+              "actualAcceptance",
+              "consumerBoundary"
+            ]
+          }
+        },
+        "appendixF": {
+          "type": "array",
+          "minItems": 42,
+          "maxItems": 42,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "testId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "productCaseId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "enum": [
+                  "F.1",
+                  "F.2",
+                  "F.3",
+                  "F.4"
+                ]
+              },
+              "ordinal": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "source": {
+                "$ref": "#/$defs/sourceRef"
+              },
+              "existingScenarios": {
+                "type": "array",
+                "minItems": 0,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              },
+              "legacySourceIds": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "purposeVector": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "enum": [
+                    0,
+                    1
+                  ]
+                }
+              },
+              "syntheticCoverage": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "testId",
+              "productCaseId",
+              "section",
+              "ordinal",
+              "source",
+              "existingScenarios",
+              "baselineCases",
+              "actualAcceptance",
+              "syntheticCoverage"
+            ]
+          }
+        },
+        "appendixG": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "testId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "productCaseId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "$ref": "#/$defs/sourceRef"
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1
+              },
+              "baselineCases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "actualAcceptance": {
+                "type": "string",
+                "pattern": "^NOT_RUN;"
+              }
+            },
+            "required": [
+              "testId",
+              "productCaseId",
+              "source",
+              "group",
+              "baselineCases",
+              "actualAcceptance"
+            ]
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "baselineId",
+        "sourceCommit",
+        "productStatus",
+        "requirements",
+        "appendixF",
+        "appendixG"
+      ]
+    }
+  }
+}
