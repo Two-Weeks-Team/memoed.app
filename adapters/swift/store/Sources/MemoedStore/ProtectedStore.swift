@@ -1,0 +1,580 @@
+import Foundation
+import CryptoKit
+import CSQLite
+import Darwin
+
+typealias Object = [String: Any]
+func json(_ data: Data) throws -> Object {
+    guard let value = try JSONSerialization.jsonObject(with: data) as? Object else { throw StoreError.invalidInput }; return value
+}
+func bytes(_ value: Any) throws -> Data {
+    try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes])
+}
+func text(_ value: Any?) throws -> String {
+    guard let s = value as? String else { throw StoreError.invalidInput }; return s
+}
+func opaque(_ s: String) throws {
+    guard !s.isEmpty, s.utf8.count <= 256, s.utf8.allSatisfy({ ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || [46,95,58,45].contains($0) }) else { throw StoreError.invalidInput }
+}
+func integer(_ value: Any?, zero: Bool = false) throws -> Int64 {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.rounded() == n.doubleValue,
+          n.doubleValue <= 9_007_199_254_740_991, n.doubleValue >= (zero ? 0 : 1) else { throw StoreError.invalidInput }; return n.int64Value
+}
+func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+func version(_ s: Object?) -> Object? {
+    guard let s else { return nil }; return ["rowRevision":s["rowRevision"] as Any,"contentRevision":s["contentRevision"] as Any,"sourceEpoch":s["sourceEpoch"] as Any]
+}
+func same(_ a: Any?, _ b: Any?) -> Bool {
+    guard let a, !(a is NSNull) else { return b == nil || b is NSNull }
+    guard let b, !(b is NSNull) else { return false }
+    return (try? bytes(a)) == (try? bytes(b))
+}
+func removed(_ source: Object) -> Bool { ["deleted","access_revoked"].contains(source["status"] as? String ?? "") }
+let purgeScopes = ["original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications"]
+
+struct Row: Codable {
+    var kind: String; var id: String; var source: String
+    var revision: Int64; var generation: Int64; var keyVersion: Int
+    var nonce: Data; var ciphertext: Data
+}
+
+/// System SQLite + authenticated payload encryption. The SQLite pages are not
+/// SQLCipher encrypted. Opaque control columns are deliberately cleartext.
+public final class ProtectedStore: @unchecked Sendable {
+    public let root: URL
+    public let ownerID: String
+    private var db: OpaquePointer?
+    private var lease: StoreLease?
+    private let mutex = NSRecursiveLock()
+    private var keys: any StoreKeyProvider
+    private var ready = false
+    private var noncePool: [Data] = []
+    private var writeKeyVersion = 0
+    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    public init(root: URL, ownerID: String, keys supplied: (any StoreKeyProvider)? = nil) throws {
+        try opaque(ownerID); self.root = root.standardizedFileURL; self.ownerID = ownerID
+        self.keys = supplied ?? KeyStore(namespace: "uninitialized")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
+        try Self.protect(root, cache: false)
+        let media = root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
+        try Self.protect(media, cache: false)
+        self.lease = try StoreLease(root:root)
+        guard sqlite3_open_v2(root.appendingPathComponent("main.sqlite").path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else { throw StoreError.sqlite(sqlite3_errcode(db)) }
+        do {
+            sqlite3_busy_timeout(db, 5000)
+            try sql("PRAGMA journal_mode=WAL"); try sql("PRAGMA secure_delete=ON"); try sql("PRAGMA synchronous=FULL"); try sql("PRAGMA temp_store=MEMORY")
+            let tables = Set(try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { $0[0] as! String })
+            guard tables.isEmpty || tables == Set(["meta","records","nonces"]) else { throw StoreError.unsupportedSchema }
+            try sql("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+            try sql("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+            try sql("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))")
+            guard try rows("PRAGMA main.quick_check").first?.first as? String == "ok" else { throw StoreError.authentication }
+            // Initial identity, key provisioning and authenticated sentinel are
+            // published under one SQLite writer lock. A concurrent opener
+            // cannot observe the identity before its key/sentinel exist.
+            try sql("BEGIN IMMEDIATE")
+            do {
+                let initialized = try meta("schema") != nil
+                if !initialized {
+                    guard try count("SELECT count(*) FROM records") == 0,
+                          !FileManager.default.fileExists(atPath:root.appendingPathComponent("cache.sqlite").path),
+                          try FileManager.default.contentsOfDirectory(atPath:media.path).isEmpty else { throw StoreError.unsupportedSchema }
+                    try setMeta("schema","1"); try setMeta("policy","1"); try setMeta("owner",ownerID)
+                    try setMeta("storeID",UUID().uuidString); try setMeta("generation","1"); try setMeta("activeKey","1"); try setMeta("sequence","0"); try setMeta("deleting","0")
+                }
+                guard try meta("schema") == "1", try meta("policy") == "1", try meta("owner") == ownerID, let storeID = try meta("storeID"), UUID(uuidString:storeID) != nil else { throw StoreError.unsupportedSchema }
+                if supplied == nil { self.keys = KeyStore(namespace: "co.twoweeks.memoed.store." + storeID + "." + hash(Data(ownerID.utf8))) }
+                _ = try self.keys.key(version:try activeKey(),create:!initialized)
+                if !initialized {
+                    writeKeyVersion = try activeKey(); let nonce = Data(AES.GCM.Nonce()); noncePool = [nonce]
+                    try sql("INSERT INTO nonces VALUES(?,?)",[writeKeyVersion,nonce])
+                    try put("sentinel","store",source:"store",revision:1,payload:Data("memoed-protected-store-v1".utf8)); noncePool = []
+                }
+                guard try read("sentinel","store") == Data("memoed-protected-store-v1".utf8) else { throw StoreError.authentication }
+                try setMeta("ready","0"); try sql("COMMIT")
+            } catch { try? sql("ROLLBACK"); throw error }
+            // Canonical identity and key are verified before opening cache.
+            // Only a cache-local corruption/schema error may reset these files.
+            do { try prepareCache() }
+            catch let error as StoreError {
+                let corrupt: Bool
+                switch error { case .cacheCorrupt: corrupt = true; case .sqlite(let code): corrupt = [SQLITE_CORRUPT,SQLITE_NOTADB].contains(code & 0xff); default: corrupt = false }
+                guard corrupt, let lease else { throw error }
+                try lease.exclusive(); defer { try? lease.shared() }
+                if try rows("PRAGMA database_list").contains(where: { $0[1] as? String == "cache" }) { try sql("DETACH DATABASE cache") }
+                for suffix in ["","-wal","-shm","-journal"] {
+                    let url = root.appendingPathComponent("cache.sqlite" + suffix)
+                    if FileManager.default.fileExists(atPath:url.path) { try FileManager.default.removeItem(at:url) }
+                }
+                try prepareCache()
+            }
+            try protectFiles()
+        } catch { sqlite3_close_v2(db); db = nil; lease?.close(); throw error }
+    }
+    deinit { if let db { sqlite3_close_v2(db) } }
+    public func close() throws {
+        mutex.lock(); defer { mutex.unlock() }; ready = false
+        guard let connection = db else { lease?.close(); return }
+        let code = sqlite3_close(connection); guard code == SQLITE_OK else { throw StoreError.sqlite(code) }; db = nil; lease?.close()
+    }
+    static func protect(_ url: URL, cache: Bool, media: Bool = false) throws {
+        var directory: ObjCBool = false; _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
+        try FileManager.default.setAttributes([.posixPermissions:directory.boolValue ? 0o700 : 0o600], ofItemAtPath: url.path)
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey:media ? FileProtectionType.completeUnlessOpen : FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        #endif
+        var u = url; var values = URLResourceValues(); values.isExcludedFromBackup = cache; try u.setResourceValues(values)
+    }
+    func protectFiles() throws {
+        for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            let name = url.lastPathComponent
+            try Self.protect(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix(".tmp"))
+        }
+        for url in try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Media"), includingPropertiesForKeys: nil) { try Self.protect(url, cache:url.pathExtension == "tmp", media:true) }
+    }
+    private func prepareCache() throws {
+        let path = root.appendingPathComponent("cache.sqlite")
+        if FileManager.default.fileExists(atPath:path.path) { try Self.protect(path,cache:true) }
+        try sql("ATTACH DATABASE ? AS cache",[path.path])
+        guard try rows("PRAGMA cache.journal_mode=WAL").first?.first as? String == "wal" else { throw StoreError.protectionUnavailable }
+        try sql("PRAGMA cache.secure_delete=ON"); try sql("PRAGMA cache.synchronous=FULL")
+        let tables = Set(try rows("SELECT name FROM cache.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { $0[0] as! String })
+        guard tables.isEmpty || tables == Set(["records"]) else { throw StoreError.cacheCorrupt }
+        try sql("CREATE TABLE IF NOT EXISTS cache.records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+        let columns = try rows("PRAGMA cache.table_info(records)").map { $0[1] as! String }
+        guard columns == ["kind","id","source","revision","generation","key_version","payload"],
+              try rows("PRAGMA cache.quick_check").first?.first as? String == "ok" else { throw StoreError.cacheCorrupt }
+    }
+    func sql(_ query: String, _ values: [Any] = []) throws {
+        _ = try rows(query, values)
+    }
+    func rows(_ query: String, _ values: [Any] = []) throws -> [[Any]] {
+        guard let db else { throw StoreError.closed }; var statement: OpaquePointer?
+        let prepare = sqlite3_prepare_v2(db, query, -1, &statement, nil)
+        guard prepare == SQLITE_OK, let statement else { if let statement { sqlite3_finalize(statement) }; throw StoreError.sqlite(prepare) }; defer { sqlite3_finalize(statement) }
+        for (i,value) in values.enumerated() {
+            let index = Int32(i + 1); let result: Int32
+            if let b = value as? Data { result = b.withUnsafeBytes { sqlite3_bind_blob(statement,index,$0.baseAddress,Int32(b.count),transient) } }
+            else if let n = value as? Int64 { result = sqlite3_bind_int64(statement,index,n) }
+            else if let n = value as? Int { result = sqlite3_bind_int64(statement,index,Int64(n)) }
+            else if let s = value as? String { result = sqlite3_bind_text(statement,index,s,-1,transient) }
+            else { throw StoreError.invalidInput }
+            guard result == SQLITE_OK else { throw StoreError.sqlite(result) }
+        }
+        var output: [[Any]] = []
+        while true {
+            let code = sqlite3_step(statement)
+            if code == SQLITE_DONE { break }; guard code == SQLITE_ROW else { throw StoreError.sqlite(code) }
+            var row: [Any] = []
+            for i in 0..<sqlite3_column_count(statement) {
+                switch sqlite3_column_type(statement,i) {
+                case SQLITE_INTEGER: row.append(sqlite3_column_int64(statement,i))
+                case SQLITE_BLOB:
+                    let size = Int(sqlite3_column_bytes(statement,i)); row.append(size == 0 ? Data() : Data(bytes:sqlite3_column_blob(statement,i)!,count:size))
+                case SQLITE_TEXT: row.append(String(cString:sqlite3_column_text(statement,i)))
+                default: row.append(NSNull())
+                }
+            }; output.append(row)
+        }; return output
+    }
+    func count(_ query: String, _ values: [Any] = []) throws -> Int64 { try rows(query,values).first?.first as? Int64 ?? 0 }
+    func meta(_ key: String) throws -> String? { try rows("SELECT v FROM meta WHERE k=?",[key]).first?.first as? String }
+    func setMeta(_ key: String, _ value: String) throws { try sql("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",[key,value]) }
+    func activeKey() throws -> Int { guard let s = try meta("activeKey"), let n = Int(s), n > 0 else { throw StoreError.unsupportedSchema }; return n }
+    func generationLocked() throws -> Int64 { guard let s = try meta("generation"), let n = Int64(s), n > 0 else { throw StoreError.unsupportedSchema }; return n }
+    public func generation() throws -> Int64 { mutex.lock(); defer { mutex.unlock() }; guard let lease else { throw StoreError.closed };try lease.assertHeld(); return try generationLocked() }
+    func checkGeneration(_ value: Int64) throws { guard value == (try generationLocked()) else { throw StoreError.staleGeneration } }
+    func write<T>(allowDeleting: Bool = false,_ action: () throws -> T) throws -> T {
+        mutex.lock(); defer { mutex.unlock() }
+        guard let lease else { throw StoreError.closed };try lease.assertHeld()
+        // Nonces are reserved in their own durable transaction before an effect
+        // starts. An aborted effect or orphan media cannot release a used nonce.
+        try sql("BEGIN IMMEDIATE")
+        do {
+            if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
+            writeKeyVersion = try activeKey(); _ = try keys.key(version: writeKeyVersion, create:false); noncePool = []
+            for _ in 0..<64 {
+                let nonce = Data(AES.GCM.Nonce()); try sql("INSERT INTO nonces VALUES(?,?)",[writeKeyVersion,nonce]); noncePool.append(nonce)
+            }; try sql("COMMIT")
+        } catch { try? sql("ROLLBACK"); throw error }
+        try sql("BEGIN IMMEDIATE")
+        do {
+            if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
+            guard writeKeyVersion == (try activeKey()) else { throw StoreError.conflict }
+            let output = try action(); try sql("COMMIT"); noncePool = []; try protectFiles(); return output
+        } catch { try? sql("ROLLBACK"); noncePool = []; throw error }
+    }
+    func snapshot<T>(_ action: () throws -> T) throws -> T {
+        mutex.lock(); defer { mutex.unlock() }
+        guard let lease else { throw StoreError.closed };try lease.assertHeld()
+        try sql("BEGIN IMMEDIATE")
+        do { guard try meta("deleting") != "1" else { throw StoreError.erasePending }; let output = try action(); try sql("COMMIT"); return output }
+        catch { try? sql("ROLLBACK"); throw error }
+    }
+    private func identity(_ row: Row) throws -> Data {
+        try bytes(["format":1,"keyVersion":row.keyVersion,"ownerId":ownerID,"kind":row.kind,"id":row.id,"sourceId":row.source,"rowRevision":row.revision,"generation":row.generation])
+    }
+    func seal(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data) throws -> Row {
+        try opaque(id); try opaque(source)
+        guard revision > 0, payload.count <= 64*1024*1024, let nonce = noncePool.popLast() else { throw StoreError.nonceExhausted }
+        var row = Row(kind:kind,id:id,source:source,revision:revision,generation:try generationLocked(),keyVersion:writeKeyVersion,nonce:nonce,ciphertext:Data())
+        let box = try AES.GCM.seal(payload,using:keys.key(version:row.keyVersion,create:false),nonce:AES.GCM.Nonce(data:nonce),authenticating:identity(row))
+        row.ciphertext = box.ciphertext + box.tag; return row
+    }
+    func unseal(_ row: Row) throws -> Data {
+        guard row.ciphertext.count >= 16 else { throw StoreError.authentication }
+        guard try count("SELECT count(*) FROM nonces WHERE version=? AND nonce=?",[row.keyVersion,row.nonce]) == 1 else { throw StoreError.authentication }
+        do {
+            let box = try AES.GCM.SealedBox(nonce:AES.GCM.Nonce(data:row.nonce),ciphertext:row.ciphertext.dropLast(16),tag:row.ciphertext.suffix(16))
+            return try AES.GCM.open(box,using:keys.key(version:row.keyVersion,create:false),authenticating:identity(row))
+        } catch let error as StoreError { throw error } catch { throw StoreError.authentication }
+    }
+    func save(_ row: Row, cache: Bool = false) throws {
+        try sql("INSERT OR REPLACE INTO \(cache ? "cache" : "main").records VALUES(?,?,?,?,?,?,?)",[row.kind,row.id,row.source,row.revision,row.generation,row.keyVersion,try JSONEncoder().encode(row)])
+    }
+    func put(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data, cache: Bool = false) throws {
+        try save(seal(kind,id,source:source,revision:revision,payload:payload),cache:cache)
+    }
+    func stored(_ kind: String, _ id: String, cache: Bool = false) throws -> Row? {
+        guard let result = try rows("SELECT source,revision,generation,key_version,payload FROM \(cache ? "cache" : "main").records WHERE kind=? AND id=?",[kind,id]).first, let payload = result[4] as? Data else { return nil }
+        let row = try JSONDecoder().decode(Row.self,from:payload)
+        guard row.kind == kind, row.id == id, row.source == result[0] as? String, row.revision == result[1] as? Int64, row.generation == result[2] as? Int64, Int64(row.keyVersion) == result[3] as? Int64 else { throw StoreError.authentication }; return row
+    }
+    func read(_ kind: String, _ id: String, cache: Bool = false) throws -> Data? { try stored(kind,id,cache:cache).map(unseal) }
+    func object(_ kind: String, _ id: String) throws -> Object? { try read(kind,id).map(json) }
+    func sourceLocked(_ sourceID: String) throws -> Object? {
+        try opaque(sourceID); guard var source = try object("source",sourceID) else { return nil }
+        guard source["ownerId"] as? String == ownerID, source["id"] as? String == sourceID else { throw StoreError.authentication }
+        source["content"] = try object("interpretation",sourceID) ?? NSNull(); source["correction"] = try object("correction",sourceID) ?? NSNull(); return source
+    }
+    func tombstoneLocked(_ sourceID: String) throws -> Object? { try object("tombstone",sourceID) }
+    public func tombstone(_ sourceID: String) throws -> Data? { try snapshot { try tombstoneLocked(sourceID).map(bytes) } }
+    public func source(_ sourceID: String) throws -> Data? { try snapshot { guard let source = try sourceLocked(sourceID) else { return nil }; if try tombstoneLocked(sourceID) != nil, !removed(source) { return nil }; return try bytes(source) } }
+    public func authority(sourceID: String,missingEpoch: UInt64,nowMs: UInt64) throws -> Data {
+        try snapshot {
+            let source = try sourceLocked(sourceID), tombstone = try tombstoneLocked(sourceID)
+            return try bytes(["ownerId":ownerID,"sourceId":sourceID,"rowRevision":tombstone?["rowRevision"] ?? source?["rowRevision"] ?? 0,"contentRevision":tombstone?["contentRevision"] ?? source?["contentRevision"] ?? 0,"sourceEpoch":tombstone?["sourceEpoch"] ?? source?["sourceEpoch"] ?? missingEpoch,"deleted":tombstone != nil || source.map(removed) == true,"observedAtMs":nowMs])
+        }
+    }
+    func mediaURL(_ handle: String) -> URL { root.appendingPathComponent("Media").appendingPathComponent(hash(Data(handle.utf8)) + ".blob") }
+    func originalLocked(_ handle: String) throws -> Data? {
+        guard let descriptor = try stored("media",handle) else { return nil }
+        let file = try JSONDecoder().decode(Row.self,from:Data(contentsOf:mediaURL(handle)))
+        guard file.kind == "original",file.id == handle,file.source == descriptor.source else { throw StoreError.authentication }
+        return try unseal(file)
+    }
+    public func stagedOriginal(handle: String) throws -> Data? { try snapshot { try opaque(handle); if let row = try stored("media",handle), try tombstoneLocked(row.source) != nil { throw StoreError.removed }; return try originalLocked(handle) } }
+    func stage(_ sourceID: String, _ handle: String, _ data: Data) throws {
+        try opaque(sourceID); try opaque(handle); guard !data.isEmpty else { throw StoreError.invalidInput }
+        if let source = try sourceLocked(sourceID), removed(source) { throw StoreError.removed }
+        if try tombstoneLocked(sourceID) != nil { throw StoreError.removed }
+        if let existing = try stored("media",handle) {
+            guard existing.source == sourceID, try originalLocked(handle) == data else { throw StoreError.conflict }; return
+        }
+        let row = try seal("original",handle,source:sourceID,revision:1,payload:data)
+        let temporary = root.appendingPathComponent("Media").appendingPathComponent(UUID().uuidString + ".tmp")
+        let fd = Darwin.open(temporary.path,O_WRONLY | O_CREAT | O_EXCL,0o600)
+        guard fd >= 0 else { throw StoreError.missingOriginal }
+        do {
+            try Self.protect(temporary,cache:true,media:true)
+            let encoded = try JSONEncoder().encode(row)
+            try encoded.withUnsafeBytes { raw in
+                var offset = 0
+                while offset < encoded.count {
+                    let n = Darwin.write(fd,raw.baseAddress!.advanced(by:offset),encoded.count-offset)
+                    guard n > 0 else { throw StoreError.missingOriginal }; offset += n
+                }
+            }
+            guard fsync(fd) == 0 else { throw StoreError.missingOriginal }
+            guard Darwin.close(fd) == 0 else { throw StoreError.missingOriginal }
+        } catch { _ = Darwin.close(fd); throw error }
+        guard rename(temporary.path,mediaURL(handle).path) == 0 else { throw StoreError.missingOriginal }
+        try Self.protect(mediaURL(handle),cache:false,media:true)
+        let directory = Darwin.open(root.appendingPathComponent("Media").path,O_RDONLY)
+        guard directory >= 0 else { throw StoreError.missingOriginal }
+        let synced = fsync(directory); _ = Darwin.close(directory); guard synced == 0 else { throw StoreError.missingOriginal }
+        try put("media",handle,source:sourceID,revision:1,payload:bytes(["sha256":hash(data),"bytes":data.count]))
+    }
+    public func putOriginal(sourceID: String, handle: String, bytes: Data) throws { try write { try stage(sourceID,handle,bytes) } }
+    public func original(sourceID: String) throws -> Data {
+        try snapshot {
+        guard try tombstoneLocked(sourceID) == nil else { throw StoreError.missingOriginal }
+        guard let source = try sourceLocked(sourceID), !removed(source), let original = source["original"] as? Object, original["availability"] as? String == "local", let handle = original["handle"] as? String,
+              let row = try stored("media",handle), row.source == sourceID, let data = try originalLocked(handle), hash(data) == original["sha256"] as? String, data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }; return data
+        }
+    }
+    public func execute(effect: Data, sourceID: String, generation: Int64, originalBytes: Data? = nil) throws -> Data {
+        try write {
+            try checkGeneration(generation); try opaque(sourceID)
+            let e = try json(effect), kind = try text(e["kind"]), key = try text(e["idempotencyKey"]), effectID = try text(e["id"])
+            try opaque(key); try opaque(effectID)
+            if kind == "query_receipt" {
+                let target = try text(e["targetKey"]); let saved = try object("receipt",target)
+                if let row = try stored("receipt",target), row.source != sourceID { throw StoreError.conflict }
+                if let saved { guard let ids = saved["attemptIds"] as? [String], ids.contains(try text(e["targetId"])) else { throw StoreError.conflict } }
+                return try bytes(saved == nil ? ["type":"receipt_absent","effectId":effectID] : ["type":"receipt_found","effectId":effectID,"receipt":saved!["receipt"] as Any])
+            }
+            var intent = e; intent.removeValue(forKey:"id")
+            let fingerprint = hash(try bytes(["sourceId":sourceID,"effect":intent]))
+            if let saved = try object("receipt",key) {
+                guard try stored("receipt",key)?.source == sourceID, saved["fingerprint"] as? String == fingerprint else { throw StoreError.conflict }
+                var ids = saved["attemptIds"] as? [String] ?? []
+                if !ids.contains(effectID) { ids.append(effectID);var updated = saved;updated["attemptIds"] = ids;try put("receipt",key,source:sourceID,revision:1,payload:bytes(updated)) }
+                return try bytes(["type":"receipt","effectId":effectID,"receipt":saved["receipt"] as Any])
+            }
+            let receiptID = "r:" + hash(Data(key.utf8)); var receipt: Object
+            if kind == "stage_original" {
+                guard let original = e["original"] as? Object else { throw StoreError.invalidInput }
+                let handle = try text(original["handle"]), data = try originalBytes ?? originalLocked(handle)
+                guard let data, hash(data) == original["sha256"] as? String, data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
+                try stage(sourceID,handle,data)
+                receipt = ["kind":"original_staged","sha256":hash(data),"bytes":data.count,"handle":handle,"receiptId":receiptID]
+            } else if kind == "commit_source" {
+                guard let source = e["source"] as? Object, source["id"] as? String == sourceID, source["ownerId"] as? String == ownerID,
+                      let outbox = e["outbox"] as? Object, outbox["sourceId"] as? String == sourceID else { throw StoreError.invalidInput }
+                for field in ["rowRevision","contentRevision","sourceEpoch"] { _ = try integer(source[field]) }
+                for (name,value) in [("source",source),("outbox",outbox)] {
+                    let exact = Data(try text(e[name + "Json"]).utf8)
+                    guard same(try json(exact),value), hash(exact) == e[name + "Sha256"] as? String else { throw StoreError.authentication }
+                }
+                let before = try sourceLocked(sourceID)
+                guard try tombstoneLocked(sourceID) == nil else { throw StoreError.removed }
+                guard same(version(before),e["baseVersion"]), same(version(source),outbox["version"]) else { throw StoreError.conflict }
+                if let before, removed(before) { throw StoreError.removed }
+                if let original = source["original"] as? Object, original["availability"] as? String == "local" {
+                    let handle = try text(original["handle"])
+                    guard let media = try stored("media",handle), media.source == sourceID, let data = try originalLocked(handle), hash(data) == original["sha256"] as? String, data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
+                }
+                let revision = try integer(source["rowRevision"]); var metadata = source
+                metadata["content"] = NSNull(); metadata["correction"] = NSNull()
+                try put("source",sourceID,source:sourceID,revision:revision,payload:bytes(metadata))
+                for (field,type) in [("content","interpretation"),("correction","correction")] {
+                    if let value = source[field] as? Object { try put(type,sourceID,source:sourceID,revision:revision,payload:bytes(value)) }
+                    else { try sql("DELETE FROM records WHERE kind=? AND id=?",[type,sourceID]) }
+                }
+                try put("outbox",key,source:sourceID,revision:revision,payload:Data(try text(e["outboxJson"]).utf8))
+                if removed(source) { try put("tombstone",sourceID,source:sourceID,revision:revision,payload:bytes(["sourceId":sourceID,"rowRevision":revision,"contentRevision":source["contentRevision"] as Any,"sourceEpoch":source["sourceEpoch"] as Any,"serverSequence":NSNull()])) }
+                try sql("DELETE FROM cache.records WHERE source=?",[sourceID])
+                receipt = ["kind":"source_committed","sourceSha256":e["sourceSha256"] as Any,"outboxSha256":e["outboxSha256"] as Any,"version":version(source) as Any,"receiptId":receiptID]
+            } else if kind == "apply_index" {
+                guard e["sourceId"] as? String == sourceID, let source = try sourceLocked(sourceID), same(version(source),e["version"]), let projection = e["projection"] as? Object else { throw StoreError.conflict }
+                let exact = Data(try text(e["projectionJson"]).utf8)
+                guard hash(exact) == e["projectionSha256"] as? String, same(try json(exact),projection), projection["sourceId"] as? String == sourceID, same(version(source),version(projection)) else { throw StoreError.authentication }
+                try sql("DELETE FROM cache.records WHERE source=?",[sourceID])
+                if removed(source) {
+                    guard e["removeOriginal"] as? Bool == true, e["purgeScopes"] as? [String] == purgeScopes else { throw StoreError.incompletePurge }
+                    try purgeLocked(sourceID)
+                } else {
+                    guard e["removeOriginal"] as? Bool == false else { throw StoreError.invalidInput }
+                    let revision = try integer(source["rowRevision"])
+                    try put("projection_seed",sourceID,source:sourceID,revision:revision,payload:exact)
+                    if projection["indexable"] as? Bool == true { try put("projection",sourceID,source:sourceID,revision:revision,payload:exact,cache:true) }
+                }
+                try sql("DELETE FROM records WHERE kind='outbox' AND source=?",[sourceID])
+                receipt = ["kind":"index_applied","projectionSha256":e["projectionSha256"] as Any,"version":e["version"] as Any,"receiptId":receiptID,"purgedScopes":e["purgeScopes"] as Any]
+            } else { throw StoreError.invalidInput }
+            try put("receipt",key,source:sourceID,revision:1,payload:bytes(["fingerprint":fingerprint,"receipt":receipt,"attemptIds":[effectID]]))
+            return try bytes(["type":"receipt","effectId":effectID,"receipt":receipt])
+        }
+    }
+    func purgeLocked(_ sourceID: String) throws {
+        var controls: [String:Object] = [:], effects: [String:Object] = [:], receipts: [String:Object] = [:], fingerprints: [String:String] = [:]
+        var claims: Set<String> = [], outcomes: Set<String> = [], receiptIDs: Set<String> = []
+        for row in try rows("SELECT id FROM records WHERE kind='journal' AND source=?",[sourceID]) {
+            let id = row[0] as! String
+            if let result = try object("journal",id), tombstoneJournal(result,sourceID) {
+                controls[id] = result
+                for e in journalEffects(result) {
+                    effects[try text(e["id"])] = e
+                    if let receipt = try deletionReceipt(e) {
+                        let key = try text(e["idempotencyKey"]);receipts[key] = receipt
+                        var intent = e;intent.removeValue(forKey:"id");fingerprints[key] = hash(try bytes(["sourceId":sourceID,"effect":intent]))
+                    }
+                }
+            }
+        }
+        for row in try rows("SELECT kind,id FROM records WHERE source=? AND kind IN ('claim','receipt','outcome')",[sourceID]) {
+            let kind = row[0] as! String,id = row[1] as! String
+            guard let saved = try object(kind,id) else { continue }
+            if kind == "claim",let runID = saved["runId"] as? String,let journal = controls[runID],journalEffects(journal).contains(where:{ same($0,saved["effect"]) }) { claims.insert(id) }
+            if kind == "receipt",let expected = receipts[id],same(saved["receipt"],expected),saved["fingerprint"] as? String == fingerprints[id] { receiptIDs.insert(id) }
+            if kind == "outcome",controlOutcome(saved,effects,receipts) { outcomes.insert(id) }
+        }
+        // An OS notification publisher must be connected before it can persist
+        // notification handles. Never acknowledge an unperformed cancellation.
+        guard try count("SELECT count(*) FROM records WHERE kind='notification' AND source=?",[sourceID]) == 0 else { throw StoreError.incompletePurge }
+        for row in try rows("SELECT id FROM records WHERE kind='media' AND source=?",[sourceID]) {
+            let url = mediaURL(row[0] as! String); if FileManager.default.fileExists(atPath:url.path) { try FileManager.default.removeItem(at:url) }
+        }
+        for row in try rows("SELECT kind,id FROM records WHERE source=? AND kind NOT IN ('source','tombstone','sentinel')",[sourceID]) {
+            let kind = row[0] as! String, id = row[1] as! String
+            if kind == "journal" && controls[id] != nil { continue }
+            if kind == "claim" && claims.contains(id) { continue }
+            if kind == "receipt" && receiptIDs.contains(id) { continue }
+            if kind == "outcome" && outcomes.contains(id) { continue }
+            try sql("DELETE FROM records WHERE kind=? AND id=?",[kind,id])
+        }
+        try sql("DELETE FROM cache.records WHERE source=?",[sourceID])
+    }
+    public func pending() throws -> [Data] {
+        try snapshot { try rows("SELECT id FROM records WHERE kind='outbox' ORDER BY id").map { try read("outbox",$0[0] as! String)! } }
+    }
+    private func checkRecovery(_ sequence: Int64, _ digest: String) throws {
+        let completed = Int64(try meta("sequence") ?? "0") ?? 0
+        let pending = Int64(try meta("recoverySequence") ?? "0") ?? 0
+        guard sequence >= max(completed,pending) else { throw StoreError.authorityRequired }
+        if sequence == pending, let prior = try meta("recoveryDigest"), !prior.isEmpty, prior != digest { throw StoreError.authorityRequired }
+        if sequence == completed, let prior = try meta("authorityDigest"), !prior.isEmpty, prior != digest { throw StoreError.authorityRequired }
+    }
+    public func recover(authority: Data) throws {
+        mutex.lock(); defer { mutex.unlock() }
+        ready = false
+        if try meta("deleting") == "1" { _ = try finishErase() }
+        let a = try json(authority)
+        guard a["schemaVersion"] as? Int == 1, a["policyVersion"] as? Int == 1, a["ownerId"] as? String == ownerID, a["confirmed"] as? Bool == true, let tombstones = a["tombstones"] as? [Object] else { throw StoreError.authorityRequired }
+        let sequence = try integer(a["sequence"],zero:true)
+        let normalized: [Object] = try tombstones.map { t in
+            let id = try text(t["sourceId"]); try opaque(id)
+            return ["sourceId":id,"sourceEpoch":try integer(t["sourceEpoch"]),"rowRevision":try t["rowRevision"].map { try integer($0) } ?? 1]
+        }.sorted { ($0["sourceId"] as! String) < ($1["sourceId"] as! String) }
+        guard Set(normalized.map { $0["sourceId"] as! String }).count == normalized.count else { throw StoreError.invalidInput }
+        let snapshotDigest = hash(try bytes(["ownerId":ownerID,"sequence":sequence,"tombstones":normalized,"schemaVersion":1,"policyVersion":1]))
+        try write {
+            try checkRecovery(sequence,snapshotDigest)
+            try setMeta("ready","0"); try setMeta("recoverySequence",String(sequence)); try setMeta("recoveryDigest",snapshotDigest)
+        }
+        // Each authority tombstone is independently durable and replayable.
+        // Keep the global read gate closed until every purge and rebuild ends.
+        for tombstone in tombstones {
+            try write {
+                try checkRecovery(sequence,snapshotDigest)
+                let id = try text(tombstone["sourceId"]), epoch = try integer(tombstone["sourceEpoch"])
+                let before = try sourceLocked(id)
+                if let before, epoch < (try integer(before["sourceEpoch"])) { throw StoreError.authorityRequired }
+                let prior = try tombstoneLocked(id)
+                if let prior, epoch < (try integer(prior["sourceEpoch"])) { throw StoreError.authorityRequired }
+                let rowRevision = max((try? integer(before?["rowRevision"])) ?? (try? integer(prior?["rowRevision"])) ?? 1,(try? integer(tombstone["rowRevision"])) ?? 1)
+                let marker: Object = ["sourceId":id,"rowRevision":rowRevision,"contentRevision":(try? integer(before?["contentRevision"])) ?? (try? integer(prior?["contentRevision"])) ?? 1,"sourceEpoch":epoch,"serverSequence":sequence]
+                try put("tombstone",id,source:id,revision:rowRevision,payload:bytes(marker))
+                if var source = before { source["status"] = "deleted"; source["uploadStatus"] = "purging"; source["sourceEpoch"] = epoch; source["rowRevision"] = rowRevision; for key in ["original","content","correction","sourceDeclaredAt"] { source[key] = NSNull() }; try put("source",id,source:id,revision:rowRevision,payload:bytes(source)) }
+                try sql("DELETE FROM records WHERE source=? AND kind IN ('interpretation','correction')",[id])
+                try purgeLocked(id)
+            }
+        }
+        try write {
+            try checkRecovery(sequence,snapshotDigest)
+            for row in try rows("SELECT id FROM records WHERE kind='source'") {
+                let id = row[0] as! String
+                if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
+            }
+            try sql("DELETE FROM cache.records")
+        }
+        // Rebuild each projection in a bounded transaction; failure leaves the
+        // connection gate closed. Main/cache are not one crash-atomic database.
+        let ids = try rows("SELECT id FROM records WHERE kind='source'").map { $0[0] as! String }
+        for id in ids {
+            try write {
+                try checkRecovery(sequence,snapshotDigest)
+                guard let source = try sourceLocked(id), !removed(source), source["status"] as? String != "hidden" else { return }
+                let candidates = try rows("SELECT kind,id FROM records WHERE source=? AND kind IN ('projection_seed','outbox')",[id])
+                for row in candidates {
+                    let kind = row[0] as! String
+                    guard let value = try object(kind,row[1] as! String) else { continue }
+                    let p = kind == "outbox" ? value["projection"] as? Object : value
+                    if let p, same(version(source),version(p)), p["indexable"] as? Bool == true {
+                        try put("projection",id,source:id,revision:try integer(source["rowRevision"]),payload:bytes(p),cache:true); break
+                    }
+                }
+            }
+        }
+        try write {
+            try checkRecovery(sequence,snapshotDigest)
+            for row in try rows("SELECT id FROM records WHERE kind='source'") {
+                let id = row[0] as! String
+                if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
+            }
+            let registered = Set(try rows("SELECT id FROM records WHERE kind='media'").map { hash(Data(($0[0] as! String).utf8)) + ".blob" })
+            for url in try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil) {
+                if url.pathExtension == "tmp" || !registered.contains(url.lastPathComponent) { try FileManager.default.removeItem(at:url) }
+            }
+            try setMeta("sequence",String(sequence)); try setMeta("authorityDigest",snapshotDigest); try setMeta("ready","1"); try setMeta("recoverySequence","0"); try setMeta("recoveryDigest","")
+        }; ready = true
+    }
+    public func rotateKey() throws -> Int {
+        try write {
+            let next = try activeKey() + 1; _ = try keys.key(version:next,create:true)
+            try setMeta("activeKey",String(next)); return next
+        }
+    }
+    public func projectionIndex() -> ProjectionIndex { ProjectionIndex(store:self) }
+    public func journal(runID: String, sourceID: String, generation: Int64) throws -> SourceJournal {
+        try opaque(runID); try opaque(sourceID); return SourceJournal(store:self,runID:runID,sourceID:sourceID,generation:generation)
+    }
+    func projectionsLocked() throws -> [Data] {
+        guard ready, try meta("ready") == "1" else { throw StoreError.notReady }; var result: [Data] = []
+        for item in try rows("SELECT id FROM cache.records WHERE kind='projection'") {
+            let id = item[0] as! String
+            guard let source = try sourceLocked(id), !removed(source), try tombstoneLocked(id) == nil, source["status"] as? String != "hidden", let row = try stored("projection",id,cache:true), row.generation == (try generationLocked()),row.revision == (try integer(source["rowRevision"])) else { continue }
+            let data = try unseal(row), projection = try json(data)
+            if same(version(source),version(projection)), projection["indexable"] as? Bool == true { result.append(data) }
+        }; return result
+    }
+    public func projections() throws -> [Data] {
+        try snapshot { try projectionsLocked() }
+    }
+    /// Durable generation barrier first, then per-Source cleanup, checkpoint,
+    /// VACUUM, close and owned cache/sidecar cleanup. Any failure leaves the
+    /// erase marker set so restart cannot open user reads or accept old work.
+    public func deleteAll() throws -> Int64 {
+        mutex.lock(); defer { mutex.unlock() }; ready = false
+        try write(allowDeleting:true) {
+            if try meta("deleting") != "1" { let next = try generationLocked() + 1; guard next <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }; try setMeta("generation",String(next)); try setMeta("deleting","1"); try setMeta("ready","0") }
+        }
+        return try finishErase()
+    }
+    private func finishErase() throws -> Int64 {
+        let generation = try generationLocked()
+        guard let lease else { throw StoreError.closed }; try lease.exclusive()
+        defer { try? lease.shared() }
+        let ids = try rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").map { $0[0] as! String }
+        for id in ids {
+            try write(allowDeleting:true) {
+                let source = try sourceLocked(id), prior = try tombstoneLocked(id)
+                let markerGeneration = try stored("tombstone",id)?.generation
+                let already = source == nil && markerGeneration == generation
+                let rowRevision = try integer(source?["rowRevision"] ?? prior?["rowRevision"] ?? 0,zero:true) + (already ? 0 : 1)
+                let epoch = try integer(source?["sourceEpoch"] ?? prior?["sourceEpoch"] ?? 0,zero:true) + (already ? 0 : 1)
+                guard rowRevision <= 9_007_199_254_740_991, epoch <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+                try put("tombstone",id,source:id,revision:max(rowRevision,1),payload:bytes(["sourceId":id,"rowRevision":max(rowRevision,1),"contentRevision":source?["contentRevision"] ?? prior?["contentRevision"] ?? 1,"sourceEpoch":max(epoch,1),"serverSequence":NSNull()]))
+                try purgeLocked(id); try sql("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",[id])
+            }
+        }
+        try write(allowDeleting:true) {
+            for url in try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil) { try FileManager.default.removeItem(at:url) }
+            try sql("DELETE FROM cache.records"); try sql("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')")
+        }
+        for schema in ["main","cache"] {
+            let result = try rows("PRAGMA \(schema).wal_checkpoint(TRUNCATE)")
+            guard result.first?.first as? Int64 == 0 else { throw StoreError.incompletePurge }
+            try sql("VACUUM \(schema)")
+        }
+        guard let connection = db else { throw StoreError.closed }
+        let closeResult = sqlite3_close(connection); guard closeResult == SQLITE_OK else { throw StoreError.sqlite(closeResult) }; db = nil
+        for name in ["main.sqlite-wal","main.sqlite-shm","cache.sqlite-wal","cache.sqlite-shm"] {
+            let sidecar = root.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath:sidecar.path) { try FileManager.default.removeItem(at:sidecar) }
+            guard !FileManager.default.fileExists(atPath:sidecar.path) else { throw StoreError.incompletePurge }
+        }
+        let cache = root.appendingPathComponent("cache.sqlite"); if FileManager.default.fileExists(atPath:cache.path) { try FileManager.default.removeItem(at:cache) }
+        guard FileManager.default.fileExists(atPath:root.appendingPathComponent("main.sqlite").path),
+              sqlite3_open_v2(root.appendingPathComponent("main.sqlite").path,&db,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,nil) == SQLITE_OK else { throw StoreError.incompletePurge }
+        sqlite3_busy_timeout(db,5000)
+        try sql("PRAGMA journal_mode=WAL"); try sql("PRAGMA secure_delete=ON"); try sql("PRAGMA synchronous=FULL"); try sql("PRAGMA temp_store=MEMORY")
+        try sql("ATTACH DATABASE ? AS cache",[cache.path]); try sql("PRAGMA cache.journal_mode=WAL"); try sql("PRAGMA cache.secure_delete=ON"); try sql("PRAGMA cache.synchronous=FULL")
+        try sql("CREATE TABLE cache.records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+        try write(allowDeleting:true) { try setMeta("deleting","0"); try setMeta("ready","0") }
+        return generation
+    }
+}

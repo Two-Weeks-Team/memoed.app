@@ -1,0 +1,409 @@
+import XCTest
+import Foundation
+import CryptoKit
+import CSQLite
+@testable import MemoedStore
+
+// Synthetic key isolation for SQLite/CryptoKit tests. It does not establish
+// Keychain accessibility, backup recovery or physical-device protection.
+final class FixtureKeys: StoreKeyProvider, @unchecked Sendable {
+    private var keys: [Int: SymmetricKey] = [:]
+    private let lock = NSLock()
+    func key(version: Int, create: Bool) throws -> SymmetricKey {
+        lock.lock(); defer { lock.unlock() }
+        if let k = keys[version] { return k }
+        guard create else { throw StoreError.keyUnavailable }
+        let k = SymmetricKey(size: .bits256); keys[version] = k; return k
+    }
+}
+final class InitializingKeys: StoreKeyProvider, @unchecked Sendable {
+    let entered = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+    private let lock = NSLock()
+    private var value: SymmetricKey?
+    private(set) var earlyReads = 0
+    func key(version: Int,create: Bool) throws -> SymmetricKey {
+        lock.lock()
+        if let value { lock.unlock(); return value }
+        if !create { earlyReads += 1;lock.unlock();throw StoreError.keyUnavailable }
+        lock.unlock();entered.signal();_ = release.wait(timeout:.now()+4)
+        lock.lock();defer { lock.unlock() };let key = SymmetricKey(size:.bits256);value=key;return key
+    }
+}
+final class InitializationResults: @unchecked Sendable {
+    let lock = NSLock()
+    var errors: [String] = []
+    var identities: [String] = []
+    func record(_ operation: () throws -> String) { do { let id = try operation();lock.lock();identities.append(id);lock.unlock() } catch { lock.lock();errors.append(String(describing:error));lock.unlock() } }
+}
+final class RecoveryTests: XCTestCase {
+    func testConcurrentFirstOpenCannotObserveHalfInitializedKeyAndSentinel() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-first-open-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = InitializingKeys(), results = InitializationResults(), group = DispatchGroup(), secondFinished = DispatchSemaphore(value:0)
+        group.enter();DispatchQueue.global().async {
+            results.record { let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() };return try store.meta("storeID")! };group.leave()
+        }
+        XCTAssertEqual(keys.entered.wait(timeout:.now()+2),.success)
+        group.enter();DispatchQueue.global().async {
+            results.record { let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() };return try store.meta("storeID")! };secondFinished.signal();group.leave()
+        }
+        _ = secondFinished.wait(timeout:.now()+1);keys.release.signal()
+        XCTAssertEqual(group.wait(timeout:.now()+8),.success)
+        XCTAssertEqual(results.errors,[]);XCTAssertEqual(results.identities.count,2);XCTAssertEqual(Set(results.identities).count,1)
+        XCTAssertEqual(keys.earlyReads,0)
+    }
+    func testMediaPathTypeMismatchDoesNotReplaceExistingFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-path-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        let media = root.appendingPathComponent("Media"), canary = Data("owned-path-canary".utf8)
+        try canary.write(to:media)
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys()))
+        XCTAssertEqual(try Data(contentsOf:media),canary)
+    }
+    func testEncryptedOriginalSurvivesReopenWithoutPlaintextFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-store-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = FixtureKeys(), body = Data("합성 PRIVATE CANARY".utf8)
+        var store: ProtectedStore? = try ProtectedStore(root: root, ownerID: "owner-synthetic", keys: keys)
+        try store!.putOriginal(sourceID: "source-a", handle: "original-a", bytes: body)
+        try store!.close(); store = nil
+        store = try ProtectedStore(root: root, ownerID: "owner-synthetic", keys: keys)
+        XCTAssertEqual(try store!.stagedOriginal(handle: "original-a"), body)
+        for case let url as URL in FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])! {
+            if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+                XCTAssertNil(try Data(contentsOf: url).range(of: body), url.lastPathComponent)
+            }
+        }
+        try store!.close()
+    }
+    func testCiphertextWithoutKeyFailsClosed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-missing-key-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ProtectedStore(root: root, ownerID: "owner-synthetic", keys: FixtureKeys())
+        try store.close()
+        XCTAssertThrowsError(try ProtectedStore(root: root, ownerID: "owner-synthetic", keys: FixtureKeys()))
+    }
+    func testActualCoreEffectsRetainSeparateCorrectionAndPurgeOnlyTheirSource() async throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenarios = vectors["scenarios"] as! [Object]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-effects-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys())
+        defer { try? store.close() }
+        let authority: Object = ["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":0,"tombstones":[]]
+        XCTAssertThrowsError(try store.projections()); try store.recover(authority:bytes(authority))
+        func run(_ index: Int) async throws {
+            let scenario = scenarios[index], begin = scenario["begin"] as! Object
+            let state = begin["state"] as! Object, sourceID = (state["source"] as! Object)["id"] as! String
+            let journal = try store.journal(runID:scenario["name"] as! String,sourceID:sourceID,generation:store.generation())
+            let started = try await journal.commit(expectedRevision:0,result:bytes(begin)); XCTAssertTrue(started)
+            for step in scenario["steps"] as! [Object] {
+                let prepared = step["prepared"] as! Object, state = prepared["state"] as! Object
+                let old = try json(await journal.load(runID:scenario["name"] as! String)!)
+                if (old["state"] as! Object)["revision"] as! Int != state["revision"] as! Int {
+                    let committed = try await journal.commit(expectedRevision:UInt64((old["state"] as! Object)["revision"] as! Int),result:bytes(prepared)); XCTAssertTrue(committed)
+                }
+                let effect = prepared["effect"] as! Object, id = effect["id"] as! String
+                let claimed = try await journal.claim(effectID:id,expectedRevision:UInt64(state["revision"] as! Int)); XCTAssertTrue(claimed)
+                let duplicate = try await journal.claim(effectID:id,expectedRevision:UInt64(state["revision"] as! Int)); XCTAssertFalse(duplicate)
+                let event = try store.execute(effect:bytes(effect),sourceID:sourceID,generation:store.generation(),originalBytes:Data((vectors["originalText"] as! String).utf8))
+                XCTAssertTrue(same(try json(event),step["event"]),"Core receipt mismatch")
+                try await journal.recordOutcome(effect:bytes(effect),event:event)
+                let loaded = try await journal.loadOutcome(effectID:id,kind:effect["kind"] as! String)
+                XCTAssertEqual(loaded,event)
+                let completed = try await journal.commit(expectedRevision:UInt64(state["revision"] as! Int),result:bytes(step["next"] as! Object)); XCTAssertTrue(completed)
+            }
+        }
+        try await run(0); XCTAssertEqual(try store.projections().count,1)
+        try await run(1)
+        let source = try json(store.source("source-synthetic")!)
+        XCTAssertEqual((source["content"] as! Object)["body"] as? String,vectors["originalText"] as? String)
+        XCTAssertEqual((source["correction"] as! Object)["body"] as? String,"수정된 합성 계획")
+        try await run(2); XCTAssertEqual(try store.projections().count,0)
+        try await run(3); XCTAssertEqual(try store.projections().count,1)
+        try await run(5); let beforeB = try store.source("source-delete")
+        try await run(4)
+        XCTAssertNil(try store.stagedOriginal(handle:"original-synthetic"))
+        XCTAssertEqual(try store.source("source-delete"),beforeB)
+        XCTAssertEqual(try store.pending().count,0)
+        try await run(7);try await run(8);XCTAssertNil(try store.stagedOriginal(handle:"original-revoke"))
+        try await run(9);try await run(10);try await run(11);try await run(12)
+        let missing = try json(store.source("source-missing")!)
+        XCTAssertEqual(missing["status"] as? String,"origin_missing")
+        XCTAssertEqual((missing["original"] as! Object)["availability"] as? String,"missing")
+        XCTAssertThrowsError(try store.original(sourceID:"source-missing"))
+    }
+    func testJournalDoesNotCrossSourceBoundary() async throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenario = (vectors["scenarios"] as! [Object])[0]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-scope-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys()); defer { try? store.close() }
+        let journal = try store.journal(runID:"ingest-a",sourceID:"source-synthetic",generation:1)
+        let committed = try await journal.commit(expectedRevision:0,result:bytes(scenario["begin"] as! Object)); XCTAssertTrue(committed)
+        let foreign = try store.journal(runID:"ingest-a",sourceID:"source-b",generation:1)
+        do { _ = try await foreign.load(runID:"ingest-a"); XCTFail("cross-source journal load accepted") } catch {}
+        do { _ = try await foreign.claim(effectID:"ingest-a:1",expectedRevision:1); XCTFail("cross-source claim accepted") } catch {}
+    }
+    func testRecoveryTombstonesAreNotLimitedByOneNonceReservation() throws {
+        for count in [64,65,257] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-batch-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:root) }
+            let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys()); defer { try? store.close() }
+            let tombstones: [Object] = (0..<count).map { ["sourceId":"deleted-\($0)","sourceEpoch":2,"rowRevision":2] }
+            try store.recover(authority:bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":1,"tombstones":tombstones]))
+            for i in 0..<count { XCTAssertEqual(try json(store.tombstone("deleted-\(i)")!)["sourceEpoch"] as? Int,2);XCTAssertNil(try store.source("deleted-\(i)")) }
+            XCTAssertEqual(try store.projections().count,0)
+        }
+    }
+    func testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-highwater-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(); var store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        func authority(_ sequence: Int,_ count: Int) throws -> Data {
+            let tombstones: [Object] = (0..<count).map { ["sourceId":"deleted-\($0)","sourceEpoch":2,"rowRevision":2] }
+            return try bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":sequence,"tombstones":tombstones])
+        }
+        try store.recover(authority:authority(2,65))
+        try store.sql("CREATE TRIGGER owned_fault BEFORE INSERT ON records WHEN NEW.kind='tombstone' AND NEW.id='deleted-70' BEGIN SELECT RAISE(ABORT,'owned fault'); END")
+        XCTAssertThrowsError(try store.recover(authority:authority(3,80)));XCTAssertThrowsError(try store.projections())
+        try store.close(); store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? store.close() }
+        try store.sql("DROP TRIGGER owned_fault")
+        XCTAssertThrowsError(try store.recover(authority:authority(2,65)),"older authority reopened pending newer deletion")
+        XCTAssertThrowsError(try store.projections())
+        XCTAssertThrowsError(try store.recover(authority:authority(3,65)),"same sequence changed a pending snapshot")
+        try store.recover(authority:authority(3,80))
+        XCTAssertEqual(try json(store.tombstone("deleted-79")!)["sourceEpoch"] as? Int,2)
+        XCTAssertEqual(try store.projections().count,0)
+    }
+    func testFullDeleteClosesAndRebuildsCacheAndRetainsOnlyBarriers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-erase-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? store.close() }
+        try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("SYNTHETIC ERASE".utf8))
+        XCTAssertEqual(try store.deleteAll(),2)
+        XCTAssertEqual(try store.generation(),2);XCTAssertNil(try store.source("source-a"))
+        XCTAssertNotNil(try store.tombstone("source-a"));XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("Media").path).count,0)
+        XCTAssertThrowsError(try store.putOriginal(sourceID:"source-a",handle:"late-original",bytes:Data("late".utf8)))
+        XCTAssertThrowsError(try store.projections())
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? reopened.close() }
+        XCTAssertEqual(try reopened.generation(),2);XCTAssertNotNil(try reopened.tombstone("source-a"))
+        XCTAssertThrowsError(try reopened.putOriginal(sourceID:"source-a",handle:"restored-original",bytes:Data("late".utf8)))
+    }
+    func testCacheOnlyCorruptionPreservesCanonicalCiphertextAndRebuildsBehindGate() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-cache-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenario = (vectors["scenarios"] as! [Object])[0]
+        let keys = FixtureKeys();var store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        let authority = try bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":0,"tombstones":[]] as Object)
+        try store.recover(authority:authority)
+        for step in scenario["steps"] as! [Object] { let prepared = step["prepared"] as! Object; _ = try store.execute(effect:bytes(prepared["effect"] as! Object),sourceID:"source-synthetic",generation:1,originalBytes:Data((vectors["originalText"] as! String).utf8)) }
+        let original = try store.original(sourceID:"source-synthetic"), source = try store.source("source-synthetic")
+        let ciphertext = try store.rows("SELECT payload FROM records ORDER BY kind,id").map { $0[0] as! Data }
+        try store.close();try Data("NOT_A_SQLITE_CACHE".utf8).write(to:root.appendingPathComponent("cache.sqlite"))
+        store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() }
+        XCTAssertEqual(try store.rows("SELECT payload FROM records ORDER BY kind,id").map { $0[0] as! Data },ciphertext)
+        XCTAssertEqual(try store.original(sourceID:"source-synthetic"),original);XCTAssertEqual(try store.source("source-synthetic"),source)
+        XCTAssertThrowsError(try store.projections());try store.recover(authority:authority)
+        XCTAssertEqual(try store.projections().count,1)
+    }
+    func testNonceLedgerLossFailsClosedWithoutCacheOrOriginalDeletion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-nonce-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("SYNTHETIC NONCE HISTORY".utf8))
+        let media = try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil).map { try Data(contentsOf:$0) }
+        try store.sql("DELETE FROM nonces");try store.close()
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil).map { try Data(contentsOf:$0) },media)
+    }
+    func testCanonicalOutboxAbortRollsBackSourceAndReceiptButRetainsOriginal() throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), steps = ((vectors["scenarios"] as! [Object])[0]["steps"] as! [Object])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-tx-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys());defer { try? store.close() }
+        func effect(_ n: Int) throws -> Data { try bytes((steps[n]["prepared"] as! Object)["effect"] as! Object) }
+        let original = Data((vectors["originalText"] as! String).utf8)
+        _ = try store.execute(effect:effect(0),sourceID:"source-synthetic",generation:1,originalBytes:original)
+        try store.sql("CREATE TRIGGER owned_abort BEFORE INSERT ON records WHEN NEW.kind='outbox' BEGIN SELECT RAISE(ABORT,'outbox fault'); END")
+        XCTAssertThrowsError(try store.execute(effect:effect(1),sourceID:"source-synthetic",generation:1))
+        XCTAssertNil(try store.source("source-synthetic"));XCTAssertEqual(try store.pending().count,0)
+        XCTAssertEqual(try store.stagedOriginal(handle:"original-synthetic"),original)
+        try store.sql("DROP TRIGGER owned_abort")
+        let first = try store.execute(effect:effect(1),sourceID:"source-synthetic",generation:1)
+        let duplicate = try store.execute(effect:effect(1),sourceID:"source-synthetic",generation:1)
+        XCTAssertEqual(first,duplicate);XCTAssertNotNil(try store.source("source-synthetic"));XCTAssertEqual(try store.pending().count,1)
+    }
+    func testPublishedOrphanAndTemporaryFilesAreReclaimedOnlyAtRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-orphan-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys();var store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        try store.sql("CREATE TRIGGER owned_abort BEFORE INSERT ON records WHEN NEW.kind='media' BEGIN SELECT RAISE(ABORT,'post rename fault'); END")
+        XCTAssertThrowsError(try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("ORPHAN PRIVATE CANARY".utf8)))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("Media").path).count,1)
+        XCTAssertNil(try store.stagedOriginal(handle:"original-a"));try store.close()
+        store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() }
+        try store.sql("DROP TRIGGER owned_abort")
+        try Data("synthetic unpublished temp".utf8).write(to:root.appendingPathComponent("Media/owned.tmp"))
+        try store.recover(authority:bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":0,"tombstones":[]]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("Media").path).count,0)
+    }
+    func testInterruptedFullDeleteFencesReadsAndResumesWithoutSecondGeneration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-erase-fault-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys();var store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        for i in 0..<81 { try store.putOriginal(sourceID:"source-\(i)",handle:"original-\(i)",bytes:Data("ERASE SYNTHETIC \(i)".utf8)) }
+        try store.sql("CREATE TRIGGER owned_abort BEFORE INSERT ON records WHEN NEW.kind='tombstone' AND NEW.id='source-70' BEGIN SELECT RAISE(ABORT,'erase fault'); END")
+        XCTAssertThrowsError(try store.deleteAll());XCTAssertEqual(try store.generation(),2)
+        XCTAssertThrowsError(try store.stagedOriginal(handle:"original-80"));XCTAssertThrowsError(try store.projections());try store.close()
+        store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() }
+        try store.sql("DROP TRIGGER owned_abort")
+        XCTAssertEqual(try store.deleteAll(),2)
+        XCTAssertEqual(try store.rows("SELECT id FROM records WHERE kind='tombstone'").count,81)
+        XCTAssertEqual(try store.rows("SELECT id FROM records WHERE kind NOT IN ('sentinel','tombstone')").count,0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("Media").path).count,0)
+    }
+    func testUnsupportedSchemaAndMediaTamperingPreserveCiphertext() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-tamper-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("AUTHENTIC ORIGINAL".utf8))
+        let file = try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil)[0]
+        var envelope = try json(Data(contentsOf:file));let original = try Data(contentsOf:file)
+        envelope["id"] = "other-original";try bytes(envelope).write(to:file)
+        XCTAssertThrowsError(try store.stagedOriginal(handle:"original-a"));try original.write(to:file)
+        XCTAssertEqual(try store.stagedOriginal(handle:"original-a"),Data("AUTHENTIC ORIGINAL".utf8))
+        try store.sql("UPDATE meta SET v='999' WHERE k='schema'");try store.close()
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys))
+        XCTAssertEqual(try Data(contentsOf:file),original)
+    }
+
+    func testOpenPeerPreventsPhysicalEraseAndPendingBarrierFencesEveryConnection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-peers-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? store.close() }
+        try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("PEER ORIGINAL".utf8))
+        let peer = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        XCTAssertThrowsError(try store.deleteAll());XCTAssertEqual(try peer.generation(),2)
+        XCTAssertThrowsError(try peer.stagedOriginal(handle:"original-a"))
+        XCTAssertThrowsError(try peer.putOriginal(sourceID:"source-b",handle:"late",bytes:Data("late".utf8)))
+        try peer.close();XCTAssertEqual(try store.deleteAll(),2)
+        XCTAssertNotNil(try store.tombstone("source-a"))
+    }
+
+    func testEveryCoreMutationRollsBackSourceAndOutboxOnActualSQLAbort() throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenarios = vectors["scenarios"] as! [Object]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-all-tx-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys());defer { try? store.close() }
+        var faults = 0
+        for scenario in scenarios {
+            let sourceID = (((scenario["begin"] as! Object)["state"] as! Object)["source"] as! Object)["id"] as! String
+            for step in scenario["steps"] as! [Object] {
+                let effect = (step["prepared"] as! Object)["effect"] as! Object
+                if effect["kind"] as? String == "commit_source" {
+                    let before = try store.source(sourceID), pending = try store.pending()
+                    try store.sql("CREATE TRIGGER owned_abort BEFORE INSERT ON records WHEN NEW.kind='outbox' BEGIN SELECT RAISE(ABORT,'all mutation TX fault'); END")
+                    XCTAssertThrowsError(try store.execute(effect:bytes(effect),sourceID:sourceID,generation:1),scenario["name"] as! String)
+                    XCTAssertEqual(try store.source(sourceID),before);XCTAssertEqual(try store.pending(),pending)
+                    try store.sql("DROP TRIGGER owned_abort");faults += 1
+                }
+                let event = try store.execute(effect:bytes(effect),sourceID:sourceID,generation:1,originalBytes:Data((vectors["originalText"] as! String).utf8))
+                XCTAssertTrue(same(try json(event),step["event"]))
+
+                for case let file as URL in FileManager.default.enumerator(at:root,includingPropertiesForKeys:[.isRegularFileKey])! {
+                    if try file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true {
+                        let stored = try Data(contentsOf:file)
+                        for canary in [vectors["originalText"] as! String,"수정된 합성 계획","수정된 원본 누락 합성"] { XCTAssertNil(stored.range(of:Data(canary.utf8)),file.lastPathComponent) }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(faults,13)
+    }
+
+    func testDeleteAndRevokeACKOutcomeGapsSurviveRepeatedRestartPurge() async throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenarios = vectors["scenarios"] as! [Object]
+        for c in vectors["ackLossCases"] as! [Object] { for withOutcome in [false,true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-ack-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:root) }
+            let keys = FixtureKeys();var store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+            defer { try? store.close() }
+            for index in c["prerequisites"] as! [Int] {
+                let prerequisite = scenarios[index],sourceID = (((prerequisite["begin"] as! Object)["state"] as! Object)["source"] as! Object)["id"] as! String
+                for step in prerequisite["steps"] as! [Object] { _ = try store.execute(effect:bytes((step["prepared"] as! Object)["effect"] as! Object),sourceID:sourceID,generation:1,originalBytes:Data((vectors["originalText"] as! String).utf8)) }
+            }
+            let scenario = scenarios[c["scenarioIndex"] as! Int], runID = scenario["name"] as! String
+            let sourceID = (((scenario["begin"] as! Object)["state"] as! Object)["source"] as! Object)["id"] as! String
+            var journal = try store.journal(runID:runID,sourceID:sourceID,generation:1)
+            let begun = try await journal.commit(expectedRevision:0,result:bytes(scenario["begin"] as! Object));XCTAssertTrue(begun)
+            let steps = scenario["steps"] as! [Object], stop = c["stepIndex"] as! Int
+            for n in 0...stop {
+                let step = steps[n], prepared = step["prepared"] as! Object, effect = prepared["effect"] as! Object
+                let revision = (prepared["state"] as! Object)["revision"] as! Int
+                let saved = try json(await journal.load(runID:runID)!),prior = (saved["state"] as! Object)["revision"] as! Int
+                if revision != prior { let committed = try await journal.commit(expectedRevision:UInt64(prior),result:bytes(prepared));XCTAssertTrue(committed) }
+                let claimed = try await journal.claim(effectID:effect["id"] as! String,expectedRevision:UInt64(revision));XCTAssertTrue(claimed)
+                let event = try store.execute(effect:bytes(effect),sourceID:sourceID,generation:1)
+                if n < stop || withOutcome { try await journal.recordOutcome(effect:bytes(effect),event:event) }
+                if n < stop { let committed = try await journal.commit(expectedRevision:UInt64(revision),result:bytes(step["next"] as! Object));XCTAssertTrue(committed) }
+            }
+            try store.close();store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+            let authority = try bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":0,"tombstones":[]])
+            try store.recover(authority:authority);try store.recover(authority:authority)
+            journal = try store.journal(runID:runID,sourceID:sourceID,generation:1)
+            let stopped = steps[stop], prepared = stopped["prepared"] as! Object, effect = prepared["effect"] as! Object
+            let revision = (prepared["state"] as! Object)["revision"] as! Int
+            let duplicate = try await journal.claim(effectID:effect["id"] as! String,expectedRevision:UInt64(revision));XCTAssertFalse(duplicate)
+            let outcome = try await journal.loadOutcome(effectID:effect["id"] as! String,kind:effect["kind"] as! String)
+            if withOutcome { XCTAssertTrue(same(try outcome.map(json),stopped["event"])) } else { XCTAssertNil(outcome) }
+            let restored = c["restored"] as! Object, query = c["prepared"] as! Object
+            let restoreCommit = try await journal.commit(expectedRevision:UInt64(revision),result:bytes(restored));XCTAssertTrue(restoreCommit)
+            let queryCommit = try await journal.commit(expectedRevision:UInt64((restored["state"] as! Object)["revision"] as! Int),result:bytes(query));XCTAssertTrue(queryCommit)
+            let queryEffect = query["effect"] as! Object, queryRevision = (query["state"] as! Object)["revision"] as! Int
+            let claimed = try await journal.claim(effectID:queryEffect["id"] as! String,expectedRevision:UInt64(queryRevision));XCTAssertTrue(claimed)
+            let event = try store.execute(effect:bytes(queryEffect),sourceID:sourceID,generation:1);XCTAssertTrue(same(try json(event),c["event"]))
+            try await journal.recordOutcome(effect:bytes(queryEffect),event:event)
+            let completed = try await journal.commit(expectedRevision:UInt64(queryRevision),result:bytes(c["next"] as! Object));XCTAssertTrue(completed)
+            XCTAssertNil(try store.stagedOriginal(handle:sourceID == "source-synthetic" ? "original-synthetic" : "original-revoke"))
+        } }
+    }
+    func testReceiptQueriesBindAcceptedAttemptIDsAcrossSamePayloadRetries() throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenario = (vectors["scenarios"] as! [Object])[0]
+        var effect = (((scenario["steps"] as! [Object])[0]["prepared"] as! Object)["effect"] as! Object)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-target-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys());defer { try? store.close() }
+        let original = Data((vectors["originalText"] as! String).utf8)
+        _ = try store.execute(effect:bytes(effect),sourceID:"source-synthetic",generation:1,originalBytes:original)
+        var query: Object = ["kind":"query_receipt","id":"query:1","idempotencyKey":"query-key","targetId":"different-run:999","targetKey":effect["idempotencyKey"] as Any]
+        XCTAssertThrowsError(try store.execute(effect:bytes(query),sourceID:"source-synthetic",generation:1))
+        effect["id"] = "ingest-a:99";_ = try store.execute(effect:bytes(effect),sourceID:"source-synthetic",generation:1,originalBytes:original)
+        query["targetId"] = "ingest-a:99";XCTAssertEqual(try json(store.execute(effect:bytes(query),sourceID:"source-synthetic",generation:1))["type"] as? String,"receipt_found")
+        query["targetId"] = "ingest-a:1";XCTAssertEqual(try json(store.execute(effect:bytes(query),sourceID:"source-synthetic",generation:1))["type"] as? String,"receipt_found")
+    }
+
+    func testInvalidStoreIdentityAndAuthorityRejectBeforeKeyOrRecoveryMutation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-invalid-meta-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        try store.putOriginal(sourceID:"source-a",handle:"original-a",bytes:Data("PRESERVED INVALID META".utf8))
+        XCTAssertThrowsError(try store.recover(authority:bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":3,"tombstones":[["sourceId":"bad","sourceEpoch":0,"rowRevision":1]]])))
+        XCTAssertNil(try store.meta("recoverySequence"))
+        let file = try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil)[0], before = try Data(contentsOf:FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil)[0])
+        try store.sql("UPDATE meta SET v='../outside' WHERE k='storeID'");try store.close()
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys))
+        XCTAssertEqual(try Data(contentsOf:file),before)
+    }
+
+}

@@ -1,1 +1,10 @@
-{"version":1,"dependencies":{"net11.0":{}}}
+{
+  "version": 1,
+  "dependencies": {
+    "net11.0": {
+      "memoed.store": {
+        "type": "Project"
+      }
+    }
+  }
+}

@@ -1,0 +1,319 @@
+package co.twoweeks.memoed.store
+
+import android.test.InstrumentationTestCase
+import android.content.Context
+import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.UUID
+import javax.crypto.SecretKey
+import java.security.KeyStore as JavaKeyStore
+
+@Suppress("DEPRECATION")
+class RecoveryTests : InstrumentationTestCase() {
+    private class CaseContext(base: Context) : ContextWrapper(base) {
+        private val caseId="m101-"+UUID.randomUUID()
+        val stores=mutableListOf<ProtectedStore>()
+        val providers=mutableListOf<TrackingKeys>()
+        private val baseline=aliases()
+        private var dataset: String?=null
+        fun dataset(name: String) { opaque(name);dataset=name }
+        override fun getFilesDir() = File(baseContext.filesDir,caseId).let { root -> dataset?.let { File(root,it) } ?: root }.apply { mkdirs() }
+        override fun getNoBackupFilesDir() = File(baseContext.noBackupFilesDir,caseId).let { root -> dataset?.let { File(root,it) } ?: root }.apply { mkdirs() }
+        fun cleanup() {
+            val failures=mutableListOf<String>()
+            stores.forEach { try { it.close() } catch(_:Exception) { failures.add("store_close_failed") } }
+            if(failures.isEmpty()) providers.forEach { provider -> provider.attempted.toList().forEach { version ->
+                try { provider.deleteVersion(version);provider.cleaned.add(version) } catch(_:Exception) { failures.add("exact_key_delete_failed") }
+            } }
+            val unchanged=aliases()==baseline
+            if(!unchanged) failures.add("owned_alias_inventory_did_not_return_to_baseline")
+            var filesRemoved=false
+            if(failures.isEmpty()) {
+                val files=File(baseContext.filesDir,caseId);val privateFiles=File(baseContext.noBackupFilesDir,caseId)
+                filesRemoved=(!files.exists()||files.deleteRecursively())&&(!privateFiles.exists()||privateFiles.deleteRecursively())&&!files.exists()&&!privateFiles.exists()
+                if(!filesRemoved) failures.add("owned_fixture_files_delete_failed")
+            }
+            val audit=obj("caseId" to caseId,"baselineAliasCount" to baseline.size,"finalAliasCount" to aliases().size,"baselinePreserved" to unchanged,"ownedFilesRemoved" to filesRemoved,"stores" to stores.size,"providers" to JSONArray(providers.map { p -> obj("namespace" to p.namespace,"attemptedVersions" to JSONArray(p.attempted.toList()),"returnedVersions" to JSONArray(p.returned.toList()),"cleanedVersions" to JSONArray(p.cleaned.toList())) }),"failures" to JSONArray(failures))
+            val auditFile=File(baseContext.noBackupFilesDir,"m101-fixture-cleanup.jsonl")
+            auditFile.appendText(audit.toString()+"\n")
+            check(failures.isEmpty()) { failures.joinToString(",") }
+        }
+        companion object {
+            private fun aliases(): Set<String> = JavaKeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList().toSet()
+        }
+    }
+    private class TrackingKeys(val namespace: String) : StoreKeyProvider {
+        private val delegate=KeyStore(namespace)
+        val attempted=mutableSetOf<Int>();val returned=mutableSetOf<Int>();val cleaned=mutableSetOf<Int>()
+        @Synchronized override fun key(version: Int,create: Boolean): SecretKey {
+            if(create) attempted.add(version)
+            val result=delegate.key(version,create);if(create) returned.add(version);return result
+        }
+        @Synchronized override fun deleteVersion(version: Int) { delegate.deleteVersion(version) }
+    }
+    private fun fixtureStore(context: Context,ownerId: String="owner-synthetic"): ProtectedStore {
+        val c=context as CaseContext
+        val store=ProtectedStore(c,ownerId) { namespace -> TrackingKeys(namespace).also { c.providers.add(it) } }
+        c.stores.add(store);return store
+    }
+    private fun withCase(block: (Context) -> Unit) {
+        val context=CaseContext(instrumentation.targetContext);var original: Throwable?=null
+        try { block(context) } catch(error:Throwable) { original=error;throw error }
+        finally { try { context.cleanup() } catch(cleanup:Throwable) { if(original!=null) original.addSuppressed(cleanup) else throw cleanup } }
+    }
+    private fun assertJson(expected: Any?,actual: Any?) {
+        if(expected is JSONObject) {
+            assertTrue(actual is JSONObject);actual as JSONObject
+            val keys=expected.keys().asSequence().toSet();assertEquals(keys,actual.keys().asSequence().toSet())
+            for(key in keys) assertJson(expected.get(key),actual.get(key))
+        }else if(expected is JSONArray) {
+            assertTrue(actual is JSONArray);actual as JSONArray;assertEquals(expected.length(),actual.length())
+            for(i in 0 until expected.length()) assertJson(expected.get(i),actual.get(i))
+        }else if(expected is Number&&actual is Number) assertEquals(expected.toLong(),actual.toLong())
+        else assertEquals(expected,actual)
+    }
+    private fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
+    private fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
+    fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
+      withCase { context ->
+        val store = fixtureStore(context)
+        val body = "합성 ANDROID PRIVATE CANARY".toByteArray()
+        store.putOriginal("source-a","original-a",body)
+        store.close()
+        val reopened = fixtureStore(context)
+        assertTrue(reopened.stagedOriginal("original-a")!!.contentEquals(body))
+        listOf(context.filesDir,context.noBackupFilesDir).flatMap { it.walkTopDown().filter { f -> f.isFile }.toList() }.forEach { assertFalse("plaintext canary in owned files",it.readBytes().toString(Charsets.ISO_8859_1).contains(body.toString(Charsets.ISO_8859_1))) }
+        reopened.close()
+      }
+    }
+    fun testActualCoreMutationsClaimsAndCrossSourceRejection() = withCase { context ->
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() })
+        val scenarios=vectors.getJSONArray("scenarios")
+        val store=fixtureStore(context)
+        try {
+            store.recover(authority())
+            fun run(index: Int) {
+                val scenario=scenarios.getJSONObject(index);val begin=scenario.getJSONObject("begin");val source=begin.getJSONObject("state").getJSONObject("source").getString("id");val run=scenario.getString("name")
+                val journal=store.journal(run,source,store.generation());assertTrue(journal.commit(0,begin.toString()))
+                val steps=scenario.getJSONArray("steps")
+                for(i in 0 until steps.length()) {
+                    val step=steps.getJSONObject(i);val prepared=step.getJSONObject("prepared");val saved=JSONObject(journal.load(run)!!);val revision=prepared.getJSONObject("state").getLong("revision")
+                    if(saved.getJSONObject("state").getLong("revision")!=revision) assertTrue(journal.commit(saved.getJSONObject("state").getLong("revision"),prepared.toString()))
+                    val effect=prepared.getJSONObject("effect");val id=effect.getString("id")
+                    assertTrue(journal.claim(id,revision));assertFalse(journal.claim(id,revision))
+                    val result=store.execute(effect.toString(),source,store.generation(),vectors.getString("originalText").toByteArray())
+                    assertJson(step.getJSONObject("event"),JSONObject(result));journal.recordOutcome(effect.toString(),result)
+                    assertJson(JSONObject(result),JSONObject(journal.loadOutcome(id,effect.getString("kind"))!!))
+                    assertTrue(journal.commit(revision,step.getJSONObject("next").toString()))
+                }
+            }
+            run(0);assertEquals(1,store.projections().size)
+            val wrong=store.journal("ingest-a","source-b",1)
+            expect("FOREIGN_JOURNAL") { wrong.load("ingest-a") };expect("FOREIGN_JOURNAL") { wrong.claim("ingest-a:1",1) };expect("FOREIGN_JOURNAL") { wrong.loadOutcome("ingest-a:1","stage_original") }
+            run(1);val source=JSONObject(store.source("source-synthetic")!!)
+            assertEquals(vectors.getString("originalText"),source.getJSONObject("content").getString("body"));assertEquals("수정된 합성 계획",source.getJSONObject("correction").getString("body"))
+            run(2);assertEquals(0,store.projections().size);run(3);assertEquals(1,store.projections().size)
+            run(5);val beforeB=store.source("source-delete");run(4)
+            assertNull(store.stagedOriginal("original-synthetic"));assertEquals(beforeB,store.source("source-delete"));assertEquals(0,store.pending().size)
+            run(7);run(8);assertNull(store.stagedOriginal("original-revoke"))
+            run(9);run(10);run(11);run(12)
+            val missing=JSONObject(store.source("source-missing")!!)
+            assertEquals("origin_missing",missing.getString("status"));assertEquals("missing",missing.getJSONObject("original").getString("availability"));assertTrue(missing.getJSONObject("original").isNull("handle"))
+            expect("ORIGINAL_UNAVAILABLE") { store.original("source-missing") }
+        } finally { store.close() }
+    }
+    fun testMissingKeystoreKeyDoesNotRecreateOrReturnEmptyStore() = withCase { context ->
+        val store=fixtureStore(context);store.putOriginal("source-a","original-a","SYNTHETIC KEY LOSS".toByteArray());val keys=store.keyStore;store.close()
+        val before=File(context.filesDir,"MemoedStore/Media").listFiles()!!.associate { it.name to it.readBytes().toList() }
+        keys.deleteVersion(1)
+        expect("KEY_MISSING") { fixtureStore(context).close() }
+        assertEquals(before,File(context.filesDir,"MemoedStore/Media").listFiles()!!.associate { it.name to it.readBytes().toList() })
+    }
+    fun testKeyRotationKeepsOldEnvelopeReadableOnReopen() = withCase { context ->
+        var store=fixtureStore(context);val bytes="SYNTHETIC ROTATION".toByteArray();store.putOriginal("source-a","original-a",bytes)
+        assertEquals(2,store.rotateKey());store.putOriginal("source-b","original-b",bytes)
+        store.close();store=fixtureStore(context)
+        try { assertTrue(store.stagedOriginal("original-a")!!.contentEquals(bytes));assertTrue(store.stagedOriginal("original-b")!!.contentEquals(bytes)) }
+        finally { store.close() }
+    }
+    fun testInterruptedRecoveryRejectsOlderAuthorityAndResumesAllTombstones() = withCase { context ->
+        var store=fixtureStore(context);store.recover(authority(2,65));store.close()
+        SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("CREATE TRIGGER owned_fault BEFORE INSERT ON records WHEN NEW.kind='tombstone' AND NEW.id='deleted-70' BEGIN SELECT RAISE(ABORT,'owned fault'); END")
+        }
+        store=fixtureStore(context)
+        try { store.recover(authority(3,80));fail("injected TX fault missing") } catch(_:android.database.sqlite.SQLiteException) {}
+        expect("SEARCH_NOT_READY") { store.projections() };store.close()
+        SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use { it.execSQL("DROP TRIGGER owned_fault") }
+        store=fixtureStore(context)
+        try {
+            expect("STALE_AUTHORITY") { store.recover(authority(2,65)) };expect("SEARCH_NOT_READY") { store.projections() }
+            expect("AUTHORITY_SNAPSHOT_CONFLICT") { store.recover(authority(3,65)) }
+            store.recover(authority(3,80));assertEquals(2,JSONObject(store.tombstone("deleted-79")!!).getInt("sourceEpoch"));assertNull(store.source("deleted-79"))
+        }finally { store.close() }
+    }
+    fun testCorruptCanonicalDatabaseFailsWithoutAutomaticDeletionOrEmptySuccess() = withCase { context ->
+        val store=fixtureStore(context);store.putOriginal("source-a","original-a","CORRUPTION FIXTURE".toByteArray());val keys=store.keyStore;store.close()
+        val file=File(context.filesDir,"MemoedStore/main.sqlite");val corrupted=file.readBytes()
+        "NOT_SQLITE_INPUT".toByteArray().copyInto(corrupted,0);file.writeBytes(corrupted)
+        var rejected=false
+        try { fixtureStore(context).close() } catch(_:Exception) { rejected=true }
+        assertTrue("corrupt canonical DB accepted as a fresh empty Store",rejected)
+        assertTrue("canonical corruption handler replaced the input",file.readBytes().contentEquals(corrupted))
+    }
+    fun testFullDeletePersistsGenerationAndResurrectionBarriers() = withCase { context ->
+        var store=fixtureStore(context);store.putOriginal("source-a","original-a","SYNTHETIC ERASE".toByteArray())
+        try {
+            assertEquals(2L,store.deleteAll());assertEquals(2L,store.generation());assertNull(store.source("source-a"));assertNotNull(store.tombstone("source-a"))
+            assertEquals(0,File(context.filesDir,"MemoedStore/Media").listFiles()!!.size)
+            expect("SOURCE_REMOVED") { store.putOriginal("source-a","late-original","late".toByteArray()) };expect("SEARCH_NOT_READY") { store.projections() }
+            store.close();store=fixtureStore(context)
+            assertEquals(2L,store.generation());assertNotNull(store.tombstone("source-a"));expect("SOURCE_REMOVED") { store.putOriginal("source-a","restored-original","late".toByteArray()) }
+        }finally { store.close() }
+    }
+    fun testCorruptCacheRebuildPreservesCanonicalRowsAndOriginal() = withCase { context ->
+        var store=fixtureStore(context)
+        val body="CACHE RECOVERY ORIGINAL".toByteArray();store.putOriginal("source-a","original-a",body);store.close()
+        val main=File(context.filesDir,"MemoedStore/main.sqlite")
+        fun payloads()=SQLiteDatabase.openDatabase(main.path,null,SQLiteDatabase.OPEN_READONLY).use { db -> db.rawQuery("SELECT hex(payload) FROM records ORDER BY kind,id",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } } }
+        val before=payloads();val file=File(context.noBackupFilesDir,"MemoedStore/cache.sqlite")
+        val corrupt=file.readBytes();"CORRUPT_CACHE_ONLY".toByteArray().copyInto(corrupt,0);file.writeBytes(corrupt)
+        store=fixtureStore(context)
+        assertTrue(store.stagedOriginal("original-a")!!.contentEquals(body));assertEquals(before,payloads())
+        expect("SEARCH_NOT_READY") { store.projections() };store.recover(authority());assertEquals(0,store.projections().size)
+    }
+    fun testLostNonceLedgerRejectsWithoutDeletingOriginal() = withCase { context ->
+        val store=fixtureStore(context);store.putOriginal("source-a","original-a","NONCE INPUT".toByteArray());store.close()
+        val media=File(context.filesDir,"MemoedStore/Media");val before=media.listFiles()!!.associate { it.name to it.readBytes().toList() }
+        SQLiteDatabase.openDatabase(File(context.noBackupFilesDir,"MemoedStore/nonce.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use { it.execSQL("DELETE FROM nonces") }
+        expect("NONCE_LEDGER_MISSING") { fixtureStore(context).close() }
+        assertEquals(before,media.listFiles()!!.associate { it.name to it.readBytes().toList() })
+    }
+
+    fun testAllCoreMutationsRollbackSourceAndOutboxOnActualSQLAbort() = withCase { context ->
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() })
+        val store=fixtureStore(context);val scenarios=vectors.getJSONArray("scenarios");var faults=0
+        SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            for(index in 0 until scenarios.length()) {
+                val scenario=scenarios.getJSONObject(index);val sourceId=scenario.getJSONObject("begin").getJSONObject("state").getJSONObject("source").getString("id");val steps=scenario.getJSONArray("steps")
+                for(n in 0 until steps.length()) {
+                    val step=steps.getJSONObject(n);val effect=step.getJSONObject("prepared").getJSONObject("effect")
+                    if(effect.getString("kind")=="commit_source") {
+                        val before=store.source(sourceId);val pending=store.pending()
+                        raw.execSQL("CREATE TRIGGER owned_abort BEFORE INSERT ON records WHEN NEW.kind='outbox' BEGIN SELECT RAISE(ABORT,'all mutation TX fault'); END")
+                        var rejected=false;try { store.execute(effect.toString(),sourceId,1) } catch(_:android.database.sqlite.SQLiteException) { rejected=true }
+                        assertTrue("TX abort missing for "+scenario.getString("name"),rejected);assertEquals(before,store.source(sourceId));assertEquals(pending,store.pending())
+                        raw.execSQL("DROP TRIGGER owned_abort");faults++
+                    }
+                    assertJson(step.getJSONObject("event"),JSONObject(store.execute(effect.toString(),sourceId,1,vectors.getString("originalText").toByteArray())))
+                    val canaries=listOf(vectors.getString("originalText"),"수정된 합성 계획","수정된 원본 누락 합성")
+                    for(directory in listOf(context.filesDir,context.noBackupFilesDir)) directory.walkTopDown().filter { it.isFile }.forEach { file ->
+                        val bytes=file.readBytes().toString(Charsets.ISO_8859_1)
+                        for(canary in canaries) assertFalse("plaintext in owned file "+file.name,bytes.contains(canary.toByteArray().toString(Charsets.ISO_8859_1)))
+                    }
+                }
+            }
+        }
+        assertEquals(13,faults)
+    }
+
+    fun testDeleteRevokeACKOutcomeGapsSurviveRepeatedRestartPurge() = withCase { context ->
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() });val scenarios=vectors.getJSONArray("scenarios");val cases=vectors.getJSONArray("ackLossCases")
+        for(index in 0 until cases.length()) for(withOutcome in listOf(false,true)) {
+            (context as CaseContext).dataset("ack-$index-$withOutcome")
+            var store=fixtureStore(context);val c=cases.getJSONObject(index);val prerequisites=c.getJSONArray("prerequisites")
+            for(p in 0 until prerequisites.length()) {
+                val prerequisite=scenarios.getJSONObject(prerequisites.getInt(p));val sourceId=prerequisite.getJSONObject("begin").getJSONObject("state").getJSONObject("source").getString("id");val steps=prerequisite.getJSONArray("steps")
+                for(n in 0 until steps.length()) store.execute(steps.getJSONObject(n).getJSONObject("prepared").getJSONObject("effect").toString(),sourceId,1,vectors.getString("originalText").toByteArray())
+            }
+            val scenario=scenarios.getJSONObject(c.getInt("scenarioIndex"));val run=scenario.getString("name");val sourceId=scenario.getJSONObject("begin").getJSONObject("state").getJSONObject("source").getString("id");val steps=scenario.getJSONArray("steps");val stop=c.getInt("stepIndex")
+            var journal=store.journal(run,sourceId,1);assertTrue(journal.commit(0,scenario.getJSONObject("begin").toString()))
+            for(n in 0..stop) {
+                val step=steps.getJSONObject(n);val prepared=step.getJSONObject("prepared");val effect=prepared.getJSONObject("effect");val revision=prepared.getJSONObject("state").getLong("revision");val prior=JSONObject(journal.load(run)!!).getJSONObject("state").getLong("revision")
+                if(prior!=revision) assertTrue(journal.commit(prior,prepared.toString()))
+                assertTrue(journal.claim(effect.getString("id"),revision));val event=store.execute(effect.toString(),sourceId,1)
+                if(n<stop||withOutcome) journal.recordOutcome(effect.toString(),event)
+                if(n<stop) assertTrue(journal.commit(revision,step.getJSONObject("next").toString()))
+            }
+            store.close();store=fixtureStore(context);store.recover(authority());store.recover(authority());journal=store.journal(run,sourceId,1)
+            val stopped=steps.getJSONObject(stop);val effect=stopped.getJSONObject("prepared").getJSONObject("effect");val revision=stopped.getJSONObject("prepared").getJSONObject("state").getLong("revision")
+            assertFalse(journal.claim(effect.getString("id"),revision));val outcome=journal.loadOutcome(effect.getString("id"),effect.getString("kind"))
+            if(withOutcome) assertJson(stopped.getJSONObject("event"),JSONObject(outcome!!)) else assertNull(outcome)
+            val restored=c.getJSONObject("restored");val prepared=c.getJSONObject("prepared")
+            assertTrue(journal.commit(revision,restored.toString()));assertTrue(journal.commit(restored.getJSONObject("state").getLong("revision"),prepared.toString()))
+            val query=prepared.getJSONObject("effect");val queryRevision=prepared.getJSONObject("state").getLong("revision")
+            assertTrue(journal.claim(query.getString("id"),queryRevision));val event=store.execute(query.toString(),sourceId,1);assertJson(c.getJSONObject("event"),JSONObject(event))
+            journal.recordOutcome(query.toString(),event);assertTrue(journal.commit(queryRevision,c.getJSONObject("next").toString()))
+            assertNull(store.stagedOriginal(if(sourceId=="source-synthetic") "original-synthetic" else "original-revoke"));store.close()
+        }
+    }
+
+    fun testInvalidAuthorityAndStoreIdFailBeforeRecoveryPoisonOrKeyFactory() = withCase { context ->
+        val store=fixtureStore(context);store.putOriginal("source-a","original-a","INVALID META ORIGINAL".toByteArray())
+        val invalid=JSONObject(authority(3)).put("tombstones",JSONArray().put(obj("sourceId" to "bad","sourceEpoch" to 0,"rowRevision" to 1)))
+        expect("INVALID_REVISION") { store.recover(invalid.toString()) }
+        SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READONLY).use { db -> db.rawQuery("SELECT count(*) FROM meta WHERE k='recoverySequence'",null).use { it.moveToFirst();assertEquals(0,it.getInt(0)) } }
+        store.close();val media=File(context.filesDir,"MemoedStore/Media");val before=media.listFiles()!!.associate { it.name to it.readBytes().toList() }
+        SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use { it.execSQL("UPDATE meta SET v='../outside' WHERE k='storeID'") }
+        val providers=(context as CaseContext).providers.size
+        expect("INVALID_STORE_ID") { fixtureStore(context).close() };assertEquals(providers,context.providers.size)
+        assertEquals(before,media.listFiles()!!.associate { it.name to it.readBytes().toList() })
+    }
+
+    fun testAuthorityRawTypesCannotMutateWatermarksOrPurgeBeforeValidation() = withCase { context ->
+        val cases=listOf(
+            Triple("sequence_fraction","owner-synthetic",obj("sequence" to 100.5)),
+            Triple("sequence_string","owner-synthetic",obj("sequence" to "100")),
+            Triple("confirmed_string","owner-synthetic",obj("confirmed" to "true")),
+            Triple("schema_fraction","owner-synthetic",obj("schemaVersion" to 1.5)),
+            Triple("schema_string","owner-synthetic",obj("schemaVersion" to "1")),
+            Triple("policy_fraction","owner-synthetic",obj("policyVersion" to 1.5)),
+            Triple("policy_string","owner-synthetic",obj("policyVersion" to "1")),
+            Triple("owner_number","123",obj("ownerId" to 123)),
+            Triple("owner_boolean","true",obj("ownerId" to true)),
+            Triple("owner_null","null",obj("ownerId" to JSONObject.NULL)),
+            Triple("source_number","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to 123,"sourceEpoch" to 4,"rowRevision" to 2)))),
+            Triple("epoch_fraction","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to 4.5,"rowRevision" to 2)))),
+            Triple("epoch_string","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to "4","rowRevision" to 2)))),
+            Triple("row_fraction","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to 4,"rowRevision" to 2.5)))),
+            Triple("row_string","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to 4,"rowRevision" to "2")))),
+            Triple("row_null","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to 4,"rowRevision" to JSONObject.NULL)))),
+            Triple("row_boolean","owner-synthetic",obj("tombstones" to JSONArray().put(obj("sourceId" to "source-synthetic","sourceEpoch" to 4,"rowRevision" to true))))
+        )
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() });val observations=JSONArray()
+        for((index,c) in cases.withIndex()) {
+            val (label,owner,patch)=c;(context as CaseContext).dataset("authority-$index")
+            val store=fixtureStore(context,owner)
+            try {
+                if(owner=="owner-synthetic") {
+                    val steps=vectors.getJSONArray("scenarios").getJSONObject(0).getJSONArray("steps")
+                    for(n in 0 until steps.length()) store.execute(steps.getJSONObject(n).getJSONObject("prepared").getJSONObject("effect").toString(),"source-synthetic",1,vectors.getString("originalText").toByteArray())
+                }
+                val baseline=JSONObject(authority(2)).put("ownerId",owner);store.recover(baseline.toString())
+                fun watermarks(): Map<String,String> = SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READONLY).use { db ->
+                    db.rawQuery("SELECT k,v FROM meta WHERE k IN ('sequence','recoverySequence','authorityDigest','recoveryDigest') ORDER BY k",null).use { cursor -> buildMap { while(cursor.moveToNext()) put(cursor.getString(0),cursor.getString(1)) } }
+                }
+                val before=watermarks();val invalid=JSONObject(authority(100)).put("ownerId",owner);patch.keys().forEach { invalid.put(it,patch.get(it)) }
+                var rejected=false
+                try { store.recover(invalid.toString()) } catch(_:StoreException) { rejected=true } catch(_:org.json.JSONException) { rejected=true }
+                val unchanged=watermarks()==before
+                val originalIntact=owner!="owner-synthetic"||try { store.original("source-synthetic").contentEquals(vectors.getString("originalText").toByteArray()) } catch(_:StoreException) { false }
+                var lowerAccepted=false
+                try { store.recover(JSONObject(authority(3)).put("ownerId",owner).toString());lowerAccepted=true } catch(_:StoreException) {}
+                var absentDefaultAccepted=false
+                try {
+                    store.recover(JSONObject(authority(4)).put("ownerId",owner).put("tombstones",JSONArray().put(obj("sourceId" to "absent-row","sourceEpoch" to 1))).toString())
+                    absentDefaultAccepted=JSONObject(store.tombstone("absent-row")!!).getLong("rowRevision")==1L
+                } catch(_:StoreException) {}
+                observations.put(obj("case" to label,"rejected" to rejected,"watermarksUnchanged" to unchanged,"lowerSequenceAccepted" to lowerAccepted,"missingOptionalRowDefaultsToOne" to absentDefaultAccepted,"originalIntact" to originalIntact))
+            } finally { store.close() }
+        }
+        val report=File(instrumentation.targetContext.noBackupFilesDir,"m101-authority-coercion.jsonl");report.appendText(obj("cases" to observations).toString()+"\n")
+        val failures=(0 until observations.length()).map { observations.getJSONObject(it) }.filter { o -> listOf("rejected","watermarksUnchanged","lowerSequenceAccepted","missingOptionalRowDefaultsToOne","originalIntact").any { !o.getBoolean(it) } }
+        assertEquals("Raw authority coercion or prevalidation mutation: "+JSONArray(failures),0,failures.size)
+    }
+
+}

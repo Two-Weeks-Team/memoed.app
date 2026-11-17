@@ -1,0 +1,28 @@
+package example.memoed
+
+import co.twoweeks.memoed.store.ProtectedStore
+import co.twoweeks.memoed.store.SourceJournal
+import org.json.JSONObject
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+class MemoedStoreJournal(private val journal: SourceJournal) : MemoedJournal {
+    override suspend fun commit(expectedRevision: Long,result: String)=journal.commit(expectedRevision,result)
+    override suspend fun claim(effectId: String,expectedRevision: Long)=journal.claim(effectId,expectedRevision)
+    override suspend fun recordOutcome(effect: String,event: String)=journal.recordOutcome(effect,event)
+    override suspend fun load(runId: String)=journal.load(runId)
+    override suspend fun loadOutcome(effectId: String,kind: String)=journal.loadOutcome(effectId,kind)
+}
+class MemoedSourceStorePorts(private val store: ProtectedStore,private val sourceId: String,private val generation: Long,
+    private val missingSourceEpoch: Long,private val clock: () -> Long,private val original: suspend (String) -> ByteArray?) : MemoedPorts {
+    override suspend fun authority(): String {
+        return store.authority(sourceId,missingSourceEpoch,clock())
+    }
+    override suspend fun execute(effect: String,context: MemoedExecutionContext): String {
+        currentCoroutineContext().ensureActive()
+        val e=JSONObject(effect)
+        val bytes=if(e.getString("kind")=="stage_original") original(e.getJSONObject("original").getString("handle")) else null
+        currentCoroutineContext().ensureActive()
+        return store.execute(effect,sourceId,generation,bytes)
+    }
+}

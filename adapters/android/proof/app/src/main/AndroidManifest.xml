@@ -9,6 +9,7 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
+        tools:replace="android:fullBackupContent,android:dataExtractionRules"
         tools:targetApi="37">
         <!-- No google-services resources exist; never auto-initialise a default app. -->
         <provider
