@@ -36,9 +36,19 @@ fixture is not fresh server acceptance.
 AES-256-GCM authenticates envelope version, key version, owner, object kind, ID,
 revision and generation. Sensitive payloads and projections never enter persistent
 plaintext FTS, logs or temporary files. Only opaque control metadata stays clear.
-Nonce allocation uses random 96-bit IVs and a durable unique reservation before encryption; failed main transactions do not release them. The nonce ledger is required when decrypting existing records. Missing/locked keys, unknown
+Once a key is published, nonce allocation uses random 96-bit IVs and a durable unique reservation before encryption; failed main transactions do not release them. The nonce ledger is required when decrypting existing records. Missing/locked keys, unknown
 schema/policy, authentication failures and failed cleanup fail closed; ciphertext
 left without its key must never cause a fresh key or empty-store success.
+
+For a new Web owner, the fresh nonextractable key and sentinel ciphertext are
+prepared before publication. One strict IndexedDB transaction publishes the
+identity, key, first nonce reservation and sentinel together. An aborted initial
+publication discards its never-published key; it does not release a reservation
+for any existing key. Owner records, cache, keys or nonce history without metadata
+reject initialization. A missing or corrupt sentinel in an established Store is
+never repaired by reseeding its identity or key. Browser tests cover encryption
+and storage failure, transaction abort, concurrent open, and a new browser process
+after shutdown during initialization; they do not establish power-loss durability.
 
 Apple keys use Keychain ThisDeviceOnly; Android uses Android Keystore; Windows
 uses DPAPI CurrentUser and user-only file ACLs; Web uses nonextractable WebCrypto
@@ -69,6 +79,21 @@ only after its server/offline policy verification; Store performs no network
 request. It persists the highest in-progress sequence and a canonical snapshot
 hash before any purge. An older sequence or a different snapshot at the same
 sequence cannot complete an interrupted recovery.
+Required control fields keep their JSON types: booleans are not numbers and
+`confirmed` must be a boolean. An omitted tombstone `rowRevision` defaults to 1;
+an explicit null or invalid revision is rejected before recovery metadata or
+stored data changes. Web captures a detached authority snapshot before its first
+asynchronous wait, then hashes and applies that same snapshot even if the caller
+later mutates its input.
+Web `execute` also captures the nested effect and copies any supplied original
+view before waiting for its lock. The thin Source port captures the effect before
+calling the asynchronous loader and copies the returned bytes immediately;
+direct `putOriginal` copies its input at entry. Caller buffer reuse therefore
+cannot change the bytes between integrity hashing, encryption and the durable
+receipt. These copies preserve each view's byte offset and length.
+Journal operations capture their input before lock/await as well, so caller
+changes cannot replace a validated effect/event or a pending commit snapshot
+before serialization. Source/run/generation scopes and journal CAS still apply.
 
 `source`/`original`, `journal(runID, sourceID, generation)`, `execute`, `pending`,
 `recover`, `tombstone`, `authority`, `projections`, `rotateKey` and `deleteAll`

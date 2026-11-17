@@ -7,6 +7,9 @@ const removed=source=>['deleted','access_revoked'].includes(source.status);
 const version=s=>s?({rowRevision:s.rowRevision,contentRevision:s.contentRevision,sourceEpoch:s.sourceEpoch}):null;
 const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
+// Copy the accepted view, including its offset/length. Invalid inputs retain
+// their normal validation path; no caller-owned backing buffer crosses await.
+const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
 const scopes=['original','derived_text','evidence','index','artifacts','corrections','temporary','journal','notifications'];
 function tombstoneJournal(result,sourceId){
  const safeSource=s=>s?.id===sourceId&&removed(s)&&['original','content','correction','sourceDeclaredAt'].every(k=>s[k]==null);
@@ -53,7 +56,7 @@ export function createSourceStorePorts({store,sourceId,generation,missingSourceE
  opaque(sourceId);revision(generation);revision(missingSourceEpoch);assert(typeof clock==='function'&&typeof original==='function','SOURCE_PORT_DEPENDENCIES_REQUIRED');
  return {
   async authority(){return store.authority(sourceId,missingSourceEpoch,clock());},
-  async execute(effect,context){signal?.throwIfAborted();context?.signal?.throwIfAborted();const originalBytes=effect.kind==='stage_original'?await original(effect.original.handle):undefined;signal?.throwIfAborted();context?.signal?.throwIfAborted();return store.execute(effect,{sourceId,generation,originalBytes});}
+  async execute(effect,context){effect=structuredClone(effect);signal?.throwIfAborted();context?.signal?.throwIfAborted();const originalBytes=effect.kind==='stage_original'?ownedBytes(await original(effect.original.handle)):undefined;signal?.throwIfAborted();context?.signal?.throwIfAborted();return store.execute(effect,{sourceId,generation,originalBytes});}
  };
 }
 
@@ -78,17 +81,32 @@ class ProtectedStore {
  #recordKey(kind,id){return [this.#owner,kind,id];}
  async #meta(){const m=await this.#get('meta',this.#owner);assert(m?.schemaVersion===1&&m.policyVersion===1,'UNSUPPORTED_STORE_SCHEMA_OR_POLICY');return m;}
  async #putMeta(meta){await this.#tx(['meta'],'readwrite',t=>t.objectStore('meta').put(meta,this.#owner));}
+ #ownerRows(t,done){
+  const names=['keys','records','cache','nonces'];let remaining=names.length,occupied=false;
+  for(const name of names){const q=t.objectStore(name).openCursor();q.onsuccess=()=>{
+   const cursor=q.result;
+   if(cursor){const key=cursor.key;if(key===this.#owner||(Array.isArray(key)&&key[0]===this.#owner)||cursor.value?.ownerId===this.#owner)occupied=true;else{cursor.continue();return;}}
+   if(--remaining===0)done(occupied);
+  };}
+ }
  async initialize(){return this.#lock(async()=>{
   const meta=await this.#get('meta',this.#owner);
   if(!meta){
-   assert((await this.#all('records')).length===0&&(await this.#all('cache')).length===0,'KEY_OR_METADATA_MISSING');
-   const candidate=await newKey();
-   await this.#tx(['meta','keys'],'readwrite',t=>{
-    t.objectStore('keys').add(candidate,[this.#owner,1]);
+   const existing=await this.#tx(['keys','records','cache','nonces'],'readonly',(t,done)=>this.#ownerRows(t,done));
+   assert(!existing,'KEY_OR_METADATA_MISSING');
+   const candidate=await newKey(),nonce=crypto.getRandomValues(new Uint8Array(12));
+   const identity={format:1,keyVersion:1,ownerId:this.#owner,kind:'sentinel',id:'store',rowRevision:1,generation:1,sourceId:'store'};
+   const sentinel={...identity,envelope:await encrypt(candidate.key,nonce,identity,utf8.encode('memoed-protected-store-v1'))};
+   // Until this strict transaction commits, neither this fresh key nor any
+   // identity using it is durable. An aborted attempt cannot reuse its key/IV.
+   // Existing-key nonce reservations in #seal remain durable before encryption.
+   await this.#tx(STORES,'readwrite',t=>this.#ownerRows(t,occupied=>{
+    if(occupied){t.abort();return;}
+    t.objectStore('keys').add({...candidate,nextNonce:1},[this.#owner,1]);
+    t.objectStore('nonces').add(true,[this.#owner,1,[...nonce]]);
+    t.objectStore('records').add(sentinel,this.#recordKey('sentinel','store'));
     t.objectStore('meta').add({schemaVersion:1,policyVersion:1,generation:1,activeKey:1,ready:false,sequence:0},this.#owner);
-   });
-   const sentinel=await this.#seal('sentinel','store',1,1,utf8.encode('memoed-protected-store-v1'));
-   await this.#write([sentinel]);
+   }));
   }
   const m=await this.#meta();validKey(await this.#get('keys',[this.#owner,m.activeKey]));
   const sentinel=await this.#read('sentinel','store');assert(sentinel&&decode.decode(sentinel.bytes)==='memoed-protected-store-v1','STORE_SENTINEL_MISSING');
@@ -144,7 +162,7 @@ class ProtectedStore {
   const source=await this.#source(sourceId),tombstone=await this.#tombstone(sourceId);
   return {ownerId:this.#owner,sourceId,rowRevision:tombstone?.rowRevision??source?.rowRevision??0,contentRevision:tombstone?.contentRevision??source?.contentRevision??0,sourceEpoch:tombstone?.sourceEpoch??source?.sourceEpoch??missingEpoch,deleted:!!tombstone||(source?removed(source):false),observedAtMs:nowMs};
  });}
- async putOriginal({sourceId,handle,bytes}){return this.#lock(async()=>{
+ async putOriginal({sourceId,handle,bytes}){bytes=ownedBytes(bytes);return this.#lock(async()=>{
   await this.#available();assert(!await this.#tombstone(sourceId),'SOURCE_REMOVED');
   opaque(sourceId);opaque(handle);assert(bytes instanceof Uint8Array&&bytes.length>0,'INVALID_ORIGINAL');
   const current=await this.#source(sourceId);assert(!current||!removed(current),'SOURCE_REMOVED');
@@ -173,7 +191,9 @@ class ProtectedStore {
   if(targetId)assert(r.attemptIds?.includes(targetId),'FOREIGN_RECEIPT_TARGET');
   return r.receipt;
  }
- async execute(effect,{generation,sourceId,originalBytes}={}){return this.#lock(async()=>{
+ async execute(effect,{generation,sourceId,originalBytes}={}){
+  effect=structuredClone(effect);originalBytes=ownedBytes(originalBytes);
+  return this.#lock(async()=>{
   opaque(effect.id);opaque(effect.idempotencyKey);
   const m=await this.#meta();revision(generation);await this.#assertGeneration(generation);
   const effectSource=effect.source?.id??effect.sourceId??sourceId;
@@ -289,22 +309,30 @@ class ProtectedStore {
   const rows=(await this.#all('records')).filter(r=>r.kind==='outbox'),result=[];
   for(const r of rows){const p=await this.#unseal(r);result.push({id:r.id,sourceId:r.sourceId,generation:r.generation,outbox:JSON.parse(decode.decode(p.bytes))});}return result;
  });}
- async recover(authority){return this.#lock(async()=>{
-  this.#recovering=true;let m=await this.#meta();if(m.deleting){await this.#erase();m=await this.#meta();}await this.#putMeta({...m,ready:false});
-  assert(authority?.schemaVersion===1&&authority.policyVersion===1&&authority.ownerId===this.#owner&&authority.confirmed===true,'AUTHORITY_REQUIRED');
-  revision(authority.sequence,true);assert(authority.sequence>=m.sequence&&Array.isArray(authority.tombstones),'STALE_AUTHORITY');
-  assert(authority.sequence>=(m.recoverySequence??0),'STALE_AUTHORITY');
-  const normalized=authority.tombstones.map(t=>({sourceId:opaque(t.sourceId),sourceEpoch:revision(t.sourceEpoch),rowRevision:revision(t.rowRevision??1)})).sort((a,b)=>a.sourceId<b.sourceId?-1:a.sourceId>b.sourceId?1:0);
+ async recover(authority){
+  // Capture and validate every caller-owned value before the first await,
+  // including waiting for the database lock. Hash and apply this same copy.
+  const {schemaVersion,policyVersion,ownerId,confirmed,sequence,tombstones}=authority??{};
+  assert(schemaVersion===1&&policyVersion===1&&ownerId===this.#owner&&confirmed===true&&Array.isArray(tombstones),'AUTHORITY_REQUIRED');
+  revision(sequence,true);
+  const normalized=tombstones.map(t=>({sourceId:opaque(t.sourceId),sourceEpoch:revision(t.sourceEpoch),rowRevision:Object.hasOwn(t,'rowRevision')?revision(t.rowRevision):1})).sort((a,b)=>a.sourceId<b.sourceId?-1:a.sourceId>b.sourceId?1:0);
   assert(new Set(normalized.map(t=>t.sourceId)).size===normalized.length,'DUPLICATE_TOMBSTONE');
-  const snapshotDigest=await digest(utf8.encode(canonical({ownerId:this.#owner,sequence:authority.sequence,tombstones:normalized,schemaVersion:1,policyVersion:1})));
-  if(authority.sequence===m.recoverySequence&&m.recoveryDigest)assert(m.recoveryDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
-  if(authority.sequence===m.sequence&&m.authorityDigest)assert(m.authorityDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
-  await this.#putMeta({...m,ready:false,recoverySequence:authority.sequence,recoveryDigest:snapshotDigest});
-  for(const tombstone of authority.tombstones){
+  return this.#lock(async()=>{
+  let m=await this.#meta();
+  const snapshotDigest=await digest(utf8.encode(canonical({ownerId:this.#owner,sequence,tombstones:normalized,schemaVersion:1,policyVersion:1})));
+  const checkRecovery=()=>{
+   assert(sequence>=m.sequence&&sequence>=(m.recoverySequence??0),'STALE_AUTHORITY');
+   if(sequence===m.recoverySequence&&m.recoveryDigest)assert(m.recoveryDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
+   if(sequence===m.sequence&&m.authorityDigest)assert(m.authorityDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
+  };
+  checkRecovery();this.#recovering=true;
+  if(m.deleting){await this.#erase();m=await this.#meta();checkRecovery();}
+  await this.#putMeta({...m,ready:false,recoverySequence:sequence,recoveryDigest:snapshotDigest});
+  for(const tombstone of normalized){
    opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);const s=await this.#source(tombstone.sourceId);
    assert(!s||tombstone.sourceEpoch>=s.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
    const prior=await this.#tombstone(tombstone.sourceId);assert(!prior||tombstone.sourceEpoch>=prior.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
-   const marker={sourceId:tombstone.sourceId,rowRevision:Math.max(s?.rowRevision??prior?.rowRevision??1,tombstone.rowRevision??1),contentRevision:s?.contentRevision??prior?.contentRevision??1,sourceEpoch:tombstone.sourceEpoch,serverSequence:authority.sequence};
+   const marker={sourceId:tombstone.sourceId,rowRevision:Math.max(s?.rowRevision??prior?.rowRevision??1,tombstone.rowRevision),contentRevision:s?.contentRevision??prior?.contentRevision??1,sourceEpoch:tombstone.sourceEpoch,serverSequence:sequence};
    const rows=[await this.#seal('tombstone',marker.sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),marker.sourceId)];
    if(s){const dead={...s,status:'deleted',rowRevision:marker.rowRevision,sourceEpoch:marker.sourceEpoch,uploadStatus:'purging',original:null,content:null,correction:null,sourceDeclaredAt:null};rows.push(await this.#seal('source',s.id,marker.rowRevision,m.generation,utf8.encode(canonical(dead)),s.id));}
    await this.#write(rows,[['interpretation',marker.sourceId],['correction',marker.sourceId]]);
@@ -329,8 +357,8 @@ class ProtectedStore {
   // reclaimed after the caller explicitly reconciles crash state.
   const records=await this.#all('records'),live=new Set(records.filter(r=>['source','journal'].includes(r.kind)).map(r=>r.sourceId));
   await this.#tx(['records'],'readwrite',t=>{for(const r of records)if(r.kind==='original'&&!live.has(r.sourceId))t.objectStore('records').delete(this.#recordKey(r.kind,r.id));});
-  m=await this.#meta();await this.#putMeta({...m,sequence:authority.sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
-  return {ready:true,sequence:authority.sequence,generation:m.generation};
+  m=await this.#meta();await this.#putMeta({...m,sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
+  return {ready:true,sequence,generation:m.generation};
  });}
  async projections(){return this.#lock(async()=>{
   const m=await this.#meta();assert(!this.#recovering&&m.ready,'SEARCH_NOT_READY');const result=[];
@@ -343,7 +371,7 @@ class ProtectedStore {
  });}
  projectionIndex(){return new ProjectionIndex(this);}
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
- async journalOperation(operation,runId,sourceId,generation,input){return this.#lock(async()=>{
+ async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
   opaque(runId);opaque(sourceId);const m=await this.#meta(),s=await this.#source(sourceId);
   await this.#assertGeneration(generation);
   const saved=await this.#scoped('journal',runId,sourceId);

@@ -83,11 +83,35 @@ static class StoreChecks
             var absent=Path.Combine(root,"absent");bool missing=false;try{new KeyStore(absent,"synthetic").Key(1,false);}catch(InvalidOperationException error)when(error.Message=="KEY_MISSING"){missing=true;}Check(missing&&!Directory.Exists(absent),"missing key read creates no directory");return 3;
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
     }
+    static int CheckInvalidAuthorityRevision(JsonObject fixture){
+        int cases=0;
+        foreach(var invalid in new[]{"null","false","0","-1","1.5","\"1\"","9007199254740992"}){
+            var root=Path.Combine(Path.GetTempPath(),"memoed-m101-authority-"+Guid.NewGuid());Directory.CreateDirectory(root);
+            try{
+                using var store=new ProtectedStore(root,"owner-synthetic");using var raw=new SQLite(Path.Combine(root,"main.sqlite"));using var rawCache=new SQLite(Path.Combine(root,"cache.sqlite"));
+                string Authority(long sequence,string tombstones="[]")=>"{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":"+sequence+",\"tombstones\":"+tombstones+"}";
+                store.Recover(Authority(2));
+                foreach(var step in fixture["scenarios"]![0]!["steps"]!.AsArray())store.Execute(step!["prepared"]!["effect"]!.ToJsonString(),"source-synthetic",1,Encoding.UTF8.GetBytes(fixture["originalText"]!.GetValue<string>()));
+                string Snapshot()=>System.Text.Json.JsonSerializer.Serialize(new{
+                    meta=raw.Rows("SELECT k,v FROM meta ORDER BY k"),
+                    records=raw.Rows("SELECT kind,id,source,revision,generation,key_version,hex(payload) FROM records ORDER BY kind,id"),
+                    cache=rawCache.Rows("SELECT kind,id,source,revision,generation,key_version,hex(payload) FROM records ORDER BY kind,id"),
+                    nonces=raw.Rows("SELECT version,hex(nonce) FROM nonces ORDER BY version,nonce"),
+                    media=Directory.GetFiles(Path.Combine(root,"Media")).Order().Select(path=>new{path,sha256=Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))})
+                });
+                var before=Snapshot();bool rejected=false;
+                try{store.Recover(Authority(100,"[{\"sourceId\":\"source-other\",\"sourceEpoch\":1},{\"sourceId\":\"source-synthetic\",\"sourceEpoch\":999,\"rowRevision\":"+invalid+"}]"));}catch(InvalidOperationException){rejected=true;}
+                Check(rejected&&Snapshot()==before,"invalid authority unchanged: "+invalid);Check(store.Projections().Count==1,"invalid input preserved ready gate");Check(Encoding.UTF8.GetString(store.Original("source-synthetic"))==fixture["originalText"]!.GetValue<string>(),"invalid authority preserved original");
+                store.Recover(Authority(3));store.Recover(Authority(4,"[{\"sourceId\":\"source-unknown\",\"sourceEpoch\":1}]"));Check(JsonNode.Parse(store.Tombstone("source-unknown")!)!["rowRevision"]!.GetValue<long>()==1,"omitted revision defaults to one");cases++;
+            }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+        }
+        return cases;
+    }
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
         var root=Path.Combine(Path.GetTempPath(),"memoed-m101-native-"+Guid.NewGuid());Directory.CreateDirectory(root);
-        int checks=CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
+        int checks=AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
         try {
             using var store=new ProtectedStore(root,"owner-synthetic");
             store.Recover("{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":0,\"tombstones\":[]}");

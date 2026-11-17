@@ -36,6 +36,44 @@ final class InitializationResults: @unchecked Sendable {
     func record(_ operation: () throws -> String) { do { let id = try operation();lock.lock();identities.append(id);lock.unlock() } catch { lock.lock();errors.append(String(describing:error));lock.unlock() } }
 }
 final class RecoveryTests: XCTestCase {
+    func testAuthorityTypesRejectBeforeDurableMutation() throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenario = (vectors["scenarios"] as! [Object])[0]
+        for (field,value) in [("schemaVersion",true as Any),("policyVersion",true as Any),("confirmed",1 as Any)] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-authority-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:root) }
+            let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys())
+            defer { try? store.close() }
+            var valid: Object = ["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":2,"tombstones":[]]
+            try store.recover(authority:bytes(valid))
+            for step in scenario["steps"] as! [Object] {
+                let effect = (step["prepared"] as! Object)["effect"] as! Object
+                _ = try store.execute(effect:bytes(effect),sourceID:"source-synthetic",generation:1,originalBytes:Data((vectors["originalText"] as! String).utf8))
+            }
+            func durableSnapshot() throws -> Data {
+                var result: Object = [:]
+                for (name,query) in [
+                    ("meta","SELECT k,v FROM meta ORDER BY k"),
+                    ("records","SELECT kind,id,source,revision,generation,key_version,hex(payload) FROM records ORDER BY kind,id"),
+                    ("cache","SELECT kind,id,source,revision,generation,key_version,hex(payload) FROM cache.records ORDER BY kind,id"),
+                    ("nonces","SELECT version,hex(nonce) FROM nonces ORDER BY version,nonce")
+                ] { result[name] = try store.rows(query) }
+                result["media"] = try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil).sorted { $0.lastPathComponent < $1.lastPathComponent }.map { ["name":$0.lastPathComponent,"hash":MemoedStore.hash(try Data(contentsOf:$0))] }
+                return try bytes(result)
+            }
+            let before = try durableSnapshot()
+            var invalid = valid;invalid["sequence"] = 100;invalid["tombstones"] = [["sourceId":"source-synthetic","sourceEpoch":999,"rowRevision":1]];invalid[field] = value
+            XCTAssertThrowsError(try store.recover(authority:bytes(invalid)),field)
+            XCTAssertEqual(try durableSnapshot(),before,field + " mutated durable state")
+            XCTAssertEqual(try? store.original(sourceID:"source-synthetic"),Data((vectors["originalText"] as! String).utf8),field)
+            valid["sequence"] = 3
+            XCTAssertNoThrow(try store.recover(authority:bytes(valid)),field + " poisoned watermark")
+            valid["sequence"] = 4;valid["tombstones"] = [["sourceId":"source-unknown","sourceEpoch":1]]
+            XCTAssertNoThrow(try store.recover(authority:bytes(valid)),"omission default")
+            if let marker = try store.tombstone("source-unknown") { XCTAssertEqual(try integer(json(marker)["rowRevision"]),1) }
+            else { XCTFail("missing omission control tombstone") }
+        }
+    }
     func testConcurrentFirstOpenCannotObserveHalfInitializedKeyAndSentinel() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-first-open-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

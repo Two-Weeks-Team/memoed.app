@@ -51,10 +51,11 @@
         "Swift.testDeleteAndRevokeACKOutcomeGapsSurviveRepeatedRestartPurge",
         "Android.testDeleteRevokeACKOutcomeGapsSurviveRepeatedRestartPurge",
         "Windows.CheckAckGaps",
-        "Web.ackLossCases repeated recovery + fresh process deletion ACK/outcome stages"
+        "Web.ackLossCases repeated recovery + fresh process deletion ACK/outcome stages",
+        "Web.inputOwnershipCases journal recordOutcome lock/claim-decrypt event/effect and commit lock input capture, durable retry and actual CLI Core advance/commit"
       ],
       "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
-      "remaining": "Core-generated restore/query/advance receipt equivalence is tested for commit/index × delete/revoke × missing/present outcome. Web additionally uses a new browser process. Native abrupt process/power-loss positions remain separate."
+      "remaining": "Core-generated restore/query/advance receipt equivalence is tested for commit/index × delete/revoke × missing/present outcome. Web additionally uses a new browser process. Native abrupt process/power-loss positions remain separate. Web caller-alias boundaries use controlled locks/decrypt waits and synthetic Core fixtures; this is distinct from physical crash evidence."
     },
     {
       "id": "C05",
@@ -75,10 +76,11 @@
       "invariants": "CAS rollback0·중복 효과0·같은 payload receipt 동일성·다른 owner/source 거부",
       "executableChecks": [
         "Swift.testCanonicalOutboxAbortRollsBackSourceAndReceiptButRetainsOriginal",
-        "Web.Source/run/receipt scope negatives"
+        "Web.Source/run/receipt scope negatives",
+        "Web.inputOwnershipCases effect/loader/lock/hash/encrypt/view alias boundaries, durable receipt/retry and actual CLI Core advance/commit"
       ],
       "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
-      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending. Web synthetic alias tests cover captured effects and reusable original views; live capture/provider buffer lifetime is not established."
     },
     {
       "id": "C07",
@@ -173,10 +175,13 @@
         "Web.new-process keyloss",
         "Swift.testInvalidStoreIdentityAndAuthorityRejectBeforeKeyOrRecoveryMutation",
         "Android.testInvalidAuthorityAndStoreIdFailBeforeRecoveryPoisonOrKeyFactory",
-        "Windows.CheckInvalidMetadata"
+        "Windows.CheckInvalidMetadata",
+        "Web.initializationCases encryption/storage/transaction failures and established-state preservation",
+        "Web.concurrent first opens publish one identity and nonce",
+        "Web.initializationProcessStages before-encryption/during-publication fresh browser reopen"
       ],
       "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
-      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+      "remaining": "Web initialization failure/reopen and normal browser-process shutdown boundaries are exercised; forced kill, physical power loss and full host-by-host matrix remain separate. Final reviewed source and actual CI acceptance remain required."
     },
     {
       "id": "C15",
@@ -232,10 +237,13 @@
       "boundary": "옛 backup/ciphertext 재등장·tombstone/서버세대 미확인·offline→reconnect",
       "invariants": "schema/policy와 fresh seq/epoch/tombstone 검증 뒤 파생 재생성; 삭제 부활0; offline 상태 정확 표시",
       "executableChecks": [
-        "Swift.testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot"
+        "Swift.testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot",
+        "Swift.testAuthorityTypesRejectBeforeDurableMutation",
+        "Web.authorityCases strict optional revision and lock/digest caller mutation",
+        "Windows.AuthorityInputChecks pure parser and CheckInvalidAuthorityRevision native Store regression"
       ],
       "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
-      "remaining": "Synthetic confirmed authority only, no real server reconnect/old backup transport."
+      "remaining": "Synthetic confirmed authority only, no real server reconnect/old backup transport. Web and Swift actual local storage are exercised; pure .NET parser checks and cross-build do not establish native Windows Store/DPAPI/system SQLite execution."
     },
     {
       "id": "C20",

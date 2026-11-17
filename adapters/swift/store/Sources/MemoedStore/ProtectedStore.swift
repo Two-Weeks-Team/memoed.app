@@ -430,10 +430,11 @@ public final class ProtectedStore: @unchecked Sendable {
     }
     public func recover(authority: Data) throws {
         mutex.lock(); defer { mutex.unlock() }
-        ready = false
-        if try meta("deleting") == "1" { _ = try finishErase() }
         let a = try json(authority)
-        guard a["schemaVersion"] as? Int == 1, a["policyVersion"] as? Int == 1, a["ownerId"] as? String == ownerID, a["confirmed"] as? Bool == true, let tombstones = a["tombstones"] as? [Object] else { throw StoreError.authorityRequired }
+        guard try integer(a["schemaVersion"]) == 1, try integer(a["policyVersion"]) == 1,
+              a["ownerId"] as? String == ownerID,
+              let confirmed = a["confirmed"] as? NSNumber, CFGetTypeID(confirmed) == CFBooleanGetTypeID(), confirmed.boolValue,
+              let tombstones = a["tombstones"] as? [Object] else { throw StoreError.authorityRequired }
         let sequence = try integer(a["sequence"],zero:true)
         let normalized: [Object] = try tombstones.map { t in
             let id = try text(t["sourceId"]); try opaque(id)
@@ -441,13 +442,16 @@ public final class ProtectedStore: @unchecked Sendable {
         }.sorted { ($0["sourceId"] as! String) < ($1["sourceId"] as! String) }
         guard Set(normalized.map { $0["sourceId"] as! String }).count == normalized.count else { throw StoreError.invalidInput }
         let snapshotDigest = hash(try bytes(["ownerId":ownerID,"sequence":sequence,"tombstones":normalized,"schemaVersion":1,"policyVersion":1]))
+        try checkRecovery(sequence,snapshotDigest)
+        ready = false
+        if try meta("deleting") == "1" { _ = try finishErase() }
         try write {
             try checkRecovery(sequence,snapshotDigest)
             try setMeta("ready","0"); try setMeta("recoverySequence",String(sequence)); try setMeta("recoveryDigest",snapshotDigest)
         }
         // Each authority tombstone is independently durable and replayable.
         // Keep the global read gate closed until every purge and rebuild ends.
-        for tombstone in tombstones {
+        for tombstone in normalized {
             try write {
                 try checkRecovery(sequence,snapshotDigest)
                 let id = try text(tombstone["sourceId"]), epoch = try integer(tombstone["sourceEpoch"])
@@ -455,7 +459,7 @@ public final class ProtectedStore: @unchecked Sendable {
                 if let before, epoch < (try integer(before["sourceEpoch"])) { throw StoreError.authorityRequired }
                 let prior = try tombstoneLocked(id)
                 if let prior, epoch < (try integer(prior["sourceEpoch"])) { throw StoreError.authorityRequired }
-                let rowRevision = max((try? integer(before?["rowRevision"])) ?? (try? integer(prior?["rowRevision"])) ?? 1,(try? integer(tombstone["rowRevision"])) ?? 1)
+                let rowRevision = max((try? integer(before?["rowRevision"])) ?? (try? integer(prior?["rowRevision"])) ?? 1,try integer(tombstone["rowRevision"]))
                 let marker: Object = ["sourceId":id,"rowRevision":rowRevision,"contentRevision":(try? integer(before?["contentRevision"])) ?? (try? integer(prior?["contentRevision"])) ?? 1,"sourceEpoch":epoch,"serverSequence":sequence]
                 try put("tombstone",id,source:id,revision:rowRevision,payload:bytes(marker))
                 if var source = before { source["status"] = "deleted"; source["uploadStatus"] = "purging"; source["sourceEpoch"] = epoch; source["rowRevision"] = rowRevision; for key in ["original","content","correction","sourceDeclaredAt"] { source[key] = NSNull() }; try put("source",id,source:id,revision:rowRevision,payload:bytes(source)) }
