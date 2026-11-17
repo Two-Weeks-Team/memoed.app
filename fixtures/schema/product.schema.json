@@ -6,7 +6,7 @@
       "const": 1
     },
     "baselineId": {
-      "const": "memoed-v55-m0-04.4"
+      "const": "memoed-v55-m0-04.5"
     },
     "namespace": {
       "enum": [
@@ -438,7 +438,7 @@
           "const": 1
         },
         "baselineId": {
-          "const": "memoed-v55-m0-04.4"
+          "const": "memoed-v55-m0-04.5"
         },
         "sourceCommit": {
           "const": "d8a3e38c97171b1e401a2f4cb180df7db1b412e0"
