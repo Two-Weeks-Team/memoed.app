@@ -186,6 +186,9 @@ static class StoreChecks
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
+#if DEBUG
+        await ProtectionMeasurements.Run();
+#endif
         int nonceChecks=await NonceReservationChecks.Run(fixture,args[0]);
         var root=Path.Combine(Path.GetTempPath(),"memoed-m101-native-"+Guid.NewGuid());Directory.CreateDirectory(root);
         int checks=nonceChecks+await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();

@@ -110,7 +110,7 @@ public final class ProtectedStore: @unchecked Sendable {
                 }
                 try prepareCache()
             }
-            try protectFiles()
+            try protectExistingFiles()
         } catch { sqlite3_close_v2(db); db = nil; lease?.close(); throw error }
     }
     deinit { if let db { sqlite3_close_v2(db) } }
@@ -127,12 +127,23 @@ public final class ProtectedStore: @unchecked Sendable {
         #endif
         var u = url; var values = URLResourceValues(); values.isExcludedFromBackup = cache; try u.setResourceValues(values)
     }
-    func protectFiles() throws {
+    private func protectExistingFiles() throws {
         for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             let name = url.lastPathComponent
-            try Self.protect(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix(".tmp"))
+            try Self.protect(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal") || name.hasSuffix(".tmp"))
         }
         for url in try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Media"), includingPropertiesForKeys: nil) { try Self.protect(url, cache:url.pathExtension == "tmp", media:true) }
+    }
+    private func protectReopenedDatabases() throws {
+        // The open WAL connections retain their sidecars until close. Erase
+        // replaces the cache and sidecars before publishing the new generation.
+        for name in ["main.sqlite","cache.sqlite"] {
+            try Self.protect(root.appendingPathComponent(name),cache:name == "cache.sqlite")
+            for suffix in ["-wal","-shm","-journal"] {
+                let sidecar = root.appendingPathComponent(name + suffix)
+                if FileManager.default.fileExists(atPath:sidecar.path) { try Self.protect(sidecar,cache:true) }
+            }
+        }
     }
     private func prepareCache() throws {
         let path = root.appendingPathComponent("cache.sqlite")
@@ -213,7 +224,7 @@ public final class ProtectedStore: @unchecked Sendable {
             for nonce in noncePool {
                 try sql("DELETE FROM nonces WHERE version=? AND nonce=?",[writeKeyVersion,nonce])
             }
-            try sql("COMMIT"); try protectFiles(); return output
+            try sql("COMMIT"); return output
         } catch { try? sql("ROLLBACK"); throw error }
     }
     func snapshot<T>(checkingActiveKey: Bool = false,_ action: () throws -> T) throws -> T {
@@ -606,9 +617,11 @@ public final class ProtectedStore: @unchecked Sendable {
               sqlite3_open_v2(root.appendingPathComponent("main.sqlite").path,&db,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,nil) == SQLITE_OK else { throw StoreError.incompletePurge }
         sqlite3_busy_timeout(db,5000)
         try sql("PRAGMA journal_mode=WAL"); try sql("PRAGMA secure_delete=ON"); try sql("PRAGMA synchronous=FULL"); try sql("PRAGMA temp_store=MEMORY")
-        try sql("ATTACH DATABASE ? AS cache",[cache.path]); try sql("PRAGMA cache.journal_mode=WAL"); try sql("PRAGMA cache.secure_delete=ON"); try sql("PRAGMA cache.synchronous=FULL")
-        try sql("CREATE TABLE cache.records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
-        try write(allowDeleting:true) { try setMeta("deleting","0"); try setMeta("ready","0") }
+        try prepareCache()
+        try write(allowDeleting:true) {
+            try protectReopenedDatabases()
+            try setMeta("deleting","0"); try setMeta("ready","0")
+        }
         return generation
     }
 }
