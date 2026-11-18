@@ -455,7 +455,8 @@ public final class ProtectedStore: @unchecked Sendable {
     public func pending() throws -> [Data] {
         try snapshot { try rows("SELECT id FROM records WHERE kind='outbox' ORDER BY id").map { try read("outbox",$0[0] as! String)! } }
     }
-    private func checkRecovery(_ sequence: Int64, _ digest: String) throws {
+    private func checkRecovery(_ sequence: Int64, _ digest: String, attempt: String? = nil) throws {
+        if let attempt, try meta("recoveryAttempt") != attempt { throw StoreError.authorityRequired }
         let completed = Int64(try meta("sequence") ?? "0") ?? 0
         let pending = Int64(try meta("recoverySequence") ?? "0") ?? 0
         guard sequence >= max(completed,pending) else { throw StoreError.authorityRequired }
@@ -479,15 +480,17 @@ public final class ProtectedStore: @unchecked Sendable {
         try checkRecovery(sequence,snapshotDigest)
         ready = false
         if try meta("deleting") == "1" { _ = try finishErase() }
+        let attempt = UUID().uuidString
         try write {
             try checkRecovery(sequence,snapshotDigest)
-            try setMeta("ready","0"); try setMeta("recoverySequence",String(sequence)); try setMeta("recoveryDigest",snapshotDigest)
+            try setMeta("ready","0"); try setMeta("recoveryAttempt",attempt)
+            try setMeta("recoverySequence",String(sequence)); try setMeta("recoveryDigest",snapshotDigest)
         }
         // Each authority tombstone is independently durable and replayable.
         // Keep the global read gate closed until every purge and rebuild ends.
         for tombstone in normalized {
             try write(reserving:2) {
-                try checkRecovery(sequence,snapshotDigest)
+                try checkRecovery(sequence,snapshotDigest,attempt:attempt)
                 let id = try text(tombstone["sourceId"]), epoch = try integer(tombstone["sourceEpoch"])
                 let before = try sourceLocked(id)
                 if let before, epoch < (try integer(before["sourceEpoch"])) { throw StoreError.authorityRequired }
@@ -509,7 +512,7 @@ public final class ProtectedStore: @unchecked Sendable {
             }
         }
         try write {
-            try checkRecovery(sequence,snapshotDigest)
+            try checkRecovery(sequence,snapshotDigest,attempt:attempt)
             for row in try rows("SELECT id FROM records WHERE kind='source'") {
                 let id = row[0] as! String
                 if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
@@ -521,7 +524,7 @@ public final class ProtectedStore: @unchecked Sendable {
         let ids = try rows("SELECT id FROM records WHERE kind='source'").map { $0[0] as! String }
         for id in ids {
             try write(reserving:1) {
-                try checkRecovery(sequence,snapshotDigest)
+                try checkRecovery(sequence,snapshotDigest,attempt:attempt)
                 guard let source = try sourceLocked(id), !removed(source), source["status"] as? String != "hidden" else { return }
                 let candidates = try rows("SELECT kind,id FROM records WHERE source=? AND kind IN ('projection_seed','outbox')",[id])
                 for row in candidates {
@@ -535,7 +538,7 @@ public final class ProtectedStore: @unchecked Sendable {
             }
         }
         try write {
-            try checkRecovery(sequence,snapshotDigest)
+            try checkRecovery(sequence,snapshotDigest,attempt:attempt)
             for row in try rows("SELECT id FROM records WHERE kind='source'") {
                 let id = row[0] as! String
                 if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
@@ -544,7 +547,8 @@ public final class ProtectedStore: @unchecked Sendable {
             for url in try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil) {
                 if url.pathExtension == "tmp" || !registered.contains(url.lastPathComponent) { try FileManager.default.removeItem(at:url) }
             }
-            try setMeta("sequence",String(sequence)); try setMeta("authorityDigest",snapshotDigest); try setMeta("ready","1"); try setMeta("recoverySequence","0"); try setMeta("recoveryDigest","")
+            try setMeta("sequence",String(sequence)); try setMeta("authorityDigest",snapshotDigest); try setMeta("recoverySequence","0"); try setMeta("recoveryDigest",""); try setMeta("recoveryAttempt","")
+            try setMeta("ready","1")
         }; ready = true
     }
     public func rotateKey() throws -> Int {
@@ -557,17 +561,45 @@ public final class ProtectedStore: @unchecked Sendable {
     public func journal(runID: String, sourceID: String, generation: Int64) throws -> SourceJournal {
         try opaque(runID); try opaque(sourceID); return SourceJournal(store:self,runID:runID,sourceID:sourceID,generation:generation)
     }
-    func projectionsLocked() throws -> [Data] {
-        guard ready, try meta("ready") == "1" else { throw StoreError.notReady }; var result: [Data] = []
-        for item in try rows("SELECT id FROM cache.records WHERE kind='projection'") {
-            let id = item[0] as! String
-            guard let source = try sourceLocked(id), !removed(source), try tombstoneLocked(id) == nil, source["status"] as? String != "hidden", let row = try stored("projection",id,cache:true), row.generation == (try generationLocked()),row.revision == (try integer(source["rowRevision"])) else { continue }
-            let data = try unseal(row), projection = try json(data)
-            if same(version(source),version(projection)), projection["indexable"] as? Bool == true { result.append(data) }
-        }; return result
+    private func requireProjectionReady() throws {
+        guard ready, try meta("ready") == "1" else { throw StoreError.notReady }
+    }
+    private func searchableSourceLocked(_ id: String) throws -> Object? {
+        guard try tombstoneLocked(id) == nil, let source = try sourceLocked(id),
+              !removed(source), source["status"] as? String != "hidden" else { return nil }
+        return source
+    }
+    private func currentProjectionLocked(_ id: String, source: Object, generation: Int64) throws -> Data? {
+        guard let row = try stored("projection",id,cache:true),
+              row.generation == generation, row.revision == (try integer(source["rowRevision"])) else { return nil }
+        let data = try unseal(row), projection = try json(data)
+        guard row.source == id, projection["sourceId"] as? String == id else { throw StoreError.authentication }
+        return same(version(source),version(projection)) && projection["indexable"] as? Bool == true ? data : nil
     }
     public func projections() throws -> [Data] {
-        try snapshot { try projectionsLocked() }
+        try snapshot {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            return try rows("SELECT id FROM cache.records WHERE kind='projection'").compactMap { item in
+                let id = try text(item[0])
+                guard let source = try searchableSourceLocked(id) else { return nil }
+                return try currentProjectionLocked(id,source:source,generation:generation)
+            }
+        }
+    }
+    func withSearchSnapshot<T>(scope: [String], _ evaluate: ([Object], [Object]) throws -> T) throws -> T {
+        try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            var sources: [Object] = [], indexed: [Object] = []
+            for id in scope {
+                guard let source = try searchableSourceLocked(id) else { continue }
+                sources.append(source)
+                if try currentProjectionLocked(id,source:source,generation:generation) != nil { indexed.append(source) }
+            }
+            // Keep the Store writer lock through FTS and final Core validation.
+            return try evaluate(sources,indexed)
+        }
     }
     /// Durable generation barrier first, then per-Source cleanup, checkpoint,
     /// VACUUM, close and owned cache/sidecar cleanup. Any failure leaves the
@@ -575,6 +607,7 @@ public final class ProtectedStore: @unchecked Sendable {
     public func deleteAll() throws -> Int64 {
         mutex.lock(); defer { mutex.unlock() }; ready = false
         try write(allowDeleting:true) {
+            try setMeta("recoveryAttempt","")
             if try meta("deleting") != "1" { let next = try generationLocked() + 1; guard next <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }; try setMeta("generation",String(next)); try setMeta("deleting","1"); try setMeta("ready","0") }
         }
         return try finishErase()
