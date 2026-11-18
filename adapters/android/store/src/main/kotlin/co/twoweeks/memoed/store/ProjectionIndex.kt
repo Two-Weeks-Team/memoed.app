@@ -30,16 +30,48 @@ class ProjectionIndex internal constructor(private val store: ProtectedStore) {
             val groups = terms(query, processCore)
             val hits = if (groups.isEmpty() || indexed.isEmpty()) emptyList()
                 else selectHits(groups, indexed, processCore)
-            processCore(obj(
-                "schemaVersion" to 1, "operation" to "source_search", "spec" to spec,
-                "sources" to JSONArray(sources), "indexHits" to JSONArray(hits)
-            ).toString())
+            searchBatches(spec, sources, hits, processCore)
         }
+    }
+
+    private fun searchBatches(
+        spec: JSONObject, sources: List<JSONObject>, hits: List<JSONObject>, processCore: (String) -> String
+    ): String {
+        fun search(rows: List<JSONObject>, selected: List<JSONObject>): String =
+            coreRequest(obj(
+                "schemaVersion" to 1, "operation" to "source_search", "spec" to spec,
+                "sources" to JSONArray(rows), "indexHits" to JSONArray(selected)
+            ), processCore)
+
+        if (sources.size <= 8) return search(sources, hits)
+        val limit = spec.opt("limit") as? Int ?: throw StoreException("INVALID_SEARCH_LIMIT")
+        requireStore(limit in 1..8, "INVALID_SEARCH_LIMIT")
+        // One lineage representative per input still fits each batch. Core
+        // applies the caller's limit only after ranking all representatives.
+        spec.put("limit", 8)
+        val hitsBySource = hits.associateBy { it.getString("sourceId") }
+        val batches = JSONArray()
+        for (rows in sources.chunked(8)) {
+            val result = search(rows, rows.mapNotNull { hitsBySource[it.getString("id")] })
+            val response = JSONObject(result)
+            if (response.opt("ok") != true) return result
+            batches.put(response.getJSONObject("result"))
+        }
+        return coreRequest(obj(
+            "schemaVersion" to 1, "operation" to "source_search_merge",
+            "limit" to limit, "batches" to batches
+        ), processCore)
+    }
+
+    private fun coreRequest(request: JSONObject, processCore: (String) -> String): String {
+        val input = request.toString()
+        requireStore(input.toByteArray().size <= 4 * 1024 * 1024, "SEARCH_INPUT_TOO_LARGE")
+        return processCore(input)
     }
 
     private fun terms(text: String, processCore: (String) -> String): List<List<String>> {
         val request = obj("schemaVersion" to 1, "operation" to "source_search_terms", "text" to text)
-        val response = JSONObject(processCore(request.toString()))
+        val response = JSONObject(coreRequest(request, processCore))
         requireStore(response.opt("ok") == true, "SEARCH_TERMS_FAILED")
         val groups = response.getJSONArray("result")
         return (0 until groups.length()).map { row ->

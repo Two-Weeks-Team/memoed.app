@@ -125,6 +125,12 @@ pub enum Request {
         #[serde(rename = "indexHits", default)]
         index_hits: Vec<sources::SourceIndexHit>,
     },
+    SourceSearchMerge {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        limit: usize,
+        batches: Vec<sources::SourceSearchResult>,
+    },
     SourceSearchTerms {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -429,6 +435,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         | Request::SourceTransferPreview { schema_version, .. }
         | Request::SourceSearch { schema_version, .. }
         | Request::SourceSearchTerms { schema_version, .. }
+        | Request::SourceSearchMerge { schema_version, .. }
         | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
         | Request::SourcePrepareEffect { schema_version, .. }
@@ -526,6 +533,9 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             index_hits,
             ..
         } => sources::search_sources(spec, sources, index_hits).map(Decision::SourceSearch),
+        Request::SourceSearchMerge { limit, batches, .. } => {
+            sources::merge_search_batches(limit, batches).map(Decision::SourceSearch)
+        }
         Request::SourceSearchTerms { text, .. } => {
             sources::source_search_terms(&text).map(Decision::SourceSearchTerms)
         }

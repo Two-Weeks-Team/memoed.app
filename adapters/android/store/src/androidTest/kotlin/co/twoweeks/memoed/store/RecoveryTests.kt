@@ -237,6 +237,136 @@ class RecoveryTests : InstrumentationTestCase() {
         }
     }
 
+    private fun coreResult(operation: String, vararg fields: Pair<String, Any?>): JSONObject {
+        val request = obj("schemaVersion" to 1, "operation" to operation, *fields)
+        val response = JSONObject(core(request.toString()))
+        assertTrue(response.toString(), response.getBoolean("ok"))
+        return response.getJSONObject("result")
+    }
+
+    private fun saveLargeFixture(store: ProtectedStore, source: JSONObject) {
+        val id = source.getString("id")
+        val epoch = source.getLong("sourceEpoch")
+        var result = coreResult("source_begin", "spec" to obj(
+            "runId" to "large-$id", "clockDomain" to "search-fixture",
+            "startedAtMs" to 10, "stopAtMs" to 1000,
+            "mutation" to obj("type" to "ingest", "source" to source)
+        ))
+        fun fields(result: JSONObject): Array<Pair<String, Any?>> {
+            val state = result.getJSONObject("state")
+            return arrayOf("state" to state, "expectedRevision" to state.getLong("revision"),
+                "nowMs" to 20, "clockDomain" to "search-fixture",
+                "authority" to JSONObject(store.authority(id, epoch, 20)))
+        }
+        while (!result.getJSONObject("state").isNull("pending")) {
+            val prepared = coreResult("source_prepare_effect", *fields(result))
+            val effect = prepared.getJSONObject("effect")
+            val event = JSONObject(store.execute(effect.toString(), id, store.generation()))
+            result = coreResult("source_advance", *fields(prepared), "event" to event)
+        }
+    }
+
+    fun testProtectedSearchKeepsGlobalRankAndCoverageWithinJniByteLimit() = withCase { context ->
+        val store = fixtureStore(context)
+        store.recover(authority())
+        val template = vectors().getJSONObject("source").toString()
+        val ids = List(128) { "scope-" + it.toString().padStart(3, '0') }
+        for ((index, id) in ids.withIndex()) {
+            val source = JSONObject(template).put("id", id).put("status", "origin_missing")
+            val match = index <= 80 && index % 8 == 0
+            val prefix = when {
+                index == 0 || index == 64 -> "needle needle duplicate "
+                match -> "needle distinct $index "
+                else -> "inactive $index "
+            }
+            val body = prefix.padEnd(32_768, '"')
+            val digest = hash(body.toByteArray())
+            source.getJSONObject("original").apply {
+                put("availability", "missing"); put("handle", JSONObject.NULL)
+                put("sha256", digest); put("bytes", body.length)
+            }
+            if (index == 127) source.put("content", JSONObject.NULL)
+            else source.getJSONObject("content").apply {
+                put("body", body); put("originalSha256", digest)
+                getJSONObject("anchor").put("endByte", body.length)
+            }
+            saveLargeFixture(store, source)
+        }
+
+        fun search(spec: String): JSONObject {
+            val response = JSONObject(store.projectionIndex().search(spec) { request ->
+                assertTrue("UTF-8 request exceeds JNI transport", request.toByteArray().size <= 4 * 1024 * 1024)
+                core(request)
+            })
+            assertTrue(response.toString(), response.getBoolean("ok"))
+            return response.getJSONObject("result")
+        }
+
+        val spec = searchSpec("needle", *ids.toTypedArray())
+        val result = search(spec)
+        val cards = result.getJSONArray("cards")
+        assertEquals(ids.take(64).filterIndexed { index, _ -> index % 8 == 0 },
+            (0 until cards.length()).map { cards.getJSONObject(it).getString("sourceId") })
+        assertEquals(1, result.getInt("duplicateLineageCount"))
+        assertEquals(1, result.getInt("sourcesWithoutText"))
+        assertTrue(result.getBoolean("truncated"))
+        val time = coreResult("time_range", "precision" to "day", "local" to "2026-11-18", "zone" to "Etc/UTC")
+        val unknown = search(JSONObject(spec).put("timeFilter", time).toString())
+        assertEquals(11, unknown.getInt("unknownTimeCount"))
+        assertEquals(1, unknown.getInt("sourcesWithoutText"))
+        assertEquals("no_matches", unknown.getString("status"))
+    }
+
+    fun testPeerPublicationFencesInterruptedRecoveryBeforeCacheReset() = withCase { context ->
+        val vectors = vectors()
+        val id = "source-synthetic"
+        val reader = fixtureStore(context)
+        val recovering = fixtureStore(context)
+        val snapshot = authority(1)
+        reader.recover(snapshot)
+        indexScenario(reader, 0, vectors)
+
+        SQLiteDatabase.openDatabase(File(reader.root, "main.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use { main ->
+            // At the second connection's start boundary, inject the exact
+            // completed ready/sequence state the first recover can publish.
+            main.execSQL("""CREATE TRIGGER peer_publishes AFTER INSERT ON meta
+                WHEN NEW.k = 'recoveryDigest' AND NEW.v <> '' BEGIN
+                UPDATE meta SET v = '1' WHERE k = 'ready';
+                UPDATE meta SET v = '0' WHERE k = 'recoverySequence';
+                UPDATE meta SET v = '' WHERE k IN ('recoveryDigest', 'recoveryAttempt');
+                END""")
+        }
+        val cache = File(context.noBackupFilesDir, "MemoedStore/cache.sqlite")
+        SQLiteDatabase.openDatabase(cache.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("""CREATE TRIGGER stop_refill BEFORE INSERT ON records
+                WHEN NEW.kind = 'projection' BEGIN SELECT RAISE(ABORT, 'synthetic interrupted refill'); END""")
+        }
+        try {
+            recovering.recover(snapshot)
+            fail("expected interrupted or superseded recovery")
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            // The original implementation advances to cache rebuild and aborts.
+        } catch (error: StoreException) {
+            assertEquals("RECOVERY_SUPERSEDED", error.code)
+        }
+        assertEquals(1, searchResult(reader, "참고", id).getJSONArray("cards").length())
+
+        SQLiteDatabase.openDatabase(File(reader.root, "main.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("DROP TRIGGER peer_publishes")
+        }
+        try {
+            recovering.recover(snapshot)
+            fail("expected interrupted refill")
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            expect("SEARCH_NOT_READY") { searchResult(reader, "참고", id) }
+        }
+        SQLiteDatabase.openDatabase(cache.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("DROP TRIGGER stop_refill")
+        }
+        recovering.recover(snapshot)
+        assertEquals(1, searchResult(reader, "참고", id).getJSONArray("cards").length())
+    }
+
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
       withCase { context ->
         val store = fixtureStore(context)

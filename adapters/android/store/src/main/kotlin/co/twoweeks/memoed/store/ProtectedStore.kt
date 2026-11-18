@@ -313,11 +313,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         return integer
     }
     private fun authorityString(value: JSONObject,key: String) = value.opt(key) as? String ?: throw StoreException("AUTHORITY_REQUIRED")
-    private fun checkRecovery(sequence: Long,digest: String) {
+    private fun checkRecovery(sequence: Long,digest: String,attempt: String? = null) {
         val completed=meta("sequence")!!.toLong();val pending=(meta("recoverySequence") ?: "0").toLong()
         requireStore(sequence>=maxOf(completed,pending),"STALE_AUTHORITY")
         if(sequence==pending) meta("recoveryDigest")?.takeIf { it.isNotEmpty() }?.let { requireStore(it==digest,"AUTHORITY_SNAPSHOT_CONFLICT") }
         if(sequence==completed) meta("authorityDigest")?.takeIf { it.isNotEmpty() }?.let { requireStore(it==digest,"AUTHORITY_SNAPSHOT_CONFLICT") }
+        // The authority digest identifies a snapshot. Each rebuild has its own
+        // attempt so an overlapping rebuild cannot reset a published index.
+        if (attempt != null) requireStore(meta("recoveryAttempt") == attempt, "RECOVERY_SUPERSEDED")
     }
     fun recover(authority: String) = lock.withLock {
         requireStore(!closed,"STORE_CLOSED");ready=false;val a=JSONObject(authority)
@@ -335,9 +338,16 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         requireStore(normalized.map { it.getString("sourceId") }.toSet().size==normalized.size,"DUPLICATE_TOMBSTONE")
         val snapshotDigest=hash(canonical(obj("ownerId" to ownerId,"sequence" to sequence,"tombstones" to JSONArray(normalized),"schemaVersion" to 1,"policyVersion" to 1)).toByteArray())
         if(meta("deleting")=="1") finishErase()
-        transaction { checkRecovery(sequence,snapshotDigest);setMeta("ready","0");setMeta("recoverySequence",sequence.toString());setMeta("recoveryDigest",snapshotDigest) }
-        for(tombstone in normalized) transaction {
+        val attempt = UUID.randomUUID().toString()
+        transaction {
             checkRecovery(sequence,snapshotDigest)
+            setMeta("ready","0")
+            setMeta("recoverySequence",sequence.toString())
+            setMeta("recoveryAttempt",attempt)
+            setMeta("recoveryDigest",snapshotDigest)
+        }
+        for(tombstone in normalized) transaction {
+            checkRecovery(sequence,snapshotDigest,attempt)
             val id=opaque(tombstone.getString("sourceId"));val epoch=tombstone.getLong("sourceEpoch");val before=sourceLocked(id)
             requireStore(epoch>0&&(before==null||epoch>=before.getLong("sourceEpoch")),"STALE_TOMBSTONE")
             val prior=tombstoneLocked(id)
@@ -354,10 +364,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(before!=null) { val source=JSONObject(before.toString()).put("status","deleted").put("uploadStatus","purging").put("sourceEpoch",epoch).put("rowRevision",rowRevision);for(k in listOf("original","content","correction","sourceDeclaredAt")) source.put(k,JSONObject.NULL);put("source",id,id,rowRevision,canonical(source).toByteArray()) }
             db.delete("records","source=? AND kind IN ('interpretation','correction')",arrayOf(id));purgeLocked(id)
         }
-        transaction { checkRecovery(sequence,snapshotDigest);for((_,id) in recordKeys("kind='source'")) { sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) } };cache.delete("records",null,null) }
-        val ids=transaction { recordKeys("kind='source'").map { it.second } }
+        transaction { checkRecovery(sequence,snapshotDigest,attempt);for((_,id) in recordKeys("kind='source'")) { sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) } };cache.delete("records",null,null) }
+        val ids = transaction {
+            checkRecovery(sequence,snapshotDigest,attempt)
+            recordKeys("kind='source'").map { it.second }
+        }
         for(id in ids) transaction {
-            checkRecovery(sequence,snapshotDigest)
+            checkRecovery(sequence,snapshotDigest,attempt)
             val source=sourceLocked(id) ?: return@transaction
             if(removed(source)||source.optString("status")=="hidden") return@transaction
             for((kind,candidate) in recordKeys("source=? AND kind IN ('outbox','projection_seed')",arrayOf(id))) {
@@ -366,12 +379,12 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             }
         }
         transaction {
-            checkRecovery(sequence,snapshotDigest)
+            checkRecovery(sequence,snapshotDigest,attempt)
             for((_,id) in recordKeys("kind='source'")) sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) }
             val registered=recordKeys("kind='media'").map { hash(it.second.toByteArray())+".blob" }.toSet()
             media.listFiles()?.filter { it.name !in registered }?.forEach { requireStore(it.delete(),"ORPHAN_PURGE_FAILED") }
             privateRoot.listFiles()?.filter { it.extension=="tmp" }?.forEach { requireStore(it.delete(),"TEMP_PURGE_FAILED") }
-            setMeta("sequence",sequence.toString());setMeta("authorityDigest",snapshotDigest);setMeta("recoverySequence","0");setMeta("recoveryDigest","");setMeta("ready","1");ready=true
+            setMeta("sequence",sequence.toString());setMeta("authorityDigest",snapshotDigest);setMeta("recoverySequence","0");setMeta("recoveryDigest","");setMeta("recoveryAttempt","");setMeta("ready","1");ready=true
         }
     }
     private fun currentProjection(id: String, source: JSONObject, generation: Long): String? {
@@ -458,7 +471,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun deleteAll(): Long = lock.withLock {
         ready=false
         transaction(allowDeleting=true) {
-            if(meta("deleting")!="1") { val next=generationLocked()+1;requireStore(next<=9_007_199_254_740_991,"GENERATION_EXHAUSTED");setMeta("generation",next.toString());setMeta("deleting","1");setMeta("ready","0") }
+            if (meta("deleting") != "1") {
+                val next = generationLocked() + 1
+                requireStore(next <= 9_007_199_254_740_991, "GENERATION_EXHAUSTED")
+                setMeta("generation", next.toString())
+                setMeta("deleting", "1")
+                setMeta("ready", "0")
+                setMeta("recoveryAttempt", "")
+            }
         };finishErase()
     }
     private fun finishErase(): Long {

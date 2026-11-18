@@ -25,7 +25,12 @@ existing encrypted projection cache and its durable outbox. The additive
 word and its optional particle variant. The adapter binds each key separately,
 unions alternatives for a word and intersects the different words. Core owns
 the final ordering, source lineage deduplication and original-text offsets.
-An engine error is surfaced as `SEARCH_ENGINE_FAILED`.
+Search scopes can contain up to 128 sources. The adapter sends groups of up to
+eight through JNI, checks each serialized UTF-8 request size, then uses
+`source_search_merge` to apply one global ranking, lineage and limit. The
+merge only aggregates results from the current protected Store transaction.
+Recovery verifies a rebuild attempt in each phase before changing the cache or
+publishing readiness. An engine error is surfaced as `SEARCH_ENGINE_FAILED`.
 
 Android's Store library compiles with minSdk 26. The isolated API 26 and 36
 arm64 fixtures use the real JNI library, Android Keystore and framework SQLite
