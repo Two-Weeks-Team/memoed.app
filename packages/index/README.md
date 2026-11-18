@@ -59,3 +59,22 @@ The scope is limited to 128 sources. Core requests contain up to eight
 sources with a 4 MiB serialized input bound. Core merges the batches to
 preserve global ranking, lineage, coverage and original-text offsets. The
 Store package targets macOS 26 and iOS 26.
+
+## Windows protected Store
+
+`SearchSources` in the Windows Store bridge calls the existing Rust Core
+P/Invoke entry point. A single Store transaction covers scoped reads, the
+active DPAPI key check, current encrypted projection validation, candidate
+selection and the final Core result. Recovery checks ownership of its
+attempt before purge, cache reset, refill and publishing readiness.
+
+Candidates use system `winsqlite3.dll` with FTS4 and the `simple` tokenizer in
+a query-local memory database. Temporary storage is memory only. One bound
+Core key retrieves postings at a time. The Store unions a word's alternatives
+and intersects different words, so the user's text never enters MATCH syntax.
+Windows sends up to eight sources per Core request with a 4 MiB serialized
+bound and uses Core to merge ranking, lineage, coverage and original offsets
+across scopes of up to 128 sources.
+
+The product minimum is Windows 11 build 26100 x64. The Store's native fixture
+is run by the existing Windows CI with the pinned .NET 11.0.100 SDK.
