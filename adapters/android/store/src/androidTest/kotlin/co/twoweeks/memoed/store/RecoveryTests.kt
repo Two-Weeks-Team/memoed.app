@@ -771,4 +771,123 @@ class RecoveryTests : InstrumentationTestCase() {
         store.recover(authority(2))
         assertFalse(java.nio.file.Files.exists(orphan.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
     }
+
+    private fun applySecondSearchCorrection(store: ProtectedStore, sourceId: String) {
+        fun result(operation: String, input: JSONObject): JSONObject =
+            JSONObject(core(input.put("schemaVersion",1).put("operation",operation).toString())).getJSONObject("result")
+        val clock="store-fixture-clock"
+        val source=JSONObject(store.source(sourceId)!!)
+        val mutation=obj("type" to "correct_text","source" to source,"body" to "최신 합성 일정","recordedAtMs" to 1794691000006L)
+        var state=result("source_begin",obj("spec" to obj("runId" to "correct-twice","clockDomain" to clock,
+            "startedAtMs" to 10,"stopAtMs" to 1000,"mutation" to mutation))).getJSONObject("state")
+        fun fields()=obj("state" to state,"expectedRevision" to state.getLong("revision"),"nowMs" to 20,
+            "clockDomain" to clock,"authority" to JSONObject(store.authority(sourceId,3,20)))
+        for(kind in listOf("commit_source","apply_index")){
+            val prepared=result("source_prepare_effect",fields())
+            val effect=prepared.getJSONObject("effect")
+            assertEquals(kind,effect.getString("kind"))
+            state=prepared.getJSONObject("state")
+            val event=JSONObject(store.execute(effect.toString(),sourceId,store.generation()))
+            state=result("source_advance",fields().put("event",event)).getJSONObject("state")
+        }
+    }
+
+    private fun restoreLayer(store: ProtectedStore, row: JSONObject) {
+        SQLiteDatabase.openDatabase(File(store.root,"main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)",arrayOf(row.getString("kind"),
+                row.getString("id"),row.getString("sourceId"),row.getLong("rowRevision"),row.getLong("generation"),
+                row.getInt("keyVersion"),row.toString().toByteArray()))
+        }
+    }
+
+    fun testRestoredOldCorrectionCannotBecomeLatestProtectedSearch() = withCase { context ->
+        val store=fixtureStore(context)
+        val fixture=vectors()
+        val sourceId="source-synthetic"
+        store.recover(authority())
+        indexScenario(store,0,fixture)
+        indexScenario(store,1,fixture)
+        val older=store.stored("correction",sourceId)!!
+        assertEquals(2L,older.getLong("rowRevision"))
+        applySecondSearchCorrection(store,sourceId)
+        val latest=searchResult(store,"최신",sourceId).getJSONArray("cards").getJSONObject(0)
+        assertEquals(3L,latest.getJSONObject("version").getLong("rowRevision"))
+        assertEquals(2L,latest.getLong("correctionRevision"))
+
+        restoreLayer(store,older)
+        val replay=runCatching { JSONObject(store.projectionIndex().search(searchSpec("계획",sourceId),::core)) }
+        val cards=replay.getOrNull()?.optJSONObject("result")?.optJSONArray("cards")
+        assertEquals("Restored correction appeared in protected search: $cards","RECORD_BINDING_FAILED",(replay.exceptionOrNull() as? StoreException)?.code)
+        expect("RECORD_BINDING_FAILED") { store.source(sourceId) }
+
+        val deletion=JSONObject(authority(1)).put("tombstones",JSONArray().put(obj("sourceId" to sourceId,"sourceEpoch" to 4)))
+        store.recover(deletion.toString())
+        assertEquals(4L,JSONObject(store.tombstone(sourceId)!!).getLong("sourceEpoch"))
+        assertNull(store.stored("correction",sourceId))
+        assertNull(store.stored("media","original-synthetic"))
+        assertEquals("no_matches",JSONObject(store.projectionIndex().search(searchSpec("계획",sourceId),::core))
+            .getJSONObject("result").getString("status"))
+    }
+
+    fun testFullEraseUsesSourceMetadataWhenInterpretationIsUnreadable() = withCase { context ->
+        val store=fixtureStore(context)
+        val sourceId="source-synthetic"
+        store.recover(authority())
+        indexScenario(store,0,vectors())
+        val layer=store.stored("interpretation",sourceId)!!
+        val flag=android.util.Base64.NO_WRAP
+        val ciphertext=android.util.Base64.decode(layer.getString("ciphertext"),flag)
+        ciphertext[0]=(ciphertext[0].toInt() xor 1).toByte()
+        restoreLayer(store,layer.put("ciphertext",android.util.Base64.encodeToString(ciphertext,flag)))
+        expect("PAYLOAD_AUTHENTICATION_FAILED") { store.source(sourceId) }
+        assertEquals(2L,store.deleteAll())
+        assertNull(store.source(sourceId))
+        assertNull(store.stored("interpretation",sourceId))
+        assertEquals(4L,JSONObject(store.tombstone(sourceId)!!).getLong("sourceEpoch"))
+    }
+
+    fun testPreparedDeletionWithStaleLayerKeepsDurableJournalUsable() = withCase { context ->
+        val store=fixtureStore(context)
+        val sourceId="source-synthetic"
+        val fixture=vectors()
+        store.recover(authority())
+        indexScenario(store,0,fixture)
+        indexScenario(store,1,fixture)
+        val older=store.stored("correction",sourceId)!!
+        indexScenario(store,2,fixture)
+        indexScenario(store,3,fixture)
+        val scenario=fixture.getJSONArray("scenarios").getJSONObject(4)
+        val journal=store.journal("delete-a",sourceId,store.generation())
+        assertTrue(journal.commit(0,scenario.getJSONObject("begin").toString()))
+        restoreLayer(store,older)
+        expect("RECORD_BINDING_FAILED") { store.source(sourceId) }
+        expect("RECORD_BINDING_FAILED") { store.original(sourceId) }
+        expect("RECORD_BINDING_FAILED") { store.projectionIndex().search(searchSpec("계획",sourceId),::core) }
+
+        val steps=scenario.getJSONArray("steps")
+        for(index in 0 until steps.length()){
+            val saved=try{journal.load("delete-a")}catch(error: StoreException){
+                throw AssertionError("Prepared deletion blocked by stale layer in durable Journal.load",error)
+            }
+            val previous=JSONObject(saved!!).getJSONObject("state").getLong("revision")
+            val step=steps.getJSONObject(index)
+            val prepared=step.getJSONObject("prepared")
+            val revision=prepared.getJSONObject("state").getLong("revision")
+            val effect=prepared.getJSONObject("effect")
+            val id=effect.getString("id")
+            assertTrue(journal.commit(previous,prepared.toString()))
+            assertTrue(journal.claim(id,revision))
+            assertFalse(journal.claim(id,revision))
+            val event=store.execute(effect.toString(),sourceId,store.generation())
+            assertJson(step.getJSONObject("event"),JSONObject(event))
+            assertJson(step.getJSONObject("event"),JSONObject(store.execute(effect.toString(),sourceId,store.generation())))
+            journal.recordOutcome(effect.toString(),event)
+            assertJson(step.getJSONObject("event"),JSONObject(journal.loadOutcome(id,effect.getString("kind"))!!))
+            assertTrue(journal.commit(revision,step.getJSONObject("next").toString()))
+        }
+        expect("ORIGINAL_UNAVAILABLE") { store.original(sourceId) }
+        assertNull(store.stored("media","original-synthetic"))
+        assertEquals("no_matches",JSONObject(store.projectionIndex().search(searchSpec("계획",sourceId),::core))
+            .getJSONObject("result").getString("status"))
+    }
 }
