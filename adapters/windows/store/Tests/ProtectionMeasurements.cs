@@ -1,6 +1,8 @@
 #if DEBUG
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json.Nodes;
 using Memoed.Store;
 
@@ -50,6 +52,7 @@ static class ProtectionMeasurements
             }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
         }
         await RunPostCommitFault();
+        CheckPrivateAclAcrossOpenAndErase();
         Require(repeated==0,"C4 unrelated operations reapplied Media or key-directory protection");
     }
 
@@ -75,6 +78,49 @@ static class ProtectionMeasurements
             bool retry=await journal.CommitAsync(0,Journal(1));
             Console.WriteLine("C10_FAULT "+new JsonObject{["fired"]=fired,["returned"]=returned,["error"]=error,["stored"]=stored,["retry"]=retry}.ToJsonString());
             Require(stored&&!retry,"C10 fixture changed the durable CAS outcome");
+            Require(returned&&!fired&&error is null,"an unrelated protection pass affected journal commit");
+        }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+
+    static void CheckPrivateAclAcrossOpenAndErase()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"memoed-c4-acl-"+Guid.NewGuid());
+        using var identity=WindowsIdentity.GetCurrent();
+        var owner=identity.User??throw new InvalidOperationException("missing Windows user identity");
+        void Private(FileSystemSecurity rules,string name){
+            Require(owner.Equals(rules.GetOwner(typeof(SecurityIdentifier))),"wrong ACL owner: "+name);
+            var access=rules.GetAccessRules(true,true,typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToArray();
+            Require(access.Length>0&&access.All(rule=>rule.IdentityReference.Equals(owner)&&rule.AccessControlType==AccessControlType.Allow),"unexpected ACL principal: "+name);
+            Require(access.Any(rule=>(rule.FileSystemRights&FileSystemRights.FullControl)==FileSystemRights.FullControl),"owner missing full control: "+name);
+        }
+        void CheckDatabases(){
+            foreach(var name in new[]{"main.sqlite","main.sqlite-wal","main.sqlite-shm","cache.sqlite","cache.sqlite-wal","cache.sqlite-shm"})
+                Private(new FileInfo(Path.Combine(root,name)).GetAccessControl(),name);
+        }
+        try{
+            var media=Path.Combine(root,"Media");
+            string blob;
+            var body="synthetic"u8.ToArray();
+            using(var seed=new ProtectedStore(root,Owner)){
+                seed.PutOriginal(Source,"original-c4",body);
+                blob=Directory.GetFiles(media,"*.blob").Single();
+                Private(new DirectoryInfo(root).GetAccessControl(),"root");
+                Private(new DirectoryInfo(media).GetAccessControl(),"Media");
+                Private(new FileInfo(blob).GetAccessControl(),"original");
+                foreach(var file in Directory.GetFiles(Path.Combine(root,"Keys"),"*.key",SearchOption.AllDirectories))
+                    Private(new FileInfo(file).GetAccessControl(),"key file");
+                CheckDatabases();
+            }
+            var info=new FileInfo(blob);
+            var prior=info.GetAccessControl();
+            prior.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),FileSystemRights.ReadData,AccessControlType.Allow));
+            info.SetAccessControl(prior);
+            using var store=new ProtectedStore(root,Owner);
+            Private(info.GetAccessControl(),"reopened original");
+            Require(store.StagedOriginal("original-c4")!.SequenceEqual(body),"reopen lost original");
+            store.DeleteAll();
+            Require(!File.Exists(blob),"full erase retained original");
+            CheckDatabases();
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
     }
 }

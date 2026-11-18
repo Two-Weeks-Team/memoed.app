@@ -58,7 +58,7 @@ public sealed class ProtectedStore : IDisposable
             catch(InvalidOperationException error) when(error.Message=="CACHE_CORRUPT"||error.Message is "SQLITE_PREPARE_26" or "SQLITE_PREPARE_11" or "SQLITE_STEP_26" or "SQLITE_STEP_11"){
                 lease!.Exclusive();try{if(db.Rows("PRAGMA database_list").Any(x=>x[1] as string=="cache"))db.Exec("DETACH DATABASE cache");foreach(var suffix in new[]{"","-wal","-shm","-journal"})File.Delete(Path.Combine(Root,"cache.sqlite"+suffix));PrepareCache();}finally{lease.Shared();}
             }
-            ProtectFiles();
+            ProtectExistingFiles();
         } catch {try{db?.Dispose();}finally{lease?.Dispose();}throw;}
     }
     private void PrepareCache(){
@@ -68,7 +68,18 @@ public sealed class ProtectedStore : IDisposable
         Require(db.Rows("PRAGMA cache.table_info(records)").Select(x=>(string)x[1]!).SequenceEqual(["kind","id","source","revision","generation","key_version","payload"])&&db.Rows("PRAGMA cache.quick_check")[0][0] as string=="ok","CACHE_CORRUPT");
     }
     public void Dispose(){lock(serial){if(closed)return;ready=false;db.Dispose();lease?.Dispose();closed=true;}}
-    private void ProtectFiles(){foreach(var path in Directory.EnumerateFileSystemEntries(Root))KeyStore.ProtectPath(path);foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))KeyStore.ProtectPath(path);}
+    private void ProtectExistingFiles(){foreach(var path in Directory.EnumerateFileSystemEntries(Root))KeyStore.ProtectPath(path);foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))KeyStore.ProtectPath(path);}
+    private void ProtectReopenedDatabases()
+    {
+        foreach(string name in new[]{"main.sqlite","cache.sqlite"}){
+            var database=Path.Combine(Root,name);
+            KeyStore.ProtectPath(database);
+            foreach(string suffix in new[]{"-wal","-shm","-journal"}){
+                var sidecar=database+suffix;
+                if(File.Exists(sidecar))KeyStore.ProtectPath(sidecar);
+            }
+        }
+    }
     internal string? Meta(string key)=>db.Rows("SELECT v FROM meta WHERE k=?",key).FirstOrDefault()?[0] as string;
     private void SetMeta(string key,string value)=>db.Exec("INSERT OR REPLACE INTO meta VALUES(?,?)",key,value);
     private int ActiveKey=>int.Parse(Meta("activeKey")!);
@@ -97,7 +108,7 @@ public sealed class ProtectedStore : IDisposable
                 var result=action();
                 // Seal pops before use. Only this call's unused reservations can be removed.
                 foreach(var nonce in noncePool)db.Exec("DELETE FROM nonces WHERE version=? AND nonce=?",writeKey,nonce);
-                db.Exec("COMMIT");ProtectFiles();return result;
+                db.Exec("COMMIT");return result;
             }catch{try{db.Exec("ROLLBACK");}catch{}throw;}
             finally{noncePool.Clear();}
         }
@@ -294,7 +305,7 @@ public sealed class ProtectedStore : IDisposable
             foreach(var schema in new[]{"main","cache"}){Require(db.Rows($"PRAGMA {schema}.wal_checkpoint(TRUNCATE)")[0][0] is long busy&&busy==0,"CHECKPOINT_BUSY");db.Exec($"VACUUM {schema}");}
             db.Dispose();foreach(var file in new[]{"main.sqlite-wal","main.sqlite-shm","cache.sqlite-wal","cache.sqlite-shm","cache.sqlite-journal","cache.sqlite"}){var path=Path.Combine(Root,file);File.Delete(path);Require(!File.Exists(path),"SIDECAR_PURGE_FAILED");}
             Require(File.Exists(Path.Combine(Root,"main.sqlite")),"CANONICAL_DATABASE_MISSING");db=new SQLite(Path.Combine(Root,"main.sqlite"));db.Exec("PRAGMA journal_mode=WAL");db.Exec("PRAGMA secure_delete=ON");db.Exec("PRAGMA synchronous=FULL");db.Exec("PRAGMA temp_store=MEMORY");db.Exec("PRAGMA busy_timeout=5000");PrepareCache();
-            Write(()=>{SetMeta("deleting","0");SetMeta("ready","0");return true;},true);return generation;
+            Write(()=>{ProtectReopenedDatabases();SetMeta("deleting","0");SetMeta("ready","0");return true;},true);return generation;
         }finally{owner.Shared();}
     }
 

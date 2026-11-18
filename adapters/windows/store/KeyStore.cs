@@ -12,6 +12,7 @@ namespace Memoed.Store;
 public sealed class KeyStore(string root, string scope)
 {
     private readonly byte[] entropy = SHA256.HashData(Encoding.UTF8.GetBytes(scope));
+    private bool rootProtected;
     [StructLayout(LayoutKind.Sequential)] private struct Blob { public int Length; public IntPtr Data; }
     [DllImport("crypt32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
     [return:MarshalAs(UnmanagedType.Bool)] private static extern bool CryptProtectData(ref Blob input, string? description, ref Blob entropy, IntPtr reserved, IntPtr prompt, uint flags, out Blob output);
@@ -49,7 +50,13 @@ public sealed class KeyStore(string root, string scope)
     }
     public byte[] Key(int version,bool create)
     {
-        if(!Directory.Exists(root)){if(!create)throw new InvalidOperationException("KEY_MISSING");Directory.CreateDirectory(root);}ProtectPath(root);var file=Path.Combine(root,$"v{version}.key");
+        if(!Directory.Exists(root)){
+            if(!create)throw new InvalidOperationException("KEY_MISSING");
+            Directory.CreateDirectory(root);
+            rootProtected=false;
+        }
+        if(!rootProtected){ProtectPath(root);rootProtected=true;}
+        var file=Path.Combine(root,$"v{version}.key");
         if(File.Exists(file)) { var existing=Protect(File.ReadAllBytes(file),true);if(existing.Length!=32)throw new InvalidOperationException("INVALID_KEY");return existing; }
         if(!create)throw new InvalidOperationException("KEY_MISSING");
         var key=RandomNumberGenerator.GetBytes(32);var temporary=Path.Combine(root,Guid.NewGuid()+".tmp");
