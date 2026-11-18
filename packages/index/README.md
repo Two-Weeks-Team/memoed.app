@@ -7,7 +7,7 @@
 - `originalTextRange` is an absolute UTF-8 byte range in the original text, including the starting offset of a selected excerpt. It is null for extraction and correction matches. `originalAnchor` stays the stored text span, audio chunk or frame. The card also carries the original hash, source kind/origin, purpose, availability and correction revision.
 - `sourcesWithoutText` counts eligible supplied snapshots with no text before time or index candidate filtering. It does not measure coverage within a media file. `unknownTimeCount` counts text candidates excluded by a requested filter because their declared time is unavailable.
 
-The golden cases are synthetic. Particle suffixes can also occur inside nouns, so a query such as “고양” can match “고양이”. Korean compound variants, broader morphology, aliases and typo recovery are outside this matcher. The protected Store projection remains on its existing search key; later native and Web engine work must align indexed candidates with the common matcher. Actual asset verification, seeking and checking access again at original open belong to the resolver and its host integration.
+The golden cases are synthetic. Particle suffixes can also occur inside nouns, so a query such as “고양” can match “고양이”. Korean compound variants, broader morphology, aliases and typo recovery are outside this matcher. The protected Store retains its encrypted projection format. Its FTS adapters use the common matcher's keys for candidate selection. Actual asset verification, seeking and checking access again at original open belong to the resolver and its host integration.
 
 ## Android protected Store
 
@@ -39,3 +39,23 @@ with `unicode61`. Run
 `scripts/core/build_android.sh` and `scripts/store/prepare_vectors.py` before
 assembling the Store's instrumentation APK. Android physical devices and
 other platform adapters have separate verification.
+
+## Apple protected Store
+
+`ProtectedStore.searchSources` in the Swift host bridge calls the existing
+native Core ABI. It holds the Store transaction across scoped reads,
+authenticated projection revision and generation checks, FTS candidate
+selection, and final Core validation. A separate Store read checks access
+again when opening the original.
+
+The adapter uses framework SQLite FTS5 with the ASCII tokenizer. It binds an
+AND of OR groups built from the common Core's fixed-width keys. User text
+never enters the FTS grammar. The database and SQLite temporary storage are
+query-local memory. Reopen and recovery rebuild from the protected Store's
+encrypted projection seeds or outbox, and each phase verifies that its
+recovery attempt still owns the rebuild. SQLite errors surface to the caller.
+
+The scope is limited to 128 sources. Core requests contain up to eight
+sources with a 4 MiB serialized input bound. Core merges the batches to
+preserve global ranking, lineage, coverage and original-text offsets. The
+Store package targets macOS 26 and iOS 26.
