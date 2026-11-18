@@ -2,6 +2,7 @@ import {createMemoedCore} from '../../adapters/web/memoed.mjs';
 import {createMemoedCollection,createMemoedSource} from '../../adapters/web/runtime.mjs';
 import {createProtectedCollectionStorePorts,createProtectedOriginalResolver,createSourceStorePorts,openProtectedStore} from '../../adapters/web/store/protected-store.mjs';
 import {createProtectedSourceSearch} from '../../adapters/web/store/projection-index.mjs';
+import {originalBytesDuring} from './web-recovery-cases.mjs';
 
 const ownerId='owner-synthetic',domain='fixture-screen-clock',targetId='fixture-screen';
 const authority={schemaVersion:1,policyVersion:1,ownerId,confirmed:true,sequence:0,tombstones:[]};
@@ -24,6 +25,18 @@ async function fixturePixels(){
  return [await cropAt(21),await cropAt(22)];
 }
 
+async function largeScreen(){
+ const canvas=new OffscreenCanvas(2048,1024),raster=canvas.getContext('2d'),image=raster.createImageData(2048,1024);
+ // Deterministic noisy RGB keeps the real PNG above Core's 4 MiB input bound.
+ let state=31;
+ for(let i=0;i<image.data.length;i+=4){
+  state^=state<<13;state^=state>>>17;state^=state<<5;
+  image.data.set([state&255,(state>>>8)&255,(state>>>16)&255,255],i);
+ }
+ raster.putImageData(image,0,0);
+ return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+}
+
 export async function contextScreenCases(){
  const database='memoed-context-screen-'+crypto.randomUUID(),checks=[];
  let store;
@@ -37,6 +50,13 @@ export async function contextScreenCases(){
    const ports=createSourceStorePorts({store,sourceId:id,generation:1,missingSourceEpoch:sourceEpoch,clock,original:handle=>store.stagedOriginal(handle)});
    const runtime=createMemoedSource({core,ports,journal:store.journal(runId,id,1),clock,clockDomain:domain});
    await runtime.start({runId,clockDomain:domain,startedAtMs:3000,stopAtMs:5000,mutation});return runtime.run();
+  };
+  const ingest=async(id,original,atMs,frameSha256)=>{
+   const source={...structuredClone(vectors.source),id,ownerId,kind:'capture',origin:'own_capture',original,
+    content:{...vectors.source.content,method:'ocr',purpose:'own_record',body:'합성 화면 영역',originalSha256:original.sha256,
+     anchor:{kind:'frame',atMs,frameSha256}}};
+   const view=await runSource('ingest-'+id,{type:'ingest',source});
+   check(view.saved&&view.indexed,'screen source was not saved and indexed: '+id);
   };
   const capture=async(id,atMs,frameSha256)=>{
    let now=1000;
@@ -63,12 +83,12 @@ export async function contextScreenCases(){
    now=2450;await collection.run();
    now=3000;await collection.send({type:'release'});await collection.run();
    check(collection.view.saved,'protected screen ContextSet did not save');
-   const original=await store.contextOriginal(id);
-   const source={...structuredClone(vectors.source),id,ownerId,kind:'capture',origin:'own_capture',original,
-    content:{...vectors.source.content,method:'ocr',purpose:'own_record',body:'합성 화면 영역',originalSha256:original.sha256,
-     anchor:{kind:'frame',atMs,frameSha256}}};
-   check((await runSource('ingest-'+id,{type:'ingest',source})).indexed,'screen source was not indexed');
+   await ingest(id,await store.contextOriginal(id),atMs,frameSha256);
   };
+  const ordinary='screen-ordinary-large',large=await largeScreen(),largeHash=await sha(large);
+  check(large.length>4*1024*1024&&large.length<=64*1024*1024,'ordinary PNG did not exercise distinct Store and Core bounds');
+  await store.putOriginal({sourceId:ordinary,handle:ordinary,bytes:large});
+  await ingest(ordinary,{handle:ordinary,sha256:largeHash,bytes:large.length,availability:'local'},440,largeHash);
   await capture('screen-exact',440,hash);
   await capture('screen-revoked',440,hash);
   await capture('screen-model-time',441,hash);
@@ -78,6 +98,14 @@ export async function contextScreenCases(){
   const find=id=>search({ownerId,sourceIds:[id],query:'화면',limit:1,includeSamples:true});
   const select=async id=>{const result=await find(id);check(result.result?.cards.length===1,'screen search card missing');
    return [result.originalAccess,result.result.cards[0]];};
+  check(!await store.contextOriginal(ordinary)&&await sha(await store.original(ordinary))===largeHash,'ordinary PNG did not survive reopen as a standalone original');
+  const ordinaryHit=await select(ordinary);
+  const ordinaryReads=await originalBytesDuring(async()=>{
+   const withheld=await open(...ordinaryHit);
+   check(withheld.status==='unverified_anchor'&&!withheld.target&&!withheld.bytes,'ordinary screen exposed an unverified frame');
+  });
+  check(ordinaryReads===0,'opening an ordinary screen read original ciphertext');
+  checks.push(`ordinary PNG (${large.length} bytes) without a claimed manifest still returns unverified_anchor without reading its original`);
   const hit=await select('screen-exact'),opened=await open(...hit),target=opened.target;
   check(opened.status==='local','protected screen region opened as '+opened.status);
   check(target.kind==='context_screen'&&target.assetId==='fixture-screen-crop'&&target.targetId===targetId&&target.clockDomain===domain&&

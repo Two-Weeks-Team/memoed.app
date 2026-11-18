@@ -126,7 +126,11 @@ pub fn resolve_original(
         if card.match_origin != match_origin || card.original_text_range.is_some() {
             return Err(ErrorCode::OriginalMismatch.into());
         }
-        if original.bytes > MAX_INPUT_BYTES as u64 {
+        // A frame can belong to an ordinary capture. Let the Store establish
+        // ContextSet provenance before applying the manifest input bound.
+        if original.bytes > MAX_INPUT_BYTES as u64
+            && (original_text.is_some() || matches!(content.anchor, EvidenceAnchor::Audio { .. }))
+        {
             return Err(ErrorCode::InputTooLarge.into());
         }
         return match original_text {
