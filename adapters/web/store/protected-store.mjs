@@ -405,7 +405,11 @@ class ProtectedStore {
    if(s){const dead={...s,status:'deleted',rowRevision:marker.rowRevision,sourceEpoch:marker.sourceEpoch,uploadStatus:'purging',original:null,content:null,correction:null,sourceDeclaredAt:null};rows.push(await this.#seal('source',s.id,marker.rowRevision,m.generation,utf8.encode(canonical(dead)),s.id));}
    await this.#write(rows,[['interpretation',marker.sourceId],['correction',marker.sourceId]]);
   }
-  for(const [,,id] of await this.#recordKeys(keyPrefix([this.#owner,'tombstone'])))await this.#purge(id);
+  for(const [,,id] of await this.#recordKeys(keyPrefix([this.#owner,'tombstone']))){
+   const marker=await this.#boundRecord('tombstone',id,id);
+   assert(marker?.sourceId===id,'RECORD_BINDING_FAILED');
+   await this.#purge(id);
+  }
   const sources=await this.#recordKeys(keyPrefix([this.#owner,'source']));
   for(const [,,id] of sources){const s=await this.#source(id);if(removed(s))await this.#purge(s.id);}
   // Derived storage is disposable. Do not open stale results after a crash.
