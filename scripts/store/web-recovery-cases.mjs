@@ -39,7 +39,7 @@ async function writeRecords(database,write){
  }finally{db.close();}
 }
 
-async function originalBytesDuring(recover){
+export async function originalBytesDuring(recover){
  let bytes=0;
  const seen=new WeakSet(),restore=[];
  const isRecords=source=>(source.objectStore??source).name==='records';

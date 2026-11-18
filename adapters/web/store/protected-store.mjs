@@ -432,16 +432,53 @@ class ProtectedStore {
   m=await this.#meta();await this.#putMeta({...m,sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
   return {ready:true,sequence,generation:m.generation};
  });}
+ async #searchReady(){
+  const meta=await this.#meta();
+  assert(!this.#recovering&&meta.ready&&!meta.deleting,'SEARCH_NOT_READY');
+  validKey(await this.#get('keys',[this.#owner,meta.activeKey]));
+  return meta.generation;
+ }
+ async #searchableSource(id){
+  if(await this.#tombstone(id))return null;
+  const source=await this.#source(id);
+  return source&&!removed(source)&&source.status!=='hidden'?source:null;
+ }
+ async #currentProjection(source,generation){
+  const row=await this.#get('cache',this.#recordKey('projection',source.id));
+  if(!row||row.generation!==generation||row.rowRevision!==source.rowRevision)return null;
+  assert(row.kind==='projection'&&row.id===source.id&&row.sourceId===source.id,'RECORD_BINDING_FAILED');
+  const projection=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+  assert(projection.sourceId===source.id,'RECORD_BINDING_FAILED');
+  return projection.indexable===true&&equal(version(source),version(projection))?projection:null;
+ }
  async projections(){return this.#lock(async()=>{
-  const m=await this.#meta();assert(!this.#recovering&&m.ready,'SEARCH_NOT_READY');const result=[];
-  for(const row of await this.#all('cache')){
-   const source=await this.#source(row.sourceId);
-   if(!source||removed(source)||await this.#tombstone(row.sourceId)||source.status==='hidden'||row.generation!==m.generation||row.rowRevision!==source.rowRevision)continue;
-   const value=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
-   if(equal(version(source),{rowRevision:value.rowRevision,contentRevision:value.contentRevision,sourceEpoch:value.sourceEpoch})&&value.indexable)result.push(value);
-  }return result;
+  const generation=await this.#searchReady();
+  const keys=await this.#tx(['cache'],'readonly',(t,done)=>{
+   const q=t.objectStore('cache').getAllKeys(keyPrefix([this.#owner,'projection']));
+   q.onsuccess=()=>done(q.result.filter(key=>this.#ownsRecordKey(key)));
+  });
+  const result=[];
+  for(const [,,id] of keys){
+   const source=await this.#searchableSource(id);
+   if(!source)continue;
+   const projection=await this.#currentProjection(source,generation);
+   if(projection)result.push(projection);
+  }
+  return result;
  });}
- projectionIndex(){return new ProjectionIndex(this);}
+ projectionIndex(){return new ProjectionIndex(this,(scope,evaluate)=>this.#lock(async()=>{
+  const generation=await this.#searchReady();
+  const sources=[],indexed=[];
+  for(const id of scope){
+   const source=await this.#searchableSource(id);
+   if(!source)continue;
+   sources.push(source);
+   if(await this.#currentProjection(source,generation))indexed.push({source,version:version(source)});
+  }
+  // WebCrypto awaits cannot share one active IndexedDB transaction. The
+  // database's Web Lock serializes each scoped read and Core evaluation with writes.
+  return evaluate(sources,indexed);
+ }));}
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
  async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
   opaque(runId);opaque(sourceId);const m=await this.#meta(),s=await this.#source(sourceId);
