@@ -75,7 +75,7 @@ public final class SourceJournal: @unchecked Sendable {
 extension ProtectedStore {
     func journalOperation(_ operation: String,_ runID: String,_ sourceID: String,_ generation: Int64,_ input: Object) throws -> Any? {
         func perform() throws -> Any? {
-            try checkGeneration(generation); let source = try sourceLocked(sourceID)
+            try checkGeneration(generation); let source = try sourceMetadataLocked(sourceID)?.value
             if let row = try stored("journal",runID), row.source != sourceID { throw StoreError.conflict }
             let saved = try object("journal",runID), marker = try tombstoneLocked(sourceID)
             let dead = marker != nil || source.map(removed) == true

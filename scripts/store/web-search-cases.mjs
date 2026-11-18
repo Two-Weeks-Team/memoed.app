@@ -1,7 +1,8 @@
 import {createMemoedCore} from '../../adapters/web/memoed.mjs';
+import {createMemoedSource} from '../../adapters/web/runtime.mjs';
 import {createProtectedSourceSearch} from '../../adapters/web/store/projection-index.mjs';
 import {originalBytesDuring} from './web-recovery-cases.mjs';
-import {createProtectedOriginalResolver,openProtectedStore} from '../../adapters/web/store/protected-store.mjs';
+import {createProtectedOriginalResolver,createSourceStorePorts,openProtectedStore} from '../../adapters/web/store/protected-store.mjs';
 
 const ownerId='owner-synthetic';
 const sourceId='source-synthetic';
@@ -298,6 +299,95 @@ async function deletionWithReplayedCorrection(vectors,wasm,core){
  check(!failures.length,'replayed correction deletion '+JSON.stringify(failures));
 }
 
+async function deletionJournalWithReplayedCorrection(vectors,wasm,core){
+ const failures=[];
+ for(const type of ['delete','revoke'])await withStore(async(store,database)=>{
+  const {key,older}=await twoCorrections(store,database,vectors,core);
+  await apply(store,vectors,'ingest-delete');
+  const current=await store.source(sourceId);
+  const find=createProtectedSourceSearch({store,wasm});
+  const resolve=createProtectedOriginalResolver({store,wasm});
+  const response=await find(spec('최신'));
+  const selected=result(response).cards[0];
+  check(selected?.correctionRevision===2,'latest correction baseline');
+  const clock=()=>20,clockDomain='web-journal-replay';
+  const makeJournal=async(label,savePrepared,mutation={type,source:current,recordedAtMs:1794691000124})=>{
+   const runId=`replay-${type}-${label}`;
+   const begun=invoke(core,'source_begin',{spec:{runId,clockDomain,startedAtMs:10,stopAtMs:1000,
+    mutation}});
+   const prepared=invoke(core,'source_prepare_effect',{state:begun.state,expectedRevision:begun.state.revision,
+    nowMs:clock(),clockDomain,authority:await store.authority(sourceId,current.sourceEpoch,clock())});
+   check(prepared.effect.kind==='commit_source','Core did not prepare the Source update');
+   const journal=store.journal(runId,sourceId,1);
+   check(await journal.commit(0,begun),'commit authentic removal start');
+   if(savePrepared)check(await journal.commit(begun.state.revision,prepared),'commit authentic prepared removal');
+   return {runId,journal,begun,prepared};
+  };
+  const staged=await makeJournal('staged',true),newCommit=await makeJournal('new',false);
+  const ordinary=await makeJournal('ordinary',true,{type:'correct_text',source:current,
+   recordedAtMs:1794691000124,body:'새로운 합성 계획'});
+  await mutate(database,'records',rows=>rows.put(older,key));
+  await rejects(()=>find(spec('최신')),'RECORD_BINDING_FAILED');
+  await rejects(()=>resolve(response.originalAccess,selected),'RECORD_BINDING_FAILED');
+  await rejects(()=>ordinary.journal.load(ordinary.runId),'RECORD_BINDING_FAILED');
+  await rejects(()=>store.execute(ordinary.prepared.effect,{sourceId,generation:1}),'RECORD_BINDING_FAILED');
+  const steps=[
+   ['authority',async()=> (await store.authority(sourceId,current.sourceEpoch,clock())).rowRevision===3],
+   ['load',async()=> (await staged.journal.load(staged.runId))?.state.revision===staged.prepared.state.revision],
+   ['commit',()=>newCommit.journal.commit(newCommit.begun.state.revision,newCommit.prepared)],
+   ['claim',()=>staged.journal.claim(staged.prepared.effect.id,staged.prepared.state.revision)],
+  ];
+  const before=failures.length;
+  for(const [step,operation] of steps){
+   try{check(await operation(),'unexpected '+step+' result');}
+   catch(error){failures.push({type,step,error:error.message});}
+  }
+  if(failures.length!==before)return;
+
+  if(type==='delete'){
+   const event=await store.execute(staged.prepared.effect,{sourceId,generation:1});
+   check(event.receipt?.kind==='source_committed','individual tombstone was not committed');
+   check((await resolve(response.originalAccess,selected)).status==='denied','tombstone allowed open before purge');
+   await mutate(database,'records',rows=>rows.put(older,key));
+  }
+  // A new runtime reconciles both lost ACK and claim-before-execution. A
+  // missing removal receipt allows another inspection, without a second write.
+  const reopened=await openProtectedStore({database,ownerId});
+  try{
+   const ports=createSourceStorePorts({store:reopened,sourceId,generation:1,missingSourceEpoch:current.sourceEpoch,
+    clock,original:async()=>{throw Error('deletion cannot stage an original');}});
+   const effects=[];
+   const makeRuntime=runId=>createMemoedSource({core,journal:reopened.journal(runId,sourceId,1),clock,clockDomain,ports:{...ports,
+    execute(effect,context){effects.push(effect.kind);return ports.execute(effect,context);}}});
+   let runtime=makeRuntime(staged.runId);
+   await runtime.restore(staged.runId);
+   await runtime.run();
+   if(type==='revoke'){
+    check(effects.join(',')==='query_receipt'&&runtime.view.canRetry,'missing receipt did not request explicit retry');
+    await runtime.send({type:'retry'});
+    await runtime.run();
+    check(effects.join(',')==='query_receipt,query_receipt'&&!await reopened.tombstone(sourceId),
+          'receipt retry repeated a destructive write');
+    const runId='explicit-revoke-after-reconciliation';
+    runtime=makeRuntime(runId);
+    await runtime.start({runId,clockDomain,startedAtMs:10,stopAtMs:1000,
+     mutation:{type,source:current,recordedAtMs:1794691000124}});
+    await runtime.run();
+   }
+   const expected=type==='delete'?'query_receipt,apply_index':'query_receipt,query_receipt,commit_source,apply_index';
+   check(effects.join(',')===expected&&runtime.view.purged,'unexpected effects after removal restart '+effects.join(','));
+   check((await reopened.tombstone(sourceId))?.rowRevision===4,'removal tombstone lost');
+   check(!await readRow(database,'records',key)&&!await readRow(database,'records',[ownerId,'original','original-synthetic']),
+         'purge retained original or earlier correction');
+   await reopened.recover(authority);
+   const reopenFind=createProtectedSourceSearch({store:reopened,wasm});
+   check(result(await reopenFind(spec('최신'))).status==='no_matches','purged Source returned in search');
+   check(new TextDecoder().decode(await reopened.original('source-delete'))===vectors.originalText,'unrelated original changed');
+  }finally{reopened.close();}
+ });
+ check(failures.length===0,'replayed correction before durable removal '+JSON.stringify(failures));
+}
+
 async function parity(vectors,wasm,core){
  const golden=await fetch('/packages/index/tests/retrieval-cases.json').then(r=>r.json());
  await withStore(async store=>{
@@ -506,6 +596,8 @@ export async function searchCases(){
   checks.push('authenticated old correction envelope cannot appear under a new revision');
   await deletionWithReplayedCorrection(vectors,wasm,core);
   checks.push('erase and server tombstone purge a replayed layer without changing other owners');
+  await deletionJournalWithReplayedCorrection(vectors,wasm,core);
+  checks.push('durable journal can delete or revoke despite a replayed correction and recover a lost receipt');
   await lifecycle(vectors,wasm);
   checks.push('owner, limits, correction, revision, delete, generation and zero original reads');
   await recoveryAndPeerWrite(vectors,wasm);

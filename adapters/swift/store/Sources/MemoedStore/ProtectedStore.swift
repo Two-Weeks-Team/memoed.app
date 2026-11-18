@@ -269,7 +269,7 @@ public final class ProtectedStore: @unchecked Sendable {
     }
     func read(_ kind: String, _ id: String, cache: Bool = false) throws -> Data? { try stored(kind,id,cache:cache).map(unseal) }
     func object(_ kind: String, _ id: String) throws -> Object? { try read(kind,id).map(json) }
-    private func sourceMetadataLocked(_ sourceID: String) throws -> (row: Row, value: Object)? {
+    func sourceMetadataLocked(_ sourceID: String) throws -> (row: Row, value: Object)? {
         try opaque(sourceID)
         guard let row = try stored("source",sourceID) else { return nil }
         let value = try json(unseal(row))
