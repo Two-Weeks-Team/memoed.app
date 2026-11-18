@@ -76,11 +76,30 @@ public sealed class ProtectedStore : IDisposable
     public long Generation{get{lock(serial){Require(!closed,"STORE_CLOSED");lease!.AssertHeld();return GenerationLocked;}}}
     private long Count(string query,params object[] args)=>(long)db.Rows(query,args)[0][0]!;
     private void CheckGeneration(long generation)=>Require(generation>0&&generation==GenerationLocked,"STALE_WORK_GENERATION");
-    private T Write<T>(Func<T> action,bool allowDeleting=false)
+    private T Write<T>(Func<T> action,bool allowDeleting=false,int reservationCount=0)
     {
-        lock(serial){Require(!closed,"STORE_CLOSED");lease!.AssertHeld();db.Exec("BEGIN IMMEDIATE");
-            try{Require(allowDeleting||Meta("deleting")!="1","ERASE_PENDING");writeKey=ActiveKey;noncePool.Clear();for(int i=0;i<8;i++){var nonce=RandomNumberGenerator.GetBytes(12);db.Exec("INSERT INTO nonces VALUES(?,?)",writeKey,nonce);noncePool.Push(nonce);}db.Exec("COMMIT");}catch{db.Exec("ROLLBACK");throw;}
-            db.Exec("BEGIN IMMEDIATE");try{Require(allowDeleting||Meta("deleting")!="1","ERASE_PENDING");Require(ActiveKey==writeKey,"KEY_VERSION_CONFLICT");var result=action();db.Exec("COMMIT");noncePool.Clear();ProtectFiles();return result;}catch{try{db.Exec("ROLLBACK");}catch{}noncePool.Clear();throw;}
+        lock(serial){
+            Require(!closed,"STORE_CLOSED");lease!.AssertHeld();db.Exec("BEGIN IMMEDIATE");
+            try{
+                Require(allowDeleting||Meta("deleting")!="1","ERASE_PENDING");
+                writeKey=ActiveKey;
+                if(reservationCount>0){
+                    // Commit before sealing so a rollback or orphaned file cannot free a used nonce.
+                    for(int i=0;i<reservationCount;i++){
+                        var nonce=RandomNumberGenerator.GetBytes(12);
+                        db.Exec("INSERT INTO nonces VALUES(?,?)",writeKey,nonce);
+                        noncePool.Push(nonce);
+                    }
+                    db.Exec("COMMIT");db.Exec("BEGIN IMMEDIATE");
+                    Require(allowDeleting||Meta("deleting")!="1","ERASE_PENDING");
+                    Require(ActiveKey==writeKey,"KEY_VERSION_CONFLICT");
+                }
+                var result=action();
+                // Seal pops before use. Only this call's unused reservations can be removed.
+                foreach(var nonce in noncePool)db.Exec("DELETE FROM nonces WHERE version=? AND nonce=?",writeKey,nonce);
+                db.Exec("COMMIT");ProtectFiles();return result;
+            }catch{try{db.Exec("ROLLBACK");}catch{}throw;}
+            finally{noncePool.Clear();}
         }
     }
     private T ReadTransaction<T>(Func<T> action){lock(serial){Require(!closed,"STORE_CLOSED");lease!.AssertHeld();db.Exec("BEGIN IMMEDIATE");try{Require(Meta("deleting")!="1","ERASE_PENDING");var result=action();db.Exec("COMMIT");return result;}catch{db.Exec("ROLLBACK");throw;}}}
@@ -120,10 +139,27 @@ public sealed class ProtectedStore : IDisposable
         PutObject("media",handle,source,1,new(){["sha256"]=Hash(data),["bytes"]=data.Length});
     }
     public byte[]? StagedOriginal(string handle)=>ReadTransaction(()=>{Opaque(handle);var descriptor=Stored("media",handle);Require(descriptor is null||TombstoneLocked(descriptor.Source) is null,"SOURCE_REMOVED");return OriginalLocked(handle);});
-    public void PutOriginal(string source,string handle,byte[] data)=>Write(()=>{Stage(source,handle,data);return true;});
+    public void PutOriginal(string source,string handle,byte[] data)=>Write(()=>{Stage(source,handle,data);return true;},reservationCount:2);
     public byte[] Original(string sourceId)=>ReadTransaction(()=>{var source=SourceLocked(sourceId);Require(TombstoneLocked(sourceId) is null&&source is not null&&!Removed(source),"ORIGINAL_UNAVAILABLE");var original=source!["original"]!.AsObject();Require(original["availability"]!.GetValue<string>()=="local","ORIGINAL_UNAVAILABLE");var handle=original["handle"]!.GetValue<string>();Require(Stored("media",handle)?.Source==sourceId,"FOREIGN_ORIGINAL");var data=OriginalLocked(handle);Require(data is not null&&data.Length==original["bytes"]!.GetValue<int>()&&Hash(data)==original["sha256"]!.GetValue<string>(),"ORIGINAL_INTEGRITY_FAILED");return data!;});
-    public string Execute(string effect,string sourceId,long generation,byte[]? originalBytes=null)=>Write(()=>{
-        CheckGeneration(generation);Opaque(sourceId);var e=Object(effect);var kind=e["kind"]!.GetValue<string>();var key=Opaque(e["idempotencyKey"]!.GetValue<string>());var id=Opaque(e["id"]!.GetValue<string>());
+    public string Execute(string effect,string sourceId,long generation,byte[]? originalBytes=null)
+    {
+        JsonObject? parsed=null;
+        // Keep invalid-input errors inside the normal Store and generation guards.
+        try{parsed=Object(effect);}
+        catch(Exception error) when(error is JsonException or InvalidOperationException or ArgumentNullException){}
+        var requestedKind=parsed?["kind"] is JsonValue value&&value.TryGetValue<string>(out var name)?name:null;
+        string Perform()=>ExecuteLocked(parsed,effect,sourceId,generation,originalBytes);
+        return requestedKind switch {
+            "query_receipt"=>ReadTransaction(Perform),
+            "stage_original"=>Write(Perform,reservationCount:3), // Original, descriptor, receipt.
+            "commit_source"=>Write(Perform,reservationCount:6), // Source, interpretation, correction, outbox, tombstone, receipt.
+            "apply_index"=>Write(Perform,reservationCount:3), // Projection seed, projection, receipt.
+            _=>Write(Perform)
+        };
+    }
+    private string ExecuteLocked(JsonObject? parsed,string effect,string sourceId,long generation,byte[]? originalBytes)
+    {
+        CheckGeneration(generation);Opaque(sourceId);var e=parsed??Object(effect);var kind=e["kind"]!.GetValue<string>();var key=Opaque(e["idempotencyKey"]!.GetValue<string>());var id=Opaque(e["id"]!.GetValue<string>());
         if(kind=="query_receipt"){
             var target=e["targetKey"]!.GetValue<string>();var saved=ReadObject("receipt",target);Require(RecordSource("receipt",target) is null||RecordSource("receipt",target)==sourceId,"FOREIGN_RECEIPT");
             if(saved is not null)Require(saved["attemptIds"]!.AsArray().Any(x=>x!.GetValue<string>()==e["targetId"]!.GetValue<string>()),"FOREIGN_RECEIPT_TARGET");
@@ -154,7 +190,7 @@ public sealed class ProtectedStore : IDisposable
         }else throw new InvalidOperationException("UNSUPPORTED_SOURCE_EFFECT");
         PutObject("receipt",key,sourceId,1,new(){["fingerprint"]=fingerprint,["receipt"]=receipt.DeepClone(),["attemptIds"]=new JsonArray(id)});
         return Canonical(new JsonObject{["type"]="receipt",["effectId"]=id,["receipt"]=receipt});
-    });
+    }
     private List<(string Kind,string Id)> RecordKeys(string where,params object[] args)=>db.Rows("SELECT kind,id FROM records WHERE "+where,args).Select(x=>((string)x[0]!, (string)x[1]!)).ToList();
     private void PurgeLocked(string sourceId)
     {
@@ -197,12 +233,12 @@ public sealed class ProtectedStore : IDisposable
                 PutObject("tombstone",id,id,rowRevision,new(){["sourceId"]=id,["rowRevision"]=rowRevision,["contentRevision"]=before?["contentRevision"]?.DeepClone()??prior?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=epoch,["serverSequence"]=sequence});
                 if(before is not null){var source=before.DeepClone().AsObject();source["status"]="deleted";source["uploadStatus"]="purging";source["rowRevision"]=rowRevision;source["sourceEpoch"]=epoch;foreach(var field in new[]{"original","content","correction","sourceDeclaredAt"})source[field]=null;PutObject("source",id,id,rowRevision,source);}
                 db.Exec("DELETE FROM records WHERE source=? AND kind IN ('interpretation','correction')",id);PurgeLocked(id);return true;
-            });
+            },reservationCount:2);
             Write(()=>{CheckRecovery(sequence,snapshotDigest);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);db.Exec("DELETE FROM cache.records");return true;});
             foreach(var (_,id) in ReadTransaction(()=>RecordKeys("kind='source'")))Write(()=>{
                 CheckRecovery(sequence,snapshotDigest);var source=SourceLocked(id);if(source is null||Removed(source)||source["status"]!.GetValue<string>()=="hidden")return true;
                 foreach(var (kind,candidate) in RecordKeys("source=? AND kind IN ('outbox','projection_seed')",id)){var body=ReadObject(kind,candidate)!;var projection=kind=="outbox"?body["projection"]!.AsObject():body;if(Same(Version(source),Version(projection))&&projection["indexable"]!.GetValue<bool>()){PutObject("projection",id,id,source["rowRevision"]!.GetValue<long>(),projection,true);break;}}return true;
-            });
+            },reservationCount:1);
             Write(()=>{CheckRecovery(sequence,snapshotDigest);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);var registered=RecordKeys("kind='media'").Select(x=>Path.GetFileName(MediaFile(x.Id))).ToHashSet();foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))if(!registered.Contains(Path.GetFileName(path)))File.Delete(path);SetMeta("sequence",sequence.ToString());SetMeta("authorityDigest",snapshotDigest);SetMeta("recoverySequence","0");SetMeta("recoveryDigest","");SetMeta("ready","1");return true;});ready=true;
         }
     }
@@ -215,7 +251,13 @@ public sealed class ProtectedStore : IDisposable
     public int RotateKey()=>Write(()=>{int next=ActiveKey+1;var key=keys.Key(next,true);CryptographicOperations.ZeroMemory(key);SetMeta("activeKey",next.ToString());return next;});
     public ProjectionIndex ProjectionIndex()=>new(this);
     public SourceJournal Journal(string runId,string sourceId,long generation)=>new(this,Opaque(runId),Opaque(sourceId),generation);
-    internal object? JournalOperation(string operation,string runId,string sourceId,long generation,JsonObject input)=>Write<object?>(()=>{
+    internal object? JournalOperation(string operation,string runId,string sourceId,long generation,JsonObject input)
+    {
+        object? Perform()=>JournalLocked(operation,runId,sourceId,generation,input);
+        return operation is "load" or "loadOutcome"?ReadTransaction(Perform):Write(Perform,reservationCount:1);
+    }
+    private object? JournalLocked(string operation,string runId,string sourceId,long generation,JsonObject input)
+    {
         CheckGeneration(generation);Require(RecordSource("journal",runId) is null||RecordSource("journal",runId)==sourceId,"FOREIGN_JOURNAL");var saved=ReadObject("journal",runId);var source=SourceLocked(sourceId);bool dead=TombstoneLocked(sourceId) is not null||(source is not null&&Removed(source));
         if(saved is not null){var state=saved["state"]!.AsObject();var spec=state["spec"]!;Require(spec["ownerId"]!.GetValue<string>()==OwnerId&&spec["runId"]!.GetValue<string>()==runId&&state["source"]!["id"]!.GetValue<string>()==sourceId,"FOREIGN_JOURNAL");if(dead)Require(SourceJournal.TombstoneJournal(saved,sourceId),"SOURCE_REMOVED");}
         if(operation=="load")return saved is null?null:Canonical(saved);
@@ -233,7 +275,7 @@ public sealed class ProtectedStore : IDisposable
         if(operation=="loadOutcome"){
             var record=Scoped("outcome");if(record is null)return null;Require(saved is not null&&record["effect"]?["id"]?.GetValue<string>()==id&&record["event"]?["effectId"]?.GetValue<string>()==id,"FOREIGN_OUTCOME");return record["effect"]?["kind"]?.GetValue<string>()==input["kind"]!.GetValue<string>()?Canonical(record["event"]):null;
         }throw new InvalidOperationException("UNSUPPORTED_JOURNAL_OPERATION");
-    });
+    }
     public long DeleteAll(){lock(serial){ready=false;Write(()=>{if(Meta("deleting")!="1"){long next=GenerationLocked+1;Require(next<=9_007_199_254_740_991,"GENERATION_EXHAUSTED");SetMeta("generation",next.ToString());SetMeta("deleting","1");SetMeta("ready","0");}return true;},true);return FinishErase();}}
     private long FinishErase(){
         long generation=GenerationLocked;var owner=lease??throw new InvalidOperationException("STORE_CLOSED");owner.Exclusive();
@@ -247,7 +289,7 @@ public sealed class ProtectedStore : IDisposable
                     PutObject("tombstone",id,id,revision,new(){["sourceId"]=id,["rowRevision"]=revision,["contentRevision"]=source?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=epoch,["serverSequence"]=null});
                 }
                 PurgeLocked(id);db.Exec("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",id);return true;
-            },true);
+            },true,reservationCount:1);
             Write(()=>{foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))File.Delete(path);db.Exec("DELETE FROM cache.records");db.Exec("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')");return true;},true);
             foreach(var schema in new[]{"main","cache"}){Require(db.Rows($"PRAGMA {schema}.wal_checkpoint(TRUNCATE)")[0][0] is long busy&&busy==0,"CHECKPOINT_BUSY");db.Exec($"VACUUM {schema}");}
             db.Dispose();foreach(var file in new[]{"main.sqlite-wal","main.sqlite-shm","cache.sqlite-wal","cache.sqlite-shm","cache.sqlite-journal","cache.sqlite"}){var path=Path.Combine(Root,file);File.Delete(path);Require(!File.Exists(path),"SIDECAR_PURGE_FAILED");}
