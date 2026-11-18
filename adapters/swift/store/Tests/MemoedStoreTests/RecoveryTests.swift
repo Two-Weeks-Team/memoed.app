@@ -82,6 +82,7 @@ final class RecoveryTests: XCTestCase {
             results.record { let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() };return try store.meta("storeID")! };group.leave()
         }
         XCTAssertEqual(keys.entered.wait(timeout:.now()+2),.success)
+        XCTAssertEqual(try committedMainTables(root), [], "schema visible before the first key and sentinel committed")
         group.enter();DispatchQueue.global().async {
             results.record { let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys);defer { try? store.close() };return try store.meta("storeID")! };secondFinished.signal();group.leave()
         }
@@ -89,6 +90,25 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(group.wait(timeout:.now()+8),.success)
         XCTAssertEqual(results.errors,[]);XCTAssertEqual(results.identities.count,2);XCTAssertEqual(Set(results.identities).count,1)
         XCTAssertEqual(keys.earlyReads,0)
+    }
+    private func committedMainTables(_ root: URL) throws -> [String] {
+        var db: OpaquePointer?
+        defer { if let db { sqlite3_close(db) } }
+        let path = root.appendingPathComponent("main.sqlite").path
+        let opened = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
+        guard opened == SQLITE_OK else { throw StoreError.sqlite(opened) }
+        var statement: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name", -1, &statement, nil)
+        defer { if let statement { sqlite3_finalize(statement) } }
+        guard prepared == SQLITE_OK else { throw StoreError.sqlite(prepared) }
+        var tables: [String] = []
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            tables.append(String(cString: sqlite3_column_text(statement, 0)))
+            step = sqlite3_step(statement)
+        }
+        guard step == SQLITE_DONE else { throw StoreError.sqlite(step) }
+        return tables
     }
     func testMediaPathTypeMismatchDoesNotReplaceExistingFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-path-" + UUID().uuidString)
@@ -396,8 +416,27 @@ final class RecoveryTests: XCTestCase {
         XCTAssertThrowsError(try store.stagedOriginal(handle:"original-a"));try original.write(to:file)
         XCTAssertEqual(try store.stagedOriginal(handle:"original-a"),Data("AUTHENTIC ORIGINAL".utf8))
         try store.sql("UPDATE meta SET v='999' WHERE k='schema'");try store.close()
-        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys))
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)) {
+            XCTAssertEqual($0 as? StoreError, .unsupportedSchema)
+        }
         XCTAssertEqual(try Data(contentsOf:file),original)
+    }
+
+    func testUnsupportedCanonicalTablesPreserveExistingStore() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-extra-table-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? store.close() }
+        try store.sql("CREATE TABLE unrelated(k TEXT PRIMARY KEY)")
+        try store.sql("INSERT INTO unrelated VALUES('synthetic')")
+        try store.close()
+        let database = root.appendingPathComponent("main.sqlite")
+        let before = try Data(contentsOf:database)
+        XCTAssertThrowsError(try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)) {
+            XCTAssertEqual($0 as? StoreError, .unsupportedSchema)
+        }
+        XCTAssertEqual(try committedMainTables(root), ["meta", "nonces", "records", "unrelated"])
+        XCTAssertEqual(try Data(contentsOf:database), before)
     }
 
     func testOpenPeerPreventsPhysicalEraseAndPendingBarrierFencesEveryConnection() throws {
