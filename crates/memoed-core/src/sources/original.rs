@@ -3,6 +3,7 @@ use super::{
     OriginalAvailability, SearchMatchOrigin, SourceDescriptor, SourceOrigin, SourceSearchCard,
     SourceStatus, SourceVersion, opaque_id, revision, validate_source,
 };
+use crate::collection::CaptureRegion;
 use crate::{
     CoreResult, ErrorCode, MAX_INPUT_BYTES, SourceKind, content::EvidenceAnchor, content::sha256,
 };
@@ -25,6 +26,7 @@ pub enum OriginalResolution {
         handle: String,
         bytes: u64,
         sha256: String,
+        mime_type: String,
         pending_target: OriginalTarget,
     },
     Local {
@@ -51,6 +53,14 @@ pub enum OriginalTarget {
         clock_domain: String,
         start_ms: u32,
         end_ms: u32,
+    },
+    ContextScreen {
+        asset_id: String,
+        target_id: String,
+        clock_domain: String,
+        acquired_start_ms: u32,
+        acquired_end_ms: u32,
+        selection: CaptureRegion,
     },
 }
 
@@ -100,12 +110,14 @@ pub fn resolve_original(
         OriginalAvailability::Missing => return Ok(OriginalResolution::Missing),
         OriginalAvailability::Local => {}
     }
-    if let (
-        &EvidenceAnchor::Audio { start_ms, end_ms },
-        SourceKind::Capture,
-        SourceOrigin::OwnCapture,
-    ) = (&content.anchor, &source.kind, source.origin)
-    {
+    if matches!(
+        (&content.anchor, &source.kind, source.origin),
+        (
+            EvidenceAnchor::Audio { .. } | EvidenceAnchor::Frame { .. },
+            SourceKind::Capture,
+            SourceOrigin::OwnCapture
+        )
+    ) {
         let match_origin = if source.correction.is_some() {
             SearchMatchOrigin::UserCorrection
         } else {
@@ -120,7 +132,7 @@ pub fn resolve_original(
         return match original_text {
             Some(text) => {
                 verify_bytes(original, text)?;
-                super::context_audio::select(source, text, start_ms, end_ms)
+                super::context_media::select(source, text, &content.anchor)
             }
             None => Ok(OriginalResolution::VerificationRequired),
         };
