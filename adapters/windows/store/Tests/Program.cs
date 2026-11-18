@@ -185,8 +185,9 @@ static class StoreChecks
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
+        int nonceChecks=await NonceReservationChecks.Run(fixture);
         var root=Path.Combine(Path.GetTempPath(),"memoed-m101-native-"+Guid.NewGuid());Directory.CreateDirectory(root);
-        int checks=await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
+        int checks=nonceChecks+await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
         try {
             using var store=new ProtectedStore(root,"owner-synthetic");
             store.Recover("{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":0,\"tombstones\":[]}");
