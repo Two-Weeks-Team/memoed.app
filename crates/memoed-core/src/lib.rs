@@ -443,7 +443,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
     decide_with_original(request, None)
 }
 
-fn decide_with_original(request: Request, original_bytes: Option<&str>) -> CoreResult<Decision> {
+fn decide_with_original(request: Request, original_bytes: Option<&[u8]>) -> CoreResult<Decision> {
     let schema = match &request {
         Request::SourceInferenceSnapshot { schema_version, .. }
         | Request::SourceTransferBegin { schema_version, .. }
@@ -573,7 +573,11 @@ fn decide_with_original(request: Request, original_bytes: Option<&str>) -> CoreR
             current_generation,
             &source,
             &card,
-            original_bytes.or(original_text.as_deref()),
+            original_bytes
+                .map(std::str::from_utf8)
+                .transpose()
+                .map_err(|_| ErrorCode::InvalidUtf8)?
+                .or(original_text.as_deref()),
         )
         .map(Decision::SourceOriginal),
         Request::SourceBegin { spec, .. } => {
@@ -757,7 +761,9 @@ fn decide_with_original(request: Request, original_bytes: Option<&str>) -> CoreR
         Request::RuntimePolicy { policy, .. } => {
             Ok(Decision::RuntimePolicy(runtime::select_policy(&policy)))
         }
-        Request::AudioGate { wav, .. } => audio_gate(&wav).map(Decision::Audio),
+        Request::AudioGate { wav, .. } => {
+            audio_gate(original_bytes.unwrap_or(&wav)).map(Decision::Audio)
+        }
         Request::Create { original, .. } => {
             Record::new(original).map(|record| Decision::Record(Box::new(record)))
         }
@@ -787,7 +793,7 @@ pub fn process_json(input: &[u8]) -> Vec<u8> {
     process_request(input, None)
 }
 
-/// Open a Source original with the JSON metadata and original UTF-8 in separate
+/// Open a Source original or validate a WAV with the JSON metadata and original bytes in separate
 /// bounded buffers. JSON escaping and the Source snapshot do not consume the
 /// original's byte budget. Both transports use the same Core resolver.
 pub fn process_original_bytes(input: &[u8], original: &[u8]) -> Vec<u8> {
@@ -807,19 +813,19 @@ fn process_request(input: &[u8], original: Option<&[u8]>) -> Vec<u8> {
                     return decide(request);
                 };
                 if !matches!(
-                    request,
+                    &request,
                     Request::SourceOriginalResolve {
                         original_text: None,
                         ..
                     }
-                ) {
+                ) && !matches!(&request, Request::AudioGate { wav, .. } if wav.is_empty())
+                {
                     return Err(ErrorCode::InvalidField.into());
                 }
                 if bytes.len() > MAX_INPUT_BYTES {
                     return Err(ErrorCode::InputTooLarge.into());
                 }
-                let text = std::str::from_utf8(bytes).map_err(|_| ErrorCode::InvalidUtf8)?;
-                decide_with_original(request, Some(text))
+                decide_with_original(request, Some(bytes))
             })
     };
     let response = Response::from_result(result);

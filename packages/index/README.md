@@ -122,3 +122,24 @@ target. Shared originals need current per-Source entitlement, which this local
 Store cannot establish. Corruption, anchor mismatch and failed Store recovery
 surface as errors. A local result describes the device's reconciled Store
 snapshot. Remote freshness and offline labeling belong to the caller.
+
+### Acquired ContextSet audio
+
+For locally acquired ContextSets, use the Collection runtime with
+`store.collectionJournal(contextId, generation)` and
+`createProtectedCollectionStorePorts`. The Store accepts the exact
+`StoreContext` effect from the current protected claim. It saves the exact
+manifest, captured bytes and encrypted provenance in the same database.
+`store.contextOriginal(contextId)` supplies the saved original descriptor to
+the Source runtime. A regular imported manifest does not acquire this proof.
+Captured image members use the ContextSet image budget verified by Core.
+After reopening a Collection run, the host can reconcile a durable
+`StoreContext` completion through the RecoveryEffect list.
+
+Open the resulting search card through the same protected original resolver.
+It matches the entire admitted audio interval on the ContextSet clock, then
+checks the corresponding protected member and the actual mono 16-bit 16 kHz
+WAV sample extent under the same lock. The selected bytes accompany the local
+target in memory. Gap, partial, unsupported and unverified ranges have no open
+target. ContextSet deletion purges the manifest, originals and Collection
+journal under the Source scope.
