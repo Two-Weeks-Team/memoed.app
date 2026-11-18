@@ -187,9 +187,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         requireStore(row.getInt("format")==1&&row.getString("ownerId")==ownerId,"FOREIGN_RECORD")
         val nonce=Base64.decode(row.getString("nonce"),Base64.NO_WRAP)
         requireStore(nonce.size==12,"INVALID_GCM_NONCE")
-        nonces.rawQuery("SELECT 1 FROM nonces WHERE version=? AND hex(nonce)=?",arrayOf(row.getInt("keyVersion").toString(),nonce.joinToString("") { "%02X".format(it.toInt() and 255) })).use { requireStore(it.moveToFirst(),"NONCE_LEDGER_MISSING") }
+        val keyVersion=row.getInt("keyVersion")
+        nonces.compileStatement("SELECT EXISTS(SELECT 1 FROM nonces WHERE version=? AND nonce=?)").use { lookup ->
+            lookup.bindLong(1,keyVersion.toLong())
+            lookup.bindBlob(2,nonce)
+            requireStore(lookup.simpleQueryForLong()==1L,"NONCE_LEDGER_MISSING")
+        }
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE,keyStore.key(row.getInt("keyVersion"),false),GCMParameterSpec(128,Base64.decode(row.getString("nonce"),Base64.NO_WRAP)))
+        cipher.init(Cipher.DECRYPT_MODE,keyStore.key(keyVersion,false),GCMParameterSpec(128,nonce))
         cipher.updateAAD(canonical(identity(row)).toByteArray())
         try { return cipher.doFinal(Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP)) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
     }
