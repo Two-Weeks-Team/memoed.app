@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json.Nodes;
 using Memoed.Store;
@@ -47,13 +48,14 @@ static class ProtectionMeasurements
                     }finally{KeyStore.ObserveFixtureProtection=null;}
                     double ms=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     Console.WriteLine(FormattableString.Invariant($"C4_SAMPLE host=Windows originals={originals} trial={trial} mode={mode} calls={calls} media_calls={mediaCalls} key_root_calls={keyRootCalls} elapsed_ms={ms}"));
-                    repeated+=mediaCalls+keyRootCalls;
+                    repeated+=mediaCalls;
                 }
             }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
         }
         await RunPostCommitFault();
         CheckPrivateAclAcrossOpenAndErase();
-        Require(repeated==0,"C4 unrelated operations reapplied Media or key-directory protection");
+        CheckReplacedKeyDirectoryAcl();
+        Require(repeated==0,"C4 unrelated operations reapplied Media protection");
     }
 
     static async Task RunPostCommitFault()
@@ -122,6 +124,41 @@ static class ProtectionMeasurements
             Require(!File.Exists(blob),"full erase retained original");
             CheckDatabases();
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+
+    static void CheckReplacedKeyDirectoryAcl()
+    {
+        var parent=Path.Combine(Path.GetTempPath(),"memoed-c4-key-acl-"+Guid.NewGuid());
+        var root=Path.Combine(parent,"keys");
+        var saved=Path.Combine(parent,"saved");
+        var keys=new KeyStore(root,"synthetic-c4");
+        try{
+            CryptographicOperations.ZeroMemory(keys.Key(1,true));
+            Directory.Move(root,saved);
+            bool missing=false;
+            try{CryptographicOperations.ZeroMemory(keys.Key(1,false));}
+            catch(InvalidOperationException error) when(error.Message=="KEY_MISSING"){missing=true;}
+            Require(missing,"missing key namespace was silently recreated");
+
+            var replacement=Directory.CreateDirectory(root);
+            File.Copy(Path.Combine(saved,"v1.key"),Path.Combine(root,"v1.key"));
+            var world=new SecurityIdentifier(WellKnownSidType.WorldSid,null);
+            var broad=replacement.GetAccessControl();
+            broad.AddAccessRule(new FileSystemAccessRule(world,FileSystemRights.ReadAndExecute,AccessControlType.Allow));
+            replacement.SetAccessControl(broad);
+            CryptographicOperations.ZeroMemory(keys.Key(1,false));
+            using var identity=WindowsIdentity.GetCurrent();
+            var owner=identity.User??throw new InvalidOperationException("missing Windows user identity");
+            var acl=replacement.GetAccessControl();
+            var access=acl.GetAccessRules(true,true,typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToArray();
+            bool ownerOnly=owner.Equals(acl.GetOwner(typeof(SecurityIdentifier)))&&access.Length>0&&
+                access.All(rule=>rule.IdentityReference.Equals(owner)&&rule.AccessControlType==AccessControlType.Allow);
+            Console.WriteLine($"C4_KEY_NAMESPACE missingGuard={missing} restoredOwnerOnly={ownerOnly}");
+            Require(ownerOnly,"restored key namespace retained an unexpected ACL principal");
+            CryptographicOperations.ZeroMemory(keys.Key(2,true));
+            var newFile=new FileInfo(Path.Combine(root,"v2.key")).GetAccessControl();
+            Require(newFile.GetAccessRules(true,true,typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().All(rule=>rule.IdentityReference.Equals(owner)),"new key has an unexpected ACL principal");
+        }finally{if(Directory.Exists(parent))Directory.Delete(parent,true);}
     }
 }
 #endif
