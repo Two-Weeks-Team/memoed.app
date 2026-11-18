@@ -13,6 +13,8 @@ const version=s=>s?({rowRevision:s.rowRevision,contentRevision:s.contentRevision
 const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
 const resolveOriginal=Symbol('resolveOriginal');
+const storeContext=Symbol('storeContext');
+const contextImageMaxBytes=100*1024*1024;
 // Copy the accepted view, including its offset/length. Invalid inputs retain
 // their normal validation path; no caller-owned backing buffer crosses await.
 const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
@@ -100,6 +102,19 @@ export function createProtectedOriginalResolver({store,wasm}){
  return (access,card)=>store[resolveOriginal](access,card,resolve);
 }
 
+/** Persist the Collection runtime's claimed StoreContext effect. Acquisition
+ * commands and loading the already acquired originals remain host I/O. */
+export function createProtectedCollectionStorePorts({store,wasm,contextId,generation,acquisition,original,signal}){
+ opaque(contextId);revision(generation);
+ const core=createMemoedCore(wasm);
+ return {authority:()=>acquisition.authority(),async execute(effect,context){
+  effect=structuredClone(effect);
+  if(effect.kind!=='store_context')return acquisition.execute(effect,context);
+  const signalCheck=()=>{signal?.throwIfAborted();context?.signal?.throwIfAborted();};
+  return store[storeContext](effect,contextId,generation,core,original,signalCheck);
+ }};
+}
+
 class ProtectedStore {
  #db;#database;#owner;#closed=false;#recovering=true;
  constructor(db,database,owner){this.#db=db;this.#database=database;this.#owner=owner;db.onversionchange=()=>this.close();}
@@ -162,7 +177,7 @@ class ProtectedStore {
   // validates the current authority before any cache can be opened.
   await this.#putMeta({...m,ready:false});
  });}
- async #seal(kind,id,rowRevision,generation,bytes,sourceId=id){
+ async #seal(kind,id,rowRevision,generation,bytes,sourceId=id,maxBytes){
   opaque(id);opaque(sourceId);revision(rowRevision);revision(generation);
   const m=await this.#meta(),keyId=[this.#owner,m.activeKey];
   let allocated;
@@ -176,7 +191,7 @@ class ProtectedStore {
   });
   assert(allocated,'KEY_UNAVAILABLE');
   const identity={format:1,keyVersion:m.activeKey,ownerId:this.#owner,kind,id,rowRevision,generation,sourceId};
-  return {...identity,envelope:await encrypt(allocated.key,nonce,identity,bytes)};
+  return {...identity,envelope:await encrypt(allocated.key,nonce,identity,bytes,maxBytes)};
  }
  async #unseal(row){
   assert(row?.ownerId===this.#owner,'FOREIGN_RECORD');
@@ -235,6 +250,79 @@ class ProtectedStore {
   assert(generation===undefined||row.generation===generation,'RECORD_BINDING_FAILED');
   assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
  }
+ async #contextOriginal(contextId,generation){
+  const row=await this.#read('context_manifest',contextId);
+  if(!row)return null;
+  assert(row.sourceId===contextId&&row.generation===generation&&row.rowRevision===1,'CONTEXT_BINDING_FAILED');
+  return JSON.parse(decode.decode(row.bytes));
+ }
+ async contextOriginal(contextId){return this.#lock(async()=>{
+  opaque(contextId);const {generation}=await this.#available();
+  if(await this.#tombstone(contextId))return null;
+  return this.#contextOriginal(contextId,generation);
+ });}
+ async #claimedContext(effect,contextId,generation){
+  await this.#assertGeneration(generation);
+  assert(!await this.#tombstone(contextId),'SOURCE_REMOVED');
+  const saved=await this.#scoped('journal',contextId,contextId),claim=await this.#scoped('claim',opaque(effect.id),contextId);
+  assert(saved?.state?.spec?.runId===contextId&&saved.state.spec.ownerId===this.#owner&&
+   claim?.runId===contextId&&equal(claim.effect,effect)&&equal(saved.state.pending,effect),'UNCLAIMED_CONTEXT');
+  return saved.state;
+ }
+ async #commitContextReceipt(effect,root,contextId,generation,rows,signalCheck){
+  const event={type:'command_completed',effectId:effect.id,success:true,receiptId:root.handle};
+  const outcome=await this.#outcomeRow({effectId:effect.id,effect,event},contextId,generation);
+  if(outcome)rows.push(outcome);
+  // The acquired originals and recorded success cross one durable boundary.
+  signalCheck();if(rows.length)await this.#write(rows);
+  return event;
+ }
+ async [storeContext](effect,contextId,generation,core,original,signalCheck){
+  const {raw,root,receipt}=await this.#lock(async()=>{
+   signalCheck();const state=await this.#claimedContext(effect,contextId,generation);
+   const validation=core({schemaVersion:1,operation:'collection_withhold_view',state});
+   assert(validation?.ok===true,'INVALID_CONTEXT_STATE');
+   const raw=utf8.encode(effect.manifestJson),sha256=await digest(raw);
+   assert(effect.manifestSha256===sha256&&effect.manifest.contextId===contextId&&effect.manifest.ownerId===this.#owner&&
+    equal(JSON.parse(effect.manifestJson),effect.manifest),'CONTEXT_BINDING_FAILED');
+   const root={sha256,bytes:raw.byteLength,availability:'local',handle:'context-'+sha256};
+   const previous=await this.#contextOriginal(contextId,generation);
+   if(previous){
+    assert(equal(previous,root),'CONTEXT_ORIGINAL_CONFLICT');
+    return {receipt:await this.#commitContextReceipt(effect,root,contextId,generation,[],signalCheck)};
+   }
+   return {raw,root};
+  });
+  if(receipt)return receipt;
+  const files=[];
+  for(const asset of [...effect.manifest.audio,...effect.manifest.images.map(image=>image.asset)]){
+   signalCheck();files.push({asset,bytes:ownedBytes(await original(asset.handle))});
+  }
+  return this.#lock(async()=>{
+   signalCheck();await this.#claimedContext(effect,contextId,generation);
+   const committed=await this.#contextOriginal(contextId,generation);
+   if(committed){
+    assert(equal(committed,root),'CONTEXT_ORIGINAL_CONFLICT');
+    return this.#commitContextReceipt(effect,root,contextId,generation,[],signalCheck);
+   }
+   assert(!await this.#sourceMetadata(contextId,generation),'CONTEXT_SOURCE_ALREADY_EXISTS');
+   const rows=[],written=new Map();
+   for(const {asset,bytes} of [...files,{asset:root,bytes:raw}]){
+    const handle=opaque(asset.handle);
+    assert(bytes instanceof Uint8Array&&bytes.byteLength===asset.bytes&&await digest(bytes)===asset.sha256,'CONTEXT_MEMBER_MISMATCH');
+    if(written.has(handle)){assert(written.get(handle)===asset.sha256,'CONTEXT_ORIGINAL_CONFLICT');continue;}
+    written.set(handle,asset.sha256);
+    const existing=await this.#read('original',handle);
+    if(existing)assert(existing.sourceId===contextId&&existing.generation===generation&&
+     existing.bytes.length===asset.bytes&&await digest(existing.bytes)===asset.sha256,'CONTEXT_ORIGINAL_CONFLICT');
+    // Core already admitted these images within the ContextSet's total cap.
+    else rows.push(await this.#seal('original',handle,1,generation,bytes,contextId,
+     asset.mimeType?.startsWith('image/')?contextImageMaxBytes:undefined));
+   }
+   rows.push(await this.#seal('context_manifest',contextId,1,generation,utf8.encode(canonical(root)),contextId));
+   return this.#commitContextReceipt(effect,root,contextId,generation,rows,signalCheck);
+  });
+ }
  async [resolveOriginal](access,card,core){
   const {ownerId,generation:expectedGeneration}=structuredClone(access)??{};
   card=structuredClone(card);
@@ -254,8 +342,20 @@ class ProtectedStore {
    };
    const preflight=resolve();
    if(preflight.status!=='verification_required')return preflight;
+   if(source.kind==='capture'){
+    const original=await this.#contextOriginal(source.id,currentGeneration);
+    if(!original)return {status:'unverified_anchor'};
+    assert(equal(original,source.original),'CONTEXT_BINDING_FAILED');
+   }
    const bytes=await this.#originalBytes(source,currentGeneration);
-   return resolve(bytes);
+   const resolved=resolve(bytes);
+   if(resolved.status!=='context_member_required')return resolved;
+   const member=await this.#read('original',resolved.handle),target=resolved.pendingTarget;
+   assert(member?.sourceId===source.id&&member.generation===currentGeneration&&member.bytes.length===resolved.bytes&&
+    await digest(member.bytes)===resolved.sha256,'CONTEXT_MEMBER_MISMATCH');
+   const audio=core({schemaVersion:1,operation:'audio_gate',wav:[]},member.bytes);
+   assert(audio?.ok===true&&audio.result.sampleCount===(target.endMs-target.startMs)*16,'CONTEXT_WAV_RANGE_MISMATCH');
+   return {status:'local',target,bytes:member.bytes};
   });
  }
  async #sourceMetadata(id,expectedGeneration){
@@ -547,12 +647,20 @@ class ProtectedStore {
   const response=evaluate(sources,indexed);
   return response?.ok===true?{...response,originalAccess:{ownerId:this.#owner,generation}}:response;
  }));}
+ async #outcomeRow(input,sourceId,generation){
+  const prior=await this.#scoped('outcome',input.effectId,sourceId);
+  if(prior){assert(equal(prior,input),'OUTCOME_CONFLICT');return null;}
+  return this.#seal('outcome',input.effectId,1,generation,utf8.encode(JSON.stringify(input)),sourceId);
+ }
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
- async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
+ collectionJournal(contextId,generation){opaque(contextId);revision(generation);return new SourceJournal(this,contextId,contextId,generation,true);}
+ async journalOperation(operation,runId,sourceId,generation,input,collection=false){input=structuredClone(input);return this.#lock(async()=>{
   opaque(runId);opaque(sourceId);const m=await this.#meta();
   await this.#assertGeneration(generation);
   const saved=await this.#scoped('journal',runId,sourceId);
-  if(saved)assert(saved.state?.spec?.ownerId===this.#owner&&saved.state.spec.runId===runId&&saved.state.source?.id===sourceId,'FOREIGN_JOURNAL');
+  const bound=state=>state?.spec?.ownerId===this.#owner&&state.spec.runId===runId&&
+   (collection?state.source===undefined&&runId===sourceId&&typeof state.spec.audioAllowed==='boolean':state.source?.id===sourceId);
+  if(saved)assert(bound(saved.state),'FOREIGN_JOURNAL');
   const removal=operation==='commit'?input.result:saved;
   const s=tombstoneJournal(removal,sourceId)?(await this.#sourceMetadata(sourceId,generation))?.source:await this.#source(sourceId);
   const dead=!!await this.#tombstone(sourceId)||(s&&removed(s));
@@ -560,10 +668,9 @@ class ProtectedStore {
   if(operation==='load')return saved;
   if(operation==='commit'){
    const {expected,result}=input;revision(expected,true);
-   assert(result.state?.spec?.ownerId===this.#owner&&result.state.spec.runId===runId&&result.state.source?.id===sourceId&&result.state.revision===expected+1,'INVALID_JOURNAL_STATE');
+   assert(bound(result.state)&&result.state.revision===expected+1,'INVALID_JOURNAL_STATE');
    if(dead)assert(tombstoneJournal(result,sourceId),'SOURCE_REMOVED');
    if((saved?.state.revision??0)!==expected)return false;
-   if(saved)assert(saved.state.source.id===sourceId,'FOREIGN_RUN');
    await this.#write([await this.#seal('journal',runId,result.state.revision,m.generation,utf8.encode(canonical(result)),sourceId)]);return true;
   }
   const {effectId}=input;opaque(effectId);assert(effectId.startsWith(runId+':'),'FOREIGN_EFFECT');
@@ -578,9 +685,8 @@ class ProtectedStore {
    const claimed=await this.#scoped('claim',effectId,sourceId);
    assert(saved&&claimed?.runId===runId&&equal(claimed.effect,input.effect),'UNCLAIMED_OR_DIFFERENT_EFFECT');
    if(dead)assert(saved&&tombstoneJournal(saved,sourceId),'SOURCE_REMOVED');
-   const prior=await this.#scoped('outcome',effectId,sourceId);
-   if(prior){assert(equal(prior,input),'OUTCOME_CONFLICT');return;}
-   await this.#write([await this.#seal('outcome',effectId,1,m.generation,utf8.encode(JSON.stringify(input)),sourceId)]);return;
+   const row=await this.#outcomeRow(input,sourceId,m.generation);
+   if(row)await this.#write([row]);return;
   }
   if(operation==='loadOutcome'){
    const out=await this.#scoped('outcome',effectId,sourceId);

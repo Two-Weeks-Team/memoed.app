@@ -624,6 +624,7 @@ pub enum RecoveryKind {
     ReadTool,
     SearchSources,
     StoreOriginal,
+    StoreContext,
     Synchronize,
     Export,
     CommitArtifact,

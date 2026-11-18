@@ -1,6 +1,9 @@
 //! ContextSet acquisition policy. OS clocks, permission observations and Store
 //! receipts are host-attested inputs; this module performs no I/O or inference.
-use crate::{CoreResult, ErrorCode, MAX_REVISION};
+use crate::{
+    CoreResult, ErrorCode, MAX_REVISION,
+    runtime::{RecoveryEffect, RecoveryKind},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -188,6 +191,8 @@ pub struct CollectionResult {
     pub state: CollectionState,
     pub view: CollectionView,
     pub effects: Vec<CollectionEffect>,
+    #[serde(rename = "recoveryEffects", skip_serializing_if = "Vec::is_empty")]
+    pub recovery_effects: Vec<RecoveryEffect>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -975,11 +980,31 @@ impl CollectionState {
             .map(|c| c.effect.clone())
             .collect();
         self.pending = effects.first().cloned();
+        let recovery_effects = if matches!(
+            self.phase,
+            CollectionPhase::Finalizing | CollectionPhase::SaveFailed
+        ) {
+            self.outbox
+                .iter()
+                .filter(|c| {
+                    c.status == CommandStatus::Unknown
+                        && matches!(c.effect, CollectionEffect::StoreContext { .. })
+                })
+                .map(|c| RecoveryEffect {
+                    effect_id: c.effect.id().into(),
+                    kind: RecoveryKind::StoreContext,
+                    accepted_event_types: vec!["command_completed".into()],
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         CollectionResult {
             effect: self.pending.clone(),
             state: self,
             view,
             effects,
+            recovery_effects,
         }
     }
 }
