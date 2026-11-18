@@ -331,7 +331,13 @@ class ProtectedStore {
   for(const tombstone of normalized){
    opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);const s=await this.#source(tombstone.sourceId);
    assert(!s||tombstone.sourceEpoch>=s.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
-   const prior=await this.#tombstone(tombstone.sourceId);assert(!prior||tombstone.sourceEpoch>=prior.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
+   const prior=await this.#tombstone(tombstone.sourceId);
+   if(prior&&tombstone.sourceEpoch<prior.sourceEpoch){
+    // Old full erase could advance a marker and clear its server sequence.
+    // Replay only the already accepted snapshot and keep the stronger barrier.
+    assert(!s&&prior.serverSequence===null&&sequence===m.sequence&&snapshotDigest===m.authorityDigest,'STALE_AUTHORITY_TOMBSTONE');
+    continue;
+   }
    const marker={sourceId:tombstone.sourceId,rowRevision:Math.max(s?.rowRevision??prior?.rowRevision??1,tombstone.rowRevision),contentRevision:s?.contentRevision??prior?.contentRevision??1,sourceEpoch:tombstone.sourceEpoch,serverSequence:sequence};
    const rows=[await this.#seal('tombstone',marker.sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),marker.sourceId)];
    if(s){const dead={...s,status:'deleted',rowRevision:marker.rowRevision,sourceEpoch:marker.sourceEpoch,uploadStatus:'purging',original:null,content:null,correction:null,sourceDeclaredAt:null};rows.push(await this.#seal('source',s.id,marker.rowRevision,m.generation,utf8.encode(canonical(dead)),s.id));}
@@ -423,15 +429,16 @@ class ProtectedStore {
   const records=await this.#all('records');assert(!records.some(r=>r.kind==='notification'),'NOTIFICATION_CANCELLATION_REQUIRED');
   const rows=[];
   for(const sourceId of new Set(records.filter(r=>r.kind!=='sentinel').map(r=>r.sourceId))){
-   const source=await this.#source(sourceId),prior=await this.#tombstone(sourceId);
-   const marker={sourceId,rowRevision:revision((source?.rowRevision??prior?.rowRevision??0)+1),contentRevision:source?.contentRevision??prior?.contentRevision??1,sourceEpoch:revision((source?.sourceEpoch??prior?.sourceEpoch??0)+1),serverSequence:null};
+   if(await this.#tombstone(sourceId))continue;
+   const source=await this.#source(sourceId);
+   const marker={sourceId,rowRevision:revision((source?.rowRevision??0)+1),contentRevision:source?.contentRevision??1,sourceEpoch:revision((source?.sourceEpoch??0)+1),serverSequence:null};
    rows.push(await this.#seal('tombstone',sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),sourceId));
   }
   await this.#tx(['meta','records','cache'],'readwrite',t=>{
    t.objectStore('meta').put({...m,ready:false,deleting:false},this.#owner);
    for(const name of ['records','cache']){const q=t.objectStore(name).openCursor();q.onsuccess=()=>{
     const c=q.result;
-    if(c){if(c.value.ownerId===this.#owner&&c.value.kind!=='sentinel')c.delete();c.continue();}
+    if(c){if(c.value.ownerId===this.#owner&&c.value.kind!=='sentinel'&&(name!=='records'||c.value.kind!=='tombstone'))c.delete();c.continue();}
     else if(name==='records')for(const row of rows)t.objectStore('records').put(row,this.#recordKey(row.kind,row.id));
    };}
   });return {generation:m.generation};

@@ -106,7 +106,11 @@ def prepare():
     alternate['original'].update(sha256=hashlib.sha256(body.encode()).hexdigest(),bytes=len(body.encode()))
     alternate['content']=None
     collision,_=mutation('collision-b',dict(type='ingest',source=alternate),None)
-    return dict(schemaVersion=1, originalText=fixture['originalText'], source=fixture['source'], scenarios=scenarios,ackLossCases=ack_loss,collision=dict(originalText=body,effect=collision['steps'][0]['prepared']['effect']),provenance='Actual memoed-cli Source engine; synthetic receipts and authority; no provider calls')
+    c3 = json.loads(json.dumps(fixture['source']))
+    c3.update(id='source-c3', sourceEpoch=2)
+    c3['original']['handle'] = 'original-c3'
+    c3_ingest,_ = mutation('ingest-c3', dict(type='ingest',source=c3), None)
+    return dict(schemaVersion=1, originalText=fixture['originalText'], source=fixture['source'], scenarios=scenarios,ackLossCases=ack_loss,collision=dict(originalText=body,effect=collision['steps'][0]['prepared']['effect']),c3Ingest=c3_ingest,provenance='Actual memoed-cli Source engine; synthetic receipts and authority; no provider calls')
 
 
 if __name__ == '__main__':

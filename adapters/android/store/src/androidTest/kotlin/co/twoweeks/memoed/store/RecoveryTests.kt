@@ -174,6 +174,76 @@ class RecoveryTests : InstrumentationTestCase() {
             assertEquals(2L,store.generation());assertNotNull(store.tombstone("source-a"));expect("SOURCE_REMOVED") { store.putOriginal("source-a","restored-original","late".toByteArray()) }
         }finally { store.close() }
     }
+    fun testAuthorityReplayAfterFullDelete() = checkAuthorityReplayAfterErase(1)
+    fun testAuthorityReplayAfterRepeatedFullDelete() = checkAuthorityReplayAfterErase(2)
+    fun testExactAuthorityReplayPreservesLegacyEraseBarrier() = checkAuthorityReplayAfterErase(1,legacy=true)
+
+    private fun checkAuthorityReplayAfterErase(count: Int,legacy: Boolean=false) = withCase { context ->
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() })
+        val scenario=vectors.getJSONObject("c3Ingest")
+        val source="source-c3"
+        val run=scenario.getString("name")
+        val original=vectors.getString("originalText").toByteArray()
+        val store=fixtureStore(context)
+        fun snapshot(sequence: Long,revision: Int) = JSONObject(authority(sequence)).put("tombstones",JSONArray().put(obj("sourceId" to source,"sourceEpoch" to 2,"rowRevision" to revision))).toString()
+        val revision=if(legacy) 1 else 7
+        val accepted=snapshot(3,revision)
+        store.recover(authority(2))
+        if (legacy) {
+            // Retain completed authority metadata and have the real erase write
+            // an authenticated local marker of the same shape as the old erase.
+            store.recover(accepted)
+            SQLiteDatabase.openDatabase(File(context.filesDir,"MemoedStore/main.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("DELETE FROM records WHERE kind='tombstone' AND id=?",arrayOf(source))
+            }
+        }
+        assertTrue(store.journal(run,source,1).commit(0,scenario.getJSONObject("begin").toString()))
+        val steps=scenario.getJSONArray("steps")
+        for (index in 0 until steps.length()) {
+            val effect=steps.getJSONObject(index).getJSONObject("prepared").getJSONObject("effect")
+            store.execute(effect.toString(),source,1,original)
+        }
+        assertEquals(1,store.projections().size)
+        val marker=if (legacy) canonical(obj("contentRevision" to 1,"rowRevision" to 2,"serverSequence" to null,"sourceEpoch" to 3,"sourceId" to source)) else {
+            store.recover(accepted)
+            store.tombstone(source)!!.also {
+                val fields=JSONObject(it)
+                assertEquals(2,fields.getInt("sourceEpoch"))
+                assertEquals(7,fields.getInt("rowRevision"))
+                assertEquals(3,fields.getInt("serverSequence"))
+            }
+        }
+        for (index in 1..count) assertEquals(index.toLong()+1,store.deleteAll())
+        val erasedMarker=store.tombstone(source)
+        store.close()
+        val reopened=fixtureStore(context)
+        expect("SEARCH_NOT_READY") { reopened.projections() }
+        expect("STALE_AUTHORITY") { reopened.recover(snapshot(2,revision)) }
+        expect("AUTHORITY_SNAPSHOT_CONFLICT") { reopened.recover(snapshot(3,revision+1)) }
+        try { reopened.recover(accepted) }
+        catch (error: StoreException) { throw AssertionError("C3 identical snapshot rejected after $count erase(s): ${error.code}; before=$marker after=$erasedMarker",error) }
+        assertEquals(marker,erasedMarker)
+        assertEquals(marker,reopened.tombstone(source))
+        assertNull(reopened.source(source))
+        assertNull(reopened.stagedOriginal("original-c3"))
+        assertEquals(0,reopened.projections().size)
+        val generation=count.toLong()+1
+        expect("STALE_WORK_GENERATION") { reopened.journal(run,source,1).load(run) }
+        assertNull(reopened.journal(run,source,generation).load(run))
+        expect("SOURCE_REMOVED") { reopened.putOriginal(source,"late-original",original) }
+        val next=vectors.getJSONArray("scenarios").getJSONObject(7).getJSONArray("steps")
+        for (index in 0 until next.length()) {
+            val effect=next.getJSONObject(index).getJSONObject("prepared").getJSONObject("effect")
+            reopened.execute(effect.toString(),"source-revoke",generation,original)
+        }
+        assertEquals(listOf("source-revoke"),reopened.projections().map { JSONObject(it).getString("sourceId") })
+        if (legacy) {
+            expect("STALE_TOMBSTONE") { reopened.recover(snapshot(4,revision)) }
+            expect("SEARCH_NOT_READY") { reopened.projections() }
+            assertEquals(marker,reopened.tombstone(source))
+        }
+    }
+
     fun testCorruptCacheRebuildPreservesCanonicalRowsAndOriginal() = withCase { context ->
         var store=fixtureStore(context)
         val body="CACHE RECOVERY ORIGINAL".toByteArray();store.putOriginal("source-a","original-a",body);store.close()
