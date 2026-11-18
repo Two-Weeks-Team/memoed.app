@@ -346,7 +346,7 @@ public sealed class ProtectedStore : IDisposable
     }
     private object? JournalLocked(string operation,string runId,string sourceId,long generation,JsonObject input)
     {
-        CheckGeneration(generation);Require(RecordSource("journal",runId) is null||RecordSource("journal",runId)==sourceId,"FOREIGN_JOURNAL");var saved=ReadObject("journal",runId);var source=SourceLocked(sourceId);bool dead=TombstoneLocked(sourceId) is not null||(source is not null&&Removed(source));
+        CheckGeneration(generation);Require(RecordSource("journal",runId) is null||RecordSource("journal",runId)==sourceId,"FOREIGN_JOURNAL");var saved=ReadObject("journal",runId);var source=SourceMetadataLocked(sourceId)?.Source;bool dead=TombstoneLocked(sourceId) is not null||(source is not null&&Removed(source));
         if(saved is not null){var state=saved["state"]!.AsObject();var spec=state["spec"]!;Require(spec["ownerId"]!.GetValue<string>()==OwnerId&&spec["runId"]!.GetValue<string>()==runId&&state["source"]!["id"]!.GetValue<string>()==sourceId,"FOREIGN_JOURNAL");if(dead)Require(SourceJournal.TombstoneJournal(saved,sourceId),"SOURCE_REMOVED");}
         if(operation=="load")return saved is null?null:Canonical(saved);
         if(operation=="commit"){
