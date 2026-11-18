@@ -186,6 +186,7 @@ static class StoreChecks
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
+        ProjectionSearchChecks.Run(fixture);
 #if DEBUG
         await ProtectionMeasurements.Run();
 #endif

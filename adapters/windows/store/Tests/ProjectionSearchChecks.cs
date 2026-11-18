@@ -1,0 +1,340 @@
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json.Nodes;
+using Memoed.Store;
+
+[SupportedOSPlatform("windows")]
+internal static class ProjectionSearchChecks
+{
+    private const string Owner = "owner-synthetic";
+    private const string Source = "source-synthetic";
+    private const string Authority = """{"schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":0,"tombstones":[]}""";
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void Reject(string code, Action action)
+    {
+        try { action(); }
+        catch (InvalidOperationException error) when (error.Message == code) { return; }
+        throw new InvalidOperationException("Expected " + code);
+    }
+
+    private static void Apply(JsonObject fixture, string name, ProtectedStore store, bool skipIndex = false)
+    {
+        var scenario = fixture["scenarios"]!.AsArray().Single(s => (string?)s!["name"] == name)!;
+        var id = (string)scenario["begin"]!["state"]!["source"]!["id"]!;
+        var original = Encoding.UTF8.GetBytes((string)fixture["originalText"]!);
+        foreach (var step in scenario["steps"]!.AsArray())
+        {
+            var effect = step!["prepared"]!["effect"]!;
+            if (skipIndex && (string?)effect["kind"] == "apply_index") continue;
+            store.Execute(effect.ToJsonString(), id, store.Generation, original);
+        }
+    }
+
+    private static void InStore(Action<ProtectedStore> action)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "memoed-windows-search-" + Guid.NewGuid());
+        try
+        {
+            using var store = new ProtectedStore(root, Owner);
+            action(store);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    internal static void RecoveryRace(JsonObject fixture)
+    {
+        InStore(reader =>
+        {
+            using var rebuilding = new ProtectedStore(reader.Root, Owner);
+            reader.Recover(Authority);
+            Apply(fixture, "ingest-a", reader);
+            using var main = new SQLite(Path.Combine(reader.Root, "main.sqlite"));
+            using var cache = new SQLite(Path.Combine(reader.Root, "cache.sqlite"));
+            // Model the prior connection publishing the same authority between
+            // the new recovery's start and its first cache write.
+            main.Exec("""
+                CREATE TRIGGER peer_publishes AFTER INSERT ON meta
+                WHEN NEW.k='recoveryDigest' AND NEW.v<>'' BEGIN
+                    UPDATE meta SET v='1' WHERE k='ready';
+                    UPDATE meta SET v='0' WHERE k='recoverySequence';
+                    UPDATE meta SET v='' WHERE k IN ('recoveryDigest','recoveryAttempt');
+                END
+                """);
+            cache.Exec("""
+                CREATE TRIGGER stop_refill BEFORE INSERT ON records
+                WHEN NEW.kind='projection' BEGIN SELECT RAISE(ABORT,'synthetic refill failure'); END
+                """);
+            var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
+            var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
+            Console.WriteLine($"WINDOWS_SEARCH_ENGINE build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
+            bool interrupted = false;
+            try { rebuilding.Recover(Authority); }
+            catch (InvalidOperationException error) when (error.Message is "SQLITE_STEP_19" or "RECOVERY_SUPERSEDED")
+            {
+                interrupted = true;
+            }
+            Check(interrupted, "expected interrupted recovery");
+            Check(Status(Search(reader, "참고")) == "matches", "peer publication must not expose an empty rebuilt index");
+            main.Exec("DROP TRIGGER peer_publishes");
+            Reject("SQLITE_STEP_19", () => rebuilding.Recover(Authority));
+            Reject("SEARCH_NOT_READY", () => Search(reader, "참고"));
+            cache.Exec("DROP TRIGGER stop_refill");
+            rebuilding.Recover(Authority);
+            Check(Status(Search(reader, "참고")) == "matches", "projection after retry");
+        });
+    }
+
+    private static JsonObject Plan(string query, string[]? ids = null) => new()
+    {
+        ["ownerId"] = Owner,
+        ["query"] = query,
+        ["sourceIds"] = new JsonArray((ids ?? [Source]).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
+        ["limit"] = 8,
+        ["includeSamples"] = true
+    };
+
+    private static JsonObject Result(string response)
+    {
+        var envelope = ProtectedStore.Object(response);
+        Check((bool?)envelope["ok"] == true, "expected Core success in synthetic search");
+        return envelope["result"]!.AsObject();
+    }
+
+    private static JsonObject Search(ProtectedStore store, string query, params string[] ids) =>
+        Result(store.SearchSources(Plan(query, ids.Length == 0 ? null : ids).ToJsonString()));
+
+    private static string? Status(JsonObject result) => (string?)result["status"];
+
+    private static void VerifyCurrentRevision(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            Reject("SEARCH_NOT_READY", () => Search(store, "참고"));
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            Apply(fixture, "ingest-revoke", store);
+
+            var cards = Search(store, "합성 \"참고\"")["cards"]!.AsArray();
+            var card = cards.Single()!;
+            Check((string?)card["matchOrigin"] == "original_text" &&
+                (string?)card["visitStatus"] == "unconfirmed" &&
+                (int?)card["originalTextRange"]?["endByte"] == 6, "scope, text anchor and reference status");
+            Check(Status(Search(store, "합성 OR")) == "no_matches", "user text never enters MATCH grammar");
+            Check(Status(Search(store, "?!")) == "needs_query", "Core no-term status");
+            var foreign = Plan("참고");
+            foreign["ownerId"] = "owner-foreign";
+            Reject("INVALID_SEARCH_SCOPE", () => store.SearchSources(foreign.ToJsonString()));
+            var oversizedScope = Enumerable.Range(0, 129).Select(i => $"scope-{i:000}").ToArray();
+            Reject("INVALID_SEARCH_SCOPE", () => Search(store, "참고", oversizedScope));
+            // 342 characters fit the character bound but require 1026 UTF-8 bytes.
+            Reject("INVALID_SEARCH_QUERY", () => Search(store, new string('한', 342)));
+
+            using (var cache = new SQLite(Path.Combine(store.Root, "cache.sqlite")))
+            {
+                var row = cache.Rows("SELECT * FROM records WHERE kind='projection' AND id=?", Source).Single();
+                Apply(fixture, "correct-a", store, skipIndex: true);
+                cache.Exec("INSERT INTO records VALUES(?,?,?,?,?,?,?)", row.Select(value => value!).ToArray());
+            }
+            Check(Status(Search(store, "참고")) == "no_matches" &&
+                Status(Search(store, "수정된")) == "no_matches", "stale projection after canonical commit");
+
+            // Use another leased connection after closing the old reader.
+            store.Dispose();
+            using var reopened = new ProtectedStore(store.Root, Owner);
+            Reject("SEARCH_NOT_READY", () => Search(reopened, "수정된"));
+            reopened.Recover(Authority);
+            var corrected = Search(reopened, "수정된 계획")["cards"]!.AsArray().Single()!;
+            Check((string?)corrected["matchOrigin"] == "user_correction" &&
+                (long?)corrected["version"]?["rowRevision"] == 2 &&
+                (long?)corrected["version"]?["contentRevision"] == 1 &&
+                (long?)corrected["correctionRevision"] == 1 && corrected["originalTextRange"] is null,
+                "replayed correction and current revisions");
+            Check(reopened.Original(Source).SequenceEqual(Encoding.UTF8.GetBytes((string)fixture["originalText"]!)),
+                "correction preserves original bytes");
+            Apply(fixture, "hide-a", reopened);
+            Check(Status(Search(reopened, "수정된")) == "no_matches", "hidden projection excluded");
+            Apply(fixture, "unhide-a", reopened);
+            Check(Status(Search(reopened, "수정된")) == "matches", "unhidden current projection");
+            VerifyPeerRevoke(fixture, reopened);
+            ScanStore(reopened.Root, (string)fixture["originalText"]!);
+            Apply(fixture, "delete-a", reopened);
+            reopened.Recover(Authority);
+            Check(Status(Search(reopened, "수정된")) == "no_matches", "deletion survives recovery");
+            Reject("ORIGINAL_UNAVAILABLE", () => reopened.Original(Source));
+        });
+    }
+
+    private static void VerifyPeerRevoke(JsonObject fixture, ProtectedStore reader)
+    {
+        using var writer = new ProtectedStore(reader.Root, Owner);
+        reader.Recover(Authority);
+        var spec = Plan("참고", ["source-revoke"]).ToJsonString();
+        var before = Result(reader.ProjectionIndex().Search(spec, request =>
+        {
+            if ((string?)ProtectedStore.Object(request)["operation"] == "source_search")
+                Reject("SQLITE_STEP_5", () => Apply(fixture, "revoke-b", writer));
+            return MemoedCore.ProcessText(request);
+        }));
+        Check(Status(before) == "matches", "peer writes wait for final Core validation");
+        Apply(fixture, "revoke-b", writer);
+        Check(Status(Search(reader, "참고", "source-revoke")) == "no_matches", "revocation excludes result");
+        Reject("ORIGINAL_UNAVAILABLE", () => reader.Original("source-revoke"));
+    }
+
+    private static void ScanStore(string root, string original)
+    {
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = new MemoryStream();
+            input.CopyTo(copy);
+            var persisted = copy.ToArray();
+            foreach (var canary in new[] { original, "수정된 합성 계획", "CREATE VIRTUAL TABLE candidates" })
+                Check(persisted.AsSpan().IndexOf(Encoding.UTF8.GetBytes(canary)) < 0, "plaintext on disk");
+        }
+    }
+
+    private static void VerifyActiveKey(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            var version = store.RotateKey();
+            var key = Directory.GetFiles(Path.Combine(store.Root, "Keys"), $"v{version}.key", SearchOption.AllDirectories).Single();
+            var moved = key + ".fixture-hidden";
+            File.Move(key, moved);
+            try
+            {
+                Reject("KEY_MISSING", () => Search(store, "참고"));
+                Reject("KEY_MISSING", () => Search(store, "참고", "unseen"));
+            }
+            finally { File.Move(moved, key); }
+            Check(Status(Search(store, "참고")) == "matches", "rotated key available, older ciphertext readable");
+        });
+    }
+
+    private static JsonObject Core(string operation, JsonObject fields)
+    {
+        fields["schemaVersion"] = 1;
+        fields["operation"] = operation;
+        return Result(MemoedCore.ProcessText(fields.ToJsonString(ProtectedStore.JsonOptions)));
+    }
+
+    private static void IngestSynthetic(ProtectedStore store, JsonObject source)
+    {
+        var id = (string)source["id"]!;
+        var epoch = (long)source["sourceEpoch"]!;
+        var result = Core("source_begin", new()
+        {
+            ["spec"] = new JsonObject
+            {
+                ["runId"] = "search-" + id,
+                ["clockDomain"] = "search-fixture",
+                ["startedAtMs"] = 10,
+                ["stopAtMs"] = 1000,
+                ["mutation"] = new JsonObject { ["type"] = "ingest", ["source"] = source }
+            }
+        });
+        JsonObject Fields(JsonObject response) => new()
+        {
+            ["state"] = response["state"]!.DeepClone(),
+            ["expectedRevision"] = response["state"]!["revision"]!.DeepClone(),
+            ["nowMs"] = 20,
+            ["clockDomain"] = "search-fixture",
+            ["authority"] = ProtectedStore.Object(store.Authority(id, epoch, 20))
+        };
+        while (result["state"]!["pending"] is not null)
+        {
+            var prepared = Core("source_prepare_effect", Fields(result));
+            var effect = prepared["effect"]!.ToJsonString();
+            var advance = Fields(prepared);
+            advance["event"] = ProtectedStore.Object(store.Execute(effect, id, store.Generation));
+            result = Core("source_advance", advance);
+        }
+    }
+
+    private static JsonObject SyntheticSource(JsonObject fixture, string id, string body, string kind,
+        byte[] original, string availability, JsonObject anchor)
+    {
+        var source = fixture["source"]!.DeepClone().AsObject();
+        var digest = ProtectedStore.Hash(original);
+        source["id"] = id;
+        source["kind"] = kind;
+        source["status"] = availability == "missing" ? "origin_missing" : "active";
+        source["original"] = new JsonObject { ["availability"] = availability, ["sha256"] = digest, ["bytes"] = original.Length };
+        var content = source["content"]!.AsObject();
+        content["originalSha256"] = digest;
+        content["body"] = body;
+        content["anchor"] = anchor;
+        return source;
+    }
+
+    private static void VerifyLargeScope(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            var ids = Enumerable.Range(0, 128).Select(i => $"scope-{i:000}").ToArray();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                string prefix = i is 0 or 64 ? "needle needle duplicate " :
+                    i <= 80 && i % 8 == 0 ? $"needle distinct {i} " : $"absent {i} ";
+                string body = prefix.PadRight(32_768, '"');
+                var source = SyntheticSource(fixture, ids[i], body, "note", Encoding.UTF8.GetBytes(body), "missing",
+                    new() { ["kind"] = "text", ["startByte"] = 0, ["endByte"] = body.Length });
+                if (i == 127) source["content"] = null;
+                IngestSynthetic(store, source);
+            }
+            var result = Search(store, "needle", ids.Reverse().ToArray());
+            var expected = Enumerable.Range(0, 8).Select(i => ids[i * 8]);
+            Check(result["cards"]!.AsArray().Select(x => (string?)x!["sourceId"]).SequenceEqual(expected),
+                "global rank and stable ties across native byte-bounded batches");
+            Check((int?)result["duplicateLineageCount"] == 1 && (int?)result["sourcesWithoutText"] == 1 &&
+                (bool?)result["truncated"] == true, "global lineage, coverage and clipping");
+        });
+    }
+
+    private static void VerifyMedia(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            var anchor = new JsonObject { ["kind"] = "audio", ["startMs"] = 1000, ["endMs"] = 3000 };
+            var audio = SyntheticSource(fixture, "audio", "ＰＡＲＫＩＮＧ 주차는", "audio",
+                "synthetic audio"u8.ToArray(), "other_device", anchor.DeepClone().AsObject());
+            audio["origin"] = "own_capture";
+            audio["content"]!["purpose"] = "own_record";
+            audio["content"]!["method"] = "asr";
+            IngestSynthetic(store, audio);
+            const string article = "parking 주차 참고 글";
+            var articleBytes = Encoding.UTF8.GetBytes(article);
+            var web = SyntheticSource(fixture, "web", article, "web", articleBytes, "other_device",
+                new() { ["kind"] = "text", ["startByte"] = 0, ["endByte"] = articleBytes.Length });
+            web["origin"] = "shared";
+            IngestSynthetic(store, web);
+            var cards = Search(store, "parking　주차가", "web", "audio")["cards"]!.AsArray();
+            Check(cards.Select(x => (string?)x!["purpose"]).SequenceEqual(["own_record", "reference"]) &&
+                (string?)cards[0]!["matchOrigin"] == "extraction" && (string?)cards[1]!["visitStatus"] == "unconfirmed",
+                "own speech and web article remain distinct");
+            Check(JsonNode.DeepEquals(cards[0]!["originalAnchor"], anchor) &&
+                (string?)cards[0]!["originalAvailability"] == "other_device", "audio acquisition anchor and access");
+        });
+    }
+
+    internal static void Run(JsonObject fixture)
+    {
+        RecoveryRace(fixture);
+        VerifyCurrentRevision(fixture);
+        VerifyActiveKey(fixture);
+        VerifyLargeScope(fixture);
+        VerifyMedia(fixture);
+        Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 5 fixture groups PASS");
+    }
+
+}
