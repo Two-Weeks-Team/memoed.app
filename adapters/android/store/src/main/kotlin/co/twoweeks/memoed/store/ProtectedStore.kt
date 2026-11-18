@@ -487,7 +487,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject): Any? = transaction {
         checkGeneration(generation)
         stored("journal",runId)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") }
-        val saved=readObject("journal",runId);val source=sourceLocked(sourceId);val dead=tombstoneLocked(sourceId)!=null||(source?.let(::removed) ?: false)
+        val saved=readObject("journal",runId);val source=sourceMetadataLocked(sourceId)?.value;val dead=tombstoneLocked(sourceId)!=null||(source?.let(::removed) ?: false)
         if(saved!=null) { val state=saved.getJSONObject("state");val spec=state.getJSONObject("spec");requireStore(spec.getString("ownerId")==ownerId&&spec.getString("runId")==runId&&state.getJSONObject("source").getString("id")==sourceId,"FOREIGN_JOURNAL");if(dead) requireStore(tombstoneJournal(saved,sourceId),"SOURCE_REMOVED") }
         if(operation=="load") return@transaction saved?.let(::canonical)
         if(operation=="commit") {
