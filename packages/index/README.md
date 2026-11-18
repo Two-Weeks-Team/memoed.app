@@ -113,7 +113,9 @@ text it verifies the complete original digest and matches the stored excerpt
 against the original UTF-8 bytes. A `local` text target contains a verbatim
 quote and half-open byte and UTF-16 bounds in the original. It uses the
 original evidence span after a text correction. Only the selected text is
-returned. The host uses the ordinary 4 MiB serialized Core input bound.
+returned. The Web host passes the JSON metadata and actual original UTF-8
+bytes to the same Core policy in separate buffers with a 4 MiB bound each.
+The general JSON limit also applies to the metadata buffer.
 
 `other_device`, `missing`, `denied`, `stale` and `unverified_anchor` contain no
 target. Shared originals need current per-Source entitlement, which this local

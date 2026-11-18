@@ -439,6 +439,36 @@ async function originalOpen(vectors,wasm,core){
  });
 }
 
+async function largeOriginalOpen(vectors,wasm,core){
+ await withStore(async store=>{
+  await store.recover(authority);
+  const find=createProtectedSourceSearch({store,wasm});
+  const resolve=createProtectedOriginalResolver({store,wasm});
+  const quote='Cafe\u0301',suffix='옛😀 '+quote+' 주차';
+  const nearLimit=4*1024*1024-512;
+  const failures=[];
+  for(const [id,prefix] of [['large-plain','a'.repeat(nearLimit)],['large-escaped','"\\'.repeat(nearLimit/4)]]){
+   const original=prefix+suffix,bytes=text.encode(original),offset=prefix.length;
+   const content=invoke(core,'text_content',{sourceKind:'web',contentRevision:1,purpose:'reference',
+    text:original,range:{startByte:offset,endByte:bytes.length}}).content;
+   const source={...structuredClone(vectors.source),id,kind:'web',content,original:{
+    sha256:content.originalSha256,bytes:bytes.length,availability:'local',handle:id}};
+   await store.putOriginal({sourceId:id,handle:id,bytes});
+   await ingest(store,core,source);
+   const response=await find(spec('café',[id]));
+   const resultCard=result(response).cards[0];
+   check(resultCard?.sourceId===id,'large original search missed '+id);
+   let opened;
+   try{opened=await resolve(response.originalAccess,resultCard);}
+   catch(error){failures.push({id,bytes:bytes.length,error:String(error)});continue;}
+   check(opened.status==='local'&&opened.target.quote===quote&&opened.target.startByte===offset+8&&
+         opened.target.endByte===offset+14&&opened.target.startUtf16===offset+4&&opened.target.endUtf16===offset+9,
+         'exact original bounds near the serialized limit: '+id);
+  }
+  check(failures.length===0,'near-limit original open '+JSON.stringify(failures));
+ });
+}
+
 export async function searchRestartStage(stage){
  const {wasm}=await browserCore();
  const vectors=await fetch('/target/store-vectors.json').then(r=>r.json());
@@ -468,6 +498,8 @@ export async function searchCases(){
  try{
   await originalOpen(vectors,wasm,core);
   checks.push('search opens exact protected originals and fences correction, deletion, revocation and reopen');
+  await largeOriginalOpen(vectors,wasm,core);
+  checks.push('stored originals near the JSON limit open with exact offsets, including escaped text');
   await activeKeyGate(vectors,wasm);
   checks.push('active key loss closes read gate for an older projection and empty scope');
   await replayedCorrection(vectors,wasm,core);

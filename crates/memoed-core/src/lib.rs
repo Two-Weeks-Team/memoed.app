@@ -440,6 +440,10 @@ impl Response {
     }
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
+    decide_with_original(request, None)
+}
+
+fn decide_with_original(request: Request, original_bytes: Option<&str>) -> CoreResult<Decision> {
     let schema = match &request {
         Request::SourceInferenceSnapshot { schema_version, .. }
         | Request::SourceTransferBegin { schema_version, .. }
@@ -569,7 +573,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             current_generation,
             &source,
             &card,
-            original_text.as_deref(),
+            original_bytes.or(original_text.as_deref()),
         )
         .map(Decision::SourceOriginal),
         Request::SourceBegin { spec, .. } => {
@@ -780,6 +784,17 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
 }
 /// One UTF-8 JSON document, at most 4 MiB; always returns one bounded JSON response.
 pub fn process_json(input: &[u8]) -> Vec<u8> {
+    process_request(input, None)
+}
+
+/// Open a Source original with the JSON metadata and original UTF-8 in separate
+/// bounded buffers. JSON escaping and the Source snapshot do not consume the
+/// original's byte budget. Both transports use the same Core resolver.
+pub fn process_original_bytes(input: &[u8], original: &[u8]) -> Vec<u8> {
+    process_request(input, Some(original))
+}
+
+fn process_request(input: &[u8], original: Option<&[u8]>) -> Vec<u8> {
     let result = if input.len() > MAX_INPUT_BYTES {
         Err(ErrorCode::InputTooLarge.into())
     } else if std::str::from_utf8(input).is_err() {
@@ -787,7 +802,25 @@ pub fn process_json(input: &[u8]) -> Vec<u8> {
     } else {
         serde_json::from_slice(input)
             .map_err(|_| ErrorCode::InvalidJson.into())
-            .and_then(decide)
+            .and_then(|request| {
+                let Some(bytes) = original else {
+                    return decide(request);
+                };
+                if !matches!(
+                    request,
+                    Request::SourceOriginalResolve {
+                        original_text: None,
+                        ..
+                    }
+                ) {
+                    return Err(ErrorCode::InvalidField.into());
+                }
+                if bytes.len() > MAX_INPUT_BYTES {
+                    return Err(ErrorCode::InputTooLarge.into());
+                }
+                let text = std::str::from_utf8(bytes).map_err(|_| ErrorCode::InvalidUtf8)?;
+                decide_with_original(request, Some(text))
+            })
     };
     let response = Response::from_result(result);
     match serde_json::to_vec(&response) {

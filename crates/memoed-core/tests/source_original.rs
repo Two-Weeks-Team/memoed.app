@@ -1,4 +1,4 @@
-use memoed_core::{content::sha256, process_json};
+use memoed_core::{MAX_INPUT_BYTES, content::sha256, process_json, process_original_bytes};
 use serde_json::{Value, json};
 
 fn call(request: Value) -> Value {
@@ -109,4 +109,35 @@ fn model_times_cannot_open_an_original_without_acquisition_evidence() {
     audio["content"]["anchor"] = json!({"kind":"audio","startMs":1270,"endMs":1490});
     let open = request(&audio, "주차", "synthetic original");
     assert_eq!(call(open)["result"], json!({"status":"unverified_anchor"}));
+}
+
+#[test]
+fn raw_original_transport_retains_utf8_validation_hash_and_input_bounds() {
+    let original = "\u{feff}앞😀 Cafe\u{301} 주차 뒤";
+    let source = source(original, "Cafe\u{301} 주차", 11);
+    let request = request(&source, "café", original);
+    let expected = call(request.clone());
+    let check = |request: &Value, bytes| {
+        serde_json::from_slice::<Value>(&process_original_bytes(
+            request.to_string().as_bytes(),
+            bytes,
+        ))
+        .unwrap()
+    };
+    assert_eq!(
+        check(&request, original.as_bytes())["error"]["code"],
+        "invalid_field"
+    );
+    let mut request = request;
+    request["originalText"] = Value::Null;
+    assert_eq!(check(&request, original.as_bytes()), expected);
+    assert_eq!(
+        check(&request, b"wrong")["error"]["code"],
+        "original_mismatch"
+    );
+    assert_eq!(check(&request, &[0xff])["error"]["code"], "invalid_utf8");
+    assert_eq!(
+        check(&request, &vec![b'a'; MAX_INPUT_BYTES + 1])["error"]["code"],
+        "input_too_large"
+    );
 }

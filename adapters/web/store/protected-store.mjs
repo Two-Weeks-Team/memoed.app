@@ -88,7 +88,12 @@ export function createSourceStorePorts({store,sourceId,generation,missingSourceE
 /** Resolve a card and its originalAccess snapshot from protected search. */
 export function createProtectedOriginalResolver({store,wasm}){
  const core=createMemoedCore(wasm);
- return (access,card)=>store[resolveOriginal](access,card,core);
+ const resolve=(request,bytes)=>{
+  if(bytes===undefined)return core(request);
+  const withOriginal=createMemoedCore({process_bytes:input=>wasm.process_original_bytes(input,bytes)});
+  return withOriginal(request);
+ };
+ return (access,card)=>store[resolveOriginal](access,card,resolve);
 }
 
 class ProtectedStore {
@@ -237,18 +242,16 @@ class ProtectedStore {
    if(expectedGeneration!==currentGeneration)return {status:'stale'};
    const source=await this.#source(card.sourceId,currentGeneration);
    if(!source)return {status:'denied'};
-   const resolve=originalText=>{
+   const resolve=originalBytes=>{
     const response=core({schemaVersion:1,operation:'source_original_resolve',ownerId,
-     expectedGeneration,currentGeneration,source,card,originalText});
+     expectedGeneration,currentGeneration,source,card},originalBytes);
     assert(response?.ok===true,response?.error?.code??'ORIGINAL_RESOLUTION_FAILED');
     return response.result;
    };
-   const preflight=resolve(null);
+   const preflight=resolve();
    if(preflight.status!=='verification_required')return preflight;
    const bytes=await this.#originalBytes(source,currentGeneration);
-   // Keep a BOM as U+FEFF because the original hash and offsets include it.
-   const originalText=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
-   return resolve(originalText);
+   return resolve(bytes);
   });
  }
  async #sourceMetadata(id,expectedGeneration){
