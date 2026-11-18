@@ -269,19 +269,31 @@ class ProtectedStore {
    claim?.runId===contextId&&equal(claim.effect,effect)&&equal(saved.state.pending,effect),'UNCLAIMED_CONTEXT');
   return saved.state;
  }
+ async #commitContextReceipt(effect,root,contextId,generation,rows,signalCheck){
+  const event={type:'command_completed',effectId:effect.id,success:true,receiptId:root.handle};
+  const outcome=await this.#outcomeRow({effectId:effect.id,effect,event},contextId,generation);
+  if(outcome)rows.push(outcome);
+  // The acquired originals and recorded success cross one durable boundary.
+  signalCheck();if(rows.length)await this.#write(rows);
+  return event;
+ }
  async [storeContext](effect,contextId,generation,core,original,signalCheck){
-  const {raw,root,previous}=await this.#lock(async()=>{
+  const {raw,root,receipt}=await this.#lock(async()=>{
    signalCheck();const state=await this.#claimedContext(effect,contextId,generation);
    const validation=core({schemaVersion:1,operation:'collection_withhold_view',state});
    assert(validation?.ok===true,'INVALID_CONTEXT_STATE');
    const raw=utf8.encode(effect.manifestJson),sha256=await digest(raw);
    assert(effect.manifestSha256===sha256&&effect.manifest.contextId===contextId&&effect.manifest.ownerId===this.#owner&&
     equal(JSON.parse(effect.manifestJson),effect.manifest),'CONTEXT_BINDING_FAILED');
-   return {raw,root:{sha256,bytes:raw.byteLength,availability:'local',handle:'context-'+sha256},
-    previous:await this.#contextOriginal(contextId,generation)};
+   const root={sha256,bytes:raw.byteLength,availability:'local',handle:'context-'+sha256};
+   const previous=await this.#contextOriginal(contextId,generation);
+   if(previous){
+    assert(equal(previous,root),'CONTEXT_ORIGINAL_CONFLICT');
+    return {receipt:await this.#commitContextReceipt(effect,root,contextId,generation,[],signalCheck)};
+   }
+   return {raw,root};
   });
-  const receipt={type:'command_completed',effectId:effect.id,success:true,receiptId:root.handle};
-  if(previous){assert(equal(previous,root),'CONTEXT_ORIGINAL_CONFLICT');return receipt;}
+  if(receipt)return receipt;
   const files=[];
   for(const asset of [...effect.manifest.audio,...effect.manifest.images.map(image=>image.asset)]){
    signalCheck();files.push({asset,bytes:ownedBytes(await original(asset.handle))});
@@ -289,7 +301,10 @@ class ProtectedStore {
   return this.#lock(async()=>{
    signalCheck();await this.#claimedContext(effect,contextId,generation);
    const committed=await this.#contextOriginal(contextId,generation);
-   if(committed){assert(equal(committed,root),'CONTEXT_ORIGINAL_CONFLICT');return receipt;}
+   if(committed){
+    assert(equal(committed,root),'CONTEXT_ORIGINAL_CONFLICT');
+    return this.#commitContextReceipt(effect,root,contextId,generation,[],signalCheck);
+   }
    assert(!await this.#sourceMetadata(contextId,generation),'CONTEXT_SOURCE_ALREADY_EXISTS');
    const rows=[],written=new Map();
    for(const {asset,bytes} of [...files,{asset:root,bytes:raw}]){
@@ -305,7 +320,7 @@ class ProtectedStore {
      asset.mimeType?.startsWith('image/')?contextImageMaxBytes:undefined));
    }
    rows.push(await this.#seal('context_manifest',contextId,1,generation,utf8.encode(canonical(root)),contextId));
-   signalCheck();await this.#write(rows);return receipt;
+   return this.#commitContextReceipt(effect,root,contextId,generation,rows,signalCheck);
   });
  }
  async [resolveOriginal](access,card,core){
@@ -632,6 +647,11 @@ class ProtectedStore {
   const response=evaluate(sources,indexed);
   return response?.ok===true?{...response,originalAccess:{ownerId:this.#owner,generation}}:response;
  }));}
+ async #outcomeRow(input,sourceId,generation){
+  const prior=await this.#scoped('outcome',input.effectId,sourceId);
+  if(prior){assert(equal(prior,input),'OUTCOME_CONFLICT');return null;}
+  return this.#seal('outcome',input.effectId,1,generation,utf8.encode(JSON.stringify(input)),sourceId);
+ }
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
  collectionJournal(contextId,generation){opaque(contextId);revision(generation);return new SourceJournal(this,contextId,contextId,generation,true);}
  async journalOperation(operation,runId,sourceId,generation,input,collection=false){input=structuredClone(input);return this.#lock(async()=>{
@@ -665,9 +685,8 @@ class ProtectedStore {
    const claimed=await this.#scoped('claim',effectId,sourceId);
    assert(saved&&claimed?.runId===runId&&equal(claimed.effect,input.effect),'UNCLAIMED_OR_DIFFERENT_EFFECT');
    if(dead)assert(saved&&tombstoneJournal(saved,sourceId),'SOURCE_REMOVED');
-   const prior=await this.#scoped('outcome',effectId,sourceId);
-   if(prior){assert(equal(prior,input),'OUTCOME_CONFLICT');return;}
-   await this.#write([await this.#seal('outcome',effectId,1,m.generation,utf8.encode(JSON.stringify(input)),sourceId)]);return;
+   const row=await this.#outcomeRow(input,sourceId,m.generation);
+   if(row)await this.#write([row]);return;
   }
   if(operation==='loadOutcome'){
    const out=await this.#scoped('outcome',effectId,sourceId);

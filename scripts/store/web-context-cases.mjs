@@ -40,10 +40,11 @@ function wav(period){
  return bytes;
 }
 
-async function largePng(){
+async function png(large){
  const canvas=new OffscreenCanvas(2,2);
  canvas.getContext('2d').fillRect(0,0,2,2);
  const original=new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+ if(!large)return original;
  const start=original.length-12,extra=64*1024*1024;
  const bytes=new Uint8Array(original.length+extra+12),view=new DataView(bytes.buffer);
  bytes.set(original.subarray(0,start));
@@ -60,17 +61,19 @@ async function largePng(){
  return bytes;
 }
 
-async function recoverFinalStore(database,store,wasm,core){
- const contextId='large-admitted-image',targetId='fixture-screen',handle='fixture-large-image';
- const bytes=await largePng(),hash=await sha(bytes);
- let now=1000,attempts=0,effectId;
+async function recoverFinalStore(database,store,wasm,core,beforeOutcome){
+ const contextId=beforeOutcome?'mixed-before-outcome':'image-after-outcome',targetId='fixture-screen';
+ const handle=contextId+'-image',audioHandle=contextId+'-audio';
+ const bytes=await png(beforeOutcome),hash=await sha(bytes),audio=wav(32),audioHash=await sha(audio);
+ let now=1000,attempts=0,effectId,started;
  const clock=()=>now;
  const spec={runId:contextId,ownerId,clockDomain,pressedAtMs:1000,stopAtMs:10000,scopeDigest:'fixture-image',
-  permissionEpoch:8,targets:[targetId],audioAllowed:false,imagesAllowed:true,eventsAllowed:false};
+  permissionEpoch:8,targets:[targetId],audioAllowed:beforeOutcome,imagesAllowed:true,eventsAllowed:false};
  const acquisition={async execute(effect){
   if(effect.kind==='capture_frame')return {type:'frame_received',effectId:effect.id,asset:{assetId:'large-image',handle,
    sha256:hash,bytes:bytes.length,mimeType:'image/png',timing:{rawClockDomain:clockDomain,rawTicks:'2210',rawUnit:'ms',
     mappingId:'fixture-image-map',mappedClockDomain:clockDomain,verified:true,lowerMs:2210,upperMs:2210}}};
+  if(effect.kind==='start_acquisition')started=effect.id;
   return {type:'command_completed',effectId:effect.id,success:true,receiptId:'fixture-'+effect.kind};
  }};
  const captureAuthority=async()=>{
@@ -78,10 +81,15 @@ async function recoverFinalStore(database,store,wasm,core){
   return {ownerId,scopeDigest,permissionEpoch,targets,audioAllowed,imagesAllowed,eventsAllowed,observedAtMs:now,revoked:false};
  };
  const ports=protectedStore.createProtectedCollectionStorePorts({store,wasm,contextId,generation:1,
-  acquisition:{...acquisition,authority:captureAuthority},original:async()=>bytes});
+  acquisition:{...acquisition,authority:captureAuthority},original:async id=>id===audioHandle?audio:bytes});
  const journal=store.collectionJournal(contextId,1),commit=journal.commit.bind(journal);
+ const recordOutcome=journal.recordOutcome.bind(journal);
+ journal.recordOutcome=(effect,event)=>{
+  if(beforeOutcome&&effect.kind==='store_context'&&event.success)throw Error('SIMULATED_BEFORE_JOURNAL_OUTCOME');
+  return recordOutcome(effect,event);
+ };
  journal.commit=(expected,value)=>{
-  if(value.view.saved)throw Error('SIMULATED_AFTER_DURABLE_OUTCOME');
+  if(!beforeOutcome&&value.view.saved)throw Error('SIMULATED_AFTER_DURABLE_OUTCOME');
   return commit(expected,value);
  };
  const runtime=createMemoedCollection({core,journal,clock,clockDomain,ports:{...ports,execute(effect,context){
@@ -95,20 +103,37 @@ async function recoverFinalStore(database,store,wasm,core){
  now=2000;await runtime.send({type:'tick'});await runtime.run();
  now=2200;await runtime.send({type:'request_frame',targetId});
  now=2220;await runtime.run();
+ if(beforeOutcome){
+  await rejects(()=>store.putOriginal({sourceId:'ordinary-size-cap',handle:'ordinary-size-cap',bytes}),'PAYLOAD_TOO_LARGE');
+  now=2400;await runtime.send({type:'audio_received',startEffectId:started,asset:{assetId:'mixed-audio',handle:audioHandle,
+   sha256:audioHash,bytes:audio.length,mimeType:'audio/wav',timing:{rawClockDomain:clockDomain,rawTicks:'2100',rawUnit:'ms',
+    mappingId:'fixture-audio-map',mappedClockDomain:clockDomain,verified:true,lowerMs:2100,upperMs:2350}}});
+ }
  now=2500;await runtime.send({type:'release'});await runtime.run();
  await runtime.send({type:'retry_save'});await runtime.run();
- await runtime.send({type:'retry_save'});await rejects(()=>runtime.run(),'SIMULATED_AFTER_DURABLE_OUTCOME');
+ check(attempts===2&&!await store.contextOriginal(contextId),'failed Store attempt published provenance');
+ await runtime.send({type:'retry_save'});
+ await rejects(()=>runtime.run(),beforeOutcome?'SIMULATED_BEFORE_JOURNAL_OUTCOME':'SIMULATED_AFTER_DURABLE_OUTCOME');
  const outcome=await journal.loadOutcome(effectId,'store_context');
- check(attempts===3&&outcome?.success&&!!await store.contextOriginal(contextId),'last Store success was not durable');
+ check(attempts===3&&!!await store.contextOriginal(contextId),'last Store original was not durable');
  const reopened=await protectedStore.openProtectedStore({database,ownerId});
  try{
   now=5;
+  let reexecutions=0;
   const restored=createMemoedCollection({core,journal:reopened.collectionJournal(contextId,1),clock,clockDomain:'new-fixture-clock',
-   ports:{authority:captureAuthority,execute(){throw Error('RESTORE_REEXECUTED_CAPTURE');}}});
+   ports:{authority:captureAuthority,execute(){reexecutions++;throw Error('RESTORE_REEXECUTED_CAPTURE');}}});
   await restored.restore(contextId);await restored.run();
-  check(restored.view.saved&&restored.state.storeReceipt===outcome.receiptId,'restore lost an already durable Store success');
   const recovered=await reopened.stagedOriginal(handle);
   check(recovered.length===bytes.length&&await sha(recovered)===hash,'admitted image was not preserved');
+  if(beforeOutcome){
+   const recoveredAudio=await reopened.stagedOriginal(audioHandle);
+   check(await sha(recoveredAudio)===audioHash,'mixed WAV did not survive StoreContext');
+   const decoded=await new OfflineAudioContext(1,4000,16000).decodeAudioData(recoveredAudio.buffer);
+   check(decoded.length===4000&&decoded.duration===.25,'mixed WAV extent changed');
+  }
+  check(restored.view.saved&&outcome?.success&&restored.state.storeReceipt===outcome.receiptId&&reexecutions===0,
+   'restore lost a durable Store success '+JSON.stringify({beforeOutcome,phase:restored.view.phase,hasOutcome:!!outcome,
+    retrySave:restored.view.canRetrySave,reexecutions,imageBytes:recovered.length,mixedWavVerified:beforeOutcome}));
  }finally{reopened.close();}
 }
 
@@ -233,8 +258,10 @@ export async function contextAudioCases(){
     !await record(database,'original',memberHandle)&&!await record(database,'journal',id),'purged Context material persisted '+id);
   }
   checks.push('durable delete and revoke remove the ContextSet marker, bytes and Collection journal');
-  await recoverFinalStore(database,store,wasm,core);
-  checks.push('admitted image beyond 64 MiB and the final durable Store receipt survive reopen');
+  await recoverFinalStore(database,store,wasm,core,false);
+  checks.push('final Store outcome survives reopening before state publication');
+  await recoverFinalStore(database,store,wasm,core,true);
+  checks.push('mixed large PNG and WAV survive reopening before ordinary outcome publication');
   return {passed:checks.length,failed:0,checks};
  }catch(error){return {passed:checks.length,failed:1,checks,error:String(error?.stack??error)};}
  finally{
