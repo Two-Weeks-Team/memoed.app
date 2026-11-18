@@ -684,13 +684,15 @@ class RecoveryTests : InstrumentationTestCase() {
         val blob=File(store.root,"Media").listFiles()!!.single()
         val initial=android.system.Os.lstat(blob.path)
         assertEquals(0x180,initial.st_mode and 0x1ff)
+        // API 26 exposes ctime in whole seconds, so cross a timestamp boundary.
+        android.os.SystemClock.sleep(1_100)
         assertNull(store.source("unrelated-c4"))
         val run="journal-c4"
         val payload=obj("state" to obj("revision" to 1,"source" to obj("id" to "unrelated-c4"),"spec" to obj("runId" to run,"ownerId" to "owner-synthetic"))).toString()
         assertTrue(store.journal(run,"unrelated-c4",1).commit(0,payload))
         store.recover(authority(2,16))
-        val after=android.system.Os.lstat(blob.path).st_ctim
-        assertEquals("unrelated operations rewrote the original's file metadata",initial.st_ctim.tv_sec to initial.st_ctim.tv_nsec,after.tv_sec to after.tv_nsec)
+        val after=android.system.Os.lstat(blob.path)
+        assertEquals("unrelated operations rewrote the original's file metadata",initial.st_ctime,after.st_ctime)
         assertTrue(store.stagedOriginal("original-c4")!!.contentEquals(original))
         store.close()
 
@@ -712,6 +714,21 @@ class RecoveryTests : InstrumentationTestCase() {
         reopened.deleteAll()
         assertFalse(blob.exists())
         checkDatabases()
+    }
+
+    fun testC4ReopenRepairsExistingCacheBeforeSQLiteOpen() = withCase { context ->
+        fixtureStore(context).close()
+        val cache=File(context.noBackupFilesDir,"MemoedStore/cache.sqlite")
+        val inode=android.system.Os.stat(cache.path).st_ino
+        // The old multi-step protection could stop between removing and restoring access.
+        android.system.Os.chmod(cache.path,0)
+        assertEquals(0,android.system.Os.stat(cache.path).st_mode and 0x1ff)
+
+        val reopened=fixtureStore(context)
+        val repaired=android.system.Os.stat(cache.path)
+        assertEquals(inode,repaired.st_ino)
+        assertEquals(0x180,repaired.st_mode and 0x1ff)
+        reopened.recover(authority())
     }
 
     fun testC4UnrelatedMissingTempCannotHideCommitResultOrActionError() = withCase { context ->

@@ -101,7 +101,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private fun tables(connection: SQLiteDatabase) = connection.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",null).use { c -> buildSet { while(c.moveToNext()) add(c.getString(0)) } }
     private fun verifyIntegrity(connection: SQLiteDatabase) = connection.rawQuery("PRAGMA quick_check",null).use { requireStore(it.moveToFirst()&&it.getString(0)=="ok","DATABASE_CORRUPT") }
     private fun openCache() {
-        cache=database(File(privateRoot,"cache.sqlite"))
+        val file=File(privateRoot,"cache.sqlite")
+        // An interrupted legacy chmod can leave existing cache files unreadable.
+        if(file.exists()) protect(file)
+        protectExistingSidecars(file)
+        cache=database(file)
         val existing=tables(cache)
         requireStore(existing.isEmpty()||existing==setOf("records"),"CACHE_CORRUPT")
         if(existing.isEmpty()) cache.execSQL(recordSchema)
@@ -147,10 +151,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         // databases and may recreate them before opening the read gate.
         for(file in listOf(File(root,"main.sqlite"),File(privateRoot,"cache.sqlite"),File(privateRoot,"nonce.sqlite"))) {
             protect(file)
-            for(suffix in listOf("-wal","-shm","-journal")) {
-                val sidecar=File(file.path+suffix)
-                if(sidecar.exists()) protect(sidecar)
-            }
+            protectExistingSidecars(file)
+        }
+    }
+    private fun protectExistingSidecars(file: File) {
+        for(suffix in listOf("-wal","-shm","-journal")) {
+            val sidecar=File(file.path+suffix)
+            if(sidecar.exists()) protect(sidecar)
         }
     }
     private fun meta(key: String): String? = db.rawQuery("SELECT v FROM meta WHERE k=?",arrayOf(key)).use { if(it.moveToFirst()) it.getString(0) else null }
