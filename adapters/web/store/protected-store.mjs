@@ -213,10 +213,26 @@ class ProtectedStore {
   const row=await this.#read('original',source.original.handle);assert(row&&row.sourceId===sourceId,'ORIGINAL_MISSING');
   assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
  });}
- async #source(id){
-  opaque(id);const source=await this.#json('source',id);if(!source)return null;
+ async #sourceMetadata(id,expectedGeneration){
+  opaque(id);const row=await this.#read('source',id);if(!row)return null;
+  const source=JSON.parse(decode.decode(row.bytes));
   assert(source.ownerId===this.#owner&&source.id===id,'FOREIGN_SOURCE');
-  source.content=await this.#json('interpretation',id);source.correction=await this.#json('correction',id);return source;
+  assert(row.sourceId===id&&row.rowRevision===source.rowRevision&&
+         (expectedGeneration===undefined||row.generation===expectedGeneration),'RECORD_BINDING_FAILED');
+  return {row,source};
+ }
+ async #source(id,expectedGeneration){
+  const metadata=await this.#sourceMetadata(id,expectedGeneration);
+  if(!metadata)return null;
+  const {row,source}=metadata;
+  for(const [kind,field] of [['interpretation','content'],['correction','correction']]){
+   const layer=await this.#read(kind,id);
+   // These envelopes are committed with the Source at the same revision.
+   assert(!layer||(layer.sourceId===id&&layer.rowRevision===row.rowRevision&&layer.generation===row.generation),
+          'RECORD_BINDING_FAILED');
+   source[field]=layer?JSON.parse(decode.decode(layer.bytes)):null;
+  }
+  return source;
  }
  async source(id){return this.#lock(async()=>{await this.#available();const source=await this.#source(id);return source&&await this.#tombstone(id)&&!removed(source)?null:source;});}
  async #receipt(key,fingerprint,sourceId,targetId){
@@ -391,7 +407,8 @@ class ProtectedStore {
   if(m.deleting){await this.#erase();m=await this.#meta();checkRecovery();}
   await this.#putMeta({...m,ready:false,recoverySequence:sequence,recoveryDigest:snapshotDigest});
   for(const tombstone of normalized){
-   opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);const s=await this.#source(tombstone.sourceId);
+   opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);
+   const s=(await this.#sourceMetadata(tombstone.sourceId))?.source;
    assert(!s||tombstone.sourceEpoch>=s.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
    const prior=await this.#tombstone(tombstone.sourceId);
    if(prior&&tombstone.sourceEpoch<prior.sourceEpoch){
@@ -432,16 +449,53 @@ class ProtectedStore {
   m=await this.#meta();await this.#putMeta({...m,sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
   return {ready:true,sequence,generation:m.generation};
  });}
+ async #searchReady(){
+  const meta=await this.#meta();
+  assert(!this.#recovering&&meta.ready&&!meta.deleting,'SEARCH_NOT_READY');
+  validKey(await this.#get('keys',[this.#owner,meta.activeKey]));
+  return revision(meta.generation);
+ }
+ async #searchableSource(id,generation){
+  if(await this.#tombstone(id))return null;
+  const source=await this.#source(id,generation);
+  return source&&!removed(source)&&source.status!=='hidden'?source:null;
+ }
+ async #currentProjection(source,generation){
+  const row=await this.#get('cache',this.#recordKey('projection',source.id));
+  if(!row||row.generation!==generation||row.rowRevision!==source.rowRevision)return null;
+  assert(row.kind==='projection'&&row.id===source.id&&row.sourceId===source.id,'RECORD_BINDING_FAILED');
+  const projection=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+  assert(projection.sourceId===source.id,'RECORD_BINDING_FAILED');
+  return projection.indexable===true&&equal(version(source),version(projection))?projection:null;
+ }
  async projections(){return this.#lock(async()=>{
-  const m=await this.#meta();assert(!this.#recovering&&m.ready,'SEARCH_NOT_READY');const result=[];
-  for(const row of await this.#all('cache')){
-   const source=await this.#source(row.sourceId);
-   if(!source||removed(source)||await this.#tombstone(row.sourceId)||source.status==='hidden'||row.generation!==m.generation||row.rowRevision!==source.rowRevision)continue;
-   const value=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
-   if(equal(version(source),{rowRevision:value.rowRevision,contentRevision:value.contentRevision,sourceEpoch:value.sourceEpoch})&&value.indexable)result.push(value);
-  }return result;
+  const generation=await this.#searchReady();
+  const keys=await this.#tx(['cache'],'readonly',(t,done)=>{
+   const q=t.objectStore('cache').getAllKeys(keyPrefix([this.#owner,'projection']));
+   q.onsuccess=()=>done(q.result.filter(key=>this.#ownsRecordKey(key)));
+  });
+  const result=[];
+  for(const [,,id] of keys){
+   const source=await this.#searchableSource(id,generation);
+   if(!source)continue;
+   const projection=await this.#currentProjection(source,generation);
+   if(projection)result.push(projection);
+  }
+  return result;
  });}
- projectionIndex(){return new ProjectionIndex(this);}
+ projectionIndex(){return new ProjectionIndex(this,(scope,evaluate)=>this.#lock(async()=>{
+  const generation=await this.#searchReady();
+  const sources=[],indexed=[];
+  for(const id of scope){
+   const source=await this.#searchableSource(id,generation);
+   if(!source)continue;
+   sources.push(source);
+   if(await this.#currentProjection(source,generation))indexed.push({source,version:version(source)});
+  }
+  // WebCrypto awaits cannot share one active IndexedDB transaction. The
+  // database's Web Lock serializes each scoped read and Core evaluation with writes.
+  return evaluate(sources,indexed);
+ }));}
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
  async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
   opaque(runId);opaque(sourceId);const m=await this.#meta(),s=await this.#source(sourceId);
@@ -496,7 +550,8 @@ class ProtectedStore {
   const rows=[];
   for(const sourceId of new Set(records.filter(r=>r.kind!=='sentinel').map(r=>r.sourceId))){
    if(await this.#tombstone(sourceId))continue;
-   const source=await this.#source(sourceId);
+   // Erase can purge unusable text layers using the authenticated Source stamp.
+   const source=(await this.#sourceMetadata(sourceId))?.source;
    const marker={sourceId,rowRevision:revision((source?.rowRevision??0)+1),contentRevision:source?.contentRevision??1,sourceEpoch:revision((source?.sourceEpoch??0)+1),serverSequence:null};
    rows.push(await this.#seal('tombstone',sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),sourceId));
   }

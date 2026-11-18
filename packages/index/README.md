@@ -78,3 +78,21 @@ across scopes of up to 128 sources.
 
 The product minimum is Windows 11 build 26100 x64. The Store's native fixture
 is run by the existing Windows CI with the pinned .NET 11.0.100 SDK.
+
+## Protected Web Store
+
+`createProtectedSourceSearch({store, wasm})` connects an open IndexedDB
+Store to the initialized WebAssembly Core. The Store holds its database Web
+Lock through scoped reads, encrypted projection authentication, candidate
+selection and final Core evaluation. This orders the search against Store
+recovery, mutations and purge across cooperating browser contexts.
+
+A query-local inverted index records postings for the common Core's query
+keys. It unions variants within a word and intersects different words. The
+Store reads only requested Source descriptors and projection keys and keeps
+the existing encrypted records and cache. Search postings are never stored.
+
+The Web adapter applies the same limits of 128 sources and 4 MiB serialized
+Core input, with up to eight sources per request. Core merges final ranking,
+lineage, coverage, revision and original offsets. The host requires a secure
+context with IndexedDB, WebCrypto, Web Locks and WebAssembly.
