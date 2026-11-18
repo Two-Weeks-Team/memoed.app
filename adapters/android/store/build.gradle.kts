@@ -19,10 +19,27 @@ dependencyLocking { lockAllConfigurations(); lockMode = LockMode.STRICT }
 abstract class GenerateStoreFixtures @javax.inject.Inject constructor(private val files: org.gradle.api.file.FileSystemOperations) : DefaultTask() {
     @get:InputFile abstract val inputFile: RegularFileProperty
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
-    @TaskAction fun generate() { files.sync { from(inputFile); into(outputDirectory) } }
+    @get:Input abstract val subdirectory: Property<String>
+    init { subdirectory.convention("") }
+    @TaskAction fun generate() { files.sync { from(inputFile) { into(subdirectory.get()) }; into(outputDirectory) } }
 }
 val fixtureVectors = tasks.register<GenerateStoreFixtures>("prepareStoreVectors") {
     inputFile.set(file("../../../target/store-vectors.json"))
     outputDirectory.set(layout.buildDirectory.dir("generated/store-fixtures"))
 }
-androidComponents.onVariants { variant -> variant.androidTest?.sources?.assets?.addGeneratedSourceDirectory(fixtureVectors) { it.outputDirectory } }
+val fixtureCoreBridge = tasks.register<GenerateStoreFixtures>("prepareStoreCoreBridge") {
+    inputFile.set(file("../example/memoed/MemoedCore.java"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/store-core-bridge"))
+}
+val fixtureCoreBinary = tasks.register<GenerateStoreFixtures>("prepareStoreCoreBinary") {
+    inputFile.set(file("../../../target/aarch64-linux-android/debug/libmemoed_jni.so"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/store-core-binary"))
+    subdirectory.set("arm64-v8a")
+}
+androidComponents.onVariants { variant ->
+    variant.androidTest?.sources?.apply {
+        assets?.addGeneratedSourceDirectory(fixtureVectors) { it.outputDirectory }
+        java?.addGeneratedSourceDirectory(fixtureCoreBridge) { it.outputDirectory }
+        jniLibs?.addGeneratedSourceDirectory(fixtureCoreBinary) { it.outputDirectory }
+    }
+}

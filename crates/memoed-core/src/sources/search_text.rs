@@ -1,3 +1,4 @@
+use crate::{CoreResult, ErrorCode, content::sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::{
@@ -72,6 +73,30 @@ fn forms(word: &str) -> impl Iterator<Item = &str> {
     std::iter::once(word).chain(without_particle(word))
 }
 
+fn distinct_words(text: &str) -> BTreeSet<String> {
+    let mut terms = BTreeSet::new();
+    words(text, |key, _| {
+        terms.insert(key.to_owned());
+    });
+    terms
+}
+
+/// An OR group per distinct word. Prefixing fixed-width digests makes every
+/// key a single ASCII FTS token, regardless of the host SQLite tokenizer.
+pub(crate) fn source_search_terms(text: &str) -> CoreResult<Vec<Vec<String>>> {
+    if text.len() > 32_768 {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    Ok(distinct_words(text)
+        .iter()
+        .map(|word| {
+            forms(word)
+                .map(|form| format!("m{}", sha256(form.as_bytes())))
+                .collect()
+        })
+        .collect())
+}
+
 #[derive(Clone, Default)]
 struct TermMatches {
     count: u32,
@@ -85,10 +110,7 @@ pub(super) struct SearchTerms {
 
 impl SearchTerms {
     pub(super) fn new(query: &str) -> Self {
-        let mut terms = BTreeSet::new();
-        words(query, |key, _| {
-            terms.insert(key.to_owned());
-        });
+        let terms = distinct_words(query);
         let matches = vec![TermMatches::default(); terms.len()];
         let mut term_indices = BTreeMap::<_, Vec<_>>::new();
         for (index, term) in terms.iter().enumerate() {

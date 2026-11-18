@@ -73,8 +73,8 @@ pub struct SourceSearchCard {
     pub place_id: Option<String>,
     pub score: u32,
 }
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceSearchResult {
     pub status: SearchStatus,
     pub cards: Vec<SourceSearchCard>,
@@ -226,6 +226,60 @@ pub fn search_sources(
             score,
         });
     }
+    Ok(finish_search(result, spec.limit))
+}
+
+/// Aggregate untruncated Core results from partitions of one already
+/// authorized Store snapshot. Results are inputs to ranking, not authority.
+pub(crate) fn merge_search_batches(
+    limit: usize,
+    batches: Vec<SourceSearchResult>,
+) -> CoreResult<SourceSearchResult> {
+    if !(1..=8).contains(&limit) || !(1..=16).contains(&batches.len()) {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    fn blocked(status: SearchStatus) -> Option<SearchStatus> {
+        match status {
+            SearchStatus::NeedsQuery | SearchStatus::NeedsTimeResolution => Some(status),
+            _ => None,
+        }
+    }
+    let blocked_status = blocked(batches[0].status);
+    let mut result = SourceSearchResult {
+        status: blocked_status.unwrap_or(SearchStatus::NoMatches),
+        cards: vec![],
+        unknown_time_count: 0,
+        sources_without_text: 0,
+        duplicate_lineage_count: 0,
+        rejected_index_hits: 0,
+        truncated: false,
+    };
+    for batch in batches {
+        let has_matches = !batch.cards.is_empty();
+        if batch.truncated
+            || batch.cards.len() > 8
+            || batch.unknown_time_count > 8
+            || batch.sources_without_text > 8
+            || batch.duplicate_lineage_count > 8
+            || batch.rejected_index_hits > 256
+            || blocked(batch.status) != blocked_status
+            || (batch.status == SearchStatus::Matches) != has_matches
+        {
+            return Err(ErrorCode::InvalidField.into());
+        }
+        result.cards.extend(batch.cards);
+        result.unknown_time_count += batch.unknown_time_count;
+        result.sources_without_text += batch.sources_without_text;
+        result.duplicate_lineage_count += batch.duplicate_lineage_count;
+        result.rejected_index_hits += batch.rejected_index_hits;
+    }
+    if result.rejected_index_hits > 256 {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    Ok(finish_search(result, limit))
+}
+
+fn finish_search(mut result: SourceSearchResult, limit: usize) -> SourceSearchResult {
     result.cards.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
@@ -240,12 +294,12 @@ pub fn search_sources(
             false
         }
     });
-    result.truncated = result.cards.len() > spec.limit;
-    result.cards.truncate(spec.limit);
+    result.truncated = result.cards.len() > limit;
+    result.cards.truncate(limit);
     if !result.cards.is_empty() {
         result.status = SearchStatus::Matches;
     }
-    Ok(result)
+    result
 }
 
 /// Prefer the complete body when it fits, otherwise keep the first match in
