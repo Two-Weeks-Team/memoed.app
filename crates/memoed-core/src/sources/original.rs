@@ -3,11 +3,17 @@ use super::{
     OriginalAvailability, SearchMatchOrigin, SourceDescriptor, SourceOrigin, SourceSearchCard,
     SourceStatus, SourceVersion, opaque_id, revision, validate_source,
 };
-use crate::{CoreResult, ErrorCode, MAX_INPUT_BYTES, content::EvidenceAnchor, content::sha256};
+use crate::{
+    CoreResult, ErrorCode, MAX_INPUT_BYTES, SourceKind, content::EvidenceAnchor, content::sha256,
+};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum OriginalResolution {
     Denied,
     Stale,
@@ -15,7 +21,15 @@ pub enum OriginalResolution {
     Missing,
     UnverifiedAnchor,
     VerificationRequired,
-    Local { target: OriginalTarget },
+    ContextMemberRequired {
+        handle: String,
+        bytes: u64,
+        sha256: String,
+        pending_target: OriginalTarget,
+    },
+    Local {
+        target: OriginalTarget,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -31,6 +45,12 @@ pub enum OriginalTarget {
         start_utf16: usize,
         end_utf16: usize,
         quote: String,
+    },
+    ContextAudio {
+        asset_id: String,
+        clock_domain: String,
+        start_ms: u32,
+        end_ms: u32,
     },
 }
 
@@ -80,6 +100,31 @@ pub fn resolve_original(
         OriginalAvailability::Missing => return Ok(OriginalResolution::Missing),
         OriginalAvailability::Local => {}
     }
+    if let (
+        &EvidenceAnchor::Audio { start_ms, end_ms },
+        SourceKind::Capture,
+        SourceOrigin::OwnCapture,
+    ) = (&content.anchor, &source.kind, source.origin)
+    {
+        let match_origin = if source.correction.is_some() {
+            SearchMatchOrigin::UserCorrection
+        } else {
+            SearchMatchOrigin::Extraction
+        };
+        if card.match_origin != match_origin || card.original_text_range.is_some() {
+            return Err(ErrorCode::OriginalMismatch.into());
+        }
+        if original.bytes > MAX_INPUT_BYTES as u64 {
+            return Err(ErrorCode::InputTooLarge.into());
+        }
+        return match original_text {
+            Some(text) => {
+                verify_bytes(original, text)?;
+                super::context_audio::select(source, text, start_ms, end_ms)
+            }
+            None => Ok(OriginalResolution::VerificationRequired),
+        };
+    }
     let EvidenceAnchor::Text {
         start_byte,
         end_byte,
@@ -105,10 +150,8 @@ pub fn resolve_original(
     let Some(text) = original_text else {
         return Ok(OriginalResolution::VerificationRequired);
     };
-    if text.len() as u64 != original.bytes
-        || sha256(text.as_bytes()) != original.sha256
-        || text.get(start..end) != Some(content.body.as_str())
-    {
+    verify_bytes(original, text)?;
+    if text.get(start..end) != Some(content.body.as_str()) {
         return Err(ErrorCode::OriginalMismatch.into());
     }
     let start_utf16 = text[..selected.start].encode_utf16().count();
@@ -122,6 +165,13 @@ pub fn resolve_original(
             quote: quote.into(),
         },
     })
+}
+
+fn verify_bytes(original: &super::OriginalDescriptor, text: &str) -> CoreResult<()> {
+    if text.len() as u64 != original.bytes || sha256(text.as_bytes()) != original.sha256 {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    Ok(())
 }
 
 fn text_selection(

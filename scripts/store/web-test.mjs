@@ -44,6 +44,7 @@ try {
   const m=await import('/scripts/store/web-search-cases.mjs');
   return m.searchCases();
  });
+ const contextAudio=focused?null:await page.evaluate(async()=>(await import('/scripts/store/web-context-cases.mjs')).contextAudioCases());
  const result=focused?{passed:0,failed:0,checks:[]}:await page.evaluate(async()=>await globalThis.storeTests());
  if(!focused)assert.ok(result.passed>=1,'empty suite');
  const browser=context.browser()?.version();
@@ -69,8 +70,9 @@ try {
   fresh=await context.newPage();await fresh.goto(`http://127.0.0.1:${server.address().port}/scripts/store/web-tests.html`);
   initializationProcessStages.push(await fresh.evaluate(async value=>{const m=await import('/scripts/store/web-initialization-cases.mjs');return m.finishInitializationInterruption(value);},stage));
  }
- const output={browser,...result,initialization,authority,inputOwnership,search,coreExecution:{binarySha256:createHash('sha256').update(await readFile(coreBinary)).digest('hex'),calls:coreCalls},restartedProcessStages:stages,initializationProcessStages};console.log(JSON.stringify(output));
+ const output={browser,...result,initialization,authority,inputOwnership,search,contextAudio,coreExecution:{binarySha256:createHash('sha256').update(await readFile(coreBinary)).digest('hex'),calls:coreCalls},restartedProcessStages:stages,initializationProcessStages};console.log(JSON.stringify(output));
  if(search)assert.equal(search.failed,0,JSON.stringify(search,null,2));
+ if(contextAudio)assert.equal(contextAudio.failed,0,JSON.stringify(contextAudio,null,2));
  assert.equal(inputOwnership.failed,0,JSON.stringify(output,null,2));
  assert.equal(authority.failed,0,JSON.stringify(output,null,2));
  assert.equal(result.failed,0,JSON.stringify(output,null,2));assert.equal(initialization.failed,0,JSON.stringify(output,null,2));assert.ok(initializationProcessStages.every(x=>x.passed),JSON.stringify(output,null,2));
