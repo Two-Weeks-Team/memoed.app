@@ -18,8 +18,14 @@ public sealed class KeyStore(string root, string scope)
     [DllImport("crypt32.dll", SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)] private static extern bool CryptUnprotectData(ref Blob input, IntPtr description, ref Blob entropy, IntPtr reserved, IntPtr prompt, uint flags, out Blob output);
     [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
+#if DEBUG
+    internal static Action<string>? ObserveFixtureProtection;
+#endif
     public static void ProtectPath(string path)
     {
+#if DEBUG
+        ObserveFixtureProtection?.Invoke(path);
+#endif
         var sid=WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("WINDOWS_USER_REQUIRED");
         if(Directory.Exists(path)) {
             var security=new DirectorySecurity();security.SetAccessRuleProtection(true,false);security.SetOwner(sid);
