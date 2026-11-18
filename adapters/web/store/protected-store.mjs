@@ -1,6 +1,7 @@
 import {utf8,decode,digest,opaque,revision,canonical,newKey,validKey,encrypt,decrypt} from './key-store.mjs';
 import {SourceJournal} from './source-journal.mjs';
 import {ProjectionIndex} from './projection-index.mjs';
+import {createMemoedCore} from '../memoed.mjs';
 
 const STORES=['meta','keys','records','cache','nonces'];
 const SOURCE_INDEX='byOwnerSource';
@@ -11,6 +12,7 @@ const removed=source=>['deleted','access_revoked'].includes(source.status);
 const version=s=>s?({rowRevision:s.rowRevision,contentRevision:s.contentRevision,sourceEpoch:s.sourceEpoch}):null;
 const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
+const resolveOriginal=Symbol('resolveOriginal');
 // Copy the accepted view, including its offset/length. Invalid inputs retain
 // their normal validation path; no caller-owned backing buffer crosses await.
 const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
@@ -81,6 +83,12 @@ export function createSourceStorePorts({store,sourceId,generation,missingSourceE
   async authority(){return store.authority(sourceId,missingSourceEpoch,clock());},
   async execute(effect,context){effect=structuredClone(effect);signal?.throwIfAborted();context?.signal?.throwIfAborted();const originalBytes=effect.kind==='stage_original'?ownedBytes(await original(effect.original.handle)):undefined;signal?.throwIfAborted();context?.signal?.throwIfAborted();return store.execute(effect,{sourceId,generation,originalBytes});}
  };
+}
+
+/** Resolve a card and its originalAccess snapshot from protected search. */
+export function createProtectedOriginalResolver({store,wasm}){
+ const core=createMemoedCore(wasm);
+ return (access,card)=>store[resolveOriginal](access,card,core);
 }
 
 class ProtectedStore {
@@ -210,9 +218,39 @@ class ProtectedStore {
  async original(sourceId){return this.#lock(async()=>{
   await this.#available();assert(!await this.#tombstone(sourceId),'ORIGINAL_UNAVAILABLE');
   const source=await this.#source(sourceId);assert(source&&!removed(source)&&source.original?.availability==='local','ORIGINAL_UNAVAILABLE');
-  const row=await this.#read('original',source.original.handle);assert(row&&row.sourceId===sourceId,'ORIGINAL_MISSING');
-  assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
+  return this.#originalBytes(source);
  });}
+ async #originalBytes(source,generation){
+  const row=await this.#read('original',source.original.handle);
+  assert(row&&row.sourceId===source.id,'ORIGINAL_MISSING');
+  assert(generation===undefined||row.generation===generation,'RECORD_BINDING_FAILED');
+  assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
+ }
+ async [resolveOriginal](access,card,core){
+  const {ownerId,generation:expectedGeneration}=structuredClone(access)??{};
+  card=structuredClone(card);
+  opaque(ownerId);revision(expectedGeneration);opaque(card?.sourceId);
+  if(ownerId!==this.#owner)return {status:'denied'};
+  return this.#lock(async()=>{
+   const currentGeneration=await this.#searchReady();
+   if(await this.#tombstone(card.sourceId))return {status:'denied'};
+   if(expectedGeneration!==currentGeneration)return {status:'stale'};
+   const source=await this.#source(card.sourceId,currentGeneration);
+   if(!source)return {status:'denied'};
+   const resolve=originalText=>{
+    const response=core({schemaVersion:1,operation:'source_original_resolve',ownerId,
+     expectedGeneration,currentGeneration,source,card,originalText});
+    assert(response?.ok===true,response?.error?.code??'ORIGINAL_RESOLUTION_FAILED');
+    return response.result;
+   };
+   const preflight=resolve(null);
+   if(preflight.status!=='verification_required')return preflight;
+   const bytes=await this.#originalBytes(source,currentGeneration);
+   // Keep a BOM as U+FEFF because the original hash and offsets include it.
+   const originalText=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+   return resolve(originalText);
+  });
+ }
  async #sourceMetadata(id,expectedGeneration){
   opaque(id);const row=await this.#read('source',id);if(!row)return null;
   const source=JSON.parse(decode.decode(row.bytes));
@@ -494,7 +532,8 @@ class ProtectedStore {
   }
   // WebCrypto awaits cannot share one active IndexedDB transaction. The
   // database's Web Lock serializes each scoped read and Core evaluation with writes.
-  return evaluate(sources,indexed);
+  const response=evaluate(sources,indexed);
+  return response?.ok===true?{...response,originalAccess:{ownerId:this.#owner,generation}}:response;
  }));}
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
  async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{

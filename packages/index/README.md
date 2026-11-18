@@ -96,3 +96,27 @@ The Web adapter applies the same limits of 128 sources and 4 MiB serialized
 Core input, with up to eight sources per request. Core merges final ranking,
 lineage, coverage, revision and original offsets. The host requires a secure
 context with IndexedDB, WebCrypto, Web Locks and WebAssembly.
+
+### Open an original from a protected search
+
+A successful Web search envelope includes `originalAccess` with the Store
+owner and work generation read under the search lock. Pass it and the chosen
+`result.cards` entry to `createProtectedOriginalResolver({store, wasm})` from
+`adapters/web/store/protected-store.mjs`. Each open acquires the Store lock
+again. It checks the active key, tombstone, Source owner and revision stamps,
+correction revision, original SHA-256 and canonical anchor before opening the
+original. The same lock covers authenticated decryption and Core evaluation.
+The envelope and card identify a selection and cannot grant access.
+
+`source_original_resolve` checks a trusted current Source snapshot. For local
+text it verifies the complete original digest and matches the stored excerpt
+against the original UTF-8 bytes. A `local` text target contains a verbatim
+quote and half-open byte and UTF-16 bounds in the original. It uses the
+original evidence span after a text correction. Only the selected text is
+returned. The host uses the ordinary 4 MiB serialized Core input bound.
+
+`other_device`, `missing`, `denied`, `stale` and `unverified_anchor` contain no
+target. Shared originals need current per-Source entitlement, which this local
+Store cannot establish. Corruption, anchor mismatch and failed Store recovery
+surface as errors. A local result describes the device's reconciled Store
+snapshot. Remote freshness and offline labeling belong to the caller.

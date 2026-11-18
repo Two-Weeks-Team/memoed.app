@@ -1,7 +1,7 @@
 import {createMemoedCore} from '../../adapters/web/memoed.mjs';
 import {createProtectedSourceSearch} from '../../adapters/web/store/projection-index.mjs';
 import {originalBytesDuring} from './web-recovery-cases.mjs';
-import {openProtectedStore} from '../../adapters/web/store/protected-store.mjs';
+import {createProtectedOriginalResolver,openProtectedStore} from '../../adapters/web/store/protected-store.mjs';
 
 const ownerId='owner-synthetic';
 const sourceId='source-synthetic';
@@ -348,6 +348,97 @@ async function largeScope(vectors,wasm,core){
  });
 }
 
+async function originalOpen(vectors,wasm,core){
+ await withStore(async(store,database)=>{
+  const reader=await openProtectedStore({database,ownerId});
+  const find=createProtectedSourceSearch({store:reader,wasm});
+  const resolve=createProtectedOriginalResolver({store:reader,wasm});
+  const select=async(query,id=sourceId)=>{
+   const response=await find(spec(query,[id]));
+   const card=result(response).cards[0];
+   check(card,'missing search card '+id);
+   return [response.originalAccess,card];
+  };
+  try{
+   await reader.recover(authority);
+   await apply(store,vectors,'ingest-a');
+   await apply(store,vectors,'ingest-delete');
+   await apply(store,vectors,'ingest-revoke');
+   const before=await select('참고');
+   // The correction commit is queued ahead of an open from the old hit.
+   const corrected=apply(store,vectors,'correct-a');
+   const stale=await resolve(...before);
+   await corrected;
+   check(stale.status==='stale'&&!stale.target,'old search opened after correction: '+JSON.stringify(stale));
+   const after=await select('수정된');
+   const edited=await resolve(...after);
+   check(edited.status==='local'&&edited.target.quote===vectors.originalText,'correction opened its own text');
+   const discarded=await originalBytesDuring(async()=>{
+    check((await resolve({...after[0],generation:2},after[1])).status==='stale','foreign generation opened');
+    check((await resolve({...after[0],ownerId:'peer-owner'},after[1])).status==='denied','foreign owner opened');
+    await rejects(()=>resolve(after[0],{...after[1],originalSha256:'0'.repeat(64)}),'original_mismatch');
+   });
+   check(discarded===0,'failed scope/revision read original ciphertext');
+
+   const note='\ufeff앞😀 Cafe\u0301 주차 뒤',quote='Cafe\u0301 주차';
+   const content=invoke(core,'text_content',{sourceKind:'web',contentRevision:1,purpose:'reference',
+    text:note,range:{startByte:11,endByte:24}}).content;
+   const web={...structuredClone(vectors.source),id:'web-original',kind:'web',content,original:{
+    sha256:content.originalSha256,bytes:text.encode(note).length,availability:'local',handle:'web-original'}};
+   await store.putOriginal({sourceId:web.id,handle:web.original.handle,bytes:text.encode(note)});
+   await ingest(store,core,web);
+   const webHit=await select('café',web.id);
+   const opened=await resolve(...webHit);
+   const target=opened.target;
+   check(content.body===quote&&opened.status==='local'&&target.quote==='Cafe\u0301'&&target.startByte===11&&
+     target.endByte===17&&target.startUtf16===5&&target.endUtf16===10,'original Web UTF-8/UTF-16 quote');
+   const assetKey=[ownerId,'original','web-original'],asset=await readRow(database,'records',assetKey);
+   const damaged=structuredClone(asset);
+   new Uint8Array(damaged.envelope.ciphertext)[0]^=1;
+   await mutate(database,'records',rows=>rows.put(damaged,assetKey));
+   try{await rejects(()=>resolve(...webHit),'PAYLOAD_AUTHENTICATION_FAILED');}
+   finally{await mutate(database,'records',rows=>rows.put(asset,assetKey));}
+
+   const remote=await syntheticSource(vectors,'remote-original','다른 기기 참고');
+   remote.status='active';
+   remote.original.availability='other_device';
+   await ingest(store,core,remote);
+   await apply(store,vectors,'ingest-missing');
+   check((await resolve(...await select('참고',remote.id))).status==='other_device','other device became local');
+   check((await resolve(...await select('참고','source-missing'))).status==='missing','missing original became local');
+
+   const shared={...web,id:'shared-original',origin:'shared',original:{...web.original,handle:'shared-original'}};
+   await store.putOriginal({sourceId:shared.id,handle:shared.original.handle,bytes:text.encode(note)});
+   await ingest(store,core,shared);
+   const shareHit=await select('café',shared.id);
+   const sharedRead=await originalBytesDuring(async()=>{
+    const unavailable=await resolve(...shareHit);
+    check(unavailable.status==='denied'&&!unavailable.target,'shared original opened without current entitlement');
+   });
+   check(sharedRead===0,'shared original ciphertext read without current entitlement');
+
+   const removed=await select('참고','source-delete'),revoked=await select('참고','source-revoke');
+   for(const [name,hit] of [['delete-b',removed],['revoke-b',revoked]]){
+    const step=vectors.scenarios.find(x=>x.name===name).steps[0];
+    check(step.prepared.effect.kind==='commit_source','expected first tombstone barrier');
+    const mutation=store.execute(step.prepared.effect,{sourceId:hit[1].sourceId,generation:1});
+    const access=await resolve(...hit);
+    await mutation;
+    check(access.status==='denied'&&!access.target,'known deletion or revocation opened before purge');
+   }
+   reader.close();
+   const fresh=await openProtectedStore({database,ownerId});
+   try{
+    const reopen=createProtectedOriginalResolver({store:fresh,wasm});
+    await rejects(()=>reopen(...webHit),'SEARCH_NOT_READY');
+    await fresh.recover(authority);
+    check((await reopen(...webHit)).target.quote==='Cafe\u0301','reopen lost original anchor');
+    check((await reopen(...removed)).status==='denied'&&(await reopen(...revoked)).status==='denied','reopen revived access');
+   }finally{fresh.close();}
+  }finally{reader.close();}
+ });
+}
+
 export async function searchRestartStage(stage){
  const {wasm}=await browserCore();
  const vectors=await fetch('/target/store-vectors.json').then(r=>r.json());
@@ -375,6 +466,8 @@ export async function searchCases(){
  const {wasm,core}=await browserCore();
  const checks=[];
  try{
+  await originalOpen(vectors,wasm,core);
+  checks.push('search opens exact protected originals and fences correction, deletion, revocation and reopen');
   await activeKeyGate(vectors,wasm);
   checks.push('active key loss closes read gate for an older projection and empty scope');
   await replayedCorrection(vectors,wasm,core);

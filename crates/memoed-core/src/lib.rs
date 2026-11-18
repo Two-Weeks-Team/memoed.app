@@ -136,6 +136,20 @@ pub enum Request {
         schema_version: u32,
         text: String,
     },
+    SourceOriginalResolve {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        #[serde(rename = "expectedGeneration")]
+        expected_generation: u64,
+        #[serde(rename = "currentGeneration")]
+        current_generation: u64,
+        source: Box<sources::SourceDescriptor>,
+        card: Box<sources::SourceSearchCard>,
+        #[serde(rename = "originalText")]
+        original_text: Option<String>,
+    },
     SourceBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -378,6 +392,7 @@ pub enum Decision {
     SourceTransferPreview(sources::TransferPreview),
     SourceSearch(sources::SourceSearchResult),
     SourceSearchTerms(Vec<Vec<String>>),
+    SourceOriginal(sources::OriginalResolution),
     Source(Box<sources::SourceResult>),
     SourceView(sources::SourceView),
     SourceProjection(sources::SourceProjection),
@@ -436,6 +451,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         | Request::SourceSearch { schema_version, .. }
         | Request::SourceSearchTerms { schema_version, .. }
         | Request::SourceSearchMerge { schema_version, .. }
+        | Request::SourceOriginalResolve { schema_version, .. }
         | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
         | Request::SourcePrepareEffect { schema_version, .. }
@@ -539,6 +555,23 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         Request::SourceSearchTerms { text, .. } => {
             sources::source_search_terms(&text).map(Decision::SourceSearchTerms)
         }
+        Request::SourceOriginalResolve {
+            owner_id,
+            expected_generation,
+            current_generation,
+            source,
+            card,
+            original_text,
+            ..
+        } => sources::resolve_original(
+            &owner_id,
+            expected_generation,
+            current_generation,
+            &source,
+            &card,
+            original_text.as_deref(),
+        )
+        .map(Decision::SourceOriginal),
         Request::SourceBegin { spec, .. } => {
             sources::begin_source(spec).map(|r| Decision::Source(Box::new(r)))
         }
