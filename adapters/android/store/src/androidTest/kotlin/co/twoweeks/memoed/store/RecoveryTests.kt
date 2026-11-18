@@ -553,6 +553,32 @@ class RecoveryTests : InstrumentationTestCase() {
         assertEquals(before,media.listFiles()!!.associate { it.name to it.readBytes().toList() })
     }
 
+    fun testC9NonceLookupRequiresBlobAtTheRecordedKeyVersion() = withCase { context ->
+        val bytes="synthetic C9 original".toByteArray()
+        val store=fixtureStore(context)
+        store.putOriginal("source-c9","original-c9",bytes)
+        val envelope=JSONObject(File(store.root,"Media").listFiles()!!.single().readText())
+        val keyVersion=envelope.getInt("keyVersion")
+        val nonce=android.util.Base64.decode(envelope.getString("nonce"),android.util.Base64.NO_WRAP)
+        store.close()
+
+        val ledger=File(context.noBackupFilesDir,"MemoedStore/nonce.sqlite")
+        fun updateLedger(action: (SQLiteDatabase) -> Unit) {
+            SQLiteDatabase.openDatabase(ledger.path,null,SQLiteDatabase.OPEN_READWRITE).use(action)
+        }
+        fun readOriginal() = fixtureStore(context).use { it.stagedOriginal("original-c9") }
+        assertTrue(readOriginal()!!.contentEquals(bytes))
+        updateLedger {
+            it.execSQL("DELETE FROM nonces WHERE version=? AND nonce=?",arrayOf(keyVersion,nonce))
+            it.execSQL("INSERT INTO nonces VALUES(?,?)",arrayOf(keyVersion+1,nonce))
+        }
+        expect("NONCE_LEDGER_MISSING") { readOriginal() }
+        updateLedger { it.execSQL("INSERT INTO nonces VALUES(?,CAST(? AS TEXT))",arrayOf(keyVersion,nonce)) }
+        expect("NONCE_LEDGER_MISSING") { readOriginal() }
+        updateLedger { it.execSQL("INSERT INTO nonces VALUES(?,?)",arrayOf(keyVersion,nonce)) }
+        assertTrue(readOriginal()!!.contentEquals(bytes))
+    }
+
     fun testAllCoreMutationsRollbackSourceAndOutboxOnActualSQLAbort() = withCase { context ->
         val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() })
         val store=fixtureStore(context);val scenarios=vectors.getJSONArray("scenarios");var faults=0
