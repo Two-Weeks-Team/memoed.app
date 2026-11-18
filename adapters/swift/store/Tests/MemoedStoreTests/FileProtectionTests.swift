@@ -7,8 +7,8 @@ final class FileProtectionTests: XCTestCase {
     private func attributes(_ url: URL, mode: Int, excludeFromBackup: Bool) throws {
         let values = try FileManager.default.attributesOfItem(atPath:url.path)
         XCTAssertEqual(values[.posixPermissions] as? Int,mode,url.lastPathComponent)
-        #if os(iOS)
-        let protection = values[.protectionKey] as? FileProtectionType
+        #if os(iOS) && !targetEnvironment(simulator)
+        let protection = try url.resourceValues(forKeys:[.fileProtectionKey]).fileProtection
         XCTAssertEqual(protection,url.deletingLastPathComponent().lastPathComponent == "Media" ? .completeUnlessOpen : .completeUntilFirstUserAuthentication,url.lastPathComponent)
         #endif
         XCTAssertEqual(try url.resourceValues(forKeys:[.isExcludedFromBackupKey]).isExcludedFromBackup,excludeFromBackup,url.lastPathComponent)

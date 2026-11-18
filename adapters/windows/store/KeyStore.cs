@@ -12,7 +12,6 @@ namespace Memoed.Store;
 public sealed class KeyStore(string root, string scope)
 {
     private readonly byte[] entropy = SHA256.HashData(Encoding.UTF8.GetBytes(scope));
-    private bool rootProtected;
     [StructLayout(LayoutKind.Sequential)] private struct Blob { public int Length; public IntPtr Data; }
     [DllImport("crypt32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
     [return:MarshalAs(UnmanagedType.Bool)] private static extern bool CryptProtectData(ref Blob input, string? description, ref Blob entropy, IntPtr reserved, IntPtr prompt, uint flags, out Blob output);
@@ -37,6 +36,21 @@ public sealed class KeyStore(string root, string scope)
             security.AddAccessRule(new FileSystemAccessRule(sid,FileSystemRights.FullControl,AccessControlType.Allow));new FileInfo(path).SetAccessControl(security);
         }
     }
+    private static void EnsureKeyDirectoryProtection(string path)
+    {
+        // A restored or replaced directory can have a different security
+        // descriptor even when its name and key files are unchanged.
+        using var identity=WindowsIdentity.GetCurrent();
+        var owner=identity.User??throw new InvalidOperationException("WINDOWS_USER_REQUIRED");
+        var security=new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access);
+        var rules=security.GetAccessRules(true,true,typeof(SecurityIdentifier));
+        if(security.AreAccessRulesProtected&&owner.Equals(security.GetOwner(typeof(SecurityIdentifier)))&&
+           rules.Count==1&&rules[0] is FileSystemAccessRule rule&&!rule.IsInherited&&rule.IdentityReference.Equals(owner)&&
+           rule.AccessControlType==AccessControlType.Allow&&rule.FileSystemRights==FileSystemRights.FullControl&&
+           rule.InheritanceFlags==(InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit)&&rule.PropagationFlags==PropagationFlags.None)
+            return;
+        ProtectPath(path);
+    }
     private byte[] Protect(byte[] data,bool decrypt)
     {
         Blob input=new(){Length=data.Length,Data=Marshal.AllocHGlobal(data.Length)},salt=new(){Length=entropy.Length,Data=Marshal.AllocHGlobal(entropy.Length)},output=default;
@@ -53,9 +67,8 @@ public sealed class KeyStore(string root, string scope)
         if(!Directory.Exists(root)){
             if(!create)throw new InvalidOperationException("KEY_MISSING");
             Directory.CreateDirectory(root);
-            rootProtected=false;
         }
-        if(!rootProtected){ProtectPath(root);rootProtected=true;}
+        EnsureKeyDirectoryProtection(root);
         var file=Path.Combine(root,$"v{version}.key");
         if(File.Exists(file)) { var existing=Protect(File.ReadAllBytes(file),true);if(existing.Length!=32)throw new InvalidOperationException("INVALID_KEY");return existing; }
         if(!create)throw new InvalidOperationException("KEY_MISSING");
