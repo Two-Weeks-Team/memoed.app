@@ -213,12 +213,18 @@ class ProtectedStore {
   const row=await this.#read('original',source.original.handle);assert(row&&row.sourceId===sourceId,'ORIGINAL_MISSING');
   assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
  });}
- async #source(id,expectedGeneration){
+ async #sourceMetadata(id,expectedGeneration){
   opaque(id);const row=await this.#read('source',id);if(!row)return null;
   const source=JSON.parse(decode.decode(row.bytes));
   assert(source.ownerId===this.#owner&&source.id===id,'FOREIGN_SOURCE');
   assert(row.sourceId===id&&row.rowRevision===source.rowRevision&&
          (expectedGeneration===undefined||row.generation===expectedGeneration),'RECORD_BINDING_FAILED');
+  return {row,source};
+ }
+ async #source(id,expectedGeneration){
+  const metadata=await this.#sourceMetadata(id,expectedGeneration);
+  if(!metadata)return null;
+  const {row,source}=metadata;
   for(const [kind,field] of [['interpretation','content'],['correction','correction']]){
    const layer=await this.#read(kind,id);
    // These envelopes are committed with the Source at the same revision.
@@ -401,7 +407,8 @@ class ProtectedStore {
   if(m.deleting){await this.#erase();m=await this.#meta();checkRecovery();}
   await this.#putMeta({...m,ready:false,recoverySequence:sequence,recoveryDigest:snapshotDigest});
   for(const tombstone of normalized){
-   opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);const s=await this.#source(tombstone.sourceId);
+   opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);
+   const s=(await this.#sourceMetadata(tombstone.sourceId))?.source;
    assert(!s||tombstone.sourceEpoch>=s.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
    const prior=await this.#tombstone(tombstone.sourceId);
    if(prior&&tombstone.sourceEpoch<prior.sourceEpoch){
@@ -543,7 +550,8 @@ class ProtectedStore {
   const rows=[];
   for(const sourceId of new Set(records.filter(r=>r.kind!=='sentinel').map(r=>r.sourceId))){
    if(await this.#tombstone(sourceId))continue;
-   const source=await this.#source(sourceId);
+   // Erase can purge unusable text layers using the authenticated Source stamp.
+   const source=(await this.#sourceMetadata(sourceId))?.source;
    const marker={sourceId,rowRevision:revision((source?.rowRevision??0)+1),contentRevision:source?.contentRevision??1,sourceEpoch:revision((source?.sourceEpoch??0)+1),serverSequence:null};
    rows.push(await this.#seal('tombstone',sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),sourceId));
   }

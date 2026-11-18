@@ -228,20 +228,25 @@ async function applyMutation(store,core,runId,mutation){
 
 const ingest=(store,core,source)=>applyMutation(store,core,'web-search-'+source.id,{type:'ingest',source});
 
+async function twoCorrections(store,database,vectors,core){
+ await store.recover(authority);
+ await apply(store,vectors,'ingest-a');
+ await apply(store,vectors,'correct-a');
+ const key=[ownerId,'correction',sourceId];
+ const older=await readRow(database,'records',key);
+ await applyMutation(store,core,'web-search-correct-twice',{type:'correct_text',source:await store.source(sourceId),
+   body:'두번째 정정 최신 본문',recordedAtMs:1794691000123});
+ const newer=await readRow(database,'records',key);
+ check(older.rowRevision===2&&newer.rowRevision===3,'fixture must establish two authentic revisions');
+ return {key,older,newer};
+}
+
 async function replayedCorrection(vectors,wasm,core){
  await withStore(async(store,database)=>{
-  await store.recover(authority);
-  await apply(store,vectors,'ingest-a');
-  await apply(store,vectors,'correct-a');
-  const key=[ownerId,'correction',sourceId];
-  const older=await readRow(database,'records',key);
-  await applyMutation(store,core,'web-search-correct-twice',{type:'correct_text',source:await store.source(sourceId),
-    body:'두번째 정정 최신 본문',recordedAtMs:1794691000123});
-  const newer=await readRow(database,'records',key);
+  const {key,older,newer}=await twoCorrections(store,database,vectors,core);
   const find=createProtectedSourceSearch({store,wasm});
   const latest=result(await find(spec('최신'))).cards[0];
-  check(older.rowRevision===2&&newer.rowRevision===3&&latest?.version.rowRevision===3&&latest.correctionRevision===2,
-        'fixture must establish two authentic revisions');
+  check(latest?.version.rowRevision===3&&latest.correctionRevision===2,'fixture must search the latest correction');
 
   await mutate(database,'records',rows=>rows.put(older,key));
   try{
@@ -253,6 +258,44 @@ async function replayedCorrection(vectors,wasm,core){
   }finally{await mutate(database,'records',rows=>rows.put(newer,key));}
   check(result(await find(spec('최신'))).cards[0]?.correctionRevision===2,'restored latest correction lost');
  });
+}
+
+async function deletionWithReplayedCorrection(vectors,wasm,core){
+ const failures=[];
+ for(const mode of ['erase','server-tombstone'])await withStore(async(store,database)=>{
+  const {key,older}=await twoCorrections(store,database,vectors,core);
+  await apply(store,vectors,'ingest-delete');
+  const peerId='owner-synthetic-peer',handle='original-synthetic';
+  const peer=await openProtectedStore({database,ownerId:peerId});
+  try{
+   await peer.putOriginal({sourceId,handle,bytes:text.encode('peer original')});
+   await mutate(database,'records',rows=>rows.put(older,key));
+   const find=createProtectedSourceSearch({store,wasm});
+   await rejects(()=>find(spec('계획')),'RECORD_BINDING_FAILED');
+   try{
+    if(mode==='erase'){await store.deleteAll();await store.recover(authority);}
+    else {
+     const bytes=await originalBytesDuring(()=>store.recover({...authority,sequence:1,
+      tombstones:[{sourceId,sourceEpoch:4,rowRevision:4}]}));
+     check(bytes===0,'authority purge materialized original ciphertext');
+    }
+   }catch(error){
+    const {generation,deleting,ready}=await readRow(database,'meta',ownerId);
+    failures.push({mode,generation,deleting,ready,error:error.message});
+    return;
+   }
+   const marker=await store.tombstone(sourceId);
+   check(marker?.rowRevision===4&&marker.sourceEpoch===4,'missing authenticated deletion marker');
+   check(!await readRow(database,'records',key)&&!await readRow(database,'records',[ownerId,'original',handle]),
+         'deletion kept replayed correction or original');
+   check(result(await find(spec('최신'))).status==='no_matches','deleted revision reappeared');
+   const decoder=new TextDecoder();
+   check(decoder.decode(await peer.stagedOriginal(handle))==='peer original','deletion changed other owner original');
+   if(mode==='server-tombstone')check(decoder.decode(await store.original('source-delete'))===vectors.originalText,
+        'scoped tombstone changed unscoped original');
+  }finally{peer.close();}
+ });
+ check(!failures.length,'replayed correction deletion '+JSON.stringify(failures));
 }
 
 async function parity(vectors,wasm,core){
@@ -336,6 +379,8 @@ export async function searchCases(){
   checks.push('active key loss closes read gate for an older projection and empty scope');
   await replayedCorrection(vectors,wasm,core);
   checks.push('authenticated old correction envelope cannot appear under a new revision');
+  await deletionWithReplayedCorrection(vectors,wasm,core);
+  checks.push('erase and server tombstone purge a replayed layer without changing other owners');
   await lifecycle(vectors,wasm);
   checks.push('owner, limits, correction, revision, delete, generation and zero original reads');
   await recoveryAndPeerWrite(vectors,wasm);
