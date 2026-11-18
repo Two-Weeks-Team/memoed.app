@@ -210,16 +210,40 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private fun read(kind: String,id: String) = stored(kind,id)?.let(::unseal)
     internal fun readObject(kind: String,id: String) = read(kind,id)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
     private fun put(kind: String,id: String,source: String,revision: Long,payload: ByteArray,connection: SQLiteDatabase=db) { save(seal(kind,id,source,revision,payload),connection) }
-    internal fun sourceLocked(id: String): JSONObject? {
-        opaque(id);val source=readObject("source",id) ?: return null
+    private data class SourceMetadata(val row: JSONObject, val value: JSONObject)
+
+    private fun sourceMetadataLocked(id: String): SourceMetadata? {
+        opaque(id)
+        val row=stored("source",id) ?: return null
+        val source=JSONObject(unseal(row).decodeToString())
         requireStore(source.getString("ownerId")==ownerId&&source.getString("id")==id,"FOREIGN_SOURCE")
-        return source.put("content",readObject("interpretation",id) ?: JSONObject.NULL).put("correction",readObject("correction",id) ?: JSONObject.NULL)
+        requireStore(row.getString("sourceId")==id&&row.getLong("rowRevision")==source.getLong("rowRevision"),"RECORD_BINDING_FAILED")
+        return SourceMetadata(row,source)
     }
+    private fun materializedSourceLocked(metadata: SourceMetadata): JSONObject {
+        val row=metadata.row
+        val id=row.getString("id")
+        val generation=row.getLong("generation")
+        val revision=row.getLong("rowRevision")
+        requireStore(generation==generationLocked(),"RECORD_BINDING_FAILED")
+        for((field,kind) in listOf("content" to "interpretation","correction" to "correction")){
+            val layer=stored(kind,id)
+            if(layer==null){
+                metadata.value.put(field,JSONObject.NULL)
+                continue
+            }
+            requireStore(layer.getString("sourceId")==id&&layer.getLong("rowRevision")==revision&&
+                layer.getLong("generation")==generation,"RECORD_BINDING_FAILED")
+            metadata.value.put(field,JSONObject(unseal(layer).decodeToString()))
+        }
+        return metadata.value
+    }
+    internal fun sourceLocked(id: String): JSONObject? = sourceMetadataLocked(id)?.let(::materializedSourceLocked)
     private fun tombstoneLocked(id: String) = readObject("tombstone",id)
     fun tombstone(id: String): String? = transaction { tombstoneLocked(opaque(id))?.let(::canonical) }
     fun source(id: String): String? = transaction { val source=sourceLocked(id);if(source!=null&&tombstoneLocked(id)!=null&&!removed(source)) null else source?.let(::canonical) }
     fun authority(sourceId: String,missingEpoch: Long,nowMs: Long): String = transaction {
-        val source=sourceLocked(sourceId);val marker=tombstoneLocked(sourceId)
+        val source=sourceMetadataLocked(sourceId)?.value;val marker=tombstoneLocked(sourceId)
         canonical(obj("ownerId" to ownerId,"sourceId" to sourceId,"rowRevision" to (marker?.getLong("rowRevision") ?: source?.getLong("rowRevision") ?: 0),"contentRevision" to (marker?.getLong("contentRevision") ?: source?.getLong("contentRevision") ?: 0),"sourceEpoch" to (marker?.getLong("sourceEpoch") ?: source?.getLong("sourceEpoch") ?: missingEpoch),"deleted" to (marker!=null||(source?.let(::removed) ?: false)),"observedAtMs" to nowMs))
     }
     private fun mediaFile(handle: String) = File(media,hash(handle.toByteArray())+".blob")
@@ -277,7 +301,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 requireStore(source.getString("id")==sourceId&&source.getString("ownerId")==ownerId&&source.getInt("schemaVersion")==1&&outbox.getString("sourceId")==sourceId,"FOREIGN_SOURCE")
                 for(field in listOf("rowRevision","contentRevision","sourceEpoch")) requireStore(source.getLong(field) in 1..9_007_199_254_740_991,"INVALID_REVISION")
                 for((name,value) in listOf("source" to source,"outbox" to outbox)) { val exact=e.getString(name+"Json");requireStore(same(JSONObject(exact),value)&&hash(exact.toByteArray())==e.getString(name+"Sha256"),"EXACT_UTF8_HASH_MISMATCH") }
-                val before=sourceLocked(sourceId);requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED");requireStore(same(version(before),e.opt("baseVersion"))&&same(version(source),outbox.getJSONObject("version")),"SOURCE_CAS_CONFLICT");requireStore(before==null||!removed(before),"SOURCE_REMOVED")
+                val before=sourceMetadataLocked(sourceId)?.value;requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED");requireStore(same(version(before),e.opt("baseVersion"))&&same(version(source),outbox.getJSONObject("version")),"SOURCE_CAS_CONFLICT");requireStore(before==null||!removed(before),"SOURCE_REMOVED")
                 source.optJSONObject("original")?.let { o -> if(o.getString("availability")=="local") { val row=stored("media",o.getString("handle"));val data=originalLocked(o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId&&data!=null&&hash(data)==o.getString("sha256")&&data.size==o.getInt("bytes"),"ORIGINAL_MISSING") } }
                 val metadata=JSONObject(source.toString()).put("content",JSONObject.NULL).put("correction",JSONObject.NULL);val revision=source.getLong("rowRevision")
                 put("source",sourceId,sourceId,revision,canonical(metadata).toByteArray())
@@ -374,7 +398,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
         for(tombstone in normalized) transaction {
             checkRecovery(sequence,snapshotDigest,attempt)
-            val id=opaque(tombstone.getString("sourceId"));val epoch=tombstone.getLong("sourceEpoch");val before=sourceLocked(id)
+            val id=opaque(tombstone.getString("sourceId"));val epoch=tombstone.getLong("sourceEpoch");val before=sourceMetadataLocked(id)?.value
             requireStore(epoch>0&&(before==null||epoch>=before.getLong("sourceEpoch")),"STALE_TOMBSTONE")
             val prior=tombstoneLocked(id)
             if(prior!=null&&epoch<prior.getLong("sourceEpoch")) {
@@ -390,15 +414,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(before!=null) { val source=JSONObject(before.toString()).put("status","deleted").put("uploadStatus","purging").put("sourceEpoch",epoch).put("rowRevision",rowRevision);for(k in listOf("original","content","correction","sourceDeclaredAt")) source.put(k,JSONObject.NULL);put("source",id,id,rowRevision,canonical(source).toByteArray()) }
             db.delete("records","source=? AND kind IN ('interpretation','correction')",arrayOf(id));purgeLocked(id)
         }
-        transaction { checkRecovery(sequence,snapshotDigest,attempt);for((_,id) in recordKeys("kind='source'")) { sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) } };cache.delete("records",null,null) }
+        transaction { checkRecovery(sequence,snapshotDigest,attempt);for((_,id) in recordKeys("kind='source'")) { sourceMetadataLocked(id)?.value?.let { if(removed(it)) purgeLocked(id) } };cache.delete("records",null,null) }
         val ids = transaction {
             checkRecovery(sequence,snapshotDigest,attempt)
             recordKeys("kind='source'").map { it.second }
         }
         for(id in ids) transaction {
             checkRecovery(sequence,snapshotDigest,attempt)
-            val source=sourceLocked(id) ?: return@transaction
-            if(removed(source)||source.optString("status")=="hidden") return@transaction
+            val source=searchableSourceLocked(id) ?: return@transaction
             for((kind,candidate) in recordKeys("source=? AND kind IN ('outbox','projection_seed')",arrayOf(id))) {
                 val body=readObject(kind,candidate)!!;val projection=if(kind=="outbox") body.getJSONObject("projection") else body
                 if(same(version(source),version(projection))&&projection.getBoolean("indexable")) { put("projection",id,id,source.getLong("rowRevision"),canonical(projection).toByteArray(),cache);break }
@@ -406,15 +429,20 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
         transaction {
             checkRecovery(sequence,snapshotDigest,attempt)
-            for((_,id) in recordKeys("kind='source'")) sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) }
+            for((_,id) in recordKeys("kind='source'")) sourceMetadataLocked(id)?.value?.let { if(removed(it)) purgeLocked(id) }
             val registered=recordKeys("kind='media'").map { hash(it.second.toByteArray())+".blob" }.toSet()
             media.listFiles()?.filter { it.name !in registered }?.forEach { requireStore(it.delete(),"ORPHAN_PURGE_FAILED") }
             privateRoot.listFiles()?.filter { it.extension=="tmp" }?.forEach { requireStore(it.delete(),"TEMP_PURGE_FAILED") }
             setMeta("sequence",sequence.toString());setMeta("authorityDigest",snapshotDigest);setMeta("recoverySequence","0");setMeta("recoveryDigest","");setMeta("recoveryAttempt","");setMeta("ready","1");ready=true
         }
     }
+    private fun searchableSourceLocked(id: String): JSONObject? {
+        if(tombstoneLocked(id)!=null) return null
+        val metadata=sourceMetadataLocked(id) ?: return null
+        if(removed(metadata.value)||metadata.value.optString("status")=="hidden") return null
+        return materializedSourceLocked(metadata)
+    }
     private fun currentProjection(id: String, source: JSONObject, generation: Long): String? {
-        if (removed(source) || source.optString("status") == "hidden" || tombstoneLocked(id) != null) return null
         val row = stored("projection", id, cache) ?: return null
         if (row.getLong("generation") != generation || row.getLong("rowRevision") != source.getLong("rowRevision")) return null
         val plain = unseal(row).decodeToString()
@@ -430,7 +458,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             buildList {
                 while (rows.moveToNext()) {
                     val id = rows.getString(0)
-                    val source = sourceLocked(id) ?: continue
+                    val source = searchableSourceLocked(id) ?: continue
                     currentProjection(id, source, generation)?.let(::add)
                 }
             }
@@ -445,9 +473,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val sources = mutableListOf<JSONObject>()
         val indexed = mutableListOf<JSONObject>()
         for (id in scope) {
-            if (tombstoneLocked(id) != null) continue
-            val source = sourceLocked(id) ?: continue
-            if (removed(source) || source.optString("status") == "hidden") continue
+            val source = searchableSourceLocked(id) ?: continue
             sources.add(source)
             if (currentProjection(id, source, generation) != null) indexed.add(source)
         }
@@ -513,7 +539,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val ids=db.rawQuery("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
             for(id in ids) transaction(allowDeleting=true) {
                 if(tombstoneLocked(id)==null) {
-                    val source=sourceLocked(id)
+                    // Erase advanced the generation before reading this Source.
+                    val source=sourceMetadataLocked(id)?.value
                     val nextRevision=(source?.getLong("rowRevision") ?: 0)+1
                     val epoch=(source?.getLong("sourceEpoch") ?: 0)+1
                     requireStore(nextRevision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED")
