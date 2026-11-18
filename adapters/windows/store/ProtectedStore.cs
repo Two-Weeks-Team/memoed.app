@@ -223,16 +223,19 @@ public sealed class ProtectedStore : IDisposable
         }db.Exec("DELETE FROM cache.records WHERE source=?",sourceId);
     }
     public IReadOnlyList<string> Pending()=>ReadTransaction(()=>RecordKeys("kind='outbox'").Select(x=>Encoding.UTF8.GetString(Read(x.Kind,x.Id)!)).ToArray());
-    private void CheckRecovery(long sequence,string digest){long completed=long.Parse(Meta("sequence")??"0"),pending=long.Parse(Meta("recoverySequence")??"0");Require(sequence>=Math.Max(completed,pending),"STALE_AUTHORITY");if(sequence==pending&&Meta("recoveryDigest") is {Length:>0} prior)Require(prior==digest,"AUTHORITY_SNAPSHOT_CONFLICT");if(sequence==completed&&Meta("authorityDigest") is {Length:>0} known)Require(known==digest,"AUTHORITY_SNAPSHOT_CONFLICT");}
+    private void CheckRecovery(long sequence,string digest,string? attempt=null){
+        if(attempt is not null)Require(Meta("recoveryAttempt")==attempt,"RECOVERY_SUPERSEDED");
+        long completed=long.Parse(Meta("sequence")??"0"),pending=long.Parse(Meta("recoverySequence")??"0");Require(sequence>=Math.Max(completed,pending),"STALE_AUTHORITY");if(sequence==pending&&Meta("recoveryDigest") is {Length:>0} prior)Require(prior==digest,"AUTHORITY_SNAPSHOT_CONFLICT");if(sequence==completed&&Meta("authorityDigest") is {Length:>0} known)Require(known==digest,"AUTHORITY_SNAPSHOT_CONFLICT");}
     public void Recover(string authority)
     {
         lock(serial){var a=Object(authority);Require(a["schemaVersion"]?.GetValue<int>()==1&&a["policyVersion"]?.GetValue<int>()==1&&a["ownerId"]?.GetValue<string>()==OwnerId&&a["confirmed"]?.GetValue<bool>()==true&&a["tombstones"] is JsonArray,"AUTHORITY_REQUIRED");long sequence=a["sequence"]!.GetValue<long>();Require(sequence>=0&&sequence<=9_007_199_254_740_991,"INVALID_SEQUENCE");
             var normalized=a["tombstones"]!.AsArray().Select(x=>x!.AsObject()).Select(t=>new JsonObject{["sourceId"]=Opaque(t["sourceId"]!.GetValue<string>()),["sourceEpoch"]=t["sourceEpoch"]!.GetValue<long>(),["rowRevision"]=AuthorityInput.RowRevision(t)}).OrderBy(t=>t["sourceId"]!.GetValue<string>(),StringComparer.Ordinal).ToArray();Require(normalized.Select(t=>t["sourceId"]!.GetValue<string>()).Distinct().Count()==normalized.Length,"DUPLICATE_TOMBSTONE");Require(normalized.All(t=>t["sourceEpoch"]!.GetValue<long>() is >=1 and <=9_007_199_254_740_991&&t["rowRevision"]!.GetValue<long>() is >=1 and <=9_007_199_254_740_991),"INVALID_REVISION");
             var snapshotDigest=Hash(Encoding.UTF8.GetBytes(Canonical(new JsonObject{["ownerId"]=OwnerId,["sequence"]=sequence,["tombstones"]=new JsonArray(normalized.Select(t=>(JsonNode)t).ToArray()),["schemaVersion"]=1,["policyVersion"]=1})));
             CheckRecovery(sequence,snapshotDigest);ready=false;if(Meta("deleting")=="1")FinishErase();
-            Write(()=>{CheckRecovery(sequence,snapshotDigest);SetMeta("ready","0");SetMeta("recoverySequence",sequence.ToString());SetMeta("recoveryDigest",snapshotDigest);return true;});
+            var attempt=Guid.NewGuid().ToString("N");
+            Write(()=>{CheckRecovery(sequence,snapshotDigest);SetMeta("ready","0");SetMeta("recoveryAttempt",attempt);SetMeta("recoverySequence",sequence.ToString());SetMeta("recoveryDigest",snapshotDigest);return true;});
             foreach(var item in normalized)Write(()=>{
-                CheckRecovery(sequence,snapshotDigest);var tomb=item!.AsObject();var id=Opaque(tomb["sourceId"]!.GetValue<string>());long epoch=tomb["sourceEpoch"]!.GetValue<long>();var before=SourceLocked(id);Require(epoch>0&&(before is null||epoch>=before["sourceEpoch"]!.GetValue<long>()),"STALE_TOMBSTONE");
+                CheckRecovery(sequence,snapshotDigest,attempt);var tomb=item!.AsObject();var id=Opaque(tomb["sourceId"]!.GetValue<string>());long epoch=tomb["sourceEpoch"]!.GetValue<long>();var before=SourceLocked(id);Require(epoch>0&&(before is null||epoch>=before["sourceEpoch"]!.GetValue<long>()),"STALE_TOMBSTONE");
                 var prior=TombstoneLocked(id);
                 if(prior is not null&&epoch<prior["sourceEpoch"]!.GetValue<long>()){
                     // Old full erase could advance the marker and clear its server sequence.
@@ -245,20 +248,66 @@ public sealed class ProtectedStore : IDisposable
                 if(before is not null){var source=before.DeepClone().AsObject();source["status"]="deleted";source["uploadStatus"]="purging";source["rowRevision"]=rowRevision;source["sourceEpoch"]=epoch;foreach(var field in new[]{"original","content","correction","sourceDeclaredAt"})source[field]=null;PutObject("source",id,id,rowRevision,source);}
                 db.Exec("DELETE FROM records WHERE source=? AND kind IN ('interpretation','correction')",id);PurgeLocked(id);return true;
             },reservationCount:2);
-            Write(()=>{CheckRecovery(sequence,snapshotDigest);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);db.Exec("DELETE FROM cache.records");return true;});
+            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);db.Exec("DELETE FROM cache.records");return true;});
             foreach(var (_,id) in ReadTransaction(()=>RecordKeys("kind='source'")))Write(()=>{
-                CheckRecovery(sequence,snapshotDigest);var source=SourceLocked(id);if(source is null||Removed(source)||source["status"]!.GetValue<string>()=="hidden")return true;
+                CheckRecovery(sequence,snapshotDigest,attempt);var source=SourceLocked(id);if(source is null||Removed(source)||source["status"]!.GetValue<string>()=="hidden")return true;
                 foreach(var (kind,candidate) in RecordKeys("source=? AND kind IN ('outbox','projection_seed')",id)){var body=ReadObject(kind,candidate)!;var projection=kind=="outbox"?body["projection"]!.AsObject():body;if(Same(Version(source),Version(projection))&&projection["indexable"]!.GetValue<bool>()){PutObject("projection",id,id,source["rowRevision"]!.GetValue<long>(),projection,true);break;}}return true;
             },reservationCount:1);
-            Write(()=>{CheckRecovery(sequence,snapshotDigest);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);var registered=RecordKeys("kind='media'").Select(x=>Path.GetFileName(MediaFile(x.Id))).ToHashSet();foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))if(!registered.Contains(Path.GetFileName(path)))File.Delete(path);SetMeta("sequence",sequence.ToString());SetMeta("authorityDigest",snapshotDigest);SetMeta("recoverySequence","0");SetMeta("recoveryDigest","");SetMeta("ready","1");return true;});ready=true;
+            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);var registered=RecordKeys("kind='media'").Select(x=>Path.GetFileName(MediaFile(x.Id))).ToHashSet();foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))if(!registered.Contains(Path.GetFileName(path)))File.Delete(path);SetMeta("sequence",sequence.ToString());SetMeta("authorityDigest",snapshotDigest);SetMeta("recoverySequence","0");SetMeta("recoveryDigest","");SetMeta("recoveryAttempt","");SetMeta("ready","1");return true;});ready=true;
         }
     }
-    public IReadOnlyList<string> Projections()=>ReadTransaction(()=>{
-        Require(ready&&Meta("ready")=="1","SEARCH_NOT_READY");var result=new List<string>();foreach(var item in db.Rows("SELECT id FROM cache.records WHERE kind='projection'")){
-            var id=(string)item[0]!;var source=SourceLocked(id);var row=Stored("projection",id,true);if(source is null||Removed(source)||TombstoneLocked(id) is not null||source["status"]!.GetValue<string>()=="hidden"||row is null||row.Generation!=GenerationLocked||row.Revision!=source["rowRevision"]!.GetValue<long>())continue;
-            var plain=Encoding.UTF8.GetString(Unseal(row));var projection=Object(plain);if(Same(Version(source),Version(projection))&&projection["indexable"]!.GetValue<bool>())result.Add(plain);
-        }return result;
+    private void RequireSearchReady() => Require(ready && Meta("ready") == "1", "SEARCH_NOT_READY");
+
+    private JsonObject? SearchableSource(string id)
+    {
+        if (TombstoneLocked(id) is not null) return null;
+        var source = SourceLocked(id);
+        return source is null || Removed(source) || (string?)source["status"] == "hidden" ? null : source;
+    }
+
+    private string? CurrentProjection(string id, JsonObject source, long generation)
+    {
+        var row = Stored("projection", id, true);
+        if (row is null || row.Generation != generation || row.Revision != (long)source["rowRevision"]!) return null;
+        var plain = Encoding.UTF8.GetString(Unseal(row));
+        var projection = Object(plain);
+        Require(row.Source == id && (string?)projection["sourceId"] == id, "FOREIGN_PROJECTION");
+        return Same(Version(source), Version(projection)) && (bool?)projection["indexable"] == true ? plain : null;
+    }
+
+    public IReadOnlyList<string> Projections() => ReadTransaction(() =>
+    {
+        RequireSearchReady();
+        var result = new List<string>();
+        var generation = GenerationLocked;
+        foreach (var row in db.Rows("SELECT id FROM cache.records WHERE kind='projection'"))
+        {
+            var id = (string)row[0]!;
+            var source = SearchableSource(id);
+            if (source is not null && CurrentProjection(id, source, generation) is { } projection)
+                result.Add(projection);
+        }
+        return result;
     });
+
+    internal T WithSearchSnapshot<T>(IReadOnlyList<string> scope, Func<List<JsonObject>, List<JsonObject>, T> evaluate) =>
+        ReadTransaction(() =>
+        {
+            RequireSearchReady();
+            CryptographicOperations.ZeroMemory(keys.Key(ActiveKey, false));
+            var generation = GenerationLocked;
+            var sources = new List<JsonObject>();
+            var indexed = new List<JsonObject>();
+            foreach (var id in scope)
+            {
+                var source = SearchableSource(id);
+                if (source is null) continue;
+                sources.Add(source);
+                if (CurrentProjection(id, source, generation) is not null) indexed.Add(source);
+            }
+            // Both FTS and the final Core validation run under the writer lock.
+            return evaluate(sources, indexed);
+        });
     public int RotateKey()=>Write(()=>{int next=ActiveKey+1;var key=keys.Key(next,true);CryptographicOperations.ZeroMemory(key);SetMeta("activeKey",next.ToString());return next;});
     public ProjectionIndex ProjectionIndex()=>new(this);
     public SourceJournal Journal(string runId,string sourceId,long generation)=>new(this,Opaque(runId),Opaque(sourceId),generation);
@@ -287,7 +336,7 @@ public sealed class ProtectedStore : IDisposable
             var record=Scoped("outcome");if(record is null)return null;Require(saved is not null&&record["effect"]?["id"]?.GetValue<string>()==id&&record["event"]?["effectId"]?.GetValue<string>()==id,"FOREIGN_OUTCOME");return record["effect"]?["kind"]?.GetValue<string>()==input["kind"]!.GetValue<string>()?Canonical(record["event"]):null;
         }throw new InvalidOperationException("UNSUPPORTED_JOURNAL_OPERATION");
     }
-    public long DeleteAll(){lock(serial){ready=false;Write(()=>{if(Meta("deleting")!="1"){long next=GenerationLocked+1;Require(next<=9_007_199_254_740_991,"GENERATION_EXHAUSTED");SetMeta("generation",next.ToString());SetMeta("deleting","1");SetMeta("ready","0");}return true;},true);return FinishErase();}}
+    public long DeleteAll(){lock(serial){ready=false;Write(()=>{SetMeta("recoveryAttempt","");if(Meta("deleting")!="1"){long next=GenerationLocked+1;Require(next<=9_007_199_254_740_991,"GENERATION_EXHAUSTED");SetMeta("generation",next.ToString());SetMeta("deleting","1");SetMeta("ready","0");}return true;},true);return FinishErase();}}
     private long FinishErase(){
         long generation=GenerationLocked;var owner=lease??throw new InvalidOperationException("STORE_CLOSED");owner.Exclusive();
         try{
