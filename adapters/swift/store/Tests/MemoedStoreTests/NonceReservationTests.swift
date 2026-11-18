@@ -104,6 +104,40 @@ final class NonceReservationTests: XCTestCase {
         Set(try store.rows("SELECT hex(nonce) FROM nonces WHERE version=1").map { $0[0] as! String })
     }
 
+    private final class ReentrantKeys: StoreKeyProvider, @unchecked Sendable {
+        private let keys = FixtureKeys()
+        var onRead: (() -> Void)?
+
+        func key(version: Int, create: Bool) throws -> SymmetricKey {
+            if !create { onRead?() }
+            return try keys.key(version:version,create:create)
+        }
+    }
+
+    func testFailedReentrantWriteCannotClearOuterSealReservations() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-nonce-reentrant-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = ReentrantKeys()
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { keys.onRead = nil; try? store.close() }
+        let before = try nonceValues(store)
+        var keyReads = 0, nestedError: StoreError?
+        keys.onRead = {
+            keyReads += 1
+            // The first read checks the active key. The second is inside seal,
+            // after the outer write consumed its first reserved nonce.
+            guard keyReads == 2 else { return }
+            do { _ = try store.rotateKey(); XCTFail("Nested transaction unexpectedly opened") }
+            catch { nestedError = error as? StoreError }
+        }
+        let original = Data("C2 synthetic reentrant key provider".utf8)
+        XCTAssertNoThrow(try store.putOriginal(sourceID:source,handle:"original-c2",bytes:original))
+        XCTAssertEqual(nestedError,.sqlite(SQLITE_ERROR))
+        keys.onRead = nil
+        XCTAssertEqual(try store.stagedOriginal(handle:"original-c2"),original)
+        XCTAssertEqual(try nonceValues(store).subtracting(before).count,2)
+    }
+
     func testOriginalRenameFailureKeepsNonceOfStagedCiphertext() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-nonce-media-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

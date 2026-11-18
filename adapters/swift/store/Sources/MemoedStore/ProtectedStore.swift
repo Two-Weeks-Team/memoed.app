@@ -189,8 +189,8 @@ public final class ProtectedStore: @unchecked Sendable {
     func write<T>(reserving reservationCount: Int = 0, allowDeleting: Bool = false,_ action: () throws -> T) throws -> T {
         mutex.lock(); defer { mutex.unlock() }
         guard let lease else { throw StoreError.closed };try lease.assertHeld()
-        defer { noncePool.removeAll() }
         try sql("BEGIN IMMEDIATE")
+        defer { noncePool.removeAll() }
         do {
             if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
             writeKeyVersion = try activeKey()
