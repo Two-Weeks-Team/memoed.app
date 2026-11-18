@@ -327,14 +327,116 @@ internal static class ProjectionSearchChecks
         });
     }
 
+    private static void ApplySecondCorrection(ProtectedStore store)
+    {
+        const string clock = "store-fixture-clock";
+        var source = ProtectedStore.Object(store.Source(Source)!);
+        var state = Core("source_begin", new()
+        {
+            ["spec"] = new JsonObject
+            {
+                ["runId"] = "correct-twice", ["clockDomain"] = clock, ["startedAtMs"] = 10, ["stopAtMs"] = 1000,
+                ["mutation"] = new JsonObject
+                {
+                    ["type"] = "correct_text", ["source"] = source,
+                    ["body"] = "최신 합성 일정", ["recordedAtMs"] = 1794691000006L
+                }
+            }
+        });
+        JsonObject Fields(JsonObject value) => new()
+        {
+            ["state"] = value["state"]!.DeepClone(), ["expectedRevision"] = value["state"]!["revision"]!.DeepClone(),
+            ["nowMs"] = 20, ["clockDomain"] = clock, ["authority"] = ProtectedStore.Object(store.Authority(Source, 3, 20))
+        };
+        foreach (var kind in new[] { "commit_source", "apply_index" })
+        {
+            var prepared = Core("source_prepare_effect", Fields(state));
+            var effect = prepared["effect"]!;
+            Check((string?)effect["kind"] == kind, "expected second correction effect");
+            var advance = Fields(prepared);
+            advance["event"] = ProtectedStore.Object(store.Execute(effect.ToJsonString(), Source, store.Generation));
+            advance["authority"] = ProtectedStore.Object(store.Authority(Source, 3, 20));
+            state = Core("source_advance", advance);
+        }
+    }
+
+    private static void VerifyAuthenticatedLayers(JsonObject fixture)
+    {
+        var failures = new List<string>();
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            Apply(fixture, "correct-a", store);
+            object?[] older;
+            using (var records = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+                older = records.Rows("SELECT * FROM records WHERE kind='correction' AND id=?", Source).Single();
+            ApplySecondCorrection(store);
+            var latest = Search(store, "최신")["cards"]!.AsArray().Single()!;
+            Check((long?)latest["version"]?["rowRevision"] == 3 && (long?)latest["correctionRevision"] == 2,
+                "expected current second correction");
+            using (var records = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+                records.Exec("INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)", older.Select(value => value!).ToArray());
+
+            JsonObject? replay = null;
+            try { replay = Search(store, "계획"); }
+            catch (InvalidOperationException error) when (error.Message == "RECORD_BINDING_FAILED") { }
+            if (replay is not null)
+            {
+                failures.Add("Restored correction appeared in protected search: " + replay["cards"]?.ToJsonString());
+                return;
+            }
+            Reject("RECORD_BINDING_FAILED", () => store.Source(Source));
+            var deletion = ProtectedStore.Object(Authority);
+            deletion["sequence"] = 1;
+            deletion["tombstones"] = new JsonArray(new JsonObject { ["sourceId"] = Source, ["sourceEpoch"] = 4 });
+            store.Recover(deletion.ToJsonString());
+            var marker = ProtectedStore.Object(store.Tombstone(Source)!);
+            Check((long?)marker["sourceEpoch"] == 4 && store.StagedOriginal("original-synthetic") is null &&
+                Status(Search(store, "계획")) == "no_matches", "server tombstone must purge a stale layer");
+        });
+
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            using (var records = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+            {
+                var layer = records.Rows("SELECT payload FROM records WHERE kind='interpretation' AND id=?", Source).Single();
+                var envelope = JsonNode.Parse((byte[])layer[0]!)!.AsObject();
+                var ciphertext = Convert.FromBase64String((string)envelope["Ciphertext"]!);
+                ciphertext[0] ^= 1;
+                envelope["Ciphertext"] = Convert.ToBase64String(ciphertext);
+                records.Exec("UPDATE records SET payload=? WHERE kind='interpretation' AND id=?",
+                    Encoding.UTF8.GetBytes(envelope.ToJsonString()), Source);
+            }
+            var rejected = false;
+            try { _ = store.Source(Source); }
+            catch (System.Security.Cryptography.CryptographicException) { rejected = true; }
+            Check(rejected, "unreadable layer consumed as Source");
+            long generation;
+            try { generation = store.DeleteAll(); }
+            catch (System.Security.Cryptography.CryptographicException)
+            {
+                failures.Add("Full erase blocked by unreadable derived layer");
+                return;
+            }
+            Check(generation == 2 && store.Source(Source) is null && store.StagedOriginal("original-synthetic") is null,
+                "full erase must finish with authenticated Source metadata");
+            Check((long?)ProtectedStore.Object(store.Tombstone(Source)!)["sourceEpoch"] == 4, "full erase tombstone epoch");
+        });
+        Check(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
     internal static void Run(JsonObject fixture)
     {
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);
+        VerifyAuthenticatedLayers(fixture);
         VerifyActiveKey(fixture);
         VerifyLargeScope(fixture);
         VerifyMedia(fixture);
-        Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 5 fixture groups PASS");
+        Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 6 fixture groups PASS");
     }
 
 }
