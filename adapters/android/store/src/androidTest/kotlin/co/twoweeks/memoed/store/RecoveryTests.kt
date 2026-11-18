@@ -845,4 +845,49 @@ class RecoveryTests : InstrumentationTestCase() {
         assertNull(store.stored("interpretation",sourceId))
         assertEquals(4L,JSONObject(store.tombstone(sourceId)!!).getLong("sourceEpoch"))
     }
+
+    fun testPreparedDeletionWithStaleLayerKeepsDurableJournalUsable() = withCase { context ->
+        val store=fixtureStore(context)
+        val sourceId="source-synthetic"
+        val fixture=vectors()
+        store.recover(authority())
+        indexScenario(store,0,fixture)
+        indexScenario(store,1,fixture)
+        val older=store.stored("correction",sourceId)!!
+        indexScenario(store,2,fixture)
+        indexScenario(store,3,fixture)
+        val scenario=fixture.getJSONArray("scenarios").getJSONObject(4)
+        val journal=store.journal("delete-a",sourceId,store.generation())
+        assertTrue(journal.commit(0,scenario.getJSONObject("begin").toString()))
+        restoreLayer(store,older)
+        expect("RECORD_BINDING_FAILED") { store.source(sourceId) }
+        expect("RECORD_BINDING_FAILED") { store.original(sourceId) }
+        expect("RECORD_BINDING_FAILED") { store.projectionIndex().search(searchSpec("계획",sourceId),::core) }
+
+        val steps=scenario.getJSONArray("steps")
+        for(index in 0 until steps.length()){
+            val saved=try{journal.load("delete-a")}catch(error: StoreException){
+                throw AssertionError("Prepared deletion blocked by stale layer in durable Journal.load",error)
+            }
+            val previous=JSONObject(saved!!).getJSONObject("state").getLong("revision")
+            val step=steps.getJSONObject(index)
+            val prepared=step.getJSONObject("prepared")
+            val revision=prepared.getJSONObject("state").getLong("revision")
+            val effect=prepared.getJSONObject("effect")
+            val id=effect.getString("id")
+            assertTrue(journal.commit(previous,prepared.toString()))
+            assertTrue(journal.claim(id,revision))
+            assertFalse(journal.claim(id,revision))
+            val event=store.execute(effect.toString(),sourceId,store.generation())
+            assertJson(step.getJSONObject("event"),JSONObject(event))
+            assertJson(step.getJSONObject("event"),JSONObject(store.execute(effect.toString(),sourceId,store.generation())))
+            journal.recordOutcome(effect.toString(),event)
+            assertJson(step.getJSONObject("event"),JSONObject(journal.loadOutcome(id,effect.getString("kind"))!!))
+            assertTrue(journal.commit(revision,step.getJSONObject("next").toString()))
+        }
+        expect("ORIGINAL_UNAVAILABLE") { store.original(sourceId) }
+        assertNull(store.stored("media","original-synthetic"))
+        assertEquals("no_matches",JSONObject(store.projectionIndex().search(searchSpec("계획",sourceId),::core))
+            .getJSONObject("result").getString("status"))
+    }
 }
