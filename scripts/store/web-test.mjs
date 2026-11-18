@@ -17,7 +17,8 @@ const server=createServer(async(req,res)=>{
   const path=resolve(root,'.'+new URL(req.url,'http://localhost').pathname);
   if(!path.startsWith(root+'/'))throw Error('FOREIGN_PATH');
   const body=await readFile(path);
-  res.setHeader('content-type',extname(path)==='.mjs'?'text/javascript':extname(path)==='.json'?'application/json':'text/html');res.end(body);
+  const types={'.mjs':'text/javascript','.js':'text/javascript','.json':'application/json','.wasm':'application/wasm'};
+  res.setHeader('content-type',types[extname(path)]??'text/html');res.end(body);
  }catch{res.writeHead(404);res.end();}
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -39,16 +40,23 @@ try {
  const authority=await page.evaluate(async()=>{const m=await import('/scripts/store/web-authority-cases.mjs');return m.authorityCases();});
  const inputOwnership=await page.evaluate(async()=>{const m=await import('/scripts/store/web-input-cases.mjs');return m.inputOwnershipCases();});
  const focused=process.env.MEMOED_STORE_INITIALIZATION_ONLY==='1';
+ const search=focused?null:await page.evaluate(async()=>{
+  const m=await import('/scripts/store/web-search-cases.mjs');
+  return m.searchCases();
+ });
  const result=focused?{passed:0,failed:0,checks:[]}:await page.evaluate(async()=>await globalThis.storeTests());
  if(!focused)assert.ok(result.passed>=1,'empty suite');
  const browser=context.browser()?.version();
  const stages=[];
- for(const stage of focused?[]:['seed','reopen','tamper','keyloss','seed-delete-ack','recover-delete-ack']){
+ for(const stage of focused?[]:['seed','reopen','tamper','keyloss','seed-delete-ack','recover-delete-ack','seed-search','reopen-search']){
   await context.close();
   context=await chromium.launchPersistentContext(profile,{headless:true,...(process.env.MEMOED_STORE_CHROME?{executablePath:process.env.MEMOED_STORE_CHROME}:{})});
   const fresh=await context.newPage();
   await fresh.goto(`http://127.0.0.1:${server.address().port}/scripts/store/web-tests.html`);
-  stages.push({stage,result:await fresh.evaluate(async value=>globalThis.storeRestartStage(value),stage)});
+  stages.push({stage,result:await fresh.evaluate(async value=>{
+   if(value.endsWith('-search'))return (await import('/scripts/store/web-search-cases.mjs')).searchRestartStage(value);
+   return globalThis.storeRestartStage(value);
+  },stage)});
  }
  const initializationProcessStages=[];
  for(const stage of ['before-encryption','during-publication']){
@@ -61,7 +69,8 @@ try {
   fresh=await context.newPage();await fresh.goto(`http://127.0.0.1:${server.address().port}/scripts/store/web-tests.html`);
   initializationProcessStages.push(await fresh.evaluate(async value=>{const m=await import('/scripts/store/web-initialization-cases.mjs');return m.finishInitializationInterruption(value);},stage));
  }
- const output={browser,...result,initialization,authority,inputOwnership,coreExecution:{binarySha256:createHash('sha256').update(await readFile(coreBinary)).digest('hex'),calls:coreCalls},restartedProcessStages:stages,initializationProcessStages};console.log(JSON.stringify(output));
+ const output={browser,...result,initialization,authority,inputOwnership,search,coreExecution:{binarySha256:createHash('sha256').update(await readFile(coreBinary)).digest('hex'),calls:coreCalls},restartedProcessStages:stages,initializationProcessStages};console.log(JSON.stringify(output));
+ if(search)assert.equal(search.failed,0,JSON.stringify(search,null,2));
  assert.equal(inputOwnership.failed,0,JSON.stringify(output,null,2));
  assert.equal(authority.failed,0,JSON.stringify(output,null,2));
  assert.equal(result.failed,0,JSON.stringify(output,null,2));assert.equal(initialization.failed,0,JSON.stringify(output,null,2));assert.ok(initializationProcessStages.every(x=>x.passed),JSON.stringify(output,null,2));
