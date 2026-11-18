@@ -11,9 +11,9 @@ final class ProjectionIndexTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../../").standardizedFileURL
     }
-    private func authority() throws -> Data {
+    private func authority(sequence: Int = 0, tombstones: [Object] = []) throws -> Data {
         try bytes(["schemaVersion": 1, "policyVersion": 1, "ownerId": owner,
-                   "confirmed": true, "sequence": 0, "tombstones": []])
+                   "confirmed": true, "sequence": sequence, "tombstones": tombstones])
     }
     private func core(_ input: Data) throws -> Data {
         let task = Process()
@@ -72,6 +72,144 @@ final class ProjectionIndexTests: XCTestCase {
             if skippingIndex, effect["kind"] as? String == "apply_index" { continue }
             _ = try store.execute(effect: bytes(effect), sourceID: id, generation: 1, originalBytes: original)
         }
+    }
+
+    private func applySecondCorrection(to store: ProtectedStore) throws {
+        func result(_ operation: String, _ input: Object) throws -> Object {
+            var request = input
+            request["schemaVersion"] = 1
+            request["operation"] = operation
+            return try XCTUnwrap(json(core(bytes(request)))["result"] as? Object)
+        }
+        let clock = "store-fixture-clock"
+        let source = try json(XCTUnwrap(store.source(sourceID)))
+        var state = try XCTUnwrap(result("source_begin", ["spec": [
+            "runId": "correct-twice", "clockDomain": clock, "startedAtMs": 10, "stopAtMs": 1000,
+            "mutation": ["type": "correct_text", "source": source, "body": "최신 합성 일정", "recordedAtMs": 1794691000006]
+        ]])["state"] as? Object)
+        func fields() throws -> Object {
+            ["state": state, "expectedRevision": try integer(state["revision"]), "nowMs": 20, "clockDomain": clock,
+             "authority": try json(store.authority(sourceID: sourceID, missingEpoch: 3, nowMs: 20))]
+        }
+        for kind in ["commit_source", "apply_index"] {
+            let prepared = try result("source_prepare_effect", fields())
+            let effect = try XCTUnwrap(prepared["effect"] as? Object)
+            XCTAssertEqual(effect["kind"] as? String, kind)
+            state = try XCTUnwrap(prepared["state"] as? Object)
+            var input = try fields()
+            input["event"] = try json(store.execute(effect: bytes(effect), sourceID: sourceID, generation: 1))
+            input["authority"] = try json(store.authority(sourceID: sourceID, missingEpoch: 3, nowMs: 20))
+            state = try XCTUnwrap(result("source_advance", input)["state"] as? Object)
+        }
+    }
+
+    func testRestoredOldSealedCorrectionCannotBecomeLatestSearchCard() throws {
+        try withStore { store, _ in
+            try store.recover(authority: authority())
+            try apply("ingest-a", to: store)
+            try apply("correct-a", to: store)
+            let older = try XCTUnwrap(store.stored("correction", sourceID))
+            XCTAssertEqual(older.revision, 2)
+            try applySecondCorrection(to: store)
+            let latest = try search(store, "최신")
+            let card = try XCTUnwrap((latest["cards"] as? [Object])?.first)
+            XCTAssertEqual((card["version"] as? Object)?["rowRevision"] as? Int, 3)
+            XCTAssertEqual(card["correctionRevision"] as? Int, 2)
+            try store.write { try store.save(older) }
+            XCTAssertThrowsError(try search(store, "계획")) { XCTAssertEqual($0 as? StoreError, .authentication) }
+            XCTAssertThrowsError(try store.source(sourceID)) { XCTAssertEqual($0 as? StoreError, .authentication) }
+            try store.recover(authority: authority(sequence: 1, tombstones: [["sourceId": sourceID, "sourceEpoch": 4]]))
+            XCTAssertEqual(try json(XCTUnwrap(store.tombstone(sourceID)))["sourceEpoch"] as? Int, 4)
+            XCTAssertNil(try store.stored("correction", sourceID))
+            XCTAssertEqual(try search(store, "계획")["status"] as? String, "no_matches")
+        }
+    }
+
+    func testAuthenticatedInterpretationRequiresSourceAndGenerationBinding() throws {
+        for (layerSource, layerGeneration) in [(sourceID, 2), ("different-source", 1)] {
+            try withStore { store, _ in
+                try store.recover(authority: authority())
+                try apply("ingest-a", to: store)
+                let current = try XCTUnwrap(store.stored("interpretation", sourceID))
+                let plaintext = try store.unseal(current)
+                try store.write(reserving: 1) {
+                    try store.setMeta("generation", String(layerGeneration))
+                    let misbound = try store.seal("interpretation", sourceID, source: layerSource, revision: current.revision, payload: plaintext)
+                    try store.setMeta("generation", "1")
+                    try store.save(misbound)
+                }
+                XCTAssertThrowsError(try store.source(sourceID)) { XCTAssertEqual($0 as? StoreError, .authentication) }
+                XCTAssertThrowsError(try search(store, "참고")) { XCTAssertEqual($0 as? StoreError, .authentication) }
+            }
+        }
+    }
+
+    func testFullEraseUsesAuthenticatedSourceMetadataWhenLayerIsUnreadable() throws {
+        try withStore { store, _ in
+            try store.recover(authority: authority())
+            try apply("ingest-a", to: store)
+            var layer = try XCTUnwrap(store.stored("interpretation", sourceID))
+            layer.ciphertext[0] ^= 1
+            try store.write { try store.save(layer) }
+            XCTAssertThrowsError(try store.source(sourceID)) { XCTAssertEqual($0 as? StoreError, .authentication) }
+            XCTAssertEqual(try store.deleteAll(), 2)
+            XCTAssertNil(try store.source(sourceID))
+            XCTAssertNil(try store.stored("interpretation", sourceID))
+            XCTAssertEqual(try json(XCTUnwrap(store.tombstone(sourceID)))["sourceEpoch"] as? Int, 4)
+        }
+    }
+
+    func testPreparedDeletionWithStaleLayerKeepsDurableJournalUsable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-search-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: FixtureKeys())
+        defer { try? store.close() }
+        try store.recover(authority: authority())
+        try apply("ingest-a", to: store)
+        try apply("correct-a", to: store)
+        let older = try XCTUnwrap(store.stored("correction", sourceID))
+        try apply("hide-a", to: store)
+        try apply("unhide-a", to: store)
+        let scenarios = try XCTUnwrap(fixture()["scenarios"] as? [Object])
+        let deletion = try XCTUnwrap(scenarios.first { $0["name"] as? String == "delete-a" })
+        let generation = try store.generation()
+        let journal = try store.journal(runID: "delete-a", sourceID: sourceID, generation: generation)
+        let begun = try await journal.commit(expectedRevision: 0, result: bytes(deletion["begin"] as! Object))
+        XCTAssertTrue(begun)
+        try store.write { try store.save(older) }
+        XCTAssertThrowsError(try search(store, "계획")) { XCTAssertEqual($0 as? StoreError, .authentication) }
+        XCTAssertThrowsError(try store.original(sourceID: self.sourceID)) { XCTAssertEqual($0 as? StoreError, .authentication) }
+
+        for step in try XCTUnwrap(deletion["steps"] as? [Object]) {
+            let loaded: Data?
+            do { loaded = try await journal.load(runID: "delete-a") }
+            catch { return XCTFail("Prepared deletion blocked by stale layer in durable Journal.load: " + String(describing: error)) }
+            let saved = try json(XCTUnwrap(loaded))
+            let previous = try integer((saved["state"] as? Object)?["revision"])
+            let prepared = try XCTUnwrap(step["prepared"] as? Object)
+            let revision = UInt64(try integer((prepared["state"] as? Object)?["revision"]))
+            let effect = try XCTUnwrap(prepared["effect"] as? Object)
+            let id = try text(effect["id"])
+            let kind = try text(effect["kind"])
+            let committed = try await journal.commit(expectedRevision: UInt64(previous), result: bytes(prepared))
+            XCTAssertTrue(committed)
+            let claimed = try await journal.claim(effectID: id, expectedRevision: revision)
+            let duplicate = try await journal.claim(effectID: id, expectedRevision: revision)
+            XCTAssertTrue(claimed)
+            XCTAssertFalse(duplicate)
+            let receipt = try store.execute(effect: bytes(effect), sourceID: sourceID, generation: generation)
+            XCTAssertTrue(same(try json(receipt), step["event"]))
+            let retry = try store.execute(effect: bytes(effect), sourceID: sourceID, generation: generation)
+            XCTAssertTrue(same(try json(retry), step["event"]))
+            try await journal.recordOutcome(effect: bytes(effect), event: receipt)
+            let outcome = try await journal.loadOutcome(effectID: id, kind: kind)
+            XCTAssertTrue(same(try json(XCTUnwrap(outcome)), step["event"]))
+            let done = try await journal.commit(expectedRevision: revision, result: bytes(step["next"] as! Object))
+            XCTAssertTrue(done)
+        }
+        XCTAssertThrowsError(try store.original(sourceID: sourceID)) { XCTAssertEqual($0 as? StoreError, .missingOriginal) }
+        XCTAssertNil(try store.stagedOriginal(handle: "original-synthetic"))
+        XCTAssertEqual(try search(store, "계획")["status"] as? String, "no_matches")
     }
 
     func testProtectedProjectionRebuildCorrectionAndRevocation() throws {

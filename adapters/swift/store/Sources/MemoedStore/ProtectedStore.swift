@@ -269,17 +269,38 @@ public final class ProtectedStore: @unchecked Sendable {
     }
     func read(_ kind: String, _ id: String, cache: Bool = false) throws -> Data? { try stored(kind,id,cache:cache).map(unseal) }
     func object(_ kind: String, _ id: String) throws -> Object? { try read(kind,id).map(json) }
+    func sourceMetadataLocked(_ sourceID: String) throws -> (row: Row, value: Object)? {
+        try opaque(sourceID)
+        guard let row = try stored("source",sourceID) else { return nil }
+        let value = try json(unseal(row))
+        guard row.source == sourceID, value["ownerId"] as? String == ownerID, value["id"] as? String == sourceID,
+              row.revision == (try integer(value["rowRevision"])) else { throw StoreError.authentication }
+        return (row,value)
+    }
+    private func materializedSourceLocked(_ metadata: (row: Row, value: Object)) throws -> Object {
+        let row = metadata.row
+        guard row.generation == (try generationLocked()) else { throw StoreError.authentication }
+        var source = metadata.value
+        for (field,kind) in [("content","interpretation"),("correction","correction")] {
+            if let layer = try stored(kind,row.id) {
+                guard layer.source == row.source, layer.revision == row.revision,
+                      layer.generation == row.generation else { throw StoreError.authentication }
+                source[field] = try json(unseal(layer))
+            } else {
+                source[field] = NSNull()
+            }
+        }
+        return source
+    }
     func sourceLocked(_ sourceID: String) throws -> Object? {
-        try opaque(sourceID); guard var source = try object("source",sourceID) else { return nil }
-        guard source["ownerId"] as? String == ownerID, source["id"] as? String == sourceID else { throw StoreError.authentication }
-        source["content"] = try object("interpretation",sourceID) ?? NSNull(); source["correction"] = try object("correction",sourceID) ?? NSNull(); return source
+        try sourceMetadataLocked(sourceID).map(materializedSourceLocked)
     }
     func tombstoneLocked(_ sourceID: String) throws -> Object? { try object("tombstone",sourceID) }
     public func tombstone(_ sourceID: String) throws -> Data? { try snapshot { try tombstoneLocked(sourceID).map(bytes) } }
     public func source(_ sourceID: String) throws -> Data? { try snapshot { guard let source = try sourceLocked(sourceID) else { return nil }; if try tombstoneLocked(sourceID) != nil, !removed(source) { return nil }; return try bytes(source) } }
     public func authority(sourceID: String,missingEpoch: UInt64,nowMs: UInt64) throws -> Data {
         try snapshot {
-            let source = try sourceLocked(sourceID), tombstone = try tombstoneLocked(sourceID)
+            let source = try sourceMetadataLocked(sourceID)?.value, tombstone = try tombstoneLocked(sourceID)
             return try bytes(["ownerId":ownerID,"sourceId":sourceID,"rowRevision":tombstone?["rowRevision"] ?? source?["rowRevision"] ?? 0,"contentRevision":tombstone?["contentRevision"] ?? source?["contentRevision"] ?? 0,"sourceEpoch":tombstone?["sourceEpoch"] ?? source?["sourceEpoch"] ?? missingEpoch,"deleted":tombstone != nil || source.map(removed) == true,"observedAtMs":nowMs])
         }
     }
@@ -366,7 +387,7 @@ public final class ProtectedStore: @unchecked Sendable {
                     let exact = Data(try text(e[name + "Json"]).utf8)
                     guard same(try json(exact),value), hash(exact) == e[name + "Sha256"] as? String else { throw StoreError.authentication }
                 }
-                let before = try sourceLocked(sourceID)
+                let before = try sourceMetadataLocked(sourceID)?.value
                 guard try tombstoneLocked(sourceID) == nil else { throw StoreError.removed }
                 guard same(version(before),e["baseVersion"]), same(version(source),outbox["version"]) else { throw StoreError.conflict }
                 if let before, removed(before) { throw StoreError.removed }
@@ -492,7 +513,7 @@ public final class ProtectedStore: @unchecked Sendable {
             try write(reserving:2) {
                 try checkRecovery(sequence,snapshotDigest,attempt:attempt)
                 let id = try text(tombstone["sourceId"]), epoch = try integer(tombstone["sourceEpoch"])
-                let before = try sourceLocked(id)
+                let before = try sourceMetadataLocked(id)?.value
                 if let before, epoch < (try integer(before["sourceEpoch"])) { throw StoreError.authorityRequired }
                 let prior = try tombstoneLocked(id)
                 if let prior, epoch < (try integer(prior["sourceEpoch"])) {
@@ -515,7 +536,7 @@ public final class ProtectedStore: @unchecked Sendable {
             try checkRecovery(sequence,snapshotDigest,attempt:attempt)
             for row in try rows("SELECT id FROM records WHERE kind='source'") {
                 let id = row[0] as! String
-                if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
+                if let source = try sourceMetadataLocked(id)?.value, removed(source) { try purgeLocked(id) }
             }
             try sql("DELETE FROM cache.records")
         }
@@ -525,7 +546,7 @@ public final class ProtectedStore: @unchecked Sendable {
         for id in ids {
             try write(reserving:1) {
                 try checkRecovery(sequence,snapshotDigest,attempt:attempt)
-                guard let source = try sourceLocked(id), !removed(source), source["status"] as? String != "hidden" else { return }
+                guard let source = try searchableSourceLocked(id) else { return }
                 let candidates = try rows("SELECT kind,id FROM records WHERE source=? AND kind IN ('projection_seed','outbox')",[id])
                 for row in candidates {
                     let kind = row[0] as! String
@@ -541,7 +562,7 @@ public final class ProtectedStore: @unchecked Sendable {
             try checkRecovery(sequence,snapshotDigest,attempt:attempt)
             for row in try rows("SELECT id FROM records WHERE kind='source'") {
                 let id = row[0] as! String
-                if let source = try sourceLocked(id), removed(source) { try purgeLocked(id) }
+                if let source = try sourceMetadataLocked(id)?.value, removed(source) { try purgeLocked(id) }
             }
             let registered = Set(try rows("SELECT id FROM records WHERE kind='media'").map { hash(Data(($0[0] as! String).utf8)) + ".blob" })
             for url in try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil) {
@@ -565,9 +586,9 @@ public final class ProtectedStore: @unchecked Sendable {
         guard ready, try meta("ready") == "1" else { throw StoreError.notReady }
     }
     private func searchableSourceLocked(_ id: String) throws -> Object? {
-        guard try tombstoneLocked(id) == nil, let source = try sourceLocked(id),
-              !removed(source), source["status"] as? String != "hidden" else { return nil }
-        return source
+        guard try tombstoneLocked(id) == nil, let metadata = try sourceMetadataLocked(id),
+              !removed(metadata.value), metadata.value["status"] as? String != "hidden" else { return nil }
+        return try materializedSourceLocked(metadata)
     }
     private func currentProjectionLocked(_ id: String, source: Object, generation: Int64) throws -> Data? {
         guard let row = try stored("projection",id,cache:true),
@@ -620,7 +641,9 @@ public final class ProtectedStore: @unchecked Sendable {
         for id in ids {
             try write(reserving:1,allowDeleting:true) {
                 if try tombstoneLocked(id) == nil {
-                    let source = try sourceLocked(id)
+                    // Erase has already advanced the generation. Authenticate
+                    // the old Source metadata without reading optional layers.
+                    let source = try sourceMetadataLocked(id)?.value
                     let rowRevision = try integer(source?["rowRevision"] ?? 0,zero:true) + 1
                     let epoch = try integer(source?["sourceEpoch"] ?? 0,zero:true) + 1
                     guard rowRevision <= 9_007_199_254_740_991, epoch <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }

@@ -136,6 +136,20 @@ pub enum Request {
         schema_version: u32,
         text: String,
     },
+    SourceOriginalResolve {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        #[serde(rename = "expectedGeneration")]
+        expected_generation: u64,
+        #[serde(rename = "currentGeneration")]
+        current_generation: u64,
+        source: Box<sources::SourceDescriptor>,
+        card: Box<sources::SourceSearchCard>,
+        #[serde(rename = "originalText")]
+        original_text: Option<String>,
+    },
     SourceBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -378,6 +392,7 @@ pub enum Decision {
     SourceTransferPreview(sources::TransferPreview),
     SourceSearch(sources::SourceSearchResult),
     SourceSearchTerms(Vec<Vec<String>>),
+    SourceOriginal(sources::OriginalResolution),
     Source(Box<sources::SourceResult>),
     SourceView(sources::SourceView),
     SourceProjection(sources::SourceProjection),
@@ -425,6 +440,10 @@ impl Response {
     }
 }
 pub fn decide(request: Request) -> CoreResult<Decision> {
+    decide_with_original(request, None)
+}
+
+fn decide_with_original(request: Request, original_bytes: Option<&str>) -> CoreResult<Decision> {
     let schema = match &request {
         Request::SourceInferenceSnapshot { schema_version, .. }
         | Request::SourceTransferBegin { schema_version, .. }
@@ -436,6 +455,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         | Request::SourceSearch { schema_version, .. }
         | Request::SourceSearchTerms { schema_version, .. }
         | Request::SourceSearchMerge { schema_version, .. }
+        | Request::SourceOriginalResolve { schema_version, .. }
         | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
         | Request::SourcePrepareEffect { schema_version, .. }
@@ -539,6 +559,23 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         Request::SourceSearchTerms { text, .. } => {
             sources::source_search_terms(&text).map(Decision::SourceSearchTerms)
         }
+        Request::SourceOriginalResolve {
+            owner_id,
+            expected_generation,
+            current_generation,
+            source,
+            card,
+            original_text,
+            ..
+        } => sources::resolve_original(
+            &owner_id,
+            expected_generation,
+            current_generation,
+            &source,
+            &card,
+            original_bytes.or(original_text.as_deref()),
+        )
+        .map(Decision::SourceOriginal),
         Request::SourceBegin { spec, .. } => {
             sources::begin_source(spec).map(|r| Decision::Source(Box::new(r)))
         }
@@ -747,6 +784,17 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
 }
 /// One UTF-8 JSON document, at most 4 MiB; always returns one bounded JSON response.
 pub fn process_json(input: &[u8]) -> Vec<u8> {
+    process_request(input, None)
+}
+
+/// Open a Source original with the JSON metadata and original UTF-8 in separate
+/// bounded buffers. JSON escaping and the Source snapshot do not consume the
+/// original's byte budget. Both transports use the same Core resolver.
+pub fn process_original_bytes(input: &[u8], original: &[u8]) -> Vec<u8> {
+    process_request(input, Some(original))
+}
+
+fn process_request(input: &[u8], original: Option<&[u8]>) -> Vec<u8> {
     let result = if input.len() > MAX_INPUT_BYTES {
         Err(ErrorCode::InputTooLarge.into())
     } else if std::str::from_utf8(input).is_err() {
@@ -754,7 +802,25 @@ pub fn process_json(input: &[u8]) -> Vec<u8> {
     } else {
         serde_json::from_slice(input)
             .map_err(|_| ErrorCode::InvalidJson.into())
-            .and_then(decide)
+            .and_then(|request| {
+                let Some(bytes) = original else {
+                    return decide(request);
+                };
+                if !matches!(
+                    request,
+                    Request::SourceOriginalResolve {
+                        original_text: None,
+                        ..
+                    }
+                ) {
+                    return Err(ErrorCode::InvalidField.into());
+                }
+                if bytes.len() > MAX_INPUT_BYTES {
+                    return Err(ErrorCode::InputTooLarge.into());
+                }
+                let text = std::str::from_utf8(bytes).map_err(|_| ErrorCode::InvalidUtf8)?;
+                decide_with_original(request, Some(text))
+            })
     };
     let response = Response::from_result(result);
     match serde_json::to_vec(&response) {
