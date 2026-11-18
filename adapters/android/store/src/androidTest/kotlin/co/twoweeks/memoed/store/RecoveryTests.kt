@@ -676,4 +676,56 @@ class RecoveryTests : InstrumentationTestCase() {
         assertEquals("Raw authority coercion or prevalidation mutation: "+JSONArray(failures),0,failures.size)
     }
 
+
+    fun testC4OriginalMetadataStableAndProtectionRepairedOnReopen() = withCase { context ->
+        val store=fixtureStore(context)
+        val original="synthetic C4 original".toByteArray()
+        store.putOriginal("source-media-c4","original-c4",original)
+        val blob=File(store.root,"Media").listFiles()!!.single()
+        val initial=android.system.Os.lstat(blob.path)
+        assertEquals(0x180,initial.st_mode and 0x1ff)
+        assertNull(store.source("unrelated-c4"))
+        val run="journal-c4"
+        val payload=obj("state" to obj("revision" to 1,"source" to obj("id" to "unrelated-c4"),"spec" to obj("runId" to run,"ownerId" to "owner-synthetic"))).toString()
+        assertTrue(store.journal(run,"unrelated-c4",1).commit(0,payload))
+        store.recover(authority(2,16))
+        val after=android.system.Os.lstat(blob.path).st_ctim
+        assertEquals("unrelated operations rewrote the original's file metadata",initial.st_ctim.tv_sec to initial.st_ctim.tv_nsec,after.tv_sec to after.tv_nsec)
+        assertTrue(store.stagedOriginal("original-c4")!!.contentEquals(original))
+        store.close()
+
+        android.system.Os.chmod(blob.path,0x1a4)
+        val reopened=fixtureStore(context)
+        assertEquals(0x180,android.system.Os.lstat(blob.path).st_mode and 0x1ff)
+        val privateRoot=File(context.noBackupFilesDir,"MemoedStore")
+        fun checkDatabases() {
+            assertEquals(0x1c0,android.system.Os.lstat(reopened.root.path).st_mode and 0x1ff)
+            assertEquals(0x1c0,android.system.Os.lstat(privateRoot.path).st_mode and 0x1ff)
+            for (file in listOf(File(reopened.root,"main.sqlite"),File(privateRoot,"cache.sqlite"),File(privateRoot,"nonce.sqlite"))) {
+                for (suffix in listOf("","-wal","-shm")) {
+                    val path=file.path+suffix
+                    assertEquals(file.name+suffix,0x180,android.system.Os.lstat(path).st_mode and 0x1ff)
+                }
+            }
+        }
+        checkDatabases()
+        reopened.deleteAll()
+        assertFalse(blob.exists())
+        checkDatabases()
+    }
+
+    fun testC4UnrelatedMissingTempCannotHideCommitResultOrActionError() = withCase { context ->
+        val store=fixtureStore(context)
+        val source="source-c4";val run="journal-c4"
+        val payload=obj("state" to obj("revision" to 1,"source" to obj("id" to source),"spec" to obj("runId" to run,"ownerId" to "owner-synthetic"))).toString()
+        val orphan=File(store.root,"Media/owned-disappeared-c4.tmp")
+        android.system.Os.symlink(File(store.root,"Media/absent-target").path,orphan.path)
+        expect("STALE_WORK_GENERATION") { store.journal(run,source,9).commit(0,payload) }
+        val journal=store.journal(run,source,1)
+        assertTrue(journal.commit(0,payload))
+        assertNotNull(journal.load(run))
+        assertFalse(journal.commit(0,payload))
+        store.recover(authority(2))
+        assertFalse(java.nio.file.Files.exists(orphan.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    }
 }
