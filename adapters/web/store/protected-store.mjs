@@ -3,6 +3,10 @@ import {SourceJournal} from './source-journal.mjs';
 import {ProjectionIndex} from './projection-index.mjs';
 
 const STORES=['meta','keys','records','cache','nonces'];
+const SOURCE_INDEX='byOwnerSource';
+const SOURCE_KEY=['ownerId','sourceId'];
+// Record key components are strings, which sort before the upper array bound.
+const keyPrefix=key=>IDBKeyRange.bound(key,[...key,[]],false,true);
 const removed=source=>['deleted','access_revoked'].includes(source.status);
 const version=s=>s?({rowRevision:s.rowRevision,contentRevision:s.contentRevision,sourceEpoch:s.sourceEpoch}):null;
 const equal=(a,b)=>canonical(a)===canonical(b);
@@ -38,10 +42,29 @@ function controlOutcome(record,effects,receipts){
 
 function openDatabase(name) {
  return new Promise((resolve,reject)=>{
-  const q=indexedDB.open(name,1);let blocked=false;
-  q.onupgradeneeded=()=>{for(const n of STORES)q.result.createObjectStore(n);};
-  q.onsuccess=()=>{if(blocked)q.result.close();else if(STORES.some(n=>!q.result.objectStoreNames.contains(n))){q.result.close();reject(Error('UNSUPPORTED_STORE_SCHEMA'));}else resolve(q.result);};
-  q.onerror=()=>reject(q.error);q.onblocked=()=>{blocked=true;reject(Error('STORE_UPGRADE_BLOCKED'));};
+  const q=indexedDB.open(name,2);let blocked=false,unsupported=false;
+  const missingStores=()=>STORES.some(n=>!q.result.objectStoreNames.contains(n));
+  q.onupgradeneeded=event=>{
+   if(event.oldVersion===0)for(const name of STORES)q.result.createObjectStore(name);
+   if(missingStores()){unsupported=true;q.transaction.abort();return;}
+   // IndexedDB backfills the index in this upgrade transaction. The
+   // existing keys, envelopes and encrypted Store schema stay unchanged.
+   q.transaction.objectStore('records').createIndex(SOURCE_INDEX,SOURCE_KEY);
+  };
+  q.onsuccess=()=>{
+   const db=q.result;
+   if(blocked){db.close();return;}
+   if(!missingStores()){
+    const records=db.transaction('records').objectStore('records');
+    if(records.indexNames.contains(SOURCE_INDEX)){
+     const index=records.index(SOURCE_INDEX);
+     if(!index.unique&&!index.multiEntry&&equal(index.keyPath,SOURCE_KEY)){resolve(db);return;}
+    }
+   }
+   db.close();reject(Error('UNSUPPORTED_STORE_SCHEMA'));
+  };
+  q.onerror=()=>reject(unsupported?Error('UNSUPPORTED_STORE_SCHEMA'):q.error);
+  q.onblocked=()=>{blocked=true;reject(Error('STORE_UPGRADE_BLOCKED'));};
  });
 }
 export async function openProtectedStore({database='memoed-protected-v1',ownerId}) {
@@ -79,6 +102,14 @@ class ProtectedStore {
  #get(name,key){return this.#tx([name],'readonly',(t,done)=>{const q=t.objectStore(name).get(key);q.onsuccess=()=>done(q.result);});}
  #all(name){return this.#tx([name],'readonly',(t,done)=>{const q=t.objectStore(name).getAll();q.onsuccess=()=>done(q.result.filter(x=>x.ownerId===this.#owner));});}
  #recordKey(kind,id){return [this.#owner,kind,id];}
+ #ownsRecordKey(key){return Array.isArray(key)&&key.length===3&&key[0]===this.#owner;}
+ #recordKeys(query,index){
+  return this.#tx(['records'],'readonly',(t,done)=>{
+   const records=t.objectStore('records');
+   const q=(index?records.index(index):records).getAllKeys(query);
+   q.onsuccess=()=>done(q.result.filter(key=>this.#ownsRecordKey(key)));
+  });
+ }
  async #meta(){const m=await this.#get('meta',this.#owner);assert(m?.schemaVersion===1&&m.policyVersion===1,'UNSUPPORTED_STORE_SCHEMA_OR_POLICY');return m;}
  async #putMeta(meta){await this.#tx(['meta'],'readwrite',t=>t.objectStore('meta').put(meta,this.#owner));}
  #ownerRows(t,done){
@@ -144,6 +175,11 @@ class ProtectedStore {
   return row?this.#unseal(row):null;
  }
  async #json(kind,id){const r=await this.#read(kind,id);return r?JSON.parse(decode.decode(r.bytes)):null;}
+ async #boundRecord(kind,id,sourceId){
+  const row=await this.#read(kind,id);
+  assert(row?.sourceId===sourceId,'RECORD_BINDING_FAILED');
+  return JSON.parse(decode.decode(row.bytes));
+ }
  async #scoped(kind,id,sourceId){const r=await this.#read(kind,id);if(!r)return null;assert(r.sourceId===sourceId,'FOREIGN_JOURNAL');return JSON.parse(decode.decode(r.bytes));}
  async #write(rows,deletions=[],cacheRows=[]){
   await this.#tx(['records','cache'],'readwrite',t=>{
@@ -279,11 +315,11 @@ class ProtectedStore {
   // must store their sensitive payload in a scoped record and cancel handles
   // before acknowledging purge; external OS work belongs to the Shell.
   const controlJournals=new Map(),controlClaims=new Set(),controlOutcomes=new Set(),controlReceipts=new Set(),effects=new Map(),receipts=new Map();
-  const records=(await this.#all('records')).filter(r=>r.sourceId===sourceId);
-  for(const row of records)if(row.kind==='journal'){
-   const saved=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+  const keys=await this.#recordKeys([this.#owner,sourceId],SOURCE_INDEX);
+  for(const [,kind,id] of keys)if(kind==='journal'){
+   const saved=await this.#boundRecord(kind,id,sourceId);
    if(tombstoneJournal(saved,sourceId)){
-    controlJournals.set(row.id,saved);
+    controlJournals.set(id,saved);
     for(const effect of journalEffects(saved)){
      effects.set(effect.id,effect);
      const receipt=await deletionReceipt(effect);
@@ -291,17 +327,43 @@ class ProtectedStore {
     }
    }
   }
-  for(const row of records){
-   if(!['claim','receipt','outcome'].includes(row.kind))continue;
-   const saved=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
-   if(row.kind==='claim'&&controlJournals.has(saved.runId)&&journalEffects(controlJournals.get(saved.runId)).some(e=>equal(e,saved.effect)))controlClaims.add(row.id);
-   if(row.kind==='receipt'){const expected=receipts.get(row.id);if(expected&&equal(saved.receipt,expected.receipt)&&saved.fingerprint===expected.fingerprint)controlReceipts.add(row.id);}
-   if(row.kind==='outcome'&&controlOutcome(saved,effects,receipts))controlOutcomes.add(row.id);
+  for(const [,kind,id] of keys){
+   if(!['claim','receipt','outcome'].includes(kind))continue;
+   const saved=await this.#boundRecord(kind,id,sourceId);
+   if(kind==='claim'&&controlJournals.has(saved.runId)&&journalEffects(controlJournals.get(saved.runId)).some(e=>equal(e,saved.effect)))controlClaims.add(id);
+   if(kind==='receipt'){const expected=receipts.get(id);if(expected&&equal(saved.receipt,expected.receipt)&&saved.fingerprint===expected.fingerprint)controlReceipts.add(id);}
+   if(kind==='outcome'&&controlOutcome(saved,effects,receipts))controlOutcomes.add(id);
   }
   await this.#tx(['records','cache'],'readwrite',t=>{
-   for(const name of ['records','cache']){
-    const q=t.objectStore(name).openCursor();q.onsuccess=()=>{const c=q.result;if(c){const r=c.value;if(r.ownerId===this.#owner&&r.sourceId===sourceId&&!['source','tombstone','sentinel'].includes(r.kind)&&!(r.kind==='journal'&&controlJournals.has(r.id))&&!(r.kind==='claim'&&controlClaims.has(r.id))&&!(r.kind==='receipt'&&controlReceipts.has(r.id))&&!(r.kind==='outcome'&&controlOutcomes.has(r.id)))c.delete();c.continue();}};
+   const records=t.objectStore('records');
+   for(const key of keys){
+    const [,kind,id]=key;
+    if(['source','tombstone','sentinel'].includes(kind))continue;
+    if(kind==='journal'&&controlJournals.has(id)||kind==='claim'&&controlClaims.has(id)||
+       kind==='receipt'&&controlReceipts.has(id)||kind==='outcome'&&controlOutcomes.has(id))continue;
+    records.delete(key);
    }
+   t.objectStore('cache').delete(this.#recordKey('projection',sourceId));
+  });
+ }
+ #reclaimOrphans(){
+  return this.#tx(['records'],'readwrite',t=>{
+   const records=t.objectStore('records'),live=new Set(),originals=[];
+   const q=records.index(SOURCE_INDEX).openKeyCursor(keyPrefix([this.#owner]));
+   q.onsuccess=()=>{
+    const cursor=q.result;
+    if(!cursor){
+     for(const {key,sourceId} of originals)if(!live.has(sourceId))records.delete(key);
+     return;
+    }
+    const [,sourceId]=cursor.key,key=cursor.primaryKey;
+    if(this.#ownsRecordKey(key)){
+     const [,kind]=key;
+     if(kind==='source'||kind==='journal')live.add(sourceId);
+     if(kind==='original')originals.push({key,sourceId});
+    }
+    cursor.continue();
+   };
   });
  }
  async pending(){return this.#lock(async()=>{
@@ -343,26 +405,30 @@ class ProtectedStore {
    if(s){const dead={...s,status:'deleted',rowRevision:marker.rowRevision,sourceEpoch:marker.sourceEpoch,uploadStatus:'purging',original:null,content:null,correction:null,sourceDeclaredAt:null};rows.push(await this.#seal('source',s.id,marker.rowRevision,m.generation,utf8.encode(canonical(dead)),s.id));}
    await this.#write(rows,[['interpretation',marker.sourceId],['correction',marker.sourceId]]);
   }
-  for(const row of (await this.#all('records')).filter(r=>r.kind==='tombstone'))await this.#purge(row.sourceId);
-  const sources=(await this.#all('records')).filter(r=>r.kind==='source');
-  for(const row of sources){const s=await this.#source(row.id);if(removed(s))await this.#purge(s.id);}
+  for(const [,,id] of await this.#recordKeys(keyPrefix([this.#owner,'tombstone']))){
+   const marker=await this.#boundRecord('tombstone',id,id);
+   assert(marker?.sourceId===id,'RECORD_BINDING_FAILED');
+   await this.#purge(id);
+  }
+  const sources=await this.#recordKeys(keyPrefix([this.#owner,'source']));
+  for(const [,,id] of sources){const s=await this.#source(id);if(removed(s))await this.#purge(s.id);}
   // Derived storage is disposable. Do not open stale results after a crash.
-  await this.#tx(['cache'],'readwrite',t=>{const q=t.objectStore('cache').openCursor();q.onsuccess=()=>{const c=q.result;if(c){if(c.value.ownerId===this.#owner)c.delete();c.continue();}};});
+  await this.#tx(['cache'],'readwrite',t=>t.objectStore('cache').delete(keyPrefix([this.#owner])));
   const rebuilt=[];
-  for(const row of sources){
-   const source=await this.#source(row.id);if(removed(source)||source.status==='hidden')continue;
-   const candidates=(await this.#all('records')).filter(r=>r.sourceId===source.id&&['outbox','projection_seed'].includes(r.kind));
-   for(const candidate of candidates){
-    const body=JSON.parse(decode.decode((await this.#unseal(candidate)).bytes));
-    const projection=candidate.kind==='outbox'?body.projection:body;
+  for(const [,,id] of sources){
+   const source=await this.#source(id);if(removed(source)||source.status==='hidden')continue;
+   const keys=await this.#recordKeys([this.#owner,source.id],SOURCE_INDEX);
+   for(const [,kind,id] of keys){
+    if(kind!=='outbox'&&kind!=='projection_seed')continue;
+    const body=await this.#boundRecord(kind,id,source.id);
+    const projection=kind==='outbox'?body.projection:body;
     if(equal(version(source),version(projection))&&projection.indexable){rebuilt.push(await this.#seal('projection',source.id,source.rowRevision,m.generation,utf8.encode(canonical(projection)),source.id));break;}
    }
   }
   if(rebuilt.length)await this.#write([],[],rebuilt);
   // Originals staged without a live Source or an encrypted journal may be
   // reclaimed after the caller explicitly reconciles crash state.
-  const records=await this.#all('records'),live=new Set(records.filter(r=>['source','journal'].includes(r.kind)).map(r=>r.sourceId));
-  await this.#tx(['records'],'readwrite',t=>{for(const r of records)if(r.kind==='original'&&!live.has(r.sourceId))t.objectStore('records').delete(this.#recordKey(r.kind,r.id));});
+  await this.#reclaimOrphans();
   m=await this.#meta();await this.#putMeta({...m,sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
   return {ready:true,sequence,generation:m.generation};
  });}
