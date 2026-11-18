@@ -353,9 +353,20 @@ class ProtectedStore {
    const member=await this.#read('original',resolved.handle),target=resolved.pendingTarget;
    assert(member?.sourceId===source.id&&member.generation===currentGeneration&&member.bytes.length===resolved.bytes&&
     await digest(member.bytes)===resolved.sha256,'CONTEXT_MEMBER_MISMATCH');
-   const audio=core({schemaVersion:1,operation:'audio_gate',wav:[]},member.bytes);
-   assert(audio?.ok===true&&audio.result.sampleCount===(target.endMs-target.startMs)*16,'CONTEXT_WAV_RANGE_MISMATCH');
-   return {status:'local',target,bytes:member.bytes};
+   if(target.kind==='context_audio'){
+    const audio=core({schemaVersion:1,operation:'audio_gate',wav:[]},member.bytes);
+    assert(audio?.ok===true&&audio.result.sampleCount===(target.endMs-target.startMs)*16,'CONTEXT_WAV_RANGE_MISMATCH');
+    return {status:'local',target,bytes:member.bytes};
+   }
+   assert(target.kind==='context_screen','INVALID_CONTEXT_TARGET');
+   let bitmap;
+   try{bitmap=await createImageBitmap(new Blob([member.bytes],{type:resolved.mimeType}));}
+   catch{throw Error('CONTEXT_IMAGE_DECODE_FAILED');}
+   try{
+    const pixelRange={x:0,y:0,width:bitmap.width,height:bitmap.height};
+    assert(pixelRange.width>0&&pixelRange.height>0,'CONTEXT_IMAGE_DECODE_FAILED');
+    return {status:'local',target:{...target,pixelRange},bytes:member.bytes};
+   }finally{bitmap.close();}
   });
  }
  async #sourceMetadata(id,expectedGeneration){

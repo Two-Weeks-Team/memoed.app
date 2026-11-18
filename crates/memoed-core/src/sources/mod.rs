@@ -1,5 +1,5 @@
 //! Product Source policy. Hosts supply trusted snapshots and perform typed I/O.
-mod context_audio;
+mod context_media;
 mod flow;
 mod inference;
 mod model;
