@@ -367,6 +367,86 @@ class RecoveryTests : InstrumentationTestCase() {
         assertEquals(1, searchResult(reader, "참고", id).getJSONArray("cards").length())
     }
 
+    private fun committedMainTables(main: File): List<String> =
+        SQLiteDatabase.openDatabase(main.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata' ORDER BY name", null).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+        }
+
+    fun testConcurrentFirstOpenPublishesSchemaWithIdentity() = withCase { context ->
+        val case = context as CaseContext
+        val workers = Executors.newFixedThreadPool(2)
+        val provisioning = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val peerStarting = CountDownLatch(1)
+        fun track(name: String) = TrackingKeys(name).also { key ->
+            synchronized(case.providers) { case.providers.add(key) }
+        }
+        val first = workers.submit<String> {
+            lateinit var namespace: String
+            ProtectedStore(context, "owner-synthetic") { name ->
+                namespace = name
+                provisioning.countDown()
+                check(release.await(15, TimeUnit.SECONDS)) { "first key provider timed out" }
+                track(name)
+            }.use { assertEquals(1L, it.generation()) }
+            namespace
+        }
+        try {
+            assertTrue("first opener reached key provisioning", provisioning.await(10, TimeUnit.SECONDS))
+            val main = File(context.filesDir, "MemoedStore/main.sqlite")
+            assertEquals("schema visible before the initial identity committed", emptyList<String>(), committedMainTables(main))
+            val peer = workers.submit<String> {
+                peerStarting.countDown()
+                lateinit var namespace: String
+                ProtectedStore(context, "owner-synthetic") { name ->
+                    namespace = name
+                    track(name)
+                }.use { assertEquals(1L, it.generation()) }
+                namespace
+            }
+            assertTrue("second opener started", peerStarting.await(5, TimeUnit.SECONDS))
+            release.countDown()
+            val firstNamespace = first.get(15, TimeUnit.SECONDS)
+            assertEquals(firstNamespace, peer.get(15, TimeUnit.SECONDS))
+            assertEquals(listOf("meta", "records"), committedMainTables(main))
+            assertEquals("owner-synthetic", fixtureStore(context).ownerId)
+            assertEquals(firstNamespace, case.providers.last().namespace)
+        } finally {
+            release.countDown()
+            workers.shutdown()
+            check(workers.awaitTermination(20, TimeUnit.SECONDS)) { "Store opener did not finish" }
+        }
+    }
+
+    fun testUnsupportedCanonicalTablesPreserveExistingDatabase() = withCase { context ->
+        val store = fixtureStore(context)
+        store.putOriginal("source-c8", "original-c8", "owned synthetic original".toByteArray())
+        store.close()
+        val main = File(store.root, "main.sqlite")
+        SQLiteDatabase.openDatabase(main.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("CREATE TABLE unrelated(k TEXT PRIMARY KEY)")
+            db.execSQL("INSERT INTO unrelated VALUES('synthetic')")
+        }
+        fun contents() = SQLiteDatabase.openDatabase(main.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("""
+                SELECT 'meta', k, v FROM meta
+                UNION ALL SELECT kind, id, hex(payload) FROM records
+                UNION ALL SELECT 'unrelated', k, k FROM unrelated ORDER BY 1,2
+            """.trimIndent(), null).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(List(3) { cursor.getString(it) }) }
+            }
+        }
+        val before = contents()
+        val original = File(store.root, "Media").listFiles()!!.single()
+        val originalBytes = original.readBytes()
+        expect("UNSUPPORTED_MAIN_SCHEMA") { fixtureStore(context) }
+        assertEquals(listOf("meta", "records", "unrelated"), committedMainTables(main))
+        assertEquals("rejected database contents changed", before, contents())
+        assertTrue("rejected database's original changed", originalBytes.contentEquals(original.readBytes()))
+    }
+
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
       withCase { context ->
         val store = fixtureStore(context)
