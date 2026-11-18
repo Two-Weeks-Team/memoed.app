@@ -3,6 +3,13 @@ import MemoedStore
 
 extension SourceJournal: MemoedJournal {}
 
+extension ProtectedStore {
+    /// Query the current protected Source projections through the native Core.
+    public func searchSources(spec: Data) throws -> Data {
+        try projectionIndex().search(spec: spec, processCore: MemoedNative.process)
+    }
+}
+
 /// Local Source I/O port. Core decides admission, retries and recovery; this
 /// adapter supplies only the Store snapshot and the exact selected bytes.
 public struct MemoedSourceStorePorts: MemoedPorts {
