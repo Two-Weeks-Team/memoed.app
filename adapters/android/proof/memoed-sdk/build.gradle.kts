@@ -21,11 +21,12 @@ abstract class GenerateFacade @javax.inject.Inject constructor(private val files
 }
 // Same generic façade + byte JNI entry point the SDK library packages.
 val facade = tasks.register<GenerateFacade>("generateMemoedFacade") {
-    inputFiles.from(androidRoot.resolve("MemoedRuntime.kt"), androidRoot.resolve("example/memoed/MemoedCore.java"))
+    inputFiles.from(androidRoot.resolve("MemoedRuntime.kt"), androidRoot.resolve("StoreRuntime.kt"), androidRoot.resolve("example/memoed/MemoedCore.java"))
     outputDirectory.set(layout.buildDirectory.dir("generated/memoed-facade"))
 }
 androidComponents.onVariants { variant -> variant.sources.java?.addGeneratedSourceDirectory(facade) { it.outputDirectory } }
 dependencies {
+    implementation("co.twoweeks.memoed:protected-store:1.0.0")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-ai:18.2.0")
     // Explicit experimental surface, separate from the stable cloud SDK.

@@ -1,0 +1,440 @@
+import {utf8,decode,digest,opaque,revision,canonical,newKey,validKey,encrypt,decrypt} from './key-store.mjs';
+import {SourceJournal} from './source-journal.mjs';
+import {ProjectionIndex} from './projection-index.mjs';
+
+const STORES=['meta','keys','records','cache','nonces'];
+const removed=source=>['deleted','access_revoked'].includes(source.status);
+const version=s=>s?({rowRevision:s.rowRevision,contentRevision:s.contentRevision,sourceEpoch:s.sourceEpoch}):null;
+const equal=(a,b)=>canonical(a)===canonical(b);
+const assert=(condition,code)=>{if(!condition)throw Error(code);};
+// Copy the accepted view, including its offset/length. Invalid inputs retain
+// their normal validation path; no caller-owned backing buffer crosses await.
+const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
+const scopes=['original','derived_text','evidence','index','artifacts','corrections','temporary','journal','notifications'];
+function tombstoneJournal(result,sourceId){
+ const safeSource=s=>s?.id===sourceId&&removed(s)&&['original','content','correction','sourceDeclaredAt'].every(k=>s[k]==null);
+ const safeEffect=e=>!e||e.kind==='query_receipt'||(
+  e.kind==='commit_source'&&safeSource(e.source)&&safeSource(JSON.parse(e.sourceJson))&&e.outbox?.projection?.searchKey===''&&!e.outbox.projection.indexable
+ )||(e.kind==='apply_index'&&e.sourceId===sourceId&&e.removeOriginal===true&&e.projection?.searchKey===''&&!e.projection.indexable);
+ const s=result?.state;
+ return safeSource(s?.source)&&[s.pending,s.uncertain,s.retry,...(s.outbox??[]).map(x=>x.effect),result.effect,...(result.effects??[])].every(safeEffect);
+}
+
+
+function journalEffects(result){const s=result.state;return [s.pending,s.uncertain,s.retry,result.effect,...(result.effects??[]),...(s.outbox??[]).map(x=>x.effect)].filter(Boolean);}
+async function deletionReceipt(e){
+ const receiptId='r:'+await digest(utf8.encode(e.idempotencyKey));
+ if(e.kind==='commit_source')return {kind:'source_committed',sourceSha256:e.sourceSha256,outboxSha256:e.outboxSha256,version:e.outbox.version,receiptId};
+ if(e.kind==='apply_index')return {kind:'index_applied',projectionSha256:e.projectionSha256,version:e.version,receiptId,purgedScopes:e.purgeScopes};
+ return null;
+}
+function controlOutcome(record,effects,receipts){
+ const effect=record.effect,event=record.event;
+ if(!effect||!event||!equal(effects.get(effect.id),effect)||event.effectId!==effect.id)return false;
+ const query=effect.kind==='query_receipt',receipt=receipts.get(query?effect.targetKey:effect.idempotencyKey)?.receipt;
+ if(query&&equal(event,{type:'receipt_absent',effectId:effect.id}))return true;
+ return !!receipt&&equal(event,{type:query?'receipt_found':'receipt',effectId:effect.id,receipt});
+}
+
+function openDatabase(name) {
+ return new Promise((resolve,reject)=>{
+  const q=indexedDB.open(name,1);let blocked=false;
+  q.onupgradeneeded=()=>{for(const n of STORES)q.result.createObjectStore(n);};
+  q.onsuccess=()=>{if(blocked)q.result.close();else if(STORES.some(n=>!q.result.objectStoreNames.contains(n))){q.result.close();reject(Error('UNSUPPORTED_STORE_SCHEMA'));}else resolve(q.result);};
+  q.onerror=()=>reject(q.error);q.onblocked=()=>{blocked=true;reject(Error('STORE_UPGRADE_BLOCKED'));};
+ });
+}
+export async function openProtectedStore({database='memoed-protected-v1',ownerId}) {
+ opaque(ownerId);assert(typeof database==='string'&&database.length>0&&database.length<=128,'INVALID_DATABASE');
+ assert(globalThis.indexedDB&&globalThis.crypto?.subtle&&globalThis.navigator?.locks,'PROTECTED_STORAGE_UNAVAILABLE');
+ const db=await openDatabase(database),store=new ProtectedStore(db,database,ownerId);
+ try{await store.initialize();return store;}catch(error){store.close();throw error;}
+}
+/** Thin port for createMemoedSource. A Shell supplies its monotonic clock and
+ * original loader; no provider, consent policy or retry lives in the Store. */
+export function createSourceStorePorts({store,sourceId,generation,missingSourceEpoch,clock,original,signal}) {
+ opaque(sourceId);revision(generation);revision(missingSourceEpoch);assert(typeof clock==='function'&&typeof original==='function','SOURCE_PORT_DEPENDENCIES_REQUIRED');
+ return {
+  async authority(){return store.authority(sourceId,missingSourceEpoch,clock());},
+  async execute(effect,context){effect=structuredClone(effect);signal?.throwIfAborted();context?.signal?.throwIfAborted();const originalBytes=effect.kind==='stage_original'?ownedBytes(await original(effect.original.handle)):undefined;signal?.throwIfAborted();context?.signal?.throwIfAborted();return store.execute(effect,{sourceId,generation,originalBytes});}
+ };
+}
+
+class ProtectedStore {
+ #db;#database;#owner;#closed=false;#recovering=true;
+ constructor(db,database,owner){this.#db=db;this.#database=database;this.#owner=owner;db.onversionchange=()=>this.close();}
+ get ownerId(){return this.#owner;}
+ close(){this.#closed=true;this.#db.close();}
+ async #lock(operation){
+  assert(!this.#closed,'STORE_CLOSED');
+  return navigator.locks.request('memoed-store:'+this.#database,async()=>{assert(!this.#closed,'STORE_CLOSED');return operation();});
+ }
+ #tx(names,mode,operation){
+  return new Promise((resolve,reject)=>{
+   let output;const t=this.#db.transaction(names,mode,mode==='readwrite'?{durability:'strict'}:undefined);
+   t.oncomplete=()=>resolve(output);t.onabort=()=>reject(t.error??Error('STORE_TRANSACTION_ABORTED'));t.onerror=()=>{};
+   try{operation(t,x=>{output=x;});}catch(error){t.abort();reject(error);}
+  });
+ }
+ #get(name,key){return this.#tx([name],'readonly',(t,done)=>{const q=t.objectStore(name).get(key);q.onsuccess=()=>done(q.result);});}
+ #all(name){return this.#tx([name],'readonly',(t,done)=>{const q=t.objectStore(name).getAll();q.onsuccess=()=>done(q.result.filter(x=>x.ownerId===this.#owner));});}
+ #recordKey(kind,id){return [this.#owner,kind,id];}
+ async #meta(){const m=await this.#get('meta',this.#owner);assert(m?.schemaVersion===1&&m.policyVersion===1,'UNSUPPORTED_STORE_SCHEMA_OR_POLICY');return m;}
+ async #putMeta(meta){await this.#tx(['meta'],'readwrite',t=>t.objectStore('meta').put(meta,this.#owner));}
+ #ownerRows(t,done){
+  const names=['keys','records','cache','nonces'];let remaining=names.length,occupied=false;
+  for(const name of names){const q=t.objectStore(name).openCursor();q.onsuccess=()=>{
+   const cursor=q.result;
+   if(cursor){const key=cursor.key;if(key===this.#owner||(Array.isArray(key)&&key[0]===this.#owner)||cursor.value?.ownerId===this.#owner)occupied=true;else{cursor.continue();return;}}
+   if(--remaining===0)done(occupied);
+  };}
+ }
+ async initialize(){return this.#lock(async()=>{
+  const meta=await this.#get('meta',this.#owner);
+  if(!meta){
+   const existing=await this.#tx(['keys','records','cache','nonces'],'readonly',(t,done)=>this.#ownerRows(t,done));
+   assert(!existing,'KEY_OR_METADATA_MISSING');
+   const candidate=await newKey(),nonce=crypto.getRandomValues(new Uint8Array(12));
+   const identity={format:1,keyVersion:1,ownerId:this.#owner,kind:'sentinel',id:'store',rowRevision:1,generation:1,sourceId:'store'};
+   const sentinel={...identity,envelope:await encrypt(candidate.key,nonce,identity,utf8.encode('memoed-protected-store-v1'))};
+   // Until this strict transaction commits, neither this fresh key nor any
+   // identity using it is durable. An aborted attempt cannot reuse its key/IV.
+   // Existing-key nonce reservations in #seal remain durable before encryption.
+   await this.#tx(STORES,'readwrite',t=>this.#ownerRows(t,occupied=>{
+    if(occupied){t.abort();return;}
+    t.objectStore('keys').add({...candidate,nextNonce:1},[this.#owner,1]);
+    t.objectStore('nonces').add(true,[this.#owner,1,[...nonce]]);
+    t.objectStore('records').add(sentinel,this.#recordKey('sentinel','store'));
+    t.objectStore('meta').add({schemaVersion:1,policyVersion:1,generation:1,activeKey:1,ready:false,sequence:0},this.#owner);
+   }));
+  }
+  const m=await this.#meta();validKey(await this.#get('keys',[this.#owner,m.activeKey]));
+  const sentinel=await this.#read('sentinel','store');assert(sentinel&&decode.decode(sentinel.bytes)==='memoed-protected-store-v1','STORE_SENTINEL_MISSING');
+  // Every connection starts closed to derived reads. Explicit reconciliation
+  // validates the current authority before any cache can be opened.
+  await this.#putMeta({...m,ready:false});
+ });}
+ async #seal(kind,id,rowRevision,generation,bytes,sourceId=id){
+  opaque(id);opaque(sourceId);revision(rowRevision);revision(generation);
+  const m=await this.#meta(),keyId=[this.#owner,m.activeKey];
+  let allocated;
+  const nonce=crypto.getRandomValues(new Uint8Array(12));
+  // Random IV plus durable unique ledger reservation; restoring an old key
+  // counter cannot deterministically repeat an IV. Never release on rollback.
+  await this.#tx(['keys','nonces'],'readwrite',t=>{
+   const s=t.objectStore('keys'),q=s.get(keyId);q.onsuccess=()=>{
+    try{const k=validKey(q.result);revision(k.nextNonce,true);assert(k.nextNonce<Number.MAX_SAFE_INTEGER,'KEY_NONCE_EXHAUSTED');allocated={...k};s.put({...k,nextNonce:k.nextNonce+1},keyId);t.objectStore('nonces').add(true,[this.#owner,m.activeKey,[...nonce]]);}catch{t.abort();}
+   };
+  });
+  assert(allocated,'KEY_UNAVAILABLE');
+  const identity={format:1,keyVersion:m.activeKey,ownerId:this.#owner,kind,id,rowRevision,generation,sourceId};
+  return {...identity,envelope:await encrypt(allocated.key,nonce,identity,bytes)};
+ }
+ async #unseal(row){
+  assert(row?.ownerId===this.#owner,'FOREIGN_RECORD');
+  const {envelope,...identity}=row;
+  assert(envelope?.nonce?.byteLength===12,'INVALID_ENVELOPE');
+  assert(await this.#get('nonces',[this.#owner,row.keyVersion,[...envelope.nonce]]),'NONCE_LEDGER_MISSING');
+  const key=validKey(await this.#get('keys',[this.#owner,row.keyVersion])).key;
+  return {...row,bytes:await decrypt(key,envelope,identity)};
+ }
+ async #read(kind,id,cache=false){
+  const row=await this.#get(cache?'cache':'records',this.#recordKey(kind,id));
+  if(row)assert(row.kind===kind&&row.id===id,'RECORD_BINDING_FAILED');
+  return row?this.#unseal(row):null;
+ }
+ async #json(kind,id){const r=await this.#read(kind,id);return r?JSON.parse(decode.decode(r.bytes)):null;}
+ async #scoped(kind,id,sourceId){const r=await this.#read(kind,id);if(!r)return null;assert(r.sourceId===sourceId,'FOREIGN_JOURNAL');return JSON.parse(decode.decode(r.bytes));}
+ async #write(rows,deletions=[],cacheRows=[]){
+  await this.#tx(['records','cache'],'readwrite',t=>{
+   for(const [kind,id] of deletions)t.objectStore('records').delete(this.#recordKey(kind,id));
+   for(const r of rows)t.objectStore('records').put(r,this.#recordKey(r.kind,r.id));
+   for(const r of cacheRows)t.objectStore('cache').put(r,this.#recordKey(r.kind,r.id));
+  });
+ }
+ async generation(){return this.#lock(async()=>(await this.#meta()).generation);}
+ async #available(){const m=await this.#meta();assert(!m.deleting,'ERASE_PENDING');return m;}
+ async #assertGeneration(generation){const m=await this.#meta();assert(m.generation===generation,'STALE_WORK_GENERATION');assert(!m.deleting,'ERASE_PENDING');}
+ async #tombstone(sourceId){return this.#json('tombstone',sourceId);}
+ async tombstone(sourceId){return this.#lock(async()=>{await this.#available();return this.#tombstone(opaque(sourceId));});}
+ async authority(sourceId,missingEpoch,nowMs){return this.#lock(async()=>{
+  await this.#available();opaque(sourceId);revision(missingEpoch);revision(nowMs,true);
+  const source=await this.#source(sourceId),tombstone=await this.#tombstone(sourceId);
+  return {ownerId:this.#owner,sourceId,rowRevision:tombstone?.rowRevision??source?.rowRevision??0,contentRevision:tombstone?.contentRevision??source?.contentRevision??0,sourceEpoch:tombstone?.sourceEpoch??source?.sourceEpoch??missingEpoch,deleted:!!tombstone||(source?removed(source):false),observedAtMs:nowMs};
+ });}
+ async putOriginal({sourceId,handle,bytes}){bytes=ownedBytes(bytes);return this.#lock(async()=>{
+  await this.#available();assert(!await this.#tombstone(sourceId),'SOURCE_REMOVED');
+  opaque(sourceId);opaque(handle);assert(bytes instanceof Uint8Array&&bytes.length>0,'INVALID_ORIGINAL');
+  const current=await this.#source(sourceId);assert(!current||!removed(current),'SOURCE_REMOVED');
+  const old=await this.#read('original',handle);if(old){assert(old.sourceId===sourceId&&await digest(old.bytes)===await digest(bytes),'ORIGINAL_CONFLICT');return;}
+  const m=await this.#meta(),row=await this.#seal('original',handle,1,m.generation,bytes,sourceId);
+  await this.#write([row]);
+ });}
+ async stagedOriginal(handle){return this.#lock(async()=>{await this.#available();opaque(handle);const r=await this.#read('original',handle);assert(!r||!await this.#tombstone(r.sourceId),'SOURCE_REMOVED');return r?.bytes??null;});}
+ async original(sourceId){return this.#lock(async()=>{
+  await this.#available();assert(!await this.#tombstone(sourceId),'ORIGINAL_UNAVAILABLE');
+  const source=await this.#source(sourceId);assert(source&&!removed(source)&&source.original?.availability==='local','ORIGINAL_UNAVAILABLE');
+  const row=await this.#read('original',source.original.handle);assert(row&&row.sourceId===sourceId,'ORIGINAL_MISSING');
+  assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
+ });}
+ async #source(id){
+  opaque(id);const source=await this.#json('source',id);if(!source)return null;
+  assert(source.ownerId===this.#owner&&source.id===id,'FOREIGN_SOURCE');
+  source.content=await this.#json('interpretation',id);source.correction=await this.#json('correction',id);return source;
+ }
+ async source(id){return this.#lock(async()=>{await this.#available();const source=await this.#source(id);return source&&await this.#tombstone(id)&&!removed(source)?null:source;});}
+ async #receipt(key,fingerprint,sourceId,targetId){
+  const row=await this.#read('receipt',key);if(!row)return null;
+  assert(row.sourceId===sourceId,'FOREIGN_RECEIPT');
+  const r=JSON.parse(decode.decode(row.bytes));
+  if(fingerprint)assert(r.fingerprint===fingerprint,'IDEMPOTENCY_CONFLICT');
+  if(targetId)assert(r.attemptIds?.includes(targetId),'FOREIGN_RECEIPT_TARGET');
+  return r.receipt;
+ }
+ async execute(effect,{generation,sourceId,originalBytes}={}){
+  effect=structuredClone(effect);originalBytes=ownedBytes(originalBytes);
+  return this.#lock(async()=>{
+  opaque(effect.id);opaque(effect.idempotencyKey);
+  const m=await this.#meta();revision(generation);await this.#assertGeneration(generation);
+  const effectSource=effect.source?.id??effect.sourceId??sourceId;
+  opaque(effectSource);assert(sourceId==null||sourceId===effectSource,'FOREIGN_SOURCE');sourceId=effectSource;
+  if(effect.kind==='query_receipt'){
+   const receipt=await this.#receipt(opaque(effect.targetKey),null,sourceId,opaque(effect.targetId));
+   return receipt?{type:'receipt_found',effectId:effect.id,receipt}:{type:'receipt_absent',effectId:effect.id};
+  }
+  const {id:attemptId,...intent}=effect;
+  const fingerprint=await digest(utf8.encode(canonical({sourceId,effect:intent})));
+  const prior=await this.#receipt(effect.idempotencyKey,fingerprint,sourceId);
+  if(prior){
+   const saved=await this.#json('receipt',effect.idempotencyKey);
+   if(!saved.attemptIds.includes(effect.id))await this.#write([await this.#seal('receipt',effect.idempotencyKey,1,generation,utf8.encode(JSON.stringify({...saved,attemptIds:[...saved.attemptIds,effect.id]})),sourceId)]);
+   return {type:'receipt',effectId:effect.id,receipt:prior};
+  }
+  const receiptId='r:'+await digest(utf8.encode(effect.idempotencyKey));
+  let receipt,rows=[],deletions=[],cacheRows=[];
+  if(effect.kind==='stage_original'){
+   assert(!await this.#tombstone(sourceId),'SOURCE_REMOVED');
+   opaque(sourceId);const original=effect.original;opaque(original.handle);
+   const existing=await this.#read('original',original.handle);
+   const bytes=originalBytes??existing?.bytes;
+   assert(bytes instanceof Uint8Array&&bytes.length===original.bytes&&await digest(bytes)===original.sha256,'ORIGINAL_INTEGRITY_FAILED');
+   assert(!existing||existing.sourceId===sourceId,'FOREIGN_ORIGINAL');
+   assert(!existing||existing.bytes.length===original.bytes&&await digest(existing.bytes)===original.sha256,'ORIGINAL_CONFLICT');
+   const s=await this.#source(sourceId);assert(!s||!removed(s),'SOURCE_REMOVED');
+   if(!existing)rows.push(await this.#seal('original',original.handle,1,generation,bytes,sourceId));
+   receipt={kind:'original_staged',sha256:original.sha256,bytes:original.bytes,handle:original.handle,receiptId};
+  }else if(effect.kind==='commit_source'){
+   const s=effect.source;opaque(s.id);sourceId=s.id;
+   assert(s.ownerId===this.#owner&&s.schemaVersion===1,'FOREIGN_SOURCE');
+   for(const n of Object.values(version(s)))revision(n);
+   for(const [json,object,hash] of [[effect.sourceJson,s,effect.sourceSha256],[effect.outboxJson,effect.outbox,effect.outboxSha256]]){
+    assert(typeof json==='string'&&equal(JSON.parse(json),object)&&await digest(utf8.encode(json))===hash,'EXACT_UTF8_HASH_MISMATCH');
+   }
+   const before=await this.#source(s.id);
+   assert(!await this.#tombstone(s.id),'SOURCE_REMOVED');
+   assert(equal(version(before),effect.baseVersion),'SOURCE_CAS_CONFLICT');assert(!before||!removed(before),'SOURCE_REMOVED');
+   assert(equal(effect.outbox.version,version(s))&&effect.outbox.sourceId===s.id,'OUTBOX_VERSION_CONFLICT');
+   if(s.original?.availability==='local'){
+    const original=await this.#read('original',s.original.handle);assert(original?.sourceId===s.id&&original.bytes.length===s.original.bytes&&await digest(original.bytes)===s.original.sha256,'ORIGINAL_MISSING');
+   }
+   const metadata={...s,content:null,correction:null};
+   rows.push(await this.#seal('source',s.id,s.rowRevision,generation,utf8.encode(canonical(metadata)),s.id));
+   for(const [kind,value] of [['interpretation',s.content],['correction',s.correction]]){
+    if(value!=null)rows.push(await this.#seal(kind,s.id,s.rowRevision,generation,utf8.encode(canonical(value)),s.id));else deletions.push([kind,s.id]);
+   }
+   rows.push(await this.#seal('outbox',effect.idempotencyKey,s.rowRevision,generation,utf8.encode(effect.outboxJson),s.id));
+   if(removed(s))rows.push(await this.#seal('tombstone',s.id,s.rowRevision,generation,utf8.encode(canonical({sourceId:s.id,...version(s),serverSequence:null})),s.id));
+   receipt={kind:'source_committed',sourceSha256:effect.sourceSha256,outboxSha256:effect.outboxSha256,version:version(s),receiptId};
+   // A removed source is the durable purge marker, committed with its outbox.
+  }else if(effect.kind==='apply_index'){
+   sourceId=opaque(effect.sourceId);const s=await this.#source(sourceId);
+   assert(s&&equal(version(s),effect.version),'STALE_PROJECTION');
+   assert(equal(JSON.parse(effect.projectionJson),effect.projection)&&await digest(utf8.encode(effect.projectionJson))===effect.projectionSha256,'EXACT_UTF8_HASH_MISMATCH');
+   if(removed(s)){
+    assert(effect.removeOriginal&&equal(effect.purgeScopes,scopes),'INCOMPLETE_PURGE_SCOPE');
+    await this.#purge(sourceId); // Failure leaves Source tombstone+outbox pending.
+   }else{
+    assert(!effect.removeOriginal,'INVALID_PURGE');
+    rows.push(await this.#seal('projection_seed',sourceId,s.rowRevision,generation,utf8.encode(effect.projectionJson),sourceId));
+    if(effect.projection.indexable)cacheRows.push(await this.#seal('projection',sourceId,s.rowRevision,generation,utf8.encode(effect.projectionJson),sourceId));
+   }
+   receipt={kind:'index_applied',projectionSha256:effect.projectionSha256,version:effect.version,receiptId,purgedScopes:effect.purgeScopes};
+  }else throw Error('UNSUPPORTED_SOURCE_EFFECT');
+  assert(sourceId,'SOURCE_ID_REQUIRED');
+  rows.push(await this.#seal('receipt',effect.idempotencyKey,1,generation,utf8.encode(JSON.stringify({fingerprint,receipt,attemptIds:[effect.id]})),sourceId));
+  // All asynchronous cryptography is complete before this atomic transaction.
+  await this.#tx(['records','cache'],'readwrite',t=>{
+   const cache=t.objectStore('cache');cache.delete(this.#recordKey('projection',sourceId));
+   for(const [kind,id] of deletions)t.objectStore('records').delete(this.#recordKey(kind,id));
+   for(const r of rows)t.objectStore('records').put(r,this.#recordKey(r.kind,r.id));
+   for(const r of cacheRows)cache.put(r,this.#recordKey(r.kind,r.id));
+   if(effect.kind==='apply_index'){
+    const q=t.objectStore('records').openCursor();q.onsuccess=()=>{const c=q.result;if(c){if(c.value.ownerId===this.#owner&&c.value.kind==='outbox'&&c.value.sourceId===sourceId)c.delete();c.continue();}};
+   }
+  });
+  return {type:'receipt',effectId:effect.id,receipt};
+ });}
+ async #purge(sourceId){
+  // There is no notification/export publisher in this package. Such consumers
+  // must store their sensitive payload in a scoped record and cancel handles
+  // before acknowledging purge; external OS work belongs to the Shell.
+  const controlJournals=new Map(),controlClaims=new Set(),controlOutcomes=new Set(),controlReceipts=new Set(),effects=new Map(),receipts=new Map();
+  const records=(await this.#all('records')).filter(r=>r.sourceId===sourceId);
+  for(const row of records)if(row.kind==='journal'){
+   const saved=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+   if(tombstoneJournal(saved,sourceId)){
+    controlJournals.set(row.id,saved);
+    for(const effect of journalEffects(saved)){
+     effects.set(effect.id,effect);
+     const receipt=await deletionReceipt(effect);
+     if(receipt){const {id,...intent}=effect;receipts.set(effect.idempotencyKey,{receipt,fingerprint:await digest(utf8.encode(canonical({sourceId,effect:intent})))});}
+    }
+   }
+  }
+  for(const row of records){
+   if(!['claim','receipt','outcome'].includes(row.kind))continue;
+   const saved=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+   if(row.kind==='claim'&&controlJournals.has(saved.runId)&&journalEffects(controlJournals.get(saved.runId)).some(e=>equal(e,saved.effect)))controlClaims.add(row.id);
+   if(row.kind==='receipt'){const expected=receipts.get(row.id);if(expected&&equal(saved.receipt,expected.receipt)&&saved.fingerprint===expected.fingerprint)controlReceipts.add(row.id);}
+   if(row.kind==='outcome'&&controlOutcome(saved,effects,receipts))controlOutcomes.add(row.id);
+  }
+  await this.#tx(['records','cache'],'readwrite',t=>{
+   for(const name of ['records','cache']){
+    const q=t.objectStore(name).openCursor();q.onsuccess=()=>{const c=q.result;if(c){const r=c.value;if(r.ownerId===this.#owner&&r.sourceId===sourceId&&!['source','tombstone','sentinel'].includes(r.kind)&&!(r.kind==='journal'&&controlJournals.has(r.id))&&!(r.kind==='claim'&&controlClaims.has(r.id))&&!(r.kind==='receipt'&&controlReceipts.has(r.id))&&!(r.kind==='outcome'&&controlOutcomes.has(r.id)))c.delete();c.continue();}};
+   }
+  });
+ }
+ async pending(){return this.#lock(async()=>{
+  await this.#available();
+  const rows=(await this.#all('records')).filter(r=>r.kind==='outbox'),result=[];
+  for(const r of rows){const p=await this.#unseal(r);result.push({id:r.id,sourceId:r.sourceId,generation:r.generation,outbox:JSON.parse(decode.decode(p.bytes))});}return result;
+ });}
+ async recover(authority){
+  // Capture and validate every caller-owned value before the first await,
+  // including waiting for the database lock. Hash and apply this same copy.
+  const {schemaVersion,policyVersion,ownerId,confirmed,sequence,tombstones}=authority??{};
+  assert(schemaVersion===1&&policyVersion===1&&ownerId===this.#owner&&confirmed===true&&Array.isArray(tombstones),'AUTHORITY_REQUIRED');
+  revision(sequence,true);
+  const normalized=tombstones.map(t=>({sourceId:opaque(t.sourceId),sourceEpoch:revision(t.sourceEpoch),rowRevision:Object.hasOwn(t,'rowRevision')?revision(t.rowRevision):1})).sort((a,b)=>a.sourceId<b.sourceId?-1:a.sourceId>b.sourceId?1:0);
+  assert(new Set(normalized.map(t=>t.sourceId)).size===normalized.length,'DUPLICATE_TOMBSTONE');
+  return this.#lock(async()=>{
+  let m=await this.#meta();
+  const snapshotDigest=await digest(utf8.encode(canonical({ownerId:this.#owner,sequence,tombstones:normalized,schemaVersion:1,policyVersion:1})));
+  const checkRecovery=()=>{
+   assert(sequence>=m.sequence&&sequence>=(m.recoverySequence??0),'STALE_AUTHORITY');
+   if(sequence===m.recoverySequence&&m.recoveryDigest)assert(m.recoveryDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
+   if(sequence===m.sequence&&m.authorityDigest)assert(m.authorityDigest===snapshotDigest,'AUTHORITY_SNAPSHOT_CONFLICT');
+  };
+  checkRecovery();this.#recovering=true;
+  if(m.deleting){await this.#erase();m=await this.#meta();checkRecovery();}
+  await this.#putMeta({...m,ready:false,recoverySequence:sequence,recoveryDigest:snapshotDigest});
+  for(const tombstone of normalized){
+   opaque(tombstone.sourceId);revision(tombstone.sourceEpoch);const s=await this.#source(tombstone.sourceId);
+   assert(!s||tombstone.sourceEpoch>=s.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
+   const prior=await this.#tombstone(tombstone.sourceId);assert(!prior||tombstone.sourceEpoch>=prior.sourceEpoch,'STALE_AUTHORITY_TOMBSTONE');
+   const marker={sourceId:tombstone.sourceId,rowRevision:Math.max(s?.rowRevision??prior?.rowRevision??1,tombstone.rowRevision),contentRevision:s?.contentRevision??prior?.contentRevision??1,sourceEpoch:tombstone.sourceEpoch,serverSequence:sequence};
+   const rows=[await this.#seal('tombstone',marker.sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),marker.sourceId)];
+   if(s){const dead={...s,status:'deleted',rowRevision:marker.rowRevision,sourceEpoch:marker.sourceEpoch,uploadStatus:'purging',original:null,content:null,correction:null,sourceDeclaredAt:null};rows.push(await this.#seal('source',s.id,marker.rowRevision,m.generation,utf8.encode(canonical(dead)),s.id));}
+   await this.#write(rows,[['interpretation',marker.sourceId],['correction',marker.sourceId]]);
+  }
+  for(const row of (await this.#all('records')).filter(r=>r.kind==='tombstone'))await this.#purge(row.sourceId);
+  const sources=(await this.#all('records')).filter(r=>r.kind==='source');
+  for(const row of sources){const s=await this.#source(row.id);if(removed(s))await this.#purge(s.id);}
+  // Derived storage is disposable. Do not open stale results after a crash.
+  await this.#tx(['cache'],'readwrite',t=>{const q=t.objectStore('cache').openCursor();q.onsuccess=()=>{const c=q.result;if(c){if(c.value.ownerId===this.#owner)c.delete();c.continue();}};});
+  const rebuilt=[];
+  for(const row of sources){
+   const source=await this.#source(row.id);if(removed(source)||source.status==='hidden')continue;
+   const candidates=(await this.#all('records')).filter(r=>r.sourceId===source.id&&['outbox','projection_seed'].includes(r.kind));
+   for(const candidate of candidates){
+    const body=JSON.parse(decode.decode((await this.#unseal(candidate)).bytes));
+    const projection=candidate.kind==='outbox'?body.projection:body;
+    if(equal(version(source),version(projection))&&projection.indexable){rebuilt.push(await this.#seal('projection',source.id,source.rowRevision,m.generation,utf8.encode(canonical(projection)),source.id));break;}
+   }
+  }
+  if(rebuilt.length)await this.#write([],[],rebuilt);
+  // Originals staged without a live Source or an encrypted journal may be
+  // reclaimed after the caller explicitly reconciles crash state.
+  const records=await this.#all('records'),live=new Set(records.filter(r=>['source','journal'].includes(r.kind)).map(r=>r.sourceId));
+  await this.#tx(['records'],'readwrite',t=>{for(const r of records)if(r.kind==='original'&&!live.has(r.sourceId))t.objectStore('records').delete(this.#recordKey(r.kind,r.id));});
+  m=await this.#meta();await this.#putMeta({...m,sequence,authorityDigest:snapshotDigest,recoverySequence:0,recoveryDigest:null,ready:true});this.#recovering=false;
+  return {ready:true,sequence,generation:m.generation};
+ });}
+ async projections(){return this.#lock(async()=>{
+  const m=await this.#meta();assert(!this.#recovering&&m.ready,'SEARCH_NOT_READY');const result=[];
+  for(const row of await this.#all('cache')){
+   const source=await this.#source(row.sourceId);
+   if(!source||removed(source)||await this.#tombstone(row.sourceId)||source.status==='hidden'||row.generation!==m.generation||row.rowRevision!==source.rowRevision)continue;
+   const value=JSON.parse(decode.decode((await this.#unseal(row)).bytes));
+   if(equal(version(source),{rowRevision:value.rowRevision,contentRevision:value.contentRevision,sourceEpoch:value.sourceEpoch})&&value.indexable)result.push(value);
+  }return result;
+ });}
+ projectionIndex(){return new ProjectionIndex(this);}
+ journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
+ async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
+  opaque(runId);opaque(sourceId);const m=await this.#meta(),s=await this.#source(sourceId);
+  await this.#assertGeneration(generation);
+  const saved=await this.#scoped('journal',runId,sourceId);
+  if(saved)assert(saved.state?.spec?.ownerId===this.#owner&&saved.state.spec.runId===runId&&saved.state.source?.id===sourceId,'FOREIGN_JOURNAL');
+  const dead=!!await this.#tombstone(sourceId)||(s&&removed(s));
+  if(dead&&saved)assert(tombstoneJournal(saved,sourceId),'SOURCE_REMOVED');
+  if(operation==='load')return saved;
+  if(operation==='commit'){
+   const {expected,result}=input;revision(expected,true);
+   assert(result.state?.spec?.ownerId===this.#owner&&result.state.spec.runId===runId&&result.state.source?.id===sourceId&&result.state.revision===expected+1,'INVALID_JOURNAL_STATE');
+   if(dead)assert(tombstoneJournal(result,sourceId),'SOURCE_REMOVED');
+   if((saved?.state.revision??0)!==expected)return false;
+   if(saved)assert(saved.state.source.id===sourceId,'FOREIGN_RUN');
+   await this.#write([await this.#seal('journal',runId,result.state.revision,m.generation,utf8.encode(canonical(result)),sourceId)]);return true;
+  }
+  const {effectId}=input;opaque(effectId);assert(effectId.startsWith(runId+':'),'FOREIGN_EFFECT');
+  if(operation==='claim'){
+   revision(input.expected);
+   if(saved?.state.revision!==input.expected||saved.state.pending?.id!==effectId)return false;
+   if(await this.#scoped('claim',effectId,sourceId))return false;
+   await this.#write([await this.#seal('claim',effectId,input.expected,m.generation,utf8.encode(canonical({runId,effect:saved.state.pending})),sourceId)]);return true;
+  }
+  if(operation==='recordOutcome'){
+   assert(input.event.effectId===effectId&&input.effect.id===effectId,'FOREIGN_OUTCOME');
+   const claimed=await this.#scoped('claim',effectId,sourceId);
+   assert(saved&&claimed?.runId===runId&&equal(claimed.effect,input.effect),'UNCLAIMED_OR_DIFFERENT_EFFECT');
+   if(dead)assert(saved&&tombstoneJournal(saved,sourceId),'SOURCE_REMOVED');
+   const prior=await this.#scoped('outcome',effectId,sourceId);
+   if(prior){assert(equal(prior,input),'OUTCOME_CONFLICT');return;}
+   await this.#write([await this.#seal('outcome',effectId,1,m.generation,utf8.encode(JSON.stringify(input)),sourceId)]);return;
+  }
+  if(operation==='loadOutcome'){
+   const out=await this.#scoped('outcome',effectId,sourceId);
+   if(!out)return null;
+   assert(saved&&out.effect?.id===effectId&&out.event?.effectId===effectId,'FOREIGN_OUTCOME');
+   return out.effect.kind===input.kind?out.event:null;
+  }throw Error('UNSUPPORTED_JOURNAL_OPERATION');
+ });}
+ async rotateKey(){return this.#lock(async()=>{
+  const m=await this.#available(),candidate=await newKey(),next=m.activeKey+1;revision(next);
+  // Retain earlier versions while any envelope references them. Crash after
+  // this atomic switch leaves old rows readable with their original keys.
+  await this.#tx(['meta','keys'],'readwrite',t=>{t.objectStore('keys').add(candidate,[this.#owner,next]);t.objectStore('meta').put({...m,activeKey:next},this.#owner);});
+  return next;
+ });}
+ async #erase(){
+  let m=await this.#meta();this.#recovering=true;
+  if(!m.deleting){revision(m.generation+1);m={...m,generation:m.generation+1,ready:false,deleting:true};await this.#putMeta(m);}
+  const records=await this.#all('records');assert(!records.some(r=>r.kind==='notification'),'NOTIFICATION_CANCELLATION_REQUIRED');
+  const rows=[];
+  for(const sourceId of new Set(records.filter(r=>r.kind!=='sentinel').map(r=>r.sourceId))){
+   const source=await this.#source(sourceId),prior=await this.#tombstone(sourceId);
+   const marker={sourceId,rowRevision:revision((source?.rowRevision??prior?.rowRevision??0)+1),contentRevision:source?.contentRevision??prior?.contentRevision??1,sourceEpoch:revision((source?.sourceEpoch??prior?.sourceEpoch??0)+1),serverSequence:null};
+   rows.push(await this.#seal('tombstone',sourceId,marker.rowRevision,m.generation,utf8.encode(canonical(marker)),sourceId));
+  }
+  await this.#tx(['meta','records','cache'],'readwrite',t=>{
+   t.objectStore('meta').put({...m,ready:false,deleting:false},this.#owner);
+   for(const name of ['records','cache']){const q=t.objectStore(name).openCursor();q.onsuccess=()=>{
+    const c=q.result;
+    if(c){if(c.value.ownerId===this.#owner&&c.value.kind!=='sentinel')c.delete();c.continue();}
+    else if(name==='records')for(const row of rows)t.objectStore('records').put(row,this.#recordKey(row.kind,row.id));
+   };}
+  });return {generation:m.generation};
+ }
+ async deleteAll(){return this.#lock(()=>this.#erase());}
+}

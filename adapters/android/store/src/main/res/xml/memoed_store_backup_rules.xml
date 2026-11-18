@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+  <exclude domain="file" path="MemoedStore/coordinator.lock" />
+    <exclude domain="file" path="MemoedStore/main.sqlite-wal" />
+  <exclude domain="file" path="MemoedStore/main.sqlite-shm" />
+  <exclude domain="file" path="MemoedStore/main.sqlite-journal" />
+</full-backup-content>

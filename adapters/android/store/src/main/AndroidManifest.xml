@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:fullBackupContent="@xml/memoed_store_backup_rules" android:dataExtractionRules="@xml/memoed_store_data_extraction_rules" />
+</manifest>

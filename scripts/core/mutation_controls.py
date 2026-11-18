@@ -17,7 +17,7 @@ def main():
     originals={p:p.read_bytes() for p in [domain,audio]}
     mutations=[
       ('stale_revision',domain,'if expected != self.revision {','if false && expected != self.revision {','domain/late_interpretation'),
-      ('deleted_guard',domain,'if self.deleted {','if false && self.deleted {','deleted/apply'),
+      ('deleted_guard',domain,'fn require_revision(&self, expected: u64) -> CoreResult<()> {\n        self.validate()?;\n        if self.deleted {','fn require_revision(&self, expected: u64) -> CoreResult<()> {\n        self.validate()?;\n        if false && self.deleted {','deleted/apply'),
       ('withdrawn_visit',domain,'v.status == VisitStatus::Confirmed && v.place_id == claim.place_id','v.place_id == claim.place_id','answer/withdrawn'),
       ('duration_cap',audio,'if n > MAX_SAMPLES {','if false && n > MAX_SAMPLES {','audio/above_30_seconds'),
       ('duplicate_source',domain,'if !seen.insert(&source.original_id) {','if false && !seen.insert(&source.original_id) {','answer/duplicate')

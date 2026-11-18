@@ -1,0 +1,48 @@
+// Actual WebCrypto/IndexedDB with synthetic Core effects; no server or capture.
+import {snapshot} from './web-initialization-cases.mjs';
+const ownerId='owner-synthetic',encoder=new TextEncoder(),decoder=new TextDecoder();
+const check=(value,message)=>{if(!value)throw Error(message);};
+const authority=(sequence,tombstones=[])=>({schemaVersion:1,policyVersion:1,ownerId,confirmed:true,sequence,tombstones});
+export async function authorityCases(){
+ const {openProtectedStore}=await import('/adapters/web/store/protected-store.mjs');
+ const vectors=await fetch('/target/store-vectors.json').then(r=>r.json()),results=[];
+ async function test(name,body){
+  const database='memoed-authority-'+crypto.randomUUID();let store;
+  try{
+   store=await openProtectedStore({database,ownerId});await store.recover(authority(2));
+   for(const index of [0,5])for(const step of vectors.scenarios[index].steps)await store.execute(step.prepared.effect,{sourceId:vectors.scenarios[index].begin.state.source.id,generation:1,originalBytes:encoder.encode(vectors.originalText)});
+   results.push({name,passed:true,...await body(store,database)});
+  }catch(error){results.push({name,passed:false,error:String(error),evidence:error.evidence});}
+  finally{store?.close();await new Promise((resolve,reject)=>{const q=indexedDB.deleteDatabase(database);q.onsuccess=resolve;q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error('AUTHORITY_DATABASE_STILL_OPEN'));});}
+ }
+ for(const value of [null,false,0,-1,1.5,'1',9007199254740992])await test('invalid provided rowRevision '+JSON.stringify(value)+' leaves durable state unchanged',async(store,database)=>{
+  const before=await snapshot(database,ownerId),input=authority(100,[{sourceId:'source-delete',sourceEpoch:999,rowRevision:1},{sourceId:'source-synthetic',sourceEpoch:999,rowRevision:value}]);let rejected=false;
+  try{await store.recover(input);}catch{rejected=true;}
+  const after=await snapshot(database,ownerId),evidence={rejected,unchanged:JSON.stringify(before)===JSON.stringify(after)};
+  try{check(rejected,'invalid optional field accepted');check(evidence.unchanged,'invalid snapshot changed ciphertext, nonce ledger or recovery metadata');await store.recover(authority(3));check(decoder.decode(await store.original('source-synthetic'))===vectors.originalText,'invalid snapshot purged original');}catch(error){error.evidence=evidence;throw error;}
+  return {...evidence,lowerSequenceAccepted:true};
+ });
+ await test('omitted rowRevision defaults to one',async(store)=>{await store.recover(authority(3,[{sourceId:'source-unknown',sourceEpoch:1}]));check((await store.tombstone('source-unknown')).rowRevision===1,'omission lost default');check(decoder.decode(await store.original('source-synthetic'))===vectors.originalText,'unrelated source purged');return {defaultRevision:1};});
+ for(const boundary of ['lock-wait','digest-wait'])await test('caller mutation during '+boundary+' cannot change the accepted snapshot',async(store,database)=>{
+  const input=authority(100,[{sourceId:'source-synthetic',sourceEpoch:999,rowRevision:1}]),digest=SubtleCrypto.prototype.digest;
+  let release,entered,operation,hashed,expectedDigest;
+  const reached=new Promise(resolve=>entered=resolve),barrier=new Promise(resolve=>release=resolve);
+  let holder;
+  try{
+   SubtleCrypto.prototype.digest=async function(algorithm,data){let parsed;try{parsed=JSON.parse(decoder.decode(data));}catch{}
+    if(parsed?.sequence===100&&parsed.ownerId===ownerId&&Array.isArray(parsed.tombstones)){hashed=structuredClone(parsed);if(boundary==='digest-wait'){entered();await barrier;}const result=await digest.call(this,algorithm,data);expectedDigest=[...new Uint8Array(result)].map(x=>x.toString(16).padStart(2,'0')).join('');return result;}return digest.call(this,algorithm,data);
+   };
+   if(boundary==='lock-wait'){holder=navigator.locks.request('memoed-store:'+database,async()=>{entered();await barrier;});await reached;operation=store.recover(input);}
+   else {operation=store.recover(input);await Promise.race([reached,new Promise((_,reject)=>setTimeout(()=>reject(Error('AUTHORITY_DIGEST_BARRIER_NOT_REACHED')),5000))]);}
+   input.sequence=777;input.ownerId='owner-other';input.confirmed=false;input.schemaVersion=2;input.policyVersion=2;input.tombstones[0].sourceId='source-delete';input.tombstones[0].sourceEpoch=1000;input.tombstones[0].rowRevision=8;input.tombstones.push({sourceId:'source-extra',sourceEpoch:1});
+   release();await holder;
+   let result,error;try{result=await operation;}catch(e){error=String(e);}
+   const rows=await snapshot(database,ownerId),meta=rows.meta[0].value;
+   const a=await store.tombstone('source-synthetic'),b=await store.tombstone('source-delete');
+   const evidence={result,error,hashed,expectedDigest,sequence:meta.sequence,authorityDigest:meta.authorityDigest,purgedA:!!a,purgedB:!!b};
+   try{check(!error,'captured valid authority rejected after caller mutation');check(result.sequence===100&&meta.sequence===100&&meta.authorityDigest===expectedDigest,'watermark or digest differs from captured authority');check(a?.sourceEpoch===999&&a?.rowRevision===1&&!b,'applied tombstones differ from hashed snapshot');check(decoder.decode(await store.original('source-delete'))===vectors.originalText,'caller mutation purged unrelated original');}catch(error){error.evidence=evidence;throw error;}
+   return evidence;
+  }finally{release?.();await holder;await operation?.catch(()=>{});SubtleCrypto.prototype.digest=digest;}
+ });
+ return {passed:results.filter(x=>x.passed).length,failed:results.filter(x=>!x.passed).length,cases:results};
+}

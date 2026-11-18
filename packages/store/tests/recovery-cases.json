@@ -1,0 +1,299 @@
+{
+  "schemaVersion": 1,
+  "status": "EXECUTION_MATRIX_NOT_ACCEPTANCE",
+  "denominator": "23 distinct failure-boundary cases; test assertions, host runs, OS key tests and real process restarts are separate units",
+  "cases": [
+    {
+      "id": "C01",
+      "mutations": "ingest(original local)",
+      "boundary": "temp write/close 뒤 rename 전 종료",
+      "invariants": "정본/outbox 없음; temp 회수, saved 오표시0; 기존 원본 손실0",
+      "executableChecks": [
+        "Swift.testPublishedOrphanAndTemporaryFilesAreReclaimedOnlyAtRecovery"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Synthetic leftover temp, not process killed between write/rename."
+    },
+    {
+      "id": "C02",
+      "mutations": "ingest(original local)",
+      "boundary": "rename 직후 정본 TX 전/중 종료",
+      "invariants": "파일/DB 전체 원자성 주장0; 미등록 published orphan 재시작 회수; dangling source0",
+      "executableChecks": [
+        "Swift.testPublishedOrphanAndTemporaryFilesAreReclaimedOnlyAtRecovery"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Real trigger abort after encrypted rename, not power-loss durability."
+    },
+    {
+      "id": "C03",
+      "mutations": "ingest, Correction/correct_text, hide, unhide, delete, revoke",
+      "boundary": "정본 행 쓴 뒤 outbox/receipt 쓰기 전, commit 직전·직후",
+      "invariants": "Source/Correction와 영향 outbox 원자 commit 또는 모두 rollback; expected base CAS 패자 변경0",
+      "executableChecks": [
+        "Swift.testCanonicalOutboxAbortRollsBackSourceAndReceiptButRetainsOriginal",
+        "Swift.testEveryCoreMutationRollsBackSourceAndOutboxOnActualSQLAbort",
+        "Android.testAllCoreMutationsRollbackSourceAndOutboxOnActualSQLAbort",
+        "Windows.CheckMutationAborts",
+        "Web.all13 actual Core mutation transaction aborts"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C04",
+      "mutations": "all durable effects, extract/index/rejudge/purge/rebuildCache",
+      "boundary": "실제 효과 commit 뒤 ACK 유실; outcome 기록 뒤 state advance 전 종료",
+      "invariants": "exact owned receipt로 회복; 중복 효과0, receipt_absent를 자동 replay 권한으로 쓰지 않음",
+      "executableChecks": [
+        "Web.actual Core journal receipts",
+        "Swift.testActualCoreEffectsRetainSeparateCorrectionAndPurgeOnlyTheirSource",
+        "Swift.testDeleteAndRevokeACKOutcomeGapsSurviveRepeatedRestartPurge",
+        "Android.testDeleteRevokeACKOutcomeGapsSurviveRepeatedRestartPurge",
+        "Windows.CheckAckGaps",
+        "Web.ackLossCases repeated recovery + fresh process deletion ACK/outcome stages",
+        "Web.inputOwnershipCases journal recordOutcome lock/claim-decrypt event/effect and commit lock input capture, durable retry and actual CLI Core advance/commit"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Core-generated restore/query/advance receipt equivalence is tested for commit/index × delete/revoke × missing/present outcome. Web additionally uses a new browser process. Native abrupt process/power-loss positions remain separate. Web caller-alias boundaries use controlled locks/decrypt waits and synthetic Core fixtures; this is distinct from physical crash evidence."
+    },
+    {
+      "id": "C05",
+      "mutations": "all claimed effects",
+      "boundary": "prepare claim durable 직후 dispatch 전 종료, 동시 두 pump claim",
+      "invariants": "동일 pending/revision당 claim 최대1; uncertain write는 재조정, lost dispatch를 완료 위장0",
+      "executableChecks": [
+        "Web.durable claim duplicate and reopen",
+        "Android.testActualCoreMutationsClaimsAndCrossSourceRejection"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Duplicate claim and reopen; concurrent independent pump dispatch pending."
+    },
+    {
+      "id": "C06",
+      "mutations": "all mutations, duplicate/late outbox",
+      "boundary": "구형 base/revision·같은 idempotency key 재수신/ACK 중복",
+      "invariants": "CAS rollback0·중복 효과0·같은 payload receipt 동일성·다른 owner/source 거부",
+      "executableChecks": [
+        "Swift.testCanonicalOutboxAbortRollsBackSourceAndReceiptButRetainsOriginal",
+        "Web.Source/run/receipt scope negatives",
+        "Web.inputOwnershipCases effect/loader/lock/hash/encrypt/view alias boundaries, durable receipt/retry and actual CLI Core advance/commit"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending. Web synthetic alias tests cover captured effects and reusable original views; live capture/provider buffer lifetime is not established."
+    },
+    {
+      "id": "C07",
+      "mutations": "extract/index/rejudge/rebuildCache, delete, revoke",
+      "boundary": "main 상태 확인 후 cache commit 직전 삭제/철회가 경합",
+      "invariants": "단일 Store writer 경계로 check~cache commit 직렬화; 옛 revision/세대 commit0·부활0",
+      "executableChecks": [
+        "Web.stale apply_index rejection",
+        "Web.two independent Store connections paused at projection encryption before cache commit; concurrent deletion remains blocked"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Actual paused Web writer/cache commit and deletion from two Store connections are tested; native concurrent fault-interleaving and multiple-process matrices remain incomplete."
+    },
+    {
+      "id": "C08",
+      "mutations": "index, rebuildCache, Correction invalidation",
+      "boundary": "cache TX 전/중/후 종료, main commit 후 cache 지연",
+      "invariants": "main/cache 전체 원자성 주장0; 구형 cache 결과 최신 노출0, 재시작 purge/정리/rebuild 후 검색 개방",
+      "executableChecks": [
+        "Swift.testCacheOnlyCorruptionPreservesCanonicalCiphertextAndRebuildsBehindGate",
+        "Android.testCorruptCacheRebuildPreservesCanonicalRowsAndOriginal"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C09",
+      "mutations": "delete, revoke, purge",
+      "boundary": "scope 일부 성공 후 locked DB/파일 삭제/notification 취소 실패 또는 종료",
+      "invariants": "실제 끝난 scope만 완료; purgeRequired 유지, restart 우선 purge; stale worker 부활0",
+      "executableChecks": [
+        "Swift.testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot",
+        "Android.testInterruptedRecoveryRejectsOlderAuthorityAndResumesAllTombstones"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Real SQLite trigger partial recovery fault; locked OS notification cancellation not exercised."
+    },
+    {
+      "id": "C10",
+      "mutations": "full delete",
+      "boundary": "generation increment/작업 취소 후 옛 async completion·늦은 outbox",
+      "invariants": "옛 세대 commit0·사용자 행/내용 로그0; 최소 비식별 tombstone/무내용 counter만 정책대로 유지",
+      "executableChecks": [
+        "Swift.testInterruptedFullDeleteFencesReadsAndResumesWithoutSecondGeneration",
+        "Web.full-delete stale/missing generation"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C11",
+      "mutations": "purge, full delete",
+      "boundary": "checkpoint/TRUNCATE/VACUUM/close/sidecar 정리 실패·재시작",
+      "invariants": "실패를 삭제완료로 표시0; 재개 첫 작업 purge; WAL/SHM/Media/temp/cache 정리 실제 결과",
+      "executableChecks": [
+        "Swift.testFullDeleteClosesAndRebuildsCacheAndRetainsOnlyBarriers",
+        "Android.testFullDeletePersistsGenerationAndResurrectionBarriers"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Actual checkpoint/close/sidecar cleanup happy path; each OS cleanup failure not yet injected."
+    },
+    {
+      "id": "C12",
+      "mutations": "purge, rebuildCache, restore",
+      "boundary": "미완료 purge+stale cache가 함께 남은 상태에서 시작/재시작",
+      "invariants": "purge/철회→cache 정리/rebuild→검색 개방 순서, cleanup 실패 중 최신/성공 표시0",
+      "executableChecks": [
+        "Swift.testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C13",
+      "mutations": "schema/policy migration",
+      "boundary": "migration 중단·새 schema marker commit 전후·unsupported version",
+      "invariants": "원본 보존·partial schema를 성공 위장0; policy/tombstone 검증 먼저, 파생 rebuild",
+      "executableChecks": [
+        "Swift.testUnsupportedSchemaAndMediaTamperingPreserveCiphertext"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Unsupported version rejects; no earlier shipped schema migration exists."
+    },
+    {
+      "id": "C14",
+      "mutations": "key generation, open/restore",
+      "boundary": "새 빈 DB vs 기존 ciphertext+키 없음; 동시 첫 open",
+      "invariants": "빈 저장소만 새 key 생성; ciphertext+키 누락은 명시 실패/복구 상태·빈 DB/복원성공 위장0",
+      "executableChecks": [
+        "Swift.testConcurrentFirstOpenCannotObserveHalfInitializedKeyAndSentinel",
+        "Android.testMissingKeystoreKeyDoesNotRecreateOrReturnEmptyStore",
+        "Web.new-process keyloss",
+        "Swift.testInvalidStoreIdentityAndAuthorityRejectBeforeKeyOrRecoveryMutation",
+        "Android.testInvalidAuthorityAndStoreIdFailBeforeRecoveryPoisonOrKeyFactory",
+        "Windows.CheckInvalidMetadata",
+        "Web.initializationCases encryption/storage/transaction failures and established-state preservation",
+        "Web.concurrent first opens publish one identity and nonce",
+        "Web.initializationProcessStages before-encryption/during-publication fresh browser reopen"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Web initialization failure/reopen and normal browser-process shutdown boundaries are exercised; forced kill, physical power loss and full host-by-host matrix remain separate. Final reviewed source and actual CI acceptance remain required."
+    },
+    {
+      "id": "C15",
+      "mutations": "read/write, key open",
+      "boundary": "key locked/unavailable·OS 보호 상태 변화·재시작",
+      "invariants": "보호 실패를 plaintext fallback/빈 저장소 성공으로 바꾸지 않음; 원본 보존·정확한 실패상태",
+      "executableChecks": [
+        "Swift.testCiphertextWithoutKeyFailsClosed"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Missing key tested; physical lock/unlock/reboot not run."
+    },
+    {
+      "id": "C16",
+      "mutations": "key rotation",
+      "boundary": "새 key/envelope 일부 저장 후 종료; old/new key version 혼재",
+      "invariants": "nonce/key/version/AAD 결합; 기존 데이터 손실0·미완료 rotation 명시, 새/구 envelope 검증",
+      "executableChecks": [
+        "Android.testKeyRotationKeepsOldEnvelopeReadableOnReopen",
+        "Web.new-process reopen/tamper"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C17",
+      "mutations": "all sealed payload writes, read",
+      "boundary": "ciphertext/tag bit flip·nonce 변경/재사용·AAD owner/ID/revision/type/version swap",
+      "invariants": "tamper/교차행 복호화 거부, 동일 key nonce 재사용0; 정상 canary reopen도 함께 성공해야 의미 있음",
+      "executableChecks": [
+        "Swift.testUnsupportedSchemaAndMediaTamperingPreserveCiphertext",
+        "Swift.testNonceLedgerLossFailsClosedWithoutCacheOrOriginalDeletion",
+        "Web.new-process tamper"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C18",
+      "mutations": "backup, restore",
+      "boundary": "backup payload만 복원·ThisDeviceOnly/Keystore/DPAPI/origin key 누락·다른 host",
+      "invariants": "복구키 없는 restore는 실패/명시 복구; 새 빈 DB를 restore 성공으로 위장0; cache 백업 제외",
+      "executableChecks": [
+        "Web.new-process keyloss",
+        "Android.testMissingKeystoreKeyDoesNotRecreateOrReturnEmptyStore"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Missing-key input tested; actual OS backup/restore and cross-user restore not run."
+    },
+    {
+      "id": "C19",
+      "mutations": "restore, sync receive, old upload",
+      "boundary": "옛 backup/ciphertext 재등장·tombstone/서버세대 미확인·offline→reconnect",
+      "invariants": "schema/policy와 fresh seq/epoch/tombstone 검증 뒤 파생 재생성; 삭제 부활0; offline 상태 정확 표시",
+      "executableChecks": [
+        "Swift.testInterruptedNewerAuthorityCannotBeCompletedByOlderSnapshot",
+        "Swift.testAuthorityTypesRejectBeforeDurableMutation",
+        "Web.authorityCases strict optional revision and lock/digest caller mutation",
+        "Windows.AuthorityInputChecks pure parser and CheckInvalidAuthorityRevision native Store regression"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Synthetic confirmed authority only, no real server reconnect/old backup transport. Web and Swift actual local storage are exercised; pure .NET parser checks and cross-build do not establish native Windows Store/DPAPI/system SQLite execution."
+    },
+    {
+      "id": "C20",
+      "mutations": "ingest, Correction, index, purge, backup, restore",
+      "boundary": "정상 쓰기·미완료TX·crash·purge 전후 plaintext leak 검사",
+      "invariants": "본문/민감metadata/projection/correction canary가 main/cache/WAL/SHM/temp/log/backup 평문0; 최소 opaque control만 예외",
+      "executableChecks": [
+        "Swift.testEncryptedOriginalSurvivesReopenWithoutPlaintextFiles",
+        "Android.testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles",
+        "Swift/Android/Windows.all13 actual Core mutations: managed main/cache/WAL/SHM/Media/nonce/key files scan original/correction canaries"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Original/correction canaries scanned in managed native files after all13 Core mutations; OS logs/backup and all payload variants remain unverified."
+    },
+    {
+      "id": "C21",
+      "mutations": "delete(source A), purge, late outbox(source B)",
+      "boundary": "동일 Store에서 A purge와 B 정본/receipt가 공존",
+      "invariants": "A 민감 payload 접근0, B 정본/큐/receipt 유실0·중복0; 최소 tombstone만 유지",
+      "executableChecks": [
+        "Web.delete A/preserve B",
+        "Swift.testActualCoreEffectsRetainSeparateCorrectionAndPurgeOnlyTheirSource"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Host-by-host final source, independent review and actual CI verification pending."
+    },
+    {
+      "id": "C22",
+      "mutations": "ingest, Correction, index, outbox write",
+      "boundary": "disk full/DB busy·transaction abort·Web quota exceeded",
+      "invariants": "실패한 mutation 완료0·정본/outbox split0·기존 원본 보존·사용자 재개 상태 유지",
+      "executableChecks": [
+        "Swift.testCanonicalOutboxAbortRollsBackSourceAndReceiptButRetainsOriginal"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "SQLite transaction abort tested; true disk-full/Web quota allocation not run."
+    },
+    {
+      "id": "C23",
+      "mutations": "hide, unhide, Correction",
+      "boundary": "hidden/originMissing 변경·reindex crash·원본 없는 source 처리",
+      "invariants": "숨김은 purge와 구분; unhide가 없는 원본을 local로 위장0; correction은 original/extraction을 덮지 않음",
+      "executableChecks": [
+        "Web.Correction/hide/unhide",
+        "Android.testActualCoreMutationsClaimsAndCrossSourceRejection",
+        "Web.source-missing actual Core mutations",
+        "Swift/Android/Windows.actual Core missing-origin cases"
+      ],
+      "coverage": "PARTIAL_LOCAL_EVIDENCE_NOT_ACCEPTED",
+      "remaining": "Local and missing-origin hide/unhide/correction use actual Core fixtures; each host process-crash/reindex interleaving remains separate."
+    }
+  ]
+}

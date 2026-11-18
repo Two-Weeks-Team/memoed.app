@@ -1,0 +1,460 @@
+package co.twoweeks.memoed.store
+
+import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.concurrent.withLock
+
+internal fun opaque(value: String): String {
+    requireStore(value.matches(Regex("[A-Za-z0-9._:-]{1,256}")),"INVALID_OPAQUE_ID"); return value
+}
+internal fun canonical(value: Any?): String = when(value) {
+    null,JSONObject.NULL -> "null"
+    is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",","{","}") { JSONObject.quote(it)+":"+canonical(value.get(it)) }
+    is JSONArray -> (0 until value.length()).joinToString(",","[","]") { canonical(value.get(it)) }
+    is String -> JSONObject.quote(value).replace("\\/","/")
+    is Boolean -> value.toString()
+    is Number -> { requireStore(value.toDouble().isFinite(),"INVALID_NUMBER"); value.toString() }
+    else -> throw StoreException("INVALID_JSON")
+}
+internal fun obj(vararg values: Pair<String,Any?>) = JSONObject().apply { values.forEach { put(it.first,it.second ?: JSONObject.NULL) } }
+internal fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+internal fun version(s: JSONObject?) = s?.let { obj("rowRevision" to it.getLong("rowRevision"),"contentRevision" to it.getLong("contentRevision"),"sourceEpoch" to it.getLong("sourceEpoch")) }
+internal fun same(a: Any?,b: Any?) = canonical(a)==canonical(b)
+internal fun removed(s: JSONObject) = s.optString("status") in listOf("deleted","access_revoked")
+internal val purgeScopes = listOf("original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications")
+
+/** App-private system SQLite + Android Keystore payload AES-GCM. The separate
+ * no-backup nonce ledger records an IV before encryption and survives a rolled
+ * back main transaction. Source + outbox still share main.sqlite's transaction. */
+class ProtectedStore(context: Context, val ownerId: String,private val keyProviderFactory: (String) -> StoreKeyProvider = { KeyStore(it) }) : Closeable {
+    private val lock = ReentrantLock(true)
+    val root = File(context.filesDir,"MemoedStore")
+    private val privateRoot = File(context.noBackupFilesDir,"MemoedStore")
+    private val media = File(root,"Media")
+    private lateinit var db: SQLiteDatabase
+    private lateinit var cache: SQLiteDatabase
+    private lateinit var nonces: SQLiteDatabase
+    internal lateinit var keyStore: StoreKeyProvider
+        private set
+    private var lease: StoreLease? = null
+    private var closed = false
+    private var ready = false
+    private val recordSchema="CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))"
+    init {
+        opaque(ownerId)
+        for (directory in listOf(root,privateRoot,media)) {
+            requireStore(directory.isDirectory || (!directory.exists() && directory.mkdirs()),"STORE_PATH_NOT_DIRECTORY")
+            protect(directory)
+        }
+        try {
+            lease=StoreLease.acquire(root)
+            db = database(File(root,"main.sqlite"))
+            val mainTables=tables(db)
+            requireStore(mainTables.isEmpty()||mainTables==setOf("meta","records"),"UNSUPPORTED_MAIN_SCHEMA")
+            verifyIntegrity(db)
+            db.execSQL("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+            for (connection in listOf(db)) connection.execSQL("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+            transaction(allowDeleting=true) {
+                val initialized=meta("schema")!=null
+                if(!initialized) {
+                    requireStore(count("SELECT count(*) FROM records")==0L&&(media.listFiles()?.isEmpty() ?: true),"STORE_METADATA_MISSING")
+                    requireStore(!File(privateRoot,"cache.sqlite").exists(),"STORE_METADATA_MISSING")
+                    mapOf("schema" to "1","policy" to "1","owner" to ownerId,"storeID" to UUID.randomUUID().toString(),"generation" to "1","activeKey" to "1","sequence" to "0","ready" to "0","deleting" to "0").forEach { (k,v) -> setMeta(k,v) }
+                }
+                requireStore(meta("schema")=="1"&&meta("policy")=="1"&&meta("owner")==ownerId,"UNSUPPORTED_STORE_SCHEMA_OR_OWNER")
+                val storeId=meta("storeID")!!
+                requireStore(storeId.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")),"INVALID_STORE_ID")
+                keyStore=keyProviderFactory("co.twoweeks.memoed.store."+storeId+"."+hash(ownerId.toByteArray()))
+                keyStore.key(activeKey(),!initialized)
+                val nonceFile=File(privateRoot,"nonce.sqlite")
+                requireStore(!initialized||nonceFile.isFile,"NONCE_LEDGER_MISSING")
+                nonces=database(nonceFile)
+                requireStore(!initialized||tables(nonces)==setOf("nonces"),"NONCE_LEDGER_MISSING")
+                nonces.execSQL("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))")
+                verifyIntegrity(nonces)
+                if(!initialized) put("sentinel","store","store",1,"memoed-protected-store-v1".toByteArray())
+                requireStore(read("sentinel","store")?.toString(Charsets.UTF_8)=="memoed-protected-store-v1","STORE_AUTHENTICATION_FAILED")
+                setMeta("ready","0")
+            }
+            prepareCache();protectFiles()
+        } catch (e: Exception) {
+            for(connection in listOfNotNull(if(this::db.isInitialized) db else null,if(this::cache.isInitialized) cache else null,if(this::nonces.isInitialized) nonces else null)) try { connection.close() } catch(close:Exception) { e.addSuppressed(close) }
+            try { lease?.close() } catch(close:Exception) { e.addSuppressed(close) };throw e
+        }
+    }
+    private fun tables(connection: SQLiteDatabase) = connection.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",null).use { c -> buildSet { while(c.moveToNext()) add(c.getString(0)) } }
+    private fun verifyIntegrity(connection: SQLiteDatabase) = connection.rawQuery("PRAGMA quick_check",null).use { requireStore(it.moveToFirst()&&it.getString(0)=="ok","DATABASE_CORRUPT") }
+    private fun openCache() {
+        cache=database(File(privateRoot,"cache.sqlite"))
+        val existing=tables(cache)
+        requireStore(existing.isEmpty()||existing==setOf("records"),"CACHE_CORRUPT")
+        if(existing.isEmpty()) cache.execSQL(recordSchema)
+        val columns=cache.rawQuery("PRAGMA table_info(records)",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(1)) } }
+        requireStore(columns==listOf("kind","id","source","revision","generation","key_version","payload"),"CACHE_CORRUPT")
+        // Prepare all expected columns even when the database passes quick_check.
+        cache.rawQuery("SELECT kind,id,source,revision,generation,key_version,payload FROM records LIMIT 0",null).use { it.moveToFirst() }
+        verifyIntegrity(cache)
+    }
+    private fun prepareCache() {
+        try { openCache() } catch(error:Exception) {
+            val corrupt=error is android.database.sqlite.SQLiteDatabaseCorruptException || error is StoreException && error.code in setOf("CACHE_CORRUPT","DATABASE_CORRUPT")
+            if(!corrupt) throw error
+            if(this::cache.isInitialized&&cache.isOpen) cache.close()
+            val current=lease ?: throw StoreException("STORE_CLOSED");current.exclusive()
+            try {
+                for(suffix in listOf("","-wal","-shm","-journal")) { val file=File(privateRoot,"cache.sqlite"+suffix);requireStore(!file.exists()||file.delete(),"CACHE_PURGE_FAILED") }
+                openCache()
+            } finally { current.shared() }
+        }
+    }
+    private fun database(file: File): SQLiteDatabase {
+        // Android's default corruption handler deletes databases. Canonical
+        // corruption must preserve the input and surface a recoverable error.
+        val connection=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,android.database.DatabaseErrorHandler { throw StoreException("DATABASE_CORRUPT") })
+        try {
+            requireStore(connection.enableWriteAheadLogging(),"WAL_UNAVAILABLE")
+            for(pragma in listOf("secure_delete=ON","synchronous=FULL","temp_store=MEMORY","busy_timeout=5000")) connection.rawQuery("PRAGMA $pragma",null).use { it.moveToFirst() }
+            for((name,value) in listOf("secure_delete" to 1,"synchronous" to 2,"temp_store" to 2)) connection.rawQuery("PRAGMA $name",null).use { requireStore(it.moveToFirst()&&it.getInt(0)==value,"SQLITE_PROTECTION_UNAVAILABLE") }
+            return connection
+        } catch(e: Exception) { connection.close();throw e }
+    }
+    private fun protect(file: File) {
+        requireStore(file.setReadable(false,false)&&file.setWritable(false,false),"FILE_PROTECTION_FAILED")
+        requireStore(file.setReadable(true,true)&&file.setWritable(true,true),"FILE_PROTECTION_FAILED")
+        requireStore(file.setExecutable(false,false),"FILE_PROTECTION_FAILED")
+        if (file.isDirectory) { requireStore(file.setExecutable(true,true),"FILE_PROTECTION_FAILED") }
+    }
+    private fun protectFiles() { for (directory in listOf(root,privateRoot,media)) directory.listFiles()?.forEach(::protect) }
+    private fun meta(key: String): String? = db.rawQuery("SELECT v FROM meta WHERE k=?",arrayOf(key)).use { if(it.moveToFirst()) it.getString(0) else null }
+    private fun setMeta(key: String,value: String) { db.execSQL("INSERT OR REPLACE INTO meta VALUES(?,?)",arrayOf(key,value)) }
+    private fun activeKey() = meta("activeKey")!!.toInt()
+    private fun generationLocked() = meta("generation")!!.toLong()
+    fun generation(): Long = lock.withLock { requireStore(!closed,"STORE_CLOSED");generationLocked() }
+    private fun checkGeneration(generation: Long) { requireStore(generation>0&&generationLocked()==generation,"STALE_WORK_GENERATION") }
+    private fun count(query: String,args: Array<String> = emptyArray()): Long = db.rawQuery(query,args).use { it.moveToFirst();it.getLong(0) }
+    private fun <T> transaction(allowDeleting: Boolean=false,action: () -> T): T = lock.withLock {
+        requireStore(!closed,"STORE_CLOSED");lease?.assertHeld();db.beginTransactionNonExclusive()
+        try { requireStore(allowDeleting||meta("deleting")!="1","ERASE_PENDING");val result=action();db.setTransactionSuccessful();result } finally { db.endTransaction();protectFiles() }
+    }
+    override fun close() = lock.withLock { if(!closed) { ready=false;if(db.isOpen)db.close();if(cache.isOpen)cache.close();if(nonces.isOpen)nonces.close();lease?.close();closed=true } }
+    private fun identity(row: JSONObject) = JSONObject(row.toString()).apply { remove("nonce");remove("ciphertext") }
+    private fun seal(kind: String,id: String,source: String,revision: Long,payload: ByteArray): JSONObject {
+        opaque(id);opaque(source);requireStore(revision>0&&payload.size<=64*1024*1024,"INVALID_PAYLOAD")
+        val keyVersion=activeKey();val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE,keyStore.key(keyVersion,false)) }
+        requireStore(cipher.iv.size==12,"INVALID_GCM_NONCE")
+        // This independent database commit is intentionally outside main's TX.
+        nonces.execSQL("INSERT INTO nonces VALUES(?,?)",arrayOf(keyVersion,cipher.iv))
+        val row=obj("format" to 1,"keyVersion" to keyVersion,"ownerId" to ownerId,"kind" to kind,"id" to id,"sourceId" to source,"rowRevision" to revision,"generation" to generationLocked())
+        cipher.updateAAD(canonical(row).toByteArray())
+        row.put("nonce",Base64.encodeToString(cipher.iv,Base64.NO_WRAP));row.put("ciphertext",Base64.encodeToString(cipher.doFinal(payload),Base64.NO_WRAP));return row
+    }
+    private fun unseal(row: JSONObject): ByteArray {
+        requireStore(row.getInt("format")==1&&row.getString("ownerId")==ownerId,"FOREIGN_RECORD")
+        val nonce=Base64.decode(row.getString("nonce"),Base64.NO_WRAP)
+        requireStore(nonce.size==12,"INVALID_GCM_NONCE")
+        nonces.rawQuery("SELECT 1 FROM nonces WHERE version=? AND hex(nonce)=?",arrayOf(row.getInt("keyVersion").toString(),nonce.joinToString("") { "%02X".format(it.toInt() and 255) })).use { requireStore(it.moveToFirst(),"NONCE_LEDGER_MISSING") }
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,keyStore.key(row.getInt("keyVersion"),false),GCMParameterSpec(128,Base64.decode(row.getString("nonce"),Base64.NO_WRAP)))
+        cipher.updateAAD(canonical(identity(row)).toByteArray())
+        try { return cipher.doFinal(Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP)) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
+    }
+    private fun save(row: JSONObject,connection: SQLiteDatabase=db) {
+        val values=ContentValues().apply { put("kind",row.getString("kind"));put("id",row.getString("id"));put("source",row.getString("sourceId"));put("revision",row.getLong("rowRevision"));put("generation",row.getLong("generation"));put("key_version",row.getInt("keyVersion"));put("payload",row.toString().toByteArray()) }
+        requireStore(connection.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L,"STORE_WRITE_FAILED")
+    }
+    internal fun stored(kind: String,id: String,connection: SQLiteDatabase=db): JSONObject? = connection.rawQuery("SELECT source,revision,generation,key_version,payload FROM records WHERE kind=? AND id=?",arrayOf(kind,id)).use {
+        if(!it.moveToFirst()) return@use null
+        val row=JSONObject(it.getBlob(4).toString(Charsets.UTF_8))
+        requireStore(row.getString("kind")==kind&&row.getString("id")==id&&row.getString("sourceId")==it.getString(0)&&row.getLong("rowRevision")==it.getLong(1)&&row.getLong("generation")==it.getLong(2)&&row.getInt("keyVersion")==it.getInt(3),"RECORD_BINDING_FAILED");row
+    }
+    private fun read(kind: String,id: String) = stored(kind,id)?.let(::unseal)
+    internal fun readObject(kind: String,id: String) = read(kind,id)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
+    private fun put(kind: String,id: String,source: String,revision: Long,payload: ByteArray,connection: SQLiteDatabase=db) { save(seal(kind,id,source,revision,payload),connection) }
+    internal fun sourceLocked(id: String): JSONObject? {
+        opaque(id);val source=readObject("source",id) ?: return null
+        requireStore(source.getString("ownerId")==ownerId&&source.getString("id")==id,"FOREIGN_SOURCE")
+        return source.put("content",readObject("interpretation",id) ?: JSONObject.NULL).put("correction",readObject("correction",id) ?: JSONObject.NULL)
+    }
+    private fun tombstoneLocked(id: String) = readObject("tombstone",id)
+    fun tombstone(id: String): String? = transaction { tombstoneLocked(opaque(id))?.let(::canonical) }
+    fun source(id: String): String? = transaction { val source=sourceLocked(id);if(source!=null&&tombstoneLocked(id)!=null&&!removed(source)) null else source?.let(::canonical) }
+    fun authority(sourceId: String,missingEpoch: Long,nowMs: Long): String = transaction {
+        val source=sourceLocked(sourceId);val marker=tombstoneLocked(sourceId)
+        canonical(obj("ownerId" to ownerId,"sourceId" to sourceId,"rowRevision" to (marker?.getLong("rowRevision") ?: source?.getLong("rowRevision") ?: 0),"contentRevision" to (marker?.getLong("contentRevision") ?: source?.getLong("contentRevision") ?: 0),"sourceEpoch" to (marker?.getLong("sourceEpoch") ?: source?.getLong("sourceEpoch") ?: missingEpoch),"deleted" to (marker!=null||(source?.let(::removed) ?: false)),"observedAtMs" to nowMs))
+    }
+    private fun mediaFile(handle: String) = File(media,hash(handle.toByteArray())+".blob")
+    private fun originalLocked(handle: String): ByteArray? {
+        val descriptor=stored("media",handle) ?: return null
+        val row=JSONObject(mediaFile(handle).readText())
+        requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row)
+    }
+    private fun stage(sourceId: String,handle: String,bytes: ByteArray) {
+        opaque(sourceId);opaque(handle);requireStore(bytes.isNotEmpty(),"INVALID_ORIGINAL")
+        requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED")
+        sourceLocked(sourceId)?.let { requireStore(!removed(it),"SOURCE_REMOVED") }
+        stored("media",handle)?.let { requireStore(it.getString("sourceId")==sourceId&&originalLocked(handle)!!.contentEquals(bytes),"ORIGINAL_CONFLICT");return }
+        val sealed=seal("original",handle,sourceId,1,bytes);val temporary=File(privateRoot,UUID.randomUUID().toString()+".tmp")
+        FileOutputStream(temporary).use { protect(temporary);it.write(sealed.toString().toByteArray());it.fd.sync() }
+        Files.move(temporary.toPath(),mediaFile(handle).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);protect(mediaFile(handle))
+        // Android's private parent directories remain on one data filesystem.
+        val directory=android.system.Os.open(media.path,android.system.OsConstants.O_RDONLY,0)
+        try { android.system.Os.fsync(directory) } finally { android.system.Os.close(directory) }
+        put("media",handle,sourceId,1,canonical(obj("sha256" to hash(bytes),"bytes" to bytes.size)).toByteArray())
+    }
+    fun putOriginal(sourceId: String,handle: String,bytes: ByteArray) = transaction { stage(sourceId,handle,bytes) }
+    fun stagedOriginal(handle: String): ByteArray? = transaction { opaque(handle);stored("media",handle)?.let { requireStore(tombstoneLocked(it.getString("sourceId"))==null,"SOURCE_REMOVED") };originalLocked(handle) }
+    fun original(sourceId: String): ByteArray = transaction {
+        val source=sourceLocked(sourceId);requireStore(tombstoneLocked(sourceId)==null&&source!=null&&!removed(source),"ORIGINAL_UNAVAILABLE")
+        val o=source!!.getJSONObject("original");requireStore(o.getString("availability")=="local","ORIGINAL_UNAVAILABLE")
+        val row=stored("media",o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId,"FOREIGN_ORIGINAL")
+        val bytes=originalLocked(o.getString("handle"));requireStore(bytes!=null&&hash(bytes)==o.getString("sha256")&&bytes.size==o.getInt("bytes"),"ORIGINAL_INTEGRITY_FAILED");bytes!!
+    }
+    fun execute(effect: String,sourceId: String,generation: Long,originalBytes: ByteArray?=null): String = transaction {
+        checkGeneration(generation);opaque(sourceId)
+        val e=JSONObject(effect);val kind=e.getString("kind");val key=opaque(e.getString("idempotencyKey"));val id=opaque(e.getString("id"))
+        if(kind=="query_receipt") {
+            val target=e.getString("targetKey");val row=stored("receipt",target)
+            requireStore(row==null||row.getString("sourceId")==sourceId,"FOREIGN_RECEIPT")
+            val saved=readObject("receipt",target)
+            if(saved!=null) requireStore((0 until saved.getJSONArray("attemptIds").length()).any { saved.getJSONArray("attemptIds").getString(it)==e.getString("targetId") },"FOREIGN_RECEIPT_TARGET")
+            return@transaction canonical(if(saved==null) obj("type" to "receipt_absent","effectId" to id) else obj("type" to "receipt_found","effectId" to id,"receipt" to saved.getJSONObject("receipt")))
+        }
+        val intent=JSONObject(e.toString()).apply { remove("id") };val fingerprint=hash(canonical(obj("sourceId" to sourceId,"effect" to intent)).toByteArray())
+        readObject("receipt",key)?.let { saved ->
+            requireStore(stored("receipt",key)!!.getString("sourceId")==sourceId&&saved.getString("fingerprint")==fingerprint,"IDEMPOTENCY_CONFLICT")
+            val attempts=saved.getJSONArray("attemptIds");if(!(0 until attempts.length()).any { attempts.getString(it)==id }) { attempts.put(id);put("receipt",key,sourceId,1,canonical(saved).toByteArray()) }
+            return@transaction canonical(obj("type" to "receipt","effectId" to id,"receipt" to saved.getJSONObject("receipt")))
+        }
+        val receiptId="r:"+hash(key.toByteArray());val receipt: JSONObject
+        when(kind) {
+            "stage_original" -> {
+                val o=e.getJSONObject("original");val handle=o.getString("handle");val bytes=originalBytes ?: originalLocked(handle)
+                requireStore(bytes!=null&&bytes.size==o.getInt("bytes")&&hash(bytes)==o.getString("sha256"),"ORIGINAL_INTEGRITY_FAILED")
+                stage(sourceId,handle,bytes!!);receipt=obj("kind" to "original_staged","sha256" to o.getString("sha256"),"bytes" to bytes.size,"handle" to handle,"receiptId" to receiptId)
+            }
+            "commit_source" -> {
+                val source=e.getJSONObject("source");val outbox=e.getJSONObject("outbox")
+                requireStore(source.getString("id")==sourceId&&source.getString("ownerId")==ownerId&&source.getInt("schemaVersion")==1&&outbox.getString("sourceId")==sourceId,"FOREIGN_SOURCE")
+                for(field in listOf("rowRevision","contentRevision","sourceEpoch")) requireStore(source.getLong(field) in 1..9_007_199_254_740_991,"INVALID_REVISION")
+                for((name,value) in listOf("source" to source,"outbox" to outbox)) { val exact=e.getString(name+"Json");requireStore(same(JSONObject(exact),value)&&hash(exact.toByteArray())==e.getString(name+"Sha256"),"EXACT_UTF8_HASH_MISMATCH") }
+                val before=sourceLocked(sourceId);requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED");requireStore(same(version(before),e.opt("baseVersion"))&&same(version(source),outbox.getJSONObject("version")),"SOURCE_CAS_CONFLICT");requireStore(before==null||!removed(before),"SOURCE_REMOVED")
+                source.optJSONObject("original")?.let { o -> if(o.getString("availability")=="local") { val row=stored("media",o.getString("handle"));val data=originalLocked(o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId&&data!=null&&hash(data)==o.getString("sha256")&&data.size==o.getInt("bytes"),"ORIGINAL_MISSING") } }
+                val metadata=JSONObject(source.toString()).put("content",JSONObject.NULL).put("correction",JSONObject.NULL);val revision=source.getLong("rowRevision")
+                put("source",sourceId,sourceId,revision,canonical(metadata).toByteArray())
+                for((field,type) in listOf("content" to "interpretation","correction" to "correction")) { val value=source.optJSONObject(field);if(value!=null) put(type,sourceId,sourceId,revision,canonical(value).toByteArray()) else db.delete("records","kind=? AND id=?",arrayOf(type,sourceId)) }
+                put("outbox",key,sourceId,revision,e.getString("outboxJson").toByteArray())
+                if(removed(source)) put("tombstone",sourceId,sourceId,revision,canonical(obj("sourceId" to sourceId,"rowRevision" to revision,"contentRevision" to source.getLong("contentRevision"),"sourceEpoch" to source.getLong("sourceEpoch"),"serverSequence" to null)).toByteArray())
+                cache.delete("records","source=?",arrayOf(sourceId))
+                receipt=obj("kind" to "source_committed","sourceSha256" to e.getString("sourceSha256"),"outboxSha256" to e.getString("outboxSha256"),"version" to version(source),"receiptId" to receiptId)
+            }
+            "apply_index" -> {
+                val source=sourceLocked(sourceId);requireStore(e.getString("sourceId")==sourceId&&source!=null&&same(version(source),e.getJSONObject("version")),"STALE_PROJECTION")
+                val exact=e.getString("projectionJson");val projection=e.getJSONObject("projection")
+                requireStore(same(JSONObject(exact),projection)&&hash(exact.toByteArray())==e.getString("projectionSha256")&&projection.getString("sourceId")==sourceId&&same(version(source),version(projection)),"EXACT_UTF8_HASH_MISMATCH")
+                cache.delete("records","source=?",arrayOf(sourceId))
+                if(removed(source!!)) { requireStore(e.getBoolean("removeOriginal")&&same(e.getJSONArray("purgeScopes"),JSONArray(purgeScopes)),"INCOMPLETE_PURGE_SCOPE");purgeLocked(sourceId) }
+                else { requireStore(!e.getBoolean("removeOriginal"),"INVALID_PURGE");put("projection_seed",sourceId,sourceId,source.getLong("rowRevision"),exact.toByteArray());if(projection.getBoolean("indexable")) put("projection",sourceId,sourceId,source.getLong("rowRevision"),exact.toByteArray(),cache) }
+                db.delete("records","kind='outbox' AND source=?",arrayOf(sourceId))
+                receipt=obj("kind" to "index_applied","projectionSha256" to e.getString("projectionSha256"),"version" to e.getJSONObject("version"),"receiptId" to receiptId,"purgedScopes" to e.getJSONArray("purgeScopes"))
+            }
+            else -> throw StoreException("UNSUPPORTED_SOURCE_EFFECT")
+        }
+        put("receipt",key,sourceId,1,canonical(obj("fingerprint" to fingerprint,"receipt" to receipt,"attemptIds" to JSONArray().put(id))).toByteArray())
+        canonical(obj("type" to "receipt","effectId" to id,"receipt" to receipt))
+    }
+    private fun recordKeys(selection: String,args: Array<String> = emptyArray()): List<Pair<String,String>> = db.rawQuery("SELECT kind,id FROM records WHERE $selection",args).use { c -> buildList { while(c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+    private fun purgeLocked(sourceId: String) {
+        requireStore(count("SELECT count(*) FROM records WHERE kind='notification' AND source=?",arrayOf(sourceId))==0L,"NOTIFICATION_CANCELLATION_REQUIRED")
+        val controls=recordKeys("kind='journal' AND source=?",arrayOf(sourceId)).mapNotNull { (_,id) -> readObject("journal",id)?.takeIf { tombstoneJournal(it,sourceId) }?.let { id to it } }.toMap()
+        val effects=controls.values.flatMap(::journalEffects).associateBy { it.getString("id") }
+        val receipts=effects.values.mapNotNull { e -> deletionReceipt(e)?.let { e.getString("idempotencyKey") to it } }.toMap()
+        val fingerprints=effects.values.filter { it.getString("kind") in listOf("commit_source","apply_index") }.associate { e ->
+            val intent=JSONObject(e.toString()).apply { remove("id") };e.getString("idempotencyKey") to hash(canonical(obj("sourceId" to sourceId,"effect" to intent)).toByteArray())
+        }
+        val retained=mutableSetOf<Pair<String,String>>()
+        for((kind,id) in recordKeys("source=? AND kind IN ('claim','receipt','outcome')",arrayOf(sourceId))) {
+            val saved=readObject(kind,id) ?: continue
+            val keep=when(kind) {
+                "claim" -> controls[saved.optString("runId")]?.let { journalEffects(it).any { e -> same(e,saved.optJSONObject("effect")) } } ?: false
+                "receipt" -> receipts[id]?.let { same(saved.optJSONObject("receipt"),it)&&saved.optString("fingerprint")==fingerprints[id] } ?: false
+                "outcome" -> controlOutcome(saved,effects,receipts)
+                else -> false
+            };if(keep) retained.add(kind to id)
+        }
+        for((kind,id) in recordKeys("source=? AND kind NOT IN ('source','tombstone','sentinel')",arrayOf(sourceId))) {
+            if(kind=="journal"&&id in controls) continue
+            if((kind to id) in retained) continue
+            if(kind=="media") { val file=mediaFile(id);requireStore(!file.exists()||file.delete(),"MEDIA_PURGE_FAILED") }
+            db.delete("records","kind=? AND id=?",arrayOf(kind,id))
+        };cache.delete("records","source=?",arrayOf(sourceId))
+    }
+    fun pending(): List<String> = transaction { recordKeys("kind='outbox'").map { (_,id) -> read("outbox",id)!!.toString(Charsets.UTF_8) } }
+    // JSONObject typed getters coerce strings and truncate fractional numbers.
+    // Authority is an external control boundary: validate raw values before any
+    // recovery metadata, tombstone or cache mutation, then use only this form.
+    private fun authorityInteger(value: JSONObject,key: String,zero: Boolean=false): Long {
+        val raw=value.opt(key) as? Number ?: throw StoreException("INVALID_REVISION")
+        val number=raw.toDouble();val integer=raw.toLong();val minimum=if(zero) 0L else 1L
+        requireStore(number.isFinite()&&integer in minimum..9_007_199_254_740_991&&number==integer.toDouble(),"INVALID_REVISION")
+        return integer
+    }
+    private fun authorityString(value: JSONObject,key: String) = value.opt(key) as? String ?: throw StoreException("AUTHORITY_REQUIRED")
+    private fun checkRecovery(sequence: Long,digest: String) {
+        val completed=meta("sequence")!!.toLong();val pending=(meta("recoverySequence") ?: "0").toLong()
+        requireStore(sequence>=maxOf(completed,pending),"STALE_AUTHORITY")
+        if(sequence==pending) meta("recoveryDigest")?.takeIf { it.isNotEmpty() }?.let { requireStore(it==digest,"AUTHORITY_SNAPSHOT_CONFLICT") }
+        if(sequence==completed) meta("authorityDigest")?.takeIf { it.isNotEmpty() }?.let { requireStore(it==digest,"AUTHORITY_SNAPSHOT_CONFLICT") }
+    }
+    fun recover(authority: String) = lock.withLock {
+        requireStore(!closed,"STORE_CLOSED");ready=false;val a=JSONObject(authority)
+        val schema=authorityInteger(a,"schemaVersion");val policy=authorityInteger(a,"policyVersion")
+        val confirmed=a.opt("confirmed");val suppliedOwner=authorityString(a,"ownerId")
+        requireStore(schema==1L&&policy==1L&&suppliedOwner==ownerId&&confirmed is Boolean&&confirmed,"AUTHORITY_REQUIRED")
+        val sequence=authorityInteger(a,"sequence",zero=true)
+        val tombstones=a.opt("tombstones") as? JSONArray ?: throw StoreException("AUTHORITY_REQUIRED")
+        val normalized=(0 until tombstones.length()).map { index ->
+            val item=tombstones.opt(index) as? JSONObject ?: throw StoreException("AUTHORITY_REQUIRED")
+            val epoch=authorityInteger(item,"sourceEpoch")
+            val row=if(item.has("rowRevision")) authorityInteger(item,"rowRevision") else 1L
+            obj("sourceId" to opaque(authorityString(item,"sourceId")),"sourceEpoch" to epoch,"rowRevision" to row)
+        }.sortedBy { it.getString("sourceId") }
+        requireStore(normalized.map { it.getString("sourceId") }.toSet().size==normalized.size,"DUPLICATE_TOMBSTONE")
+        val snapshotDigest=hash(canonical(obj("ownerId" to ownerId,"sequence" to sequence,"tombstones" to JSONArray(normalized),"schemaVersion" to 1,"policyVersion" to 1)).toByteArray())
+        if(meta("deleting")=="1") finishErase()
+        transaction { checkRecovery(sequence,snapshotDigest);setMeta("ready","0");setMeta("recoverySequence",sequence.toString());setMeta("recoveryDigest",snapshotDigest) }
+        for(tombstone in normalized) transaction {
+            checkRecovery(sequence,snapshotDigest)
+            val id=opaque(tombstone.getString("sourceId"));val epoch=tombstone.getLong("sourceEpoch");val before=sourceLocked(id)
+            requireStore(epoch>0&&(before==null||epoch>=before.getLong("sourceEpoch")),"STALE_TOMBSTONE")
+            val prior=tombstoneLocked(id);requireStore(prior==null||epoch>=prior.getLong("sourceEpoch"),"STALE_TOMBSTONE")
+            val rowRevision=maxOf(before?.getLong("rowRevision") ?: prior?.getLong("rowRevision") ?: 1,tombstone.getLong("rowRevision"))
+            val marker=obj("sourceId" to id,"rowRevision" to rowRevision,"contentRevision" to (before?.getLong("contentRevision") ?: prior?.getLong("contentRevision") ?: 1),"sourceEpoch" to epoch,"serverSequence" to sequence)
+            put("tombstone",id,id,rowRevision,canonical(marker).toByteArray())
+            if(before!=null) { val source=JSONObject(before.toString()).put("status","deleted").put("uploadStatus","purging").put("sourceEpoch",epoch).put("rowRevision",rowRevision);for(k in listOf("original","content","correction","sourceDeclaredAt")) source.put(k,JSONObject.NULL);put("source",id,id,rowRevision,canonical(source).toByteArray()) }
+            db.delete("records","source=? AND kind IN ('interpretation','correction')",arrayOf(id));purgeLocked(id)
+        }
+        transaction { checkRecovery(sequence,snapshotDigest);for((_,id) in recordKeys("kind='source'")) { sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) } };cache.delete("records",null,null) }
+        val ids=transaction { recordKeys("kind='source'").map { it.second } }
+        for(id in ids) transaction {
+            checkRecovery(sequence,snapshotDigest)
+            val source=sourceLocked(id) ?: return@transaction
+            if(removed(source)||source.optString("status")=="hidden") return@transaction
+            for((kind,candidate) in recordKeys("source=? AND kind IN ('outbox','projection_seed')",arrayOf(id))) {
+                val body=readObject(kind,candidate)!!;val projection=if(kind=="outbox") body.getJSONObject("projection") else body
+                if(same(version(source),version(projection))&&projection.getBoolean("indexable")) { put("projection",id,id,source.getLong("rowRevision"),canonical(projection).toByteArray(),cache);break }
+            }
+        }
+        transaction {
+            checkRecovery(sequence,snapshotDigest)
+            for((_,id) in recordKeys("kind='source'")) sourceLocked(id)?.let { if(removed(it)) purgeLocked(id) }
+            val registered=recordKeys("kind='media'").map { hash(it.second.toByteArray())+".blob" }.toSet()
+            media.listFiles()?.filter { it.name !in registered }?.forEach { requireStore(it.delete(),"ORPHAN_PURGE_FAILED") }
+            privateRoot.listFiles()?.filter { it.extension=="tmp" }?.forEach { requireStore(it.delete(),"TEMP_PURGE_FAILED") }
+            setMeta("sequence",sequence.toString());setMeta("authorityDigest",snapshotDigest);setMeta("recoverySequence","0");setMeta("recoveryDigest","");setMeta("ready","1");ready=true
+        }
+    }
+    fun projections(): List<String> = transaction {
+        requireStore(ready&&meta("ready")=="1","SEARCH_NOT_READY")
+        cache.rawQuery("SELECT id FROM records WHERE kind='projection'",null).use { c -> buildList {
+            while(c.moveToNext()) {
+                val id=c.getString(0);val source=sourceLocked(id) ?: continue;val row=stored("projection",id,cache) ?: continue
+                if(removed(source)||tombstoneLocked(id)!=null||source.optString("status")=="hidden"||row.getLong("generation")!=generationLocked()||row.getLong("rowRevision")!=source.getLong("rowRevision")) continue
+                val plain=unseal(row).toString(Charsets.UTF_8);val projection=JSONObject(plain)
+                if(same(version(source),version(projection))&&projection.getBoolean("indexable")) add(plain)
+            }
+        } }
+    }
+    fun rotateKey(): Int = transaction { val next=activeKey()+1;keyStore.key(next,true);setMeta("activeKey",next.toString());next }
+    fun projectionIndex() = ProjectionIndex(this)
+    fun journal(runId: String,sourceId: String,generation: Long) = SourceJournal(this,opaque(runId),opaque(sourceId),generation)
+    internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject): Any? = transaction {
+        checkGeneration(generation)
+        stored("journal",runId)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") }
+        val saved=readObject("journal",runId);val source=sourceLocked(sourceId);val dead=tombstoneLocked(sourceId)!=null||(source?.let(::removed) ?: false)
+        if(saved!=null) { val state=saved.getJSONObject("state");val spec=state.getJSONObject("spec");requireStore(spec.getString("ownerId")==ownerId&&spec.getString("runId")==runId&&state.getJSONObject("source").getString("id")==sourceId,"FOREIGN_JOURNAL");if(dead) requireStore(tombstoneJournal(saved,sourceId),"SOURCE_REMOVED") }
+        if(operation=="load") return@transaction saved?.let(::canonical)
+        if(operation=="commit") {
+            val result=input.getJSONObject("result");val state=result.getJSONObject("state");val spec=state.getJSONObject("spec");val expected=input.getLong("expected");val revision=state.getLong("revision")
+            requireStore(expected>=0&&revision==expected+1&&spec.getString("ownerId")==ownerId&&spec.getString("runId")==runId&&state.getJSONObject("source").getString("id")==sourceId,"INVALID_JOURNAL_STATE")
+            if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
+            if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
+            put("journal",runId,sourceId,revision,canonical(result).toByteArray());return@transaction true
+        }
+        val effect=input.optJSONObject("effect");val id=opaque(input.optString("effectId",effect?.getString("id") ?: ""));requireStore(id.startsWith(runId+":"),"FOREIGN_EFFECT")
+        fun scoped(kind: String): JSONObject? { stored(kind,id)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") };return readObject(kind,id) }
+        when(operation) {
+            "claim" -> {
+                val state=saved?.getJSONObject("state");val expected=input.getLong("expected")
+                if(state?.getLong("revision")!=expected||state.optJSONObject("pending")?.getString("id")!=id) return@transaction false
+                if(scoped("claim")!=null) return@transaction false
+                put("claim",id,sourceId,expected,canonical(obj("runId" to runId,"effect" to state.getJSONObject("pending"))).toByteArray());true
+            }
+            "recordOutcome" -> {
+                val event=input.getJSONObject("event");val claim=scoped("claim")
+                requireStore(saved!=null&&effect!=null&&event.getString("effectId")==id&&claim?.optString("runId")==runId&&same(claim.getJSONObject("effect"),effect),"UNCLAIMED_OR_DIFFERENT_EFFECT")
+                val record=obj("effect" to effect,"event" to event);val old=scoped("outcome")
+                if(old!=null) requireStore(same(old,record),"OUTCOME_CONFLICT") else put("outcome",id,sourceId,1,canonical(record).toByteArray());null
+            }
+            "loadOutcome" -> {
+                val out=scoped("outcome") ?: return@transaction null
+                requireStore(saved!=null&&out.getJSONObject("effect").getString("id")==id&&out.getJSONObject("event").getString("effectId")==id,"FOREIGN_OUTCOME")
+                if(out.getJSONObject("effect").getString("kind")==input.getString("kind")) canonical(out.getJSONObject("event")) else null
+            }
+            else -> throw StoreException("UNSUPPORTED_JOURNAL_OPERATION")
+        }
+    }
+    fun deleteAll(): Long = lock.withLock {
+        ready=false
+        transaction(allowDeleting=true) {
+            if(meta("deleting")!="1") { val next=generationLocked()+1;requireStore(next<=9_007_199_254_740_991,"GENERATION_EXHAUSTED");setMeta("generation",next.toString());setMeta("deleting","1");setMeta("ready","0") }
+        };finishErase()
+    }
+    private fun finishErase(): Long {
+        val generation=generationLocked();val currentLease=lease ?: throw StoreException("STORE_CLOSED");currentLease.exclusive()
+        try {
+            val ids=db.rawQuery("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
+            for(id in ids) transaction(allowDeleting=true) {
+                val source=sourceLocked(id);val prior=tombstoneLocked(id);val already=source==null&&stored("tombstone",id)?.getLong("generation")==generation
+                val nextRevision=(source?.getLong("rowRevision") ?: prior?.getLong("rowRevision") ?: 0)+(if(already) 0 else 1)
+                val epoch=(source?.getLong("sourceEpoch") ?: prior?.getLong("sourceEpoch") ?: 0)+(if(already) 0 else 1)
+                requireStore(nextRevision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED")
+                put("tombstone",id,id,maxOf(nextRevision,1),canonical(obj("sourceId" to id,"rowRevision" to maxOf(nextRevision,1),"contentRevision" to (source?.getLong("contentRevision") ?: prior?.getLong("contentRevision") ?: 1),"sourceEpoch" to maxOf(epoch,1),"serverSequence" to null)).toByteArray())
+                purgeLocked(id);db.delete("records","source=? AND kind NOT IN ('tombstone','sentinel')",arrayOf(id))
+            }
+            transaction(allowDeleting=true) {
+                media.listFiles()?.forEach { requireStore(it.delete(),"MEDIA_PURGE_FAILED") }
+                privateRoot.listFiles()?.filter { it.extension=="tmp" }?.forEach { requireStore(it.delete(),"TEMP_PURGE_FAILED") }
+                cache.delete("records",null,null);db.delete("records","kind NOT IN ('sentinel','tombstone')",null)
+            }
+            for(connection in listOf(db,cache,nonces)) {
+                connection.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use { requireStore(it.moveToFirst()&&it.getInt(0)==0,"CHECKPOINT_BUSY") }
+                connection.execSQL("VACUUM")
+            }
+            db.close();cache.close();nonces.close()
+            requireStore(!db.isOpen&&!cache.isOpen&&!nonces.isOpen,"DATABASE_CLOSE_FAILED")
+            for(file in listOf(File(root,"main.sqlite"),File(privateRoot,"cache.sqlite"),File(privateRoot,"nonce.sqlite"))) {
+                for(suffix in listOf("-wal","-shm")) { val sidecar=File(file.path+suffix);requireStore(!sidecar.exists()||sidecar.delete(),"SIDECAR_PURGE_FAILED") }
+            }
+            requireStore(File(privateRoot,"cache.sqlite").delete(),"CACHE_PURGE_FAILED")
+            db=database(File(root,"main.sqlite"));cache=database(File(privateRoot,"cache.sqlite"));nonces=database(File(privateRoot,"nonce.sqlite"))
+            cache.execSQL("CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+            transaction(allowDeleting=true) { setMeta("deleting","0");setMeta("ready","0") }
+            return generation
+        } finally { currentLease.shared() }
+    }
+
+}

@@ -41,6 +41,9 @@ tmp/
 
 /adapters/windows/bin/
 /adapters/windows/obj/
+/adapters/windows/store/**/bin/
+/adapters/windows/store/**/obj/
+/adapters/android/store/.gradle/
 output/*
 !output/pdf/
 output/pdf/*

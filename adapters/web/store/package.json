@@ -1,0 +1,9 @@
+{
+  "name": "@memoed/protected-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": "26.13.1", "npm": "11.20.0"},
+  "exports": {".": "./protected-store.mjs", "./journal": "./source-journal.mjs", "./projection": "./projection-index.mjs"},
+  "scripts": {"test": "node ../../../scripts/store/web-test.mjs"}
+}
