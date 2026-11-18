@@ -133,11 +133,38 @@ public sealed class ProtectedStore : IDisposable
     private byte[]? Read(string kind,string id,bool cache=false){var row=Stored(kind,id,cache);return row is null?null:Unseal(row);}
     internal JsonObject? ReadObject(string kind,string id){var value=Read(kind,id);return value is null?null:Object(Encoding.UTF8.GetString(value));}
     internal string? RecordSource(string kind,string id)=>Stored(kind,id)?.Source;
-    internal JsonObject? SourceLocked(string id){Opaque(id);var source=ReadObject("source",id);if(source is null)return null;Require(source["ownerId"]!.GetValue<string>()==OwnerId&&source["id"]!.GetValue<string>()==id,"FOREIGN_SOURCE");source["content"]=ReadObject("interpretation",id);source["correction"]=ReadObject("correction",id);return source;}
+    private (Row Envelope, JsonObject Source)? SourceMetadataLocked(string id)
+    {
+        Opaque(id);
+        var row = Stored("source", id);
+        if (row is null) return null;
+        var source = Object(Encoding.UTF8.GetString(Unseal(row)));
+        Require((string?)source["ownerId"] == OwnerId && (string?)source["id"] == id, "FOREIGN_SOURCE");
+        Require(row.Source == id && (long?)source["rowRevision"] == row.Revision, "RECORD_BINDING_FAILED");
+        return (row, source);
+    }
+    private JsonObject MaterializedSourceLocked((Row Envelope, JsonObject Source) metadata)
+    {
+        var (row, source) = metadata;
+        Require(row.Generation == GenerationLocked, "RECORD_BINDING_FAILED");
+        JsonObject? Layer(string kind)
+        {
+            var layer = Stored(kind, row.Id);
+            if (layer is null) return null;
+            Require(layer.Source == row.Source && layer.Revision == row.Revision &&
+                layer.Generation == row.Generation, "RECORD_BINDING_FAILED");
+            return Object(Encoding.UTF8.GetString(Unseal(layer)));
+        }
+        source["content"] = Layer("interpretation");
+        source["correction"] = Layer("correction");
+        return source;
+    }
+    internal JsonObject? SourceLocked(string id) =>
+        SourceMetadataLocked(id) is { } metadata ? MaterializedSourceLocked(metadata) : null;
     private JsonObject? TombstoneLocked(string id)=>ReadObject("tombstone",id);
     public string? Tombstone(string id)=>ReadTransaction(()=>TombstoneLocked(Opaque(id))?.ToJsonString(JsonOptions));
     public string? Source(string id)=>ReadTransaction(()=>{var source=SourceLocked(id);return source is not null&&TombstoneLocked(id) is not null&&!Removed(source)?null:source?.ToJsonString(JsonOptions);});
-    public string Authority(string id,long missingEpoch,long nowMs)=>ReadTransaction(()=>{var source=SourceLocked(id);var marker=TombstoneLocked(id);return Canonical(new JsonObject{["ownerId"]=OwnerId,["sourceId"]=id,["rowRevision"]=marker?["rowRevision"]?.DeepClone()??source?["rowRevision"]?.DeepClone()??JsonValue.Create(0),["contentRevision"]=marker?["contentRevision"]?.DeepClone()??source?["contentRevision"]?.DeepClone()??JsonValue.Create(0),["sourceEpoch"]=marker?["sourceEpoch"]?.DeepClone()??source?["sourceEpoch"]?.DeepClone()??JsonValue.Create(missingEpoch),["deleted"]=marker is not null||(source is not null&&Removed(source)),["observedAtMs"]=nowMs});});
+    public string Authority(string id,long missingEpoch,long nowMs)=>ReadTransaction(()=>{var source=SourceMetadataLocked(id)?.Source;var marker=TombstoneLocked(id);return Canonical(new JsonObject{["ownerId"]=OwnerId,["sourceId"]=id,["rowRevision"]=marker?["rowRevision"]?.DeepClone()??source?["rowRevision"]?.DeepClone()??JsonValue.Create(0),["contentRevision"]=marker?["contentRevision"]?.DeepClone()??source?["contentRevision"]?.DeepClone()??JsonValue.Create(0),["sourceEpoch"]=marker?["sourceEpoch"]?.DeepClone()??source?["sourceEpoch"]?.DeepClone()??JsonValue.Create(missingEpoch),["deleted"]=marker is not null||(source is not null&&Removed(source)),["observedAtMs"]=nowMs});});
     private string MediaFile(string handle)=>Path.Combine(Root,"Media",Hash(Encoding.UTF8.GetBytes(handle))+".blob");
     private byte[]? OriginalLocked(string handle){var descriptor=Stored("media",handle);if(descriptor is null)return null;var row=JsonSerializer.Deserialize<Row>(File.ReadAllBytes(MediaFile(handle)))!;Require(row.Kind=="original"&&row.Id==handle&&row.Source==descriptor.Source,"FOREIGN_ORIGINAL");return Unseal(row);}
     private void Stage(string source,string handle,byte[] data)
@@ -187,7 +214,7 @@ public sealed class ProtectedStore : IDisposable
             var source=e["source"]!.AsObject();var outbox=e["outbox"]!.AsObject();Require(source["id"]!.GetValue<string>()==sourceId&&source["ownerId"]!.GetValue<string>()==OwnerId&&source["schemaVersion"]!.GetValue<int>()==1&&outbox["sourceId"]!.GetValue<string>()==sourceId,"FOREIGN_SOURCE");
             foreach(var field in new[]{"rowRevision","contentRevision","sourceEpoch"})Require(source[field]!.GetValue<long>() is >0 and <=9_007_199_254_740_991,"INVALID_REVISION");
             foreach(var field in new[]{"source","outbox"}){var exact=e[field+"Json"]!.GetValue<string>();Require(Same(JsonNode.Parse(exact),e[field])&&Hash(Encoding.UTF8.GetBytes(exact))==e[field+"Sha256"]!.GetValue<string>(),"EXACT_UTF8_HASH_MISMATCH");}
-            var before=SourceLocked(sourceId);Require(TombstoneLocked(sourceId) is null,"SOURCE_REMOVED");Require(Same(Version(before),e["baseVersion"])&&Same(Version(source),outbox["version"]),"SOURCE_CAS_CONFLICT");Require(before is null||!Removed(before),"SOURCE_REMOVED");
+            var before=SourceMetadataLocked(sourceId)?.Source;Require(TombstoneLocked(sourceId) is null,"SOURCE_REMOVED");Require(Same(Version(before),e["baseVersion"])&&Same(Version(source),outbox["version"]),"SOURCE_CAS_CONFLICT");Require(before is null||!Removed(before),"SOURCE_REMOVED");
             if(source["original"] is JsonObject original&&original["availability"]!.GetValue<string>()=="local"){var handle=original["handle"]!.GetValue<string>();var data=OriginalLocked(handle);Require(RecordSource("media",handle)==sourceId&&data is not null&&Hash(data)==original["sha256"]!.GetValue<string>()&&data.Length==original["bytes"]!.GetValue<int>(),"ORIGINAL_MISSING");}
             long revision=source["rowRevision"]!.GetValue<long>();var metadata=source.DeepClone().AsObject();metadata["content"]=null;metadata["correction"]=null;PutObject("source",sourceId,sourceId,revision,metadata);
             foreach(var (field,type) in new[]{("content","interpretation"),("correction","correction")}){if(source[field] is JsonObject value)PutObject(type,sourceId,sourceId,revision,value);else db.Exec("DELETE FROM records WHERE kind=? AND id=?",type,sourceId);}
@@ -235,7 +262,7 @@ public sealed class ProtectedStore : IDisposable
             var attempt=Guid.NewGuid().ToString("N");
             Write(()=>{CheckRecovery(sequence,snapshotDigest);SetMeta("ready","0");SetMeta("recoveryAttempt",attempt);SetMeta("recoverySequence",sequence.ToString());SetMeta("recoveryDigest",snapshotDigest);return true;});
             foreach(var item in normalized)Write(()=>{
-                CheckRecovery(sequence,snapshotDigest,attempt);var tomb=item!.AsObject();var id=Opaque(tomb["sourceId"]!.GetValue<string>());long epoch=tomb["sourceEpoch"]!.GetValue<long>();var before=SourceLocked(id);Require(epoch>0&&(before is null||epoch>=before["sourceEpoch"]!.GetValue<long>()),"STALE_TOMBSTONE");
+                CheckRecovery(sequence,snapshotDigest,attempt);var tomb=item!.AsObject();var id=Opaque(tomb["sourceId"]!.GetValue<string>());long epoch=tomb["sourceEpoch"]!.GetValue<long>();var before=SourceMetadataLocked(id)?.Source;Require(epoch>0&&(before is null||epoch>=before["sourceEpoch"]!.GetValue<long>()),"STALE_TOMBSTONE");
                 var prior=TombstoneLocked(id);
                 if(prior is not null&&epoch<prior["sourceEpoch"]!.GetValue<long>()){
                     // Old full erase could advance the marker and clear its server sequence.
@@ -248,12 +275,12 @@ public sealed class ProtectedStore : IDisposable
                 if(before is not null){var source=before.DeepClone().AsObject();source["status"]="deleted";source["uploadStatus"]="purging";source["rowRevision"]=rowRevision;source["sourceEpoch"]=epoch;foreach(var field in new[]{"original","content","correction","sourceDeclaredAt"})source[field]=null;PutObject("source",id,id,rowRevision,source);}
                 db.Exec("DELETE FROM records WHERE source=? AND kind IN ('interpretation','correction')",id);PurgeLocked(id);return true;
             },reservationCount:2);
-            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);db.Exec("DELETE FROM cache.records");return true;});
+            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceMetadataLocked(id)!.Value.Source))PurgeLocked(id);db.Exec("DELETE FROM cache.records");return true;});
             foreach(var (_,id) in ReadTransaction(()=>RecordKeys("kind='source'")))Write(()=>{
-                CheckRecovery(sequence,snapshotDigest,attempt);var source=SourceLocked(id);if(source is null||Removed(source)||source["status"]!.GetValue<string>()=="hidden")return true;
+                CheckRecovery(sequence,snapshotDigest,attempt);var source=SearchableSource(id);if(source is null)return true;
                 foreach(var (kind,candidate) in RecordKeys("source=? AND kind IN ('outbox','projection_seed')",id)){var body=ReadObject(kind,candidate)!;var projection=kind=="outbox"?body["projection"]!.AsObject():body;if(Same(Version(source),Version(projection))&&projection["indexable"]!.GetValue<bool>()){PutObject("projection",id,id,source["rowRevision"]!.GetValue<long>(),projection,true);break;}}return true;
             },reservationCount:1);
-            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceLocked(id)!))PurgeLocked(id);var registered=RecordKeys("kind='media'").Select(x=>Path.GetFileName(MediaFile(x.Id))).ToHashSet();foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))if(!registered.Contains(Path.GetFileName(path)))File.Delete(path);SetMeta("sequence",sequence.ToString());SetMeta("authorityDigest",snapshotDigest);SetMeta("recoverySequence","0");SetMeta("recoveryDigest","");SetMeta("recoveryAttempt","");SetMeta("ready","1");return true;});ready=true;
+            Write(()=>{CheckRecovery(sequence,snapshotDigest,attempt);foreach(var (_,id) in RecordKeys("kind='source'"))if(Removed(SourceMetadataLocked(id)!.Value.Source))PurgeLocked(id);var registered=RecordKeys("kind='media'").Select(x=>Path.GetFileName(MediaFile(x.Id))).ToHashSet();foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))if(!registered.Contains(Path.GetFileName(path)))File.Delete(path);SetMeta("sequence",sequence.ToString());SetMeta("authorityDigest",snapshotDigest);SetMeta("recoverySequence","0");SetMeta("recoveryDigest","");SetMeta("recoveryAttempt","");SetMeta("ready","1");return true;});ready=true;
         }
     }
     private void RequireSearchReady() => Require(ready && Meta("ready") == "1", "SEARCH_NOT_READY");
@@ -261,8 +288,9 @@ public sealed class ProtectedStore : IDisposable
     private JsonObject? SearchableSource(string id)
     {
         if (TombstoneLocked(id) is not null) return null;
-        var source = SourceLocked(id);
-        return source is null || Removed(source) || (string?)source["status"] == "hidden" ? null : source;
+        if (SourceMetadataLocked(id) is not { } metadata || Removed(metadata.Source) ||
+            (string?)metadata.Source["status"] == "hidden") return null;
+        return MaterializedSourceLocked(metadata);
     }
 
     private string? CurrentProjection(string id, JsonObject source, long generation)
@@ -343,7 +371,8 @@ public sealed class ProtectedStore : IDisposable
             var ids=db.Rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").Select(x=>(string)x[0]!).ToArray();
             foreach(var id in ids)Write(()=>{
                 if(TombstoneLocked(id) is null){
-                    var source=SourceLocked(id);
+                    // Erase has advanced the generation before opening this metadata.
+                    var source=SourceMetadataLocked(id)?.Source;
                     long revision=(source?["rowRevision"]?.GetValue<long>()??0)+1,epoch=(source?["sourceEpoch"]?.GetValue<long>()??0)+1;
                     Require(revision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED");
                     PutObject("tombstone",id,id,revision,new(){["sourceId"]=id,["rowRevision"]=revision,["contentRevision"]=source?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=epoch,["serverSequence"]=null});
