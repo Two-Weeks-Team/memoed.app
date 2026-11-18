@@ -186,7 +186,14 @@ public sealed class ProtectedStore : IDisposable
             Write(()=>{CheckRecovery(sequence,snapshotDigest);SetMeta("ready","0");SetMeta("recoverySequence",sequence.ToString());SetMeta("recoveryDigest",snapshotDigest);return true;});
             foreach(var item in normalized)Write(()=>{
                 CheckRecovery(sequence,snapshotDigest);var tomb=item!.AsObject();var id=Opaque(tomb["sourceId"]!.GetValue<string>());long epoch=tomb["sourceEpoch"]!.GetValue<long>();var before=SourceLocked(id);Require(epoch>0&&(before is null||epoch>=before["sourceEpoch"]!.GetValue<long>()),"STALE_TOMBSTONE");
-                var prior=TombstoneLocked(id);Require(prior is null||epoch>=prior["sourceEpoch"]!.GetValue<long>(),"STALE_TOMBSTONE");long rowRevision=Math.Max(before?["rowRevision"]?.GetValue<long>()??prior?["rowRevision"]?.GetValue<long>()??1,tomb["rowRevision"]!.GetValue<long>());
+                var prior=TombstoneLocked(id);
+                if(prior is not null&&epoch<prior["sourceEpoch"]!.GetValue<long>()){
+                    // Old full erase could advance the marker and clear its server sequence.
+                    // Keep the stronger barrier when replaying a completed snapshot.
+                    Require(before is null&&prior.TryGetPropertyValue("serverSequence",out var serverSequence)&&serverSequence is null&&Meta("sequence")==sequence.ToString()&&Meta("authorityDigest")==snapshotDigest,"STALE_TOMBSTONE");
+                    PurgeLocked(id);return true;
+                }
+                long rowRevision=Math.Max(before?["rowRevision"]?.GetValue<long>()??prior?["rowRevision"]?.GetValue<long>()??1,tomb["rowRevision"]!.GetValue<long>());
                 PutObject("tombstone",id,id,rowRevision,new(){["sourceId"]=id,["rowRevision"]=rowRevision,["contentRevision"]=before?["contentRevision"]?.DeepClone()??prior?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=epoch,["serverSequence"]=sequence});
                 if(before is not null){var source=before.DeepClone().AsObject();source["status"]="deleted";source["uploadStatus"]="purging";source["rowRevision"]=rowRevision;source["sourceEpoch"]=epoch;foreach(var field in new[]{"original","content","correction","sourceDeclaredAt"})source[field]=null;PutObject("source",id,id,rowRevision,source);}
                 db.Exec("DELETE FROM records WHERE source=? AND kind IN ('interpretation','correction')",id);PurgeLocked(id);return true;
@@ -233,10 +240,13 @@ public sealed class ProtectedStore : IDisposable
         try{
             var ids=db.Rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").Select(x=>(string)x[0]!).ToArray();
             foreach(var id in ids)Write(()=>{
-                var source=SourceLocked(id);var prior=TombstoneLocked(id);bool already=source is null&&Stored("tombstone",id)?.Generation==generation;
-                long revision=(source?["rowRevision"]?.GetValue<long>()??prior?["rowRevision"]?.GetValue<long>()??0)+(already?0:1),epoch=(source?["sourceEpoch"]?.GetValue<long>()??prior?["sourceEpoch"]?.GetValue<long>()??0)+(already?0:1);
-                Require(revision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED");
-                PutObject("tombstone",id,id,Math.Max(revision,1),new(){["sourceId"]=id,["rowRevision"]=Math.Max(revision,1),["contentRevision"]=source?["contentRevision"]?.DeepClone()??prior?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=Math.Max(epoch,1),["serverSequence"]=null});PurgeLocked(id);db.Exec("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",id);return true;
+                if(TombstoneLocked(id) is null){
+                    var source=SourceLocked(id);
+                    long revision=(source?["rowRevision"]?.GetValue<long>()??0)+1,epoch=(source?["sourceEpoch"]?.GetValue<long>()??0)+1;
+                    Require(revision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED");
+                    PutObject("tombstone",id,id,revision,new(){["sourceId"]=id,["rowRevision"]=revision,["contentRevision"]=source?["contentRevision"]?.DeepClone()??JsonValue.Create(1),["sourceEpoch"]=epoch,["serverSequence"]=null});
+                }
+                PurgeLocked(id);db.Exec("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",id);return true;
             },true);
             Write(()=>{foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))File.Delete(path);db.Exec("DELETE FROM cache.records");db.Exec("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')");return true;},true);
             foreach(var schema in new[]{"main","cache"}){Require(db.Rows($"PRAGMA {schema}.wal_checkpoint(TRUNCATE)")[0][0] is long busy&&busy==0,"CHECKPOINT_BUSY");db.Exec($"VACUUM {schema}");}

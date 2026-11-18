@@ -340,7 +340,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             checkRecovery(sequence,snapshotDigest)
             val id=opaque(tombstone.getString("sourceId"));val epoch=tombstone.getLong("sourceEpoch");val before=sourceLocked(id)
             requireStore(epoch>0&&(before==null||epoch>=before.getLong("sourceEpoch")),"STALE_TOMBSTONE")
-            val prior=tombstoneLocked(id);requireStore(prior==null||epoch>=prior.getLong("sourceEpoch"),"STALE_TOMBSTONE")
+            val prior=tombstoneLocked(id)
+            if(prior!=null&&epoch<prior.getLong("sourceEpoch")) {
+                // Old full erase could inflate the local marker and clear its server sequence.
+                // Only an exact completed snapshot may replay while retaining that marker.
+                requireStore(before==null&&prior.opt("serverSequence")===JSONObject.NULL&&meta("sequence")==sequence.toString()&&meta("authorityDigest")==snapshotDigest,"STALE_TOMBSTONE")
+                purgeLocked(id)
+                return@transaction
+            }
             val rowRevision=maxOf(before?.getLong("rowRevision") ?: prior?.getLong("rowRevision") ?: 1,tombstone.getLong("rowRevision"))
             val marker=obj("sourceId" to id,"rowRevision" to rowRevision,"contentRevision" to (before?.getLong("contentRevision") ?: prior?.getLong("contentRevision") ?: 1),"sourceEpoch" to epoch,"serverSequence" to sequence)
             put("tombstone",id,id,rowRevision,canonical(marker).toByteArray())
@@ -428,11 +435,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         try {
             val ids=db.rawQuery("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(0)) } }
             for(id in ids) transaction(allowDeleting=true) {
-                val source=sourceLocked(id);val prior=tombstoneLocked(id);val already=source==null&&stored("tombstone",id)?.getLong("generation")==generation
-                val nextRevision=(source?.getLong("rowRevision") ?: prior?.getLong("rowRevision") ?: 0)+(if(already) 0 else 1)
-                val epoch=(source?.getLong("sourceEpoch") ?: prior?.getLong("sourceEpoch") ?: 0)+(if(already) 0 else 1)
-                requireStore(nextRevision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED")
-                put("tombstone",id,id,maxOf(nextRevision,1),canonical(obj("sourceId" to id,"rowRevision" to maxOf(nextRevision,1),"contentRevision" to (source?.getLong("contentRevision") ?: prior?.getLong("contentRevision") ?: 1),"sourceEpoch" to maxOf(epoch,1),"serverSequence" to null)).toByteArray())
+                if(tombstoneLocked(id)==null) {
+                    val source=sourceLocked(id)
+                    val nextRevision=(source?.getLong("rowRevision") ?: 0)+1
+                    val epoch=(source?.getLong("sourceEpoch") ?: 0)+1
+                    requireStore(nextRevision<=9_007_199_254_740_991&&epoch<=9_007_199_254_740_991,"REVISION_EXHAUSTED")
+                    put("tombstone",id,id,nextRevision,canonical(obj("sourceId" to id,"rowRevision" to nextRevision,"contentRevision" to (source?.getLong("contentRevision") ?: 1),"sourceEpoch" to epoch,"serverSequence" to null)).toByteArray())
+                }
                 purgeLocked(id);db.delete("records","source=? AND kind NOT IN ('tombstone','sentinel')",arrayOf(id))
             }
             transaction(allowDeleting=true) {

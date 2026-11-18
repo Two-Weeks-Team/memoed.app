@@ -458,7 +458,14 @@ public final class ProtectedStore: @unchecked Sendable {
                 let before = try sourceLocked(id)
                 if let before, epoch < (try integer(before["sourceEpoch"])) { throw StoreError.authorityRequired }
                 let prior = try tombstoneLocked(id)
-                if let prior, epoch < (try integer(prior["sourceEpoch"])) { throw StoreError.authorityRequired }
+                if let prior, epoch < (try integer(prior["sourceEpoch"])) {
+                    // Old full erase could advance a marker and clear its server sequence.
+                    // Keep the stronger barrier when replaying a completed snapshot.
+                    guard before == nil, prior["serverSequence"] is NSNull,
+                          try meta("sequence") == String(sequence), try meta("authorityDigest") == snapshotDigest else { throw StoreError.authorityRequired }
+                    try purgeLocked(id)
+                    return
+                }
                 let rowRevision = max((try? integer(before?["rowRevision"])) ?? (try? integer(prior?["rowRevision"])) ?? 1,try integer(tombstone["rowRevision"]))
                 let marker: Object = ["sourceId":id,"rowRevision":rowRevision,"contentRevision":(try? integer(before?["contentRevision"])) ?? (try? integer(prior?["contentRevision"])) ?? 1,"sourceEpoch":epoch,"serverSequence":sequence]
                 try put("tombstone",id,source:id,revision:rowRevision,payload:bytes(marker))
@@ -545,13 +552,13 @@ public final class ProtectedStore: @unchecked Sendable {
         let ids = try rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").map { $0[0] as! String }
         for id in ids {
             try write(allowDeleting:true) {
-                let source = try sourceLocked(id), prior = try tombstoneLocked(id)
-                let markerGeneration = try stored("tombstone",id)?.generation
-                let already = source == nil && markerGeneration == generation
-                let rowRevision = try integer(source?["rowRevision"] ?? prior?["rowRevision"] ?? 0,zero:true) + (already ? 0 : 1)
-                let epoch = try integer(source?["sourceEpoch"] ?? prior?["sourceEpoch"] ?? 0,zero:true) + (already ? 0 : 1)
-                guard rowRevision <= 9_007_199_254_740_991, epoch <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
-                try put("tombstone",id,source:id,revision:max(rowRevision,1),payload:bytes(["sourceId":id,"rowRevision":max(rowRevision,1),"contentRevision":source?["contentRevision"] ?? prior?["contentRevision"] ?? 1,"sourceEpoch":max(epoch,1),"serverSequence":NSNull()]))
+                if try tombstoneLocked(id) == nil {
+                    let source = try sourceLocked(id)
+                    let rowRevision = try integer(source?["rowRevision"] ?? 0,zero:true) + 1
+                    let epoch = try integer(source?["sourceEpoch"] ?? 0,zero:true) + 1
+                    guard rowRevision <= 9_007_199_254_740_991, epoch <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+                    try put("tombstone",id,source:id,revision:rowRevision,payload:bytes(["sourceId":id,"rowRevision":rowRevision,"contentRevision":source?["contentRevision"] ?? 1,"sourceEpoch":epoch,"serverSequence":NSNull()]))
+                }
                 try purgeLocked(id); try sql("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",[id])
             }
         }
