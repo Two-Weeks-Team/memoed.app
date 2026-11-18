@@ -65,17 +65,16 @@ public final class ProtectedStore: @unchecked Sendable {
         do {
             sqlite3_busy_timeout(db, 5000)
             try sql("PRAGMA journal_mode=WAL"); try sql("PRAGMA secure_delete=ON"); try sql("PRAGMA synchronous=FULL"); try sql("PRAGMA temp_store=MEMORY")
-            let tables = Set(try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { $0[0] as! String })
-            guard tables.isEmpty || tables == Set(["meta","records","nonces"]) else { throw StoreError.unsupportedSchema }
-            try sql("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
-            try sql("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
-            try sql("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))")
-            guard try rows("PRAGMA main.quick_check").first?.first as? String == "ok" else { throw StoreError.authentication }
-            // Initial identity, key provisioning and authenticated sentinel are
-            // published under one SQLite writer lock. A concurrent opener
-            // cannot observe the identity before its key/sentinel exist.
+            // Serialize the schema check and commit the initial tables with
+            // the identity and authenticated sentinel under the same writer lock.
             try sql("BEGIN IMMEDIATE")
             do {
+                let tables = Set(try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { $0[0] as! String })
+                guard tables.isEmpty || tables == Set(["meta","records","nonces"]) else { throw StoreError.unsupportedSchema }
+                try sql("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+                try sql("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+                try sql("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))")
+                guard try rows("PRAGMA main.quick_check").first?.first as? String == "ok" else { throw StoreError.authentication }
                 let initialized = try meta("schema") != nil
                 if !initialized {
                     guard try count("SELECT count(*) FROM records") == 0,
