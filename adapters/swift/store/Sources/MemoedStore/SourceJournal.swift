@@ -74,7 +74,7 @@ public final class SourceJournal: @unchecked Sendable {
 
 extension ProtectedStore {
     func journalOperation(_ operation: String,_ runID: String,_ sourceID: String,_ generation: Int64,_ input: Object) throws -> Any? {
-        try write {
+        func perform() throws -> Any? {
             try checkGeneration(generation); let source = try sourceLocked(sourceID)
             if let row = try stored("journal",runID), row.source != sourceID { throw StoreError.conflict }
             let saved = try object("journal",runID), marker = try tombstoneLocked(sourceID)
@@ -127,5 +127,7 @@ extension ProtectedStore {
             }
             throw StoreError.invalidInput
         }
+        if operation == "load" || operation == "loadOutcome" { return try snapshot(checkingActiveKey:true,perform) }
+        return try write(reserving:1,perform)
     }
 }

@@ -186,31 +186,45 @@ public final class ProtectedStore: @unchecked Sendable {
     func generationLocked() throws -> Int64 { guard let s = try meta("generation"), let n = Int64(s), n > 0 else { throw StoreError.unsupportedSchema }; return n }
     public func generation() throws -> Int64 { mutex.lock(); defer { mutex.unlock() }; guard let lease else { throw StoreError.closed };try lease.assertHeld(); return try generationLocked() }
     func checkGeneration(_ value: Int64) throws { guard value == (try generationLocked()) else { throw StoreError.staleGeneration } }
-    func write<T>(allowDeleting: Bool = false,_ action: () throws -> T) throws -> T {
+    func write<T>(reserving reservationCount: Int = 0, allowDeleting: Bool = false,_ action: () throws -> T) throws -> T {
         mutex.lock(); defer { mutex.unlock() }
         guard let lease else { throw StoreError.closed };try lease.assertHeld()
-        // Nonces are reserved in their own durable transaction before an effect
-        // starts. An aborted effect or orphan media cannot release a used nonce.
         try sql("BEGIN IMMEDIATE")
+        defer { noncePool.removeAll() }
         do {
             if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
-            writeKeyVersion = try activeKey(); _ = try keys.key(version: writeKeyVersion, create:false); noncePool = []
-            for _ in 0..<64 {
-                let nonce = Data(AES.GCM.Nonce()); try sql("INSERT INTO nonces VALUES(?,?)",[writeKeyVersion,nonce]); noncePool.append(nonce)
-            }; try sql("COMMIT")
+            writeKeyVersion = try activeKey()
+            _ = try keys.key(version:writeKeyVersion,create:false)
+            if reservationCount > 0 {
+                // Commit before sealing so a rollback or orphaned file cannot free a used nonce.
+                for _ in 0..<reservationCount {
+                    let nonce = Data(AES.GCM.Nonce())
+                    try sql("INSERT INTO nonces VALUES(?,?)",[writeKeyVersion,nonce])
+                    noncePool.append(nonce)
+                }
+                try sql("COMMIT")
+                try sql("BEGIN IMMEDIATE")
+                if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
+                guard writeKeyVersion == (try activeKey()) else { throw StoreError.conflict }
+            }
+            let output = try action()
+            // seal removes a nonce before use. Reclaim only unused entries from
+            // this reservation, in the transaction that completed the action.
+            for nonce in noncePool {
+                try sql("DELETE FROM nonces WHERE version=? AND nonce=?",[writeKeyVersion,nonce])
+            }
+            try sql("COMMIT"); try protectFiles(); return output
         } catch { try? sql("ROLLBACK"); throw error }
-        try sql("BEGIN IMMEDIATE")
-        do {
-            if !allowDeleting, try meta("deleting") == "1" { throw StoreError.erasePending }
-            guard writeKeyVersion == (try activeKey()) else { throw StoreError.conflict }
-            let output = try action(); try sql("COMMIT"); noncePool = []; try protectFiles(); return output
-        } catch { try? sql("ROLLBACK"); noncePool = []; throw error }
     }
-    func snapshot<T>(_ action: () throws -> T) throws -> T {
+    func snapshot<T>(checkingActiveKey: Bool = false,_ action: () throws -> T) throws -> T {
         mutex.lock(); defer { mutex.unlock() }
         guard let lease else { throw StoreError.closed };try lease.assertHeld()
         try sql("BEGIN IMMEDIATE")
-        do { guard try meta("deleting") != "1" else { throw StoreError.erasePending }; let output = try action(); try sql("COMMIT"); return output }
+        do {
+            guard try meta("deleting") != "1" else { throw StoreError.erasePending }
+            if checkingActiveKey { _ = try keys.key(version:try activeKey(),create:false) }
+            let output = try action(); try sql("COMMIT"); return output
+        }
         catch { try? sql("ROLLBACK"); throw error }
     }
     private func identity(_ row: Row) throws -> Data {
@@ -297,7 +311,7 @@ public final class ProtectedStore: @unchecked Sendable {
         let synced = fsync(directory); _ = Darwin.close(directory); guard synced == 0 else { throw StoreError.missingOriginal }
         try put("media",handle,source:sourceID,revision:1,payload:bytes(["sha256":hash(data),"bytes":data.count]))
     }
-    public func putOriginal(sourceID: String, handle: String, bytes: Data) throws { try write { try stage(sourceID,handle,bytes) } }
+    public func putOriginal(sourceID: String, handle: String, bytes: Data) throws { try write(reserving:2) { try stage(sourceID,handle,bytes) } }
     public func original(sourceID: String) throws -> Data {
         try snapshot {
         guard try tombstoneLocked(sourceID) == nil else { throw StoreError.missingOriginal }
@@ -306,9 +320,11 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     public func execute(effect: Data, sourceID: String, generation: Int64, originalBytes: Data? = nil) throws -> Data {
-        try write {
+        let decoded = Result { try json(effect) }
+        let requestedKind = (try? decoded.get())?["kind"] as? String
+        func perform() throws -> Data {
             try checkGeneration(generation); try opaque(sourceID)
-            let e = try json(effect), kind = try text(e["kind"]), key = try text(e["idempotencyKey"]), effectID = try text(e["id"])
+            let e = try decoded.get(), kind = try text(e["kind"]), key = try text(e["idempotencyKey"]), effectID = try text(e["id"])
             try opaque(key); try opaque(effectID)
             if kind == "query_receipt" {
                 let target = try text(e["targetKey"]); let saved = try object("receipt",target)
@@ -377,6 +393,13 @@ public final class ProtectedStore: @unchecked Sendable {
             } else { throw StoreError.invalidInput }
             try put("receipt",key,source:sourceID,revision:1,payload:bytes(["fingerprint":fingerprint,"receipt":receipt,"attemptIds":[effectID]]))
             return try bytes(["type":"receipt","effectId":effectID,"receipt":receipt])
+        }
+        switch requestedKind {
+        case "query_receipt": return try snapshot(checkingActiveKey:true,perform)
+        case "stage_original": return try write(reserving:3,perform) // Original, descriptor, receipt.
+        case "commit_source": return try write(reserving:6,perform) // Source, interpretation, correction, outbox, tombstone, receipt.
+        case "apply_index": return try write(reserving:3,perform) // Projection seed, projection, receipt.
+        default: return try write(perform)
         }
     }
     func purgeLocked(_ sourceID: String) throws {
@@ -452,7 +475,7 @@ public final class ProtectedStore: @unchecked Sendable {
         // Each authority tombstone is independently durable and replayable.
         // Keep the global read gate closed until every purge and rebuild ends.
         for tombstone in normalized {
-            try write {
+            try write(reserving:2) {
                 try checkRecovery(sequence,snapshotDigest)
                 let id = try text(tombstone["sourceId"]), epoch = try integer(tombstone["sourceEpoch"])
                 let before = try sourceLocked(id)
@@ -486,7 +509,7 @@ public final class ProtectedStore: @unchecked Sendable {
         // connection gate closed. Main/cache are not one crash-atomic database.
         let ids = try rows("SELECT id FROM records WHERE kind='source'").map { $0[0] as! String }
         for id in ids {
-            try write {
+            try write(reserving:1) {
                 try checkRecovery(sequence,snapshotDigest)
                 guard let source = try sourceLocked(id), !removed(source), source["status"] as? String != "hidden" else { return }
                 let candidates = try rows("SELECT kind,id FROM records WHERE source=? AND kind IN ('projection_seed','outbox')",[id])
@@ -551,7 +574,7 @@ public final class ProtectedStore: @unchecked Sendable {
         defer { try? lease.shared() }
         let ids = try rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").map { $0[0] as! String }
         for id in ids {
-            try write(allowDeleting:true) {
+            try write(reserving:1,allowDeleting:true) {
                 if try tombstoneLocked(id) == nil {
                     let source = try sourceLocked(id)
                     let rowRevision = try integer(source?["rowRevision"] ?? 0,zero:true) + 1

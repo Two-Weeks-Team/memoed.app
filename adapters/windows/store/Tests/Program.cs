@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Memoed.Store;
 
 if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,26100)) { Console.WriteLine("NOT_RUN: Windows build26100+ required for native Store/DPAPI proof");return 77; }
+if(args.Length==3&&args[0]=="--nonce-crash-child")return await NonceReservationChecks.RunCrashWriter(args[1],args[2]);
 return await StoreChecks.Run(args);
 
 [SupportedOSPlatform("windows")]
@@ -185,8 +186,9 @@ static class StoreChecks
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
+        int nonceChecks=await NonceReservationChecks.Run(fixture,args[0]);
         var root=Path.Combine(Path.GetTempPath(),"memoed-m101-native-"+Guid.NewGuid());Directory.CreateDirectory(root);
-        int checks=await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
+        int checks=nonceChecks+await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
         try {
             using var store=new ProtectedStore(root,"owner-synthetic");
             store.Recover("{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":0,\"tombstones\":[]}");
