@@ -214,10 +214,9 @@ async function syntheticSource(vectors,id,body,fields={}){
   content:{...base.content,body,originalSha256:sha256,anchor:{kind:'text',startByte:0,endByte:bytes.length}},...fields};
 }
 
-async function ingest(store,core,source){
- const id=source.id;
- let frame=invoke(core,'source_begin',{spec:{runId:'web-search-'+id,clockDomain:'web-search',startedAtMs:10,stopAtMs:1000,
-   mutation:{type:'ingest',source}}});
+async function applyMutation(store,core,runId,mutation){
+ const source=mutation.source,id=source.id;
+ let frame=invoke(core,'source_begin',{spec:{runId,clockDomain:'web-search',startedAtMs:10,stopAtMs:1000,mutation}});
  const fields=async f=>({state:f.state,expectedRevision:f.state.revision,nowMs:20,clockDomain:'web-search',
    authority:await store.authority(id,source.sourceEpoch,20)});
  while(frame.state.pending){
@@ -225,6 +224,35 @@ async function ingest(store,core,source){
   const event=await store.execute(prepared.effect,{sourceId:id,generation:1});
   frame=invoke(core,'source_advance',{...await fields(prepared),event});
  }
+}
+
+const ingest=(store,core,source)=>applyMutation(store,core,'web-search-'+source.id,{type:'ingest',source});
+
+async function replayedCorrection(vectors,wasm,core){
+ await withStore(async(store,database)=>{
+  await store.recover(authority);
+  await apply(store,vectors,'ingest-a');
+  await apply(store,vectors,'correct-a');
+  const key=[ownerId,'correction',sourceId];
+  const older=await readRow(database,'records',key);
+  await applyMutation(store,core,'web-search-correct-twice',{type:'correct_text',source:await store.source(sourceId),
+    body:'두번째 정정 최신 본문',recordedAtMs:1794691000123});
+  const newer=await readRow(database,'records',key);
+  const find=createProtectedSourceSearch({store,wasm});
+  const latest=result(await find(spec('최신'))).cards[0];
+  check(older.rowRevision===2&&newer.rowRevision===3&&latest?.version.rowRevision===3&&latest.correctionRevision===2,
+        'fixture must establish two authentic revisions');
+
+  await mutate(database,'records',rows=>rows.put(older,key));
+  try{
+   let error,hit;
+   try{hit=result(await find(spec('계획'))).cards[0];}catch(cause){error=cause;}
+   check(error?.message==='RECORD_BINDING_FAILED',
+         'replayed correction result '+JSON.stringify({sourceId:hit?.sourceId,rowRevision:hit?.version.rowRevision,
+                                                        correctionRevision:hit?.correctionRevision,excerpt:hit?.excerpt}));
+  }finally{await mutate(database,'records',rows=>rows.put(newer,key));}
+  check(result(await find(spec('최신'))).cards[0]?.correctionRevision===2,'restored latest correction lost');
+ });
 }
 
 async function parity(vectors,wasm,core){
@@ -306,6 +334,8 @@ export async function searchCases(){
  try{
   await activeKeyGate(vectors,wasm);
   checks.push('active key loss closes read gate for an older projection and empty scope');
+  await replayedCorrection(vectors,wasm,core);
+  checks.push('authenticated old correction envelope cannot appear under a new revision');
   await lifecycle(vectors,wasm);
   checks.push('owner, limits, correction, revision, delete, generation and zero original reads');
   await recoveryAndPeerWrite(vectors,wasm);

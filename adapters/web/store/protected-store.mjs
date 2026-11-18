@@ -213,10 +213,20 @@ class ProtectedStore {
   const row=await this.#read('original',source.original.handle);assert(row&&row.sourceId===sourceId,'ORIGINAL_MISSING');
   assert(await digest(row.bytes)===source.original.sha256&&row.bytes.length===source.original.bytes,'ORIGINAL_INTEGRITY_FAILED');return row.bytes;
  });}
- async #source(id){
-  opaque(id);const source=await this.#json('source',id);if(!source)return null;
+ async #source(id,expectedGeneration){
+  opaque(id);const row=await this.#read('source',id);if(!row)return null;
+  const source=JSON.parse(decode.decode(row.bytes));
   assert(source.ownerId===this.#owner&&source.id===id,'FOREIGN_SOURCE');
-  source.content=await this.#json('interpretation',id);source.correction=await this.#json('correction',id);return source;
+  assert(row.sourceId===id&&row.rowRevision===source.rowRevision&&
+         (expectedGeneration===undefined||row.generation===expectedGeneration),'RECORD_BINDING_FAILED');
+  for(const [kind,field] of [['interpretation','content'],['correction','correction']]){
+   const layer=await this.#read(kind,id);
+   // These envelopes are committed with the Source at the same revision.
+   assert(!layer||(layer.sourceId===id&&layer.rowRevision===row.rowRevision&&layer.generation===row.generation),
+          'RECORD_BINDING_FAILED');
+   source[field]=layer?JSON.parse(decode.decode(layer.bytes)):null;
+  }
+  return source;
  }
  async source(id){return this.#lock(async()=>{await this.#available();const source=await this.#source(id);return source&&await this.#tombstone(id)&&!removed(source)?null:source;});}
  async #receipt(key,fingerprint,sourceId,targetId){
@@ -436,11 +446,11 @@ class ProtectedStore {
   const meta=await this.#meta();
   assert(!this.#recovering&&meta.ready&&!meta.deleting,'SEARCH_NOT_READY');
   validKey(await this.#get('keys',[this.#owner,meta.activeKey]));
-  return meta.generation;
+  return revision(meta.generation);
  }
- async #searchableSource(id){
+ async #searchableSource(id,generation){
   if(await this.#tombstone(id))return null;
-  const source=await this.#source(id);
+  const source=await this.#source(id,generation);
   return source&&!removed(source)&&source.status!=='hidden'?source:null;
  }
  async #currentProjection(source,generation){
@@ -459,7 +469,7 @@ class ProtectedStore {
   });
   const result=[];
   for(const [,,id] of keys){
-   const source=await this.#searchableSource(id);
+   const source=await this.#searchableSource(id,generation);
    if(!source)continue;
    const projection=await this.#currentProjection(source,generation);
    if(projection)result.push(projection);
@@ -470,7 +480,7 @@ class ProtectedStore {
   const generation=await this.#searchReady();
   const sources=[],indexed=[];
   for(const id of scope){
-   const source=await this.#searchableSource(id);
+   const source=await this.#searchableSource(id,generation);
    if(!source)continue;
    sources.push(source);
    if(await this.#currentProjection(source,generation))indexed.push({source,version:version(source)});
