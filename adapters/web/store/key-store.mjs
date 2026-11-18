@@ -24,8 +24,8 @@ export function validKey(value) {
  return value;
 }
 const aad=identity=>utf8.encode(canonical(identity));
-export async function encrypt(key,nonce,identity,bytes) {
- if(bytes.byteLength>64*1024*1024)throw Error('PAYLOAD_TOO_LARGE');
+export async function encrypt(key,nonce,identity,bytes,maxBytes=64*1024*1024) {
+ if(bytes.byteLength>maxBytes)throw Error('PAYLOAD_TOO_LARGE');
  return {format:1,keyVersion:identity.keyVersion,nonce,ciphertext:await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:aad(identity),tagLength:128},key,bytes)};
 }
 export async function decrypt(key,envelope,identity) {

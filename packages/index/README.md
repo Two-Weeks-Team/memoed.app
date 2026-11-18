@@ -132,6 +132,9 @@ For locally acquired ContextSets, use the Collection runtime with
 manifest, captured bytes and encrypted provenance in the same database.
 `store.contextOriginal(contextId)` supplies the saved original descriptor to
 the Source runtime. A regular imported manifest does not acquire this proof.
+Captured image members use the ContextSet image budget verified by Core.
+After reopening a Collection run, the host can reconcile a durable
+`StoreContext` completion through the RecoveryEffect list.
 
 Open the resulting search card through the same protected original resolver.
 It matches the entire admitted audio interval on the ContextSet clock, then

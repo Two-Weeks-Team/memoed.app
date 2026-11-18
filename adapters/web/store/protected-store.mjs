@@ -14,6 +14,7 @@ const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
 const resolveOriginal=Symbol('resolveOriginal');
 const storeContext=Symbol('storeContext');
+const contextImageMaxBytes=100*1024*1024;
 // Copy the accepted view, including its offset/length. Invalid inputs retain
 // their normal validation path; no caller-owned backing buffer crosses await.
 const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
@@ -172,7 +173,7 @@ class ProtectedStore {
   // validates the current authority before any cache can be opened.
   await this.#putMeta({...m,ready:false});
  });}
- async #seal(kind,id,rowRevision,generation,bytes,sourceId=id){
+ async #seal(kind,id,rowRevision,generation,bytes,sourceId=id,maxBytes){
   opaque(id);opaque(sourceId);revision(rowRevision);revision(generation);
   const m=await this.#meta(),keyId=[this.#owner,m.activeKey];
   let allocated;
@@ -186,7 +187,7 @@ class ProtectedStore {
   });
   assert(allocated,'KEY_UNAVAILABLE');
   const identity={format:1,keyVersion:m.activeKey,ownerId:this.#owner,kind,id,rowRevision,generation,sourceId};
-  return {...identity,envelope:await encrypt(allocated.key,nonce,identity,bytes)};
+  return {...identity,envelope:await encrypt(allocated.key,nonce,identity,bytes,maxBytes)};
  }
  async #unseal(row){
   assert(row?.ownerId===this.#owner,'FOREIGN_RECORD');
@@ -295,7 +296,9 @@ class ProtectedStore {
     const existing=await this.#read('original',handle);
     if(existing)assert(existing.sourceId===contextId&&existing.generation===generation&&
      existing.bytes.length===asset.bytes&&await digest(existing.bytes)===asset.sha256,'CONTEXT_ORIGINAL_CONFLICT');
-    else rows.push(await this.#seal('original',handle,1,generation,bytes,contextId));
+    // Core already admitted these images within the ContextSet's total cap.
+    else rows.push(await this.#seal('original',handle,1,generation,bytes,contextId,
+     asset.mimeType?.startsWith('image/')?contextImageMaxBytes:undefined));
    }
    rows.push(await this.#seal('context_manifest',contextId,1,generation,utf8.encode(canonical(root)),contextId));
    signalCheck();await this.#write(rows);return receipt;
