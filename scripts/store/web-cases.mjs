@@ -217,9 +217,11 @@ globalThis.storeTests=async()=>{
     }finally{IDBObjectStore.prototype.put=originalPut;interrupted.close();await new Promise((r,j)=>{const q=indexedDB.deleteDatabase(recoveryDatabase);q.onsuccess=r;q.onerror=()=>j(q.error);});}
    }finally{current?.close();await new Promise((r,j)=>{const q=indexedDB.deleteDatabase(fixtureDatabase);q.onsuccess=r;q.onerror=()=>j(q.error);q.onblocked=()=>j(Error('core fixture DB still open'));});}
   }finally{store?.close();await new Promise((r,j)=>{const q=indexedDB.deleteDatabase(database);q.onsuccess=r;q.onerror=()=>j(q.error);q.onblocked=()=>j(Error('fixture DB still open'));});}
-  const {recoveryScopesOriginals}=await import('./web-recovery-cases.mjs');
+  const {recoveryScopesOriginals,recoveryRejectsMisboundTombstone}=await import('./web-recovery-cases.mjs');
   await recoveryScopesOriginals(openProtectedStore,vectors);
   checks.push('v1 recovery rebuilds and purges without materializing own or peer originals');
+  await recoveryRejectsMisboundTombstone(openProtectedStore,vectors);
+  checks.push('v1 recovery rejects a misbound tombstone before purge or search');
   return {passed:checks.length,failed:0,checks};
  }catch(error){return {passed:checks.length,failed:1,checks,error:String(error),stack:error.stack};}
 };

@@ -23,6 +23,22 @@ async function copyVersionOne(sourceName,targetName){
  (await request(opening)).close();
 }
 
+async function applyScenario(store,vectors,index,originalBytes){
+ const scenario=vectors.scenarios[index],sourceId=scenario.begin.state.source.id;
+ for(const step of scenario.steps)await store.execute(step.prepared.effect,{sourceId,generation:1,originalBytes});
+}
+
+async function writeRecords(database,write){
+ const db=await request(indexedDB.open(database));
+ try{
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction('records','readwrite');
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+   write(tx.objectStore('records'));
+  });
+ }finally{db.close();}
+}
+
 async function originalBytesDuring(recover){
  let bytes=0;
  const seen=new WeakSet(),restore=[];
@@ -67,10 +83,7 @@ export async function recoveryScopesOriginals(openProtectedStore,vectors){
  try{
   store=await openProtectedStore({database:seed,ownerId});
   peer=await openProtectedStore({database:seed,ownerId:peerId});
-  for(const index of [0,5]){
-   const scenario=vectors.scenarios[index],sourceId=scenario.begin.state.source.id;
-   for(const step of scenario.steps)await store.execute(step.prepared.effect,{sourceId,generation:1,originalBytes:bytes});
-  }
+  for(const index of [0,5])await applyScenario(store,vectors,index,bytes);
   await peer.putOriginal({sourceId:'source-delete',handle:'original-delete',bytes:encoder.encode('Peer original')});
   await store.putOriginal({sourceId:'c6-orphan',handle:'c6-orphan-original',bytes});
   const sourceId='c6-staged',runId='c6-staged-run';
@@ -89,6 +102,40 @@ export async function recoveryScopesOriginals(openProtectedStore,vectors){
   check((await store.tombstone('source-delete')).sourceEpoch===4,'server tombstone changed');
   check((await store.projections()).map(row=>row.sourceId).join(',')==='source-synthetic','projection not rebuilt or deleted projection returned');
   check(materialized===0,`C6 recovery materialized ${materialized} bytes of original ciphertext`);
+ }finally{
+  store?.close();peer?.close();
+  for(const name of [seed,database])await request(indexedDB.deleteDatabase(name));
+ }
+}
+
+export async function recoveryRejectsMisboundTombstone(openProtectedStore,vectors){
+ const seed='memoed-binding-seed-'+crypto.randomUUID(),database='memoed-binding-v1-'+crypto.randomUUID();
+ const ownerId='owner-synthetic',peerId='owner-synthetic-peer',sourceId='source-synthetic';
+ const key=[ownerId,'tombstone',sourceId],bytes=new TextEncoder().encode(vectors.originalText);
+ const authority={schemaVersion:1,policyVersion:1,ownerId,confirmed:true,sequence:1,tombstones:[]};
+ let store,peer;
+ try{
+  store=await openProtectedStore({database:seed,ownerId});
+  await applyScenario(store,vectors,0,bytes);
+  peer=await openProtectedStore({database:seed,ownerId:peerId});
+  await peer.recover({...authority,ownerId:peerId,tombstones:[{sourceId,sourceEpoch:4}]});
+  store.close();peer.close();
+  await copyVersionOne(seed,database);
+  await writeRecords(database,records=>{
+   const foreign=records.get([peerId,'tombstone',sourceId]);
+   foreign.onsuccess=()=>records.put(foreign.result,key);
+  });
+  store=await openProtectedStore({database,ownerId});
+  let recoveryError,searchError;
+  try{await store.recover(authority);}catch(error){recoveryError=error.message;}
+  try{await store.projections();}catch(error){searchError=error.message;}
+  await writeRecords(database,records=>records.delete(key));
+  const original=await store.original(sourceId);
+  check(new TextDecoder().decode(original)===vectors.originalText,'misbound tombstone changed original');
+  check(recoveryError==='FOREIGN_RECORD','recovery accepted a foreign tombstone');
+  check(searchError==='SEARCH_NOT_READY','search opened after misbound tombstone');
+  await store.recover(authority);
+  check((await store.projections()).map(row=>row.sourceId).join(',')===sourceId,'valid retry lost the active projection');
  }finally{
   store?.close();peer?.close();
   for(const name of [seed,database])await request(indexedDB.deleteDatabase(name));
