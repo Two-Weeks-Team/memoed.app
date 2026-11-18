@@ -174,6 +174,50 @@ class RecoveryTests : InstrumentationTestCase() {
             assertEquals(2L,store.generation());assertNotNull(store.tombstone("source-a"));expect("SOURCE_REMOVED") { store.putOriginal("source-a","restored-original","late".toByteArray()) }
         }finally { store.close() }
     }
+    fun testAuthorityReplayAfterFullDelete() = checkAuthorityReplayAfterErase(1)
+    fun testAuthorityReplayAfterRepeatedFullDelete() = checkAuthorityReplayAfterErase(2)
+
+    private fun checkAuthorityReplayAfterErase(count: Int) = withCase { context ->
+        val vectors=JSONObject(instrumentation.context.assets.open("store-vectors.json").bufferedReader().use { it.readText() })
+        val scenario=vectors.getJSONObject("c3Ingest")
+        val source="source-c3"
+        val run=scenario.getString("name")
+        val original=vectors.getString("originalText").toByteArray()
+        val store=fixtureStore(context)
+        fun snapshot(sequence: Long,revision: Int) = JSONObject(authority(sequence)).put("tombstones",JSONArray().put(obj("sourceId" to source,"sourceEpoch" to 2,"rowRevision" to revision))).toString()
+        val accepted=snapshot(3,7)
+        store.recover(authority(2))
+        assertTrue(store.journal(run,source,1).commit(0,scenario.getJSONObject("begin").toString()))
+        val steps=scenario.getJSONArray("steps")
+        for (index in 0 until steps.length()) {
+            val effect=steps.getJSONObject(index).getJSONObject("prepared").getJSONObject("effect")
+            store.execute(effect.toString(),source,1,original)
+        }
+        assertEquals(1,store.projections().size)
+        store.recover(accepted)
+        val marker=store.tombstone(source)!!
+        val fields=JSONObject(marker)
+        assertEquals(2,fields.getInt("sourceEpoch"))
+        assertEquals(7,fields.getInt("rowRevision"))
+        assertEquals(3,fields.getInt("serverSequence"))
+        for (index in 1..count) assertEquals(index.toLong()+1,store.deleteAll())
+        val erasedMarker=store.tombstone(source)
+        store.close()
+        val reopened=fixtureStore(context)
+        expect("SEARCH_NOT_READY") { reopened.projections() }
+        expect("STALE_AUTHORITY") { reopened.recover(snapshot(2,7)) }
+        expect("AUTHORITY_SNAPSHOT_CONFLICT") { reopened.recover(snapshot(3,8)) }
+        try { reopened.recover(accepted) }
+        catch (error: StoreException) { throw AssertionError("C3 identical snapshot rejected after $count erase(s): ${error.code}; before=$marker after=$erasedMarker",error) }
+        assertEquals(marker,erasedMarker)
+        assertEquals(marker,reopened.tombstone(source))
+        assertNull(reopened.source(source))
+        assertNull(reopened.stagedOriginal("original-c3"))
+        assertEquals(0,reopened.projections().size)
+        expect("STALE_WORK_GENERATION") { reopened.journal(run,source,1).load(run) }
+        expect("SOURCE_REMOVED") { reopened.putOriginal(source,"late-original",original) }
+    }
+
     fun testCorruptCacheRebuildPreservesCanonicalRowsAndOriginal() = withCase { context ->
         var store=fixtureStore(context)
         val body="CACHE RECOVERY ORIGINAL".toByteArray();store.putOriginal("source-a","original-a",body);store.close()

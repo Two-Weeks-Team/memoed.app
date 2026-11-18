@@ -107,11 +107,64 @@ static class StoreChecks
         }
         return cases;
     }
+    static async Task<int> CheckAuthorityReplayAfterErase(JsonObject fixture)
+    {
+        const string source="source-c3";
+        const string owner="owner-synthetic";
+        string Snapshot(int sequence,int rowRevision) => new JsonObject{
+            ["schemaVersion"]=1,["policyVersion"]=1,["ownerId"]=owner,["confirmed"]=true,["sequence"]=sequence,
+            ["tombstones"]=new JsonArray(new JsonObject{["sourceId"]=source,["sourceEpoch"]=2,["rowRevision"]=rowRevision})
+        }.ToJsonString();
+        void Reject(Action operation,string code)
+        {
+            try { operation(); }
+            catch(InvalidOperationException error) when(error.Message==code) { return; }
+            throw new InvalidOperationException("Expected "+code);
+        }
+        var accepted=Snapshot(3,7);
+        var scenario=fixture["c3Ingest"]!;
+        var run=scenario["name"]!.GetValue<string>();
+        var original=Encoding.UTF8.GetBytes(fixture["originalText"]!.GetValue<string>());
+        var failures=new List<Exception>();
+        foreach(int count in new[]{1,2}){
+            var root=Path.Combine(Path.GetTempPath(),"memoed-c3-"+Guid.NewGuid());
+            Directory.CreateDirectory(root);
+            try {
+                using var store=new ProtectedStore(root,owner);
+                store.Recover("{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":2,\"tombstones\":[]}");
+                Check(await store.Journal(run,source,1).CommitAsync(0,scenario["begin"]!.ToJsonString()),"persist old generation work");
+                foreach(var step in scenario["steps"]!.AsArray())
+                    store.Execute(step!["prepared"]!["effect"]!.ToJsonString(),source,1,original);
+                Check(store.Projections().Count==1,"fixture projection is searchable");
+                store.Recover(accepted);
+                var marker=store.Tombstone(source);
+                var fields=JsonNode.Parse(marker!)!;
+                Check(fields["sourceEpoch"]!.GetValue<long>()==2&&fields["rowRevision"]!.GetValue<long>()==7&&fields["serverSequence"]!.GetValue<long>()==3,"server marker setup");
+                for(int generation=2;generation<=count+1;generation++)Check(store.DeleteAll()==generation,"erase increments generation");
+                var erasedMarker=store.Tombstone(source);
+                store.Dispose();
+                using var reopened=new ProtectedStore(root,owner);
+                Reject(()=>reopened.Projections(),"SEARCH_NOT_READY");
+                Reject(()=>reopened.Recover(Snapshot(2,7)),"STALE_AUTHORITY");
+                Reject(()=>reopened.Recover(Snapshot(3,8)),"AUTHORITY_SNAPSHOT_CONFLICT");
+                try { reopened.Recover(accepted); }
+                catch(InvalidOperationException error) { throw new InvalidOperationException($"identical snapshot rejected; before={marker} after={erasedMarker}",error); }
+                Check(marker==erasedMarker&&marker==reopened.Tombstone(source),"erase or recovery changed existing tombstone");
+                Check(reopened.Source(source) is null&&reopened.StagedOriginal("original-c3") is null&&reopened.Projections().Count==0,"deleted content resurfaced");
+                Reject(()=>reopened.Execute(scenario["steps"]![0]!["prepared"]!["effect"]!.ToJsonString(),source,1),"STALE_WORK_GENERATION");
+                Reject(()=>reopened.PutOriginal(source,"late-original",original),"SOURCE_REMOVED");
+            } catch(Exception error) { failures.Add(new InvalidOperationException($"C3 after {count} erase(s)",error)); }
+            finally { Directory.Delete(root,true); }
+        }
+        if(failures.Count>0)throw new AggregateException(failures);
+        return 2;
+    }
+
     public static async Task<int> Run(string[] args)
     {
         var fixture=JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();var scenarios=fixture["scenarios"]!.AsArray();
         var root=Path.Combine(Path.GetTempPath(),"memoed-m101-native-"+Guid.NewGuid());Directory.CreateDirectory(root);
-        int checks=AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
+        int checks=await CheckAuthorityReplayAfterErase(fixture)+AuthorityInputChecks.Run()+CheckInvalidAuthorityRevision(fixture)+CheckMutationAborts(fixture)+await CheckAckGaps(fixture)+CheckInvalidMetadata();
         try {
             using var store=new ProtectedStore(root,"owner-synthetic");
             store.Recover("{\"schemaVersion\":1,\"policyVersion\":1,\"ownerId\":\"owner-synthetic\",\"confirmed\":true,\"sequence\":0,\"tombstones\":[]}");

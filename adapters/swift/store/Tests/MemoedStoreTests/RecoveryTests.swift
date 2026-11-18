@@ -232,6 +232,57 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(try reopened.generation(),2);XCTAssertNotNil(try reopened.tombstone("source-a"))
         XCTAssertThrowsError(try reopened.putOriginal(sourceID:"source-a",handle:"restored-original",bytes:Data("late".utf8)))
     }
+    func testAuthorityReplayAfterFullDelete() async throws { try await checkAuthorityReplayAfterErase(1) }
+    func testAuthorityReplayAfterRepeatedFullDelete() async throws { try await checkAuthorityReplayAfterErase(2) }
+
+    private func checkAuthorityReplayAfterErase(_ count: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-c3-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("../../../../../target/store-vectors.json").standardizedFileURL
+        let vectors = try json(Data(contentsOf:path)), scenario = vectors["c3Ingest"] as! Object
+        let source = "source-c3", run = scenario["name"] as! String
+        let original = Data((vectors["originalText"] as! String).utf8)
+        let keys = FixtureKeys(), store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? store.close() }
+        func authority(_ sequence: Int, _ revision: Int) throws -> Data {
+            try bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":sequence,"tombstones":[["sourceId":source,"sourceEpoch":2,"rowRevision":revision]]])
+        }
+        let accepted = try authority(3,7)
+        try store.recover(authority:bytes(["schemaVersion":1,"policyVersion":1,"ownerId":"owner-synthetic","confirmed":true,"sequence":2,"tombstones":[]]))
+        let journal = try store.journal(runID:run,sourceID:source,generation:1)
+        let committed = try await journal.commit(expectedRevision:0,result:bytes(scenario["begin"]!))
+        XCTAssertTrue(committed)
+        for step in scenario["steps"] as! [Object] {
+            let effect = (step["prepared"] as! Object)["effect"]!
+            _ = try store.execute(effect:bytes(effect),sourceID:source,generation:1,originalBytes:original)
+        }
+        XCTAssertEqual(try store.projections().count,1)
+        try store.recover(authority:accepted)
+        let marker = try XCTUnwrap(store.tombstone(source))
+        let fields = try json(marker)
+        XCTAssertEqual(fields["sourceEpoch"] as? Int,2)
+        XCTAssertEqual(fields["rowRevision"] as? Int,7)
+        XCTAssertEqual(fields["serverSequence"] as? Int,3)
+        for index in 1...count { XCTAssertEqual(try store.deleteAll(),Int64(index+1)) }
+        let erasedMarker = try XCTUnwrap(store.tombstone(source))
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:keys)
+        defer { try? reopened.close() }
+        XCTAssertThrowsError(try reopened.projections())
+        XCTAssertThrowsError(try reopened.recover(authority:authority(2,7)))
+        XCTAssertThrowsError(try reopened.recover(authority:authority(3,8)))
+        do { try reopened.recover(authority:accepted) }
+        catch { XCTFail("C3 identical snapshot rejected after \(count) erase(s): \(error); before=\(String(decoding:marker,as:UTF8.self)) after=\(String(decoding:erasedMarker,as:UTF8.self))"); throw error }
+        XCTAssertEqual(erasedMarker,marker)
+        XCTAssertEqual(try reopened.tombstone(source),marker)
+        XCTAssertNil(try reopened.source(source))
+        XCTAssertNil(try reopened.stagedOriginal(handle:"original-c3"))
+        XCTAssertEqual(try reopened.projections().count,0)
+        let firstEffect = ((scenario["steps"] as! [Object])[0]["prepared"] as! Object)["effect"]!
+        XCTAssertThrowsError(try reopened.execute(effect:bytes(firstEffect),sourceID:source,generation:1))
+        XCTAssertThrowsError(try reopened.putOriginal(sourceID:source,handle:"late-original",bytes:original))
+    }
+
     func testCacheOnlyCorruptionPreservesCanonicalCiphertextAndRebuildsBehindGate() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-cache-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
