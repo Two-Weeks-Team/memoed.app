@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "cases": [
+    {"id":"hangul-nfd-particle","body":"👩‍💻 Café 경포는","query":"경포에서","range":[19,37,12,18]},
+    {"id":"combining-mark-and-emoji","body":"👩‍💻 CAFÉ","query":"café","range":[12,18,6,11]},
+    {"id":"fullwidth-mixed-whitespace","body":"   ＰＡＲＫＩＮＧ 주차는","query":"parking　주차가","range":[3,24,3,10]},
+    {"id":"noun-ending-ga","body":"바닷가에서 찍은 사진","query":"바닷가","range":[0,15,0,5]},
+    {"id":"noun-ending-i","body":"고양이가 병원에 갔다","query":"고양이","range":[0,12,0,4]},
+    {"id":"no-particle-substring","body":"주차장은 가깝다","query":"주차","range":null},
+    {"id":"no-english-substring","body":"The carpet is red","query":"car","range":null},
+    {"id":"typo","body":"경포에서 들은 말","query":"겅포","range":null},
+    {"id":"missing-query-term","body":"경포에서 들은 말","query":"경포 주차","range":null}
+  ]
+}

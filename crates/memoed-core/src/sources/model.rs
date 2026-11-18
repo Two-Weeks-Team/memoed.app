@@ -47,6 +47,11 @@ pub struct OriginalDescriptor {
     /// Opaque protected Store reference, never a path, URL or device identifier.
     pub handle: Option<String>,
 }
+impl OriginalDescriptor {
+    pub(super) fn lineage_group(&self) -> String {
+        format!("sha256:{}", self.sha256)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextCorrection {
@@ -238,7 +243,7 @@ pub fn source_projection(s: &SourceDescriptor) -> CoreResult<SourceProjection> {
         row_revision: s.row_revision,
         content_revision: s.content_revision,
         source_epoch: s.source_epoch,
-        lineage_group: s.original.as_ref().map(|o| format!("sha256:{}", o.sha256)),
+        lineage_group: s.original.as_ref().map(OriginalDescriptor::lineage_group),
         indexable,
         search_key: if indexable {
             text.map(search_key).unwrap_or_default()

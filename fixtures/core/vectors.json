@@ -6098,12 +6098,26 @@
             },
             "lineageGroup": "sha256:59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
             "purpose": "reference",
+            "correctionRevision": null,
+            "sourceKind": "note",
+            "sourceOrigin": "attested_own_import",
+            "originalSha256": "59a8364192d4c5ce1ba86a5a5dac6f398461923bb0dd1527111965f030def8d2",
             "originalAvailability": "local",
             "matchOrigin": "original_text",
             "originalAnchor": {
               "kind": "text",
               "startByte": 0,
               "endByte": 27
+            },
+            "matchRange": {
+              "startByte": 7,
+              "endByte": 13,
+              "startUtf16": 3,
+              "endUtf16": 5
+            },
+            "originalTextRange": {
+              "startByte": 7,
+              "endByte": 13
             },
             "excerpt": "합성 참고 글입니다.",
             "excerptTruncated": false,
@@ -6113,6 +6127,7 @@
           }
         ],
         "unknownTimeCount": 0,
+        "sourcesWithoutText": 0,
         "duplicateLineageCount": 0,
         "rejectedIndexHits": 0,
         "truncated": false

@@ -3,6 +3,7 @@ mod flow;
 mod inference;
 mod model;
 mod query;
+mod search_text;
 mod transfer;
 mod transfer_flow;
 pub use flow::*;

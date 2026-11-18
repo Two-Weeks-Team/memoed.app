@@ -1,9 +1,10 @@
 //! Bounded retrieval over trusted current Source snapshots. Cache hits are
 //! hints, never authority. Retrieval never creates a visit confirmation.
-use super::*;
+pub use super::search_text::SearchMatchRange;
+use super::{search_text::SearchTerms, *};
 use crate::{
-    CoreResult, ErrorCode,
-    content::{ContentMethod, ContentPurpose, EvidenceAnchor},
+    CoreResult, ErrorCode, SourceKind,
+    content::{ContentMethod, ContentPurpose, EvidenceAnchor, TextRange},
     time::{TimeRange, TimeStatus, resolve_time_range},
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,15 @@ pub struct SearchQueryPlan {
     pub limit: usize,
     #[serde(default)]
     pub include_samples: bool,
+    #[serde(default)]
+    pub candidate_mode: SearchCandidateMode,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchCandidateMode {
+    #[default]
+    Snapshot,
+    Index,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,11 +56,17 @@ pub enum SearchMatchOrigin {
 pub struct SourceSearchCard {
     pub source_id: String,
     pub version: SourceVersion,
+    pub correction_revision: Option<u64>,
+    pub source_kind: SourceKind,
+    pub source_origin: SourceOrigin,
+    pub original_sha256: String,
     pub lineage_group: String,
     pub purpose: ContentPurpose,
     pub original_availability: OriginalAvailability,
     pub match_origin: SearchMatchOrigin,
     pub original_anchor: EvidenceAnchor,
+    pub match_range: SearchMatchRange,
+    pub original_text_range: Option<TextRange>,
     pub excerpt: String,
     pub excerpt_truncated: bool,
     pub visit_status: crate::ProjectionVisit,
@@ -63,6 +79,7 @@ pub struct SourceSearchResult {
     pub status: SearchStatus,
     pub cards: Vec<SourceSearchCard>,
     pub unknown_time_count: usize,
+    pub sources_without_text: usize,
     pub duplicate_lineage_count: usize,
     pub rejected_index_hits: usize,
     pub truncated: bool,
@@ -90,35 +107,42 @@ pub fn search_sources(
         }
     }
     let mut current = BTreeMap::new();
-    for s in &sources {
-        validate_source(s)?;
+    for s in sources {
+        validate_source(&s)?;
         if s.owner_id != spec.owner_id {
             return Err(ErrorCode::InvalidField.into());
         }
-        if current.insert(s.id.as_str(), s).is_some() {
+        if current.insert(s.id.clone(), s).is_some() {
             return Err(ErrorCode::DuplicateSource.into());
         }
     }
+    current.retain(|id, s| {
+        scope.contains(id.as_str())
+            && (!s.is_sample || spec.include_samples)
+            && matches!(s.status, SourceStatus::Active | SourceStatus::OriginMissing)
+    });
     let mut result = SourceSearchResult {
         status: SearchStatus::NoMatches,
         cards: vec![],
         unknown_time_count: 0,
+        sources_without_text: current.values().filter(|s| s.content.is_none()).count(),
         duplicate_lineage_count: 0,
         rejected_index_hits: 0,
         truncated: false,
     };
+    let mut candidates = BTreeSet::new();
     for hit in index_hits {
-        if !scope.contains(hit.source_id.as_str())
-            || !current.get(hit.source_id.as_str()).is_some_and(|s| {
-                SourceVersion::from(*s) == hit.version
-                    && matches!(s.status, SourceStatus::Active | SourceStatus::OriginMissing)
-            })
+        if current
+            .get(&hit.source_id)
+            .is_some_and(|s| s.content.is_some() && SourceVersion::from(s) == hit.version)
         {
+            candidates.insert(hit.source_id);
+        } else {
             result.rejected_index_hits += 1;
         }
     }
-    let key = search_key(&spec.query);
-    if key.is_empty() {
+    let mut terms = SearchTerms::new(&spec.query);
+    if terms.is_empty() {
         result.status = SearchStatus::NeedsQuery;
         return Ok(result);
     }
@@ -132,19 +156,27 @@ pub fn search_sources(
             return Ok(result);
         }
     }
-    let tokens: BTreeSet<_> = key.split_whitespace().collect();
-    for s in sources {
-        if !scope.contains(s.id.as_str()) || s.is_sample && !spec.include_samples {
+    for (id, s) in current {
+        if spec.candidate_mode == SearchCandidateMode::Index && !candidates.contains(&id) {
             continue;
         }
-        let projection = source_projection(&s)?;
-        if !projection.indexable
-            || !tokens
-                .iter()
-                .all(|token| projection.search_key.contains(token))
-        {
+        let Some(content) = s.content.as_ref() else {
             continue;
-        }
+        };
+        let (body, match_origin) = if let Some(c) = &s.correction {
+            (c.body.as_str(), SearchMatchOrigin::UserCorrection)
+        } else {
+            let origin = match content.method {
+                ContentMethod::OriginalText | ContentMethod::OriginalTextExcerpt => {
+                    SearchMatchOrigin::OriginalText
+                }
+                _ => SearchMatchOrigin::Extraction,
+            };
+            (content.body.as_str(), origin)
+        };
+        let Some((match_range, score)) = terms.matches(body) else {
+            continue;
+        };
         if let Some(filter) = &spec.time_filter {
             let Some(time) = &s.source_declared_at else {
                 result.unknown_time_count += 1;
@@ -162,46 +194,33 @@ pub fn search_sources(
                 continue;
             }
         }
-        let Some(content) = s.content.as_ref() else {
-            continue;
+        let original = s.original.as_ref().ok_or(ErrorCode::InvalidState)?;
+        let original_text_range = match (&content.anchor, match_origin) {
+            (EvidenceAnchor::Text { start_byte, .. }, SearchMatchOrigin::OriginalText) => {
+                Some(TextRange {
+                    start_byte: start_byte + match_range.start_byte,
+                    end_byte: start_byte + match_range.end_byte,
+                })
+            }
+            _ => None,
         };
-        let (body, match_origin) = if let Some(c) = &s.correction {
-            (c.body.as_str(), SearchMatchOrigin::UserCorrection)
-        } else {
-            (
-                content.body.as_str(),
-                if matches!(
-                    content.method,
-                    ContentMethod::OriginalText | ContentMethod::OriginalTextExcerpt
-                ) {
-                    SearchMatchOrigin::OriginalText
-                } else {
-                    SearchMatchOrigin::Extraction
-                },
-            )
-        };
-        let mut end = body.len().min(512);
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        let score = tokens
-            .iter()
-            .map(|token| projection.search_key.matches(token).count().min(128) as u32)
-            .sum();
+        let excerpt = excerpt_at(body, match_range);
         result.cards.push(SourceSearchCard {
-            source_id: s.id.clone(),
+            source_id: id,
             version: SourceVersion::from(&s),
-            lineage_group: projection.lineage_group.ok_or(ErrorCode::InvalidState)?,
+            correction_revision: s.correction.as_ref().map(|c| c.revision),
+            source_kind: s.kind,
+            source_origin: s.origin,
+            original_sha256: original.sha256.clone(),
+            lineage_group: original.lineage_group(),
             purpose: content.purpose,
-            original_availability: s
-                .original
-                .as_ref()
-                .ok_or(ErrorCode::InvalidState)?
-                .availability,
+            original_availability: original.availability,
             match_origin,
             original_anchor: content.anchor.clone(),
-            excerpt: body[..end].into(),
-            excerpt_truncated: end < body.len(),
+            match_range,
+            original_text_range,
+            excerpt: excerpt.into(),
+            excerpt_truncated: excerpt.len() < body.len(),
             visit_status: crate::ProjectionVisit::Unconfirmed,
             place_id: None,
             score,
@@ -227,4 +246,16 @@ pub fn search_sources(
         result.status = SearchStatus::Matches;
     }
     Ok(result)
+}
+
+/// Prefer the complete body when it fits, otherwise keep the first match in
+/// view. A token larger than the excerpt budget is shown from its start.
+fn excerpt_at(body: &str, matched: SearchMatchRange) -> &str {
+    const MAX_BYTES: usize = 512;
+    let start = (matched.end_byte as usize)
+        .saturating_sub(MAX_BYTES)
+        .min(matched.start_byte as usize);
+    let start = body.ceil_char_boundary(start);
+    let end = body.floor_char_boundary((start + MAX_BYTES).min(body.len()));
+    &body[start..end]
 }
