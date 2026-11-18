@@ -428,15 +428,68 @@ internal static class ProjectionSearchChecks
         Check(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    private static void VerifyPreparedDeletionWithStaleLayer(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            Apply(fixture, "correct-a", store);
+            object?[] older;
+            using (var records = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+                older = records.Rows("SELECT * FROM records WHERE kind='correction' AND id=?", Source).Single();
+            Apply(fixture, "hide-a", store);
+            Apply(fixture, "unhide-a", store);
+            var scenario = fixture["scenarios"]!.AsArray().Single(scenario => (string?)scenario!["name"] == "delete-a")!;
+            var journal = store.Journal("delete-a", Source, store.Generation);
+            Check(journal.CommitAsync(0, scenario["begin"]!.ToJsonString()).GetAwaiter().GetResult(), "persist deletion intent");
+            using (var records = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+                records.Exec("INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?)", older.Select(value => value!).ToArray());
+            Reject("RECORD_BINDING_FAILED", () => Search(store, "계획"));
+            Reject("RECORD_BINDING_FAILED", () => store.Original(Source));
+
+            foreach (var step in scenario["steps"]!.AsArray())
+            {
+                string? saved;
+                try { saved = journal.LoadAsync("delete-a").GetAwaiter().GetResult(); }
+                catch (InvalidOperationException error) when (error.Message == "RECORD_BINDING_FAILED")
+                {
+                    throw new InvalidOperationException("Prepared deletion blocked by stale layer in durable Journal.Load", error);
+                }
+                var prior = (long)ProtectedStore.Object(saved!)["state"]!["revision"]!;
+                var prepared = step!["prepared"]!;
+                var revision = (long)prepared["state"]!["revision"]!;
+                var effect = prepared["effect"]!;
+                var id = (string)effect["id"]!;
+                var kind = (string)effect["kind"]!;
+                Check(journal.CommitAsync(prior, prepared.ToJsonString()).GetAwaiter().GetResult(), "persist prepared deletion");
+                Check(journal.ClaimAsync(id, revision).GetAwaiter().GetResult(), "claim prepared deletion");
+                Check(!journal.ClaimAsync(id, revision).GetAwaiter().GetResult(), "block duplicate claim");
+                var receipt = store.Execute(effect.ToJsonString(), Source, store.Generation);
+                Check(JsonNode.DeepEquals(JsonNode.Parse(receipt), step["event"]), "exact deletion receipt");
+                Check(JsonNode.DeepEquals(JsonNode.Parse(store.Execute(effect.ToJsonString(), Source, store.Generation)), step["event"]),
+                    "deletion effect is retryable with exact receipt");
+                journal.RecordOutcomeAsync(effect.ToJsonString(), receipt).GetAwaiter().GetResult();
+                Check(JsonNode.DeepEquals(JsonNode.Parse(journal.LoadOutcomeAsync(id, kind).GetAwaiter().GetResult()!), step["event"]),
+                    "load durable deletion outcome");
+                Check(journal.CommitAsync(revision, step["next"]!.ToJsonString()).GetAwaiter().GetResult(), "finish deletion step");
+            }
+            Reject("ORIGINAL_UNAVAILABLE", () => store.Original(Source));
+            Check(store.StagedOriginal("original-synthetic") is null && Status(Search(store, "계획")) == "no_matches",
+                "journal-driven deletion purged source data");
+        });
+    }
+
     internal static void Run(JsonObject fixture)
     {
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);
         VerifyAuthenticatedLayers(fixture);
+        VerifyPreparedDeletionWithStaleLayer(fixture);
         VerifyActiveKey(fixture);
         VerifyLargeScope(fixture);
         VerifyMedia(fixture);
-        Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 6 fixture groups PASS");
+        Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 7 fixture groups PASS");
     }
 
 }
