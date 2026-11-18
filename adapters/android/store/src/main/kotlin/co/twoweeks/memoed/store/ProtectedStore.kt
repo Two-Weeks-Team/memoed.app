@@ -3,6 +3,8 @@ package co.twoweeks.memoed.store
 import android.content.Context
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.system.ErrnoException
+import android.system.Os
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,7 +92,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 requireStore(read("sentinel","store")?.toString(Charsets.UTF_8)=="memoed-protected-store-v1","STORE_AUTHENTICATION_FAILED")
                 setMeta("ready","0")
             }
-            prepareCache();protectFiles()
+            prepareCache();protectExistingFiles()
         } catch (e: Exception) {
             for(connection in listOfNotNull(if(this::db.isInitialized) db else null,if(this::cache.isInitialized) cache else null,if(this::nonces.isInitialized) nonces else null)) try { connection.close() } catch(close:Exception) { e.addSuppressed(close) }
             try { lease?.close() } catch(close:Exception) { e.addSuppressed(close) };throw e
@@ -99,7 +101,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private fun tables(connection: SQLiteDatabase) = connection.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'android_metadata'",null).use { c -> buildSet { while(c.moveToNext()) add(c.getString(0)) } }
     private fun verifyIntegrity(connection: SQLiteDatabase) = connection.rawQuery("PRAGMA quick_check",null).use { requireStore(it.moveToFirst()&&it.getString(0)=="ok","DATABASE_CORRUPT") }
     private fun openCache() {
-        cache=database(File(privateRoot,"cache.sqlite"))
+        val file=File(privateRoot,"cache.sqlite")
+        // An interrupted legacy chmod can leave existing cache files unreadable.
+        if(file.exists()) protect(file)
+        protectExistingSidecars(file)
+        cache=database(file)
         val existing=tables(cache)
         requireStore(existing.isEmpty()||existing==setOf("records"),"CACHE_CORRUPT")
         if(existing.isEmpty()) cache.execSQL(recordSchema)
@@ -133,12 +139,27 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         } catch(e: Exception) { connection.close();throw e }
     }
     private fun protect(file: File) {
-        requireStore(file.setReadable(false,false)&&file.setWritable(false,false),"FILE_PROTECTION_FAILED")
-        requireStore(file.setReadable(true,true)&&file.setWritable(true,true),"FILE_PROTECTION_FAILED")
-        requireStore(file.setExecutable(false,false),"FILE_PROTECTION_FAILED")
-        if (file.isDirectory) { requireStore(file.setExecutable(true,true),"FILE_PROTECTION_FAILED") }
+        val mode=if(file.isDirectory) 0x1c0 else 0x180 // 0700 for directories, 0600 for files.
+        try { Os.chmod(file.path,mode) }
+        catch(error: ErrnoException) { throw StoreException("FILE_PROTECTION_FAILED").apply { initCause(error) } }
     }
-    private fun protectFiles() { for (directory in listOf(root,privateRoot,media)) directory.listFiles()?.forEach(::protect) }
+    private fun protectExistingFiles() {
+        for(directory in listOf(root,privateRoot,media)) directory.listFiles()?.forEach(::protect)
+    }
+    private fun protectReopenedDatabases() {
+        // A live WAL connection retains its sidecars. Erase closes the
+        // databases and may recreate them before opening the read gate.
+        for(file in listOf(File(root,"main.sqlite"),File(privateRoot,"cache.sqlite"),File(privateRoot,"nonce.sqlite"))) {
+            protect(file)
+            protectExistingSidecars(file)
+        }
+    }
+    private fun protectExistingSidecars(file: File) {
+        for(suffix in listOf("-wal","-shm","-journal")) {
+            val sidecar=File(file.path+suffix)
+            if(sidecar.exists()) protect(sidecar)
+        }
+    }
     private fun meta(key: String): String? = db.rawQuery("SELECT v FROM meta WHERE k=?",arrayOf(key)).use { if(it.moveToFirst()) it.getString(0) else null }
     private fun setMeta(key: String,value: String) { db.execSQL("INSERT OR REPLACE INTO meta VALUES(?,?)",arrayOf(key,value)) }
     private fun activeKey() = meta("activeKey")!!.toInt()
@@ -148,7 +169,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private fun count(query: String,args: Array<String> = emptyArray()): Long = db.rawQuery(query,args).use { it.moveToFirst();it.getLong(0) }
     private fun <T> transaction(allowDeleting: Boolean=false,action: () -> T): T = lock.withLock {
         requireStore(!closed,"STORE_CLOSED");lease?.assertHeld();db.beginTransactionNonExclusive()
-        try { requireStore(allowDeleting||meta("deleting")!="1","ERASE_PENDING");val result=action();db.setTransactionSuccessful();result } finally { db.endTransaction();protectFiles() }
+        try { requireStore(allowDeleting||meta("deleting")!="1","ERASE_PENDING");val result=action();db.setTransactionSuccessful();result } finally { db.endTransaction() }
     }
     override fun close() = lock.withLock { if(!closed) { ready=false;if(db.isOpen)db.close();if(cache.isOpen)cache.close();if(nonces.isOpen)nonces.close();lease?.close();closed=true } }
     private fun identity(row: JSONObject) = JSONObject(row.toString()).apply { remove("nonce");remove("ciphertext") }
@@ -512,7 +533,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             requireStore(File(privateRoot,"cache.sqlite").delete(),"CACHE_PURGE_FAILED")
             db=database(File(root,"main.sqlite"));cache=database(File(privateRoot,"cache.sqlite"));nonces=database(File(privateRoot,"nonce.sqlite"))
             cache.execSQL("CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
-            transaction(allowDeleting=true) { setMeta("deleting","0");setMeta("ready","0") }
+            transaction(allowDeleting=true) { protectReopenedDatabases();setMeta("deleting","0");setMeta("ready","0") }
             return generation
         } finally { currentLease.shared() }
     }
