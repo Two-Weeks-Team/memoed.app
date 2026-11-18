@@ -17,13 +17,17 @@ const resolveOriginal=Symbol('resolveOriginal');
 // their normal validation path; no caller-owned backing buffer crosses await.
 const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
 const scopes=['original','derived_text','evidence','index','artifacts','corrections','temporary','journal','notifications'];
+const safeRemovedSource=(s,sourceId)=>s?.id===sourceId&&removed(s)&&
+ ['original','content','correction','sourceDeclaredAt'].every(k=>s[k]==null);
+function tombstoneCommit(e,sourceId){
+ return e.kind==='commit_source'&&safeRemovedSource(e.source,sourceId)&&
+  safeRemovedSource(JSON.parse(e.sourceJson),sourceId)&&e.outbox?.projection?.searchKey===''&&!e.outbox.projection.indexable;
+}
 function tombstoneJournal(result,sourceId){
- const safeSource=s=>s?.id===sourceId&&removed(s)&&['original','content','correction','sourceDeclaredAt'].every(k=>s[k]==null);
- const safeEffect=e=>!e||e.kind==='query_receipt'||(
-  e.kind==='commit_source'&&safeSource(e.source)&&safeSource(JSON.parse(e.sourceJson))&&e.outbox?.projection?.searchKey===''&&!e.outbox.projection.indexable
- )||(e.kind==='apply_index'&&e.sourceId===sourceId&&e.removeOriginal===true&&e.projection?.searchKey===''&&!e.projection.indexable);
+ const safeEffect=e=>!e||e.kind==='query_receipt'||tombstoneCommit(e,sourceId)||
+  (e.kind==='apply_index'&&e.sourceId===sourceId&&e.removeOriginal===true&&e.projection?.searchKey===''&&!e.projection.indexable);
  const s=result?.state;
- return safeSource(s?.source)&&[s.pending,s.uncertain,s.retry,...(s.outbox??[]).map(x=>x.effect),result.effect,...(result.effects??[])].every(safeEffect);
+ return safeRemovedSource(s?.source,sourceId)&&[s.pending,s.uncertain,s.retry,...(s.outbox??[]).map(x=>x.effect),result.effect,...(result.effects??[])].every(safeEffect);
 }
 
 
@@ -207,8 +211,8 @@ class ProtectedStore {
  async #tombstone(sourceId){return this.#json('tombstone',sourceId);}
  async tombstone(sourceId){return this.#lock(async()=>{await this.#available();return this.#tombstone(opaque(sourceId));});}
  async authority(sourceId,missingEpoch,nowMs){return this.#lock(async()=>{
-  await this.#available();opaque(sourceId);revision(missingEpoch);revision(nowMs,true);
-  const source=await this.#source(sourceId),tombstone=await this.#tombstone(sourceId);
+  const {generation}=await this.#available();opaque(sourceId);revision(missingEpoch);revision(nowMs,true);
+  const source=(await this.#sourceMetadata(sourceId,generation))?.source,tombstone=await this.#tombstone(sourceId);
   return {ownerId:this.#owner,sourceId,rowRevision:tombstone?.rowRevision??source?.rowRevision??0,contentRevision:tombstone?.contentRevision??source?.contentRevision??0,sourceEpoch:tombstone?.sourceEpoch??source?.sourceEpoch??missingEpoch,deleted:!!tombstone||(source?removed(source):false),observedAtMs:nowMs};
  });}
  async putOriginal({sourceId,handle,bytes}){bytes=ownedBytes(bytes);return this.#lock(async()=>{
@@ -323,7 +327,11 @@ class ProtectedStore {
    for(const [json,object,hash] of [[effect.sourceJson,s,effect.sourceSha256],[effect.outboxJson,effect.outbox,effect.outboxSha256]]){
     assert(typeof json==='string'&&equal(JSON.parse(json),object)&&await digest(utf8.encode(json))===hash,'EXACT_UTF8_HASH_MISMATCH');
    }
-   const before=await this.#source(s.id);
+   const removing=removed(s);
+   if(removing)assert(tombstoneCommit(effect,sourceId),'INCOMPLETE_PURGE_SCOPE');
+   // A deletion CAS needs the authenticated current stamp. A stale text
+   // layer may block ordinary reads but cannot prevent its own erasure.
+   const before=removing?(await this.#sourceMetadata(s.id,generation))?.source:await this.#source(s.id);
    assert(!await this.#tombstone(s.id),'SOURCE_REMOVED');
    assert(equal(version(before),effect.baseVersion),'SOURCE_CAS_CONFLICT');assert(!before||!removed(before),'SOURCE_REMOVED');
    assert(equal(effect.outbox.version,version(s))&&effect.outbox.sourceId===s.id,'OUTBOX_VERSION_CONFLICT');
@@ -340,7 +348,8 @@ class ProtectedStore {
    receipt={kind:'source_committed',sourceSha256:effect.sourceSha256,outboxSha256:effect.outboxSha256,version:version(s),receiptId};
    // A removed source is the durable purge marker, committed with its outbox.
   }else if(effect.kind==='apply_index'){
-   sourceId=opaque(effect.sourceId);const s=await this.#source(sourceId);
+   sourceId=opaque(effect.sourceId);
+   const s=effect.removeOriginal?(await this.#sourceMetadata(sourceId,generation))?.source:await this.#source(sourceId);
    assert(s&&equal(version(s),effect.version),'STALE_PROJECTION');
    assert(equal(JSON.parse(effect.projectionJson),effect.projection)&&await digest(utf8.encode(effect.projectionJson))===effect.projectionSha256,'EXACT_UTF8_HASH_MISMATCH');
    if(removed(s)){
@@ -540,10 +549,12 @@ class ProtectedStore {
  }));}
  journal(runId,sourceId,generation){opaque(runId);opaque(sourceId);revision(generation);return new SourceJournal(this,runId,sourceId,generation);}
  async journalOperation(operation,runId,sourceId,generation,input){input=structuredClone(input);return this.#lock(async()=>{
-  opaque(runId);opaque(sourceId);const m=await this.#meta(),s=await this.#source(sourceId);
+  opaque(runId);opaque(sourceId);const m=await this.#meta();
   await this.#assertGeneration(generation);
   const saved=await this.#scoped('journal',runId,sourceId);
   if(saved)assert(saved.state?.spec?.ownerId===this.#owner&&saved.state.spec.runId===runId&&saved.state.source?.id===sourceId,'FOREIGN_JOURNAL');
+  const removal=operation==='commit'?input.result:saved;
+  const s=tombstoneJournal(removal,sourceId)?(await this.#sourceMetadata(sourceId,generation))?.source:await this.#source(sourceId);
   const dead=!!await this.#tombstone(sourceId)||(s&&removed(s));
   if(dead&&saved)assert(tombstoneJournal(saved,sourceId),'SOURCE_REMOVED');
   if(operation==='load')return saved;
