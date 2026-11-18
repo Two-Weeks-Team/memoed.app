@@ -65,8 +65,10 @@ def main():
     match = re.search(r'\bOK \((\d+) tests?\)', raw)
     failures = re.findall(r'INSTRUMENTATION_STATUS_CODE: (-[12])\b', raw)
     successful = len(re.findall(r'INSTRUMENTATION_STATUS_CODE: 0\b', raw))
-    passed = bool(match and int(match[1]) > 0 and int(match[1]) == successful and not failures and 'FAILURES!!!' not in raw)
-    result = dict(passed=passed, tests=int(match[1]) if match else None, successfulStatuses=successful,
+    instrumentation_passed = bool(match and int(match[1]) > 0 and int(match[1]) == successful
+                                  and not failures and 'FAILURES!!!' not in raw)
+    # Leave a failed result if cleanup audit retrieval or validation raises.
+    result = dict(passed=False, tests=int(match[1]) if match else None, successfulStatuses=successful,
                   failureStatuses=len(failures), apkSha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(),
                   scope='Actual owned Android emulator/Keystore/SQLite; no physical device, provider or backup acceptance')
     (args.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
@@ -75,7 +77,6 @@ def main():
     (args.output / 'key-cleanup-retrieval.log').write_bytes(audit.stderr)
     if audit.returncode:
         result['cleanupAuditAvailable'] = False
-        result['passed'] = False
     else:
         lines = audit.stdout.splitlines()
         if lines[:len(baseline)] != baseline:
@@ -93,8 +94,8 @@ def main():
                            for p in row.get('providers', [])))
         result['cleanupUniqueCases'] = unique
         result['cleanupFailures'] = sum(invalid(row) for row in rows)
-        if result['cleanupFailures'] or not unique or len(rows) != result['tests']:
-            result['passed'] = False
+        result['passed'] = (instrumentation_passed and not result['cleanupFailures']
+                            and unique and len(rows) == result['tests'])
     (args.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result))
     return 0 if result['passed'] else 1
