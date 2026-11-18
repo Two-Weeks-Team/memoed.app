@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <application android:label="Memoed M1-01 Synthetic Store">
     <uses-library android:name="android.test.runner" android:required="true" />
-    <uses-library android:name="android.test.base" android:required="true" />
-    <uses-library android:name="android.test.mock" android:required="true" />
+    <!-- API 26 exposes the framework test classes without the later split libraries. -->
+    <uses-library android:name="android.test.base" android:required="false" />
+    <uses-library android:name="android.test.mock" android:required="false" />
   </application>
 </manifest>

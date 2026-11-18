@@ -103,10 +103,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val existing=tables(cache)
         requireStore(existing.isEmpty()||existing==setOf("records"),"CACHE_CORRUPT")
         if(existing.isEmpty()) cache.execSQL(recordSchema)
-        val columns=cache.rawQuery("PRAGMA table_info(records)",null).use { c -> buildList { while(c.moveToNext()) add(c.getString(1)) } }
-        requireStore(columns==listOf("kind","id","source","revision","generation","key_version","payload"),"CACHE_CORRUPT")
-        // Prepare all expected columns even when the database passes quick_check.
-        cache.rawQuery("SELECT kind,id,source,revision,generation,key_version,payload FROM records LIMIT 0",null).use { it.moveToFirst() }
+        // API 26 may return no table_info rows. Prepared SELECT metadata
+        // still exposes the exact ordered columns without reading any records.
+        val columns = cache.rawQuery("SELECT * FROM records LIMIT 0", null).use { it.columnNames.toList() }
+        requireStore(columns == listOf("kind","id","source","revision","generation","key_version","payload"), "CACHE_CORRUPT")
         verifyIntegrity(cache)
     }
     private fun prepareCache() {
@@ -374,16 +374,47 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             setMeta("sequence",sequence.toString());setMeta("authorityDigest",snapshotDigest);setMeta("recoverySequence","0");setMeta("recoveryDigest","");setMeta("ready","1");ready=true
         }
     }
+    private fun currentProjection(id: String, source: JSONObject, generation: Long): String? {
+        if (removed(source) || source.optString("status") == "hidden" || tombstoneLocked(id) != null) return null
+        val row = stored("projection", id, cache) ?: return null
+        if (row.getLong("generation") != generation || row.getLong("rowRevision") != source.getLong("rowRevision")) return null
+        val plain = unseal(row).decodeToString()
+        val projection = JSONObject(plain)
+        requireStore(projection.getString("sourceId") == id, "FOREIGN_PROJECTION")
+        return plain.takeIf { same(version(source), version(projection)) && projection.getBoolean("indexable") }
+    }
+
     fun projections(): List<String> = transaction {
-        requireStore(ready&&meta("ready")=="1","SEARCH_NOT_READY")
-        cache.rawQuery("SELECT id FROM records WHERE kind='projection'",null).use { c -> buildList {
-            while(c.moveToNext()) {
-                val id=c.getString(0);val source=sourceLocked(id) ?: continue;val row=stored("projection",id,cache) ?: continue
-                if(removed(source)||tombstoneLocked(id)!=null||source.optString("status")=="hidden"||row.getLong("generation")!=generationLocked()||row.getLong("rowRevision")!=source.getLong("rowRevision")) continue
-                val plain=unseal(row).toString(Charsets.UTF_8);val projection=JSONObject(plain)
-                if(same(version(source),version(projection))&&projection.getBoolean("indexable")) add(plain)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        cache.rawQuery("SELECT id FROM records WHERE kind='projection'", null).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    val source = sourceLocked(id) ?: continue
+                    currentProjection(id, source, generation)?.let(::add)
+                }
             }
-        } }
+        }
+    }
+
+    internal fun <T> withSearchSnapshot(
+        scope: List<String>, evaluate: (List<JSONObject>, List<JSONObject>) -> T
+    ): T = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        val sources = mutableListOf<JSONObject>()
+        val indexed = mutableListOf<JSONObject>()
+        for (id in scope) {
+            if (tombstoneLocked(id) != null) continue
+            val source = sourceLocked(id) ?: continue
+            if (removed(source) || source.optString("status") == "hidden") continue
+            sources.add(source)
+            if (currentProjection(id, source, generation) != null) indexed.add(source)
+        }
+        // Source and cache mutations use the same main DB writer transaction,
+        // including mutations from another connection to this Store.
+        evaluate(sources, indexed)
     }
     fun rotateKey(): Int = transaction { val next=activeKey()+1;keyStore.key(next,true);setMeta("activeKey",next.toString());next }
     fun projectionIndex() = ProjectionIndex(this)

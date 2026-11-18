@@ -8,3 +8,29 @@
 - `sourcesWithoutText` counts eligible supplied snapshots with no text before time or index candidate filtering. It does not measure coverage within a media file. `unknownTimeCount` counts text candidates excluded by a requested filter because their declared time is unavailable.
 
 The golden cases are synthetic. Particle suffixes can also occur inside nouns, so a query such as “고양” can match “고양이”. Korean compound variants, broader morphology, aliases and typo recovery are outside this matcher. The protected Store projection remains on its existing search key; later native and Web engine work must align indexed candidates with the common matcher. Actual asset verification, seeking and checking access again at original open belong to the resolver and its host integration.
+
+## Android protected Store
+
+`ProtectedStore.searchSources` in the Android host bridge uses
+`ProjectionIndex.search` and the existing Core JNI entry point. The Store
+holds one transaction across scoped Source reads, authenticated current
+projection checks, candidate retrieval and final Core validation. A correction
+or revocation from a second Store connection is ordered before or after that
+read. Opening an original still calls the Store separately.
+
+The adapter opens a query-local framework SQLite FTS4 database in memory with
+`temp_store=MEMORY` and closes it before returning. Reopen and recovery use the
+existing encrypted projection cache and its durable outbox. The additive
+`source_search_terms` Core operation supplies fixed-width keys for each surface
+word and its optional particle variant. The adapter binds each key separately,
+unions alternatives for a word and intersects the different words. Core owns
+the final ordering, source lineage deduplication and original-text offsets.
+An engine error is surfaced as `SEARCH_ENGINE_FAILED`.
+
+Android's Store library compiles with minSdk 26. The isolated API 26 and 36
+arm64 fixtures use the real JNI library, Android Keystore and framework SQLite
+3.18.2 and 3.44.3 respectively. The installed Android build must provide FTS4
+with `unicode61`. Run
+`scripts/core/build_android.sh` and `scripts/store/prepare_vectors.py` before
+assembling the Store's instrumentation APK. Android physical devices and
+other platform adapters have separate verification.

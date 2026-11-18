@@ -298,3 +298,32 @@ fn at_most_eight_unique_lineages_are_returned_in_stable_tie_order() {
     assert_eq!(r["result"]["duplicateLineageCount"], 1);
     assert_eq!(r["result"]["truncated"], true);
 }
+
+#[test]
+fn fts_candidates_get_one_group_per_word_and_keep_particle_alternatives() {
+    let request = |text: &str| {
+        let input = json!({"schemaVersion":1,"operation":"source_search_terms","text":text});
+        serde_json::from_slice::<Value>(&process_json(&serde_json::to_vec(&input).unwrap()))
+            .unwrap()
+    };
+    let query = request("바닷가는 CAFÉ cafe\u{301}");
+    let bare = request("바닷가");
+    let caf = request("café");
+    assert_eq!(query["ok"], true, "{query}");
+    let groups = query["result"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0], caf["result"][0]);
+    assert_eq!(groups[1].as_array().unwrap().len(), 2);
+    assert_eq!(groups[1][1], bare["result"][0][0]);
+    assert_ne!(groups[1][0], groups[1][1]);
+    for token in groups.iter().flat_map(|group| group.as_array().unwrap()) {
+        let key = token.as_str().unwrap();
+        assert!(key.starts_with('m') && key.len() == 65);
+        assert!(key[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    assert_eq!(request("****\"")["result"], json!([]));
+    assert_eq!(
+        request(&"x".repeat(32_769))["error"]["code"],
+        "invalid_field"
+    );
+}

@@ -4,7 +4,12 @@ import android.test.InstrumentationTestCase
 import android.content.Context
 import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
+import example.memoed.MemoedCore
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
@@ -77,6 +82,161 @@ class RecoveryTests : InstrumentationTestCase() {
     }
     private fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
     private fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
+    private fun core(request: String) = MemoedCore.process(request.toByteArray()).decodeToString()
+    private fun searchSpec(query: String, vararg ids: String) = obj(
+        "ownerId" to "owner-synthetic", "query" to query, "sourceIds" to JSONArray(ids.toList()),
+        "limit" to 8, "includeSamples" to true
+    ).toString()
+
+    private fun searchResult(store: ProtectedStore, query: String, vararg ids: String): JSONObject {
+        val response = JSONObject(store.projectionIndex().search(searchSpec(query, *ids), ::core))
+        assertTrue(response.toString(), response.getBoolean("ok"))
+        return response.getJSONObject("result")
+    }
+
+    private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
+        .bufferedReader().use { it.readText() })
+
+    private fun indexSteps(vectors: JSONObject, scenario: Int) =
+        vectors.getJSONArray("scenarios").getJSONObject(scenario).getJSONArray("steps")
+
+    private fun applyIndexStep(store: ProtectedStore, step: JSONObject, vectors: JSONObject) {
+        val effect = step.getJSONObject("prepared").getJSONObject("effect")
+        val sourceId = step.getJSONObject("prepared").getJSONObject("state").getJSONObject("source").getString("id")
+        assertJson(step.getJSONObject("event"), JSONObject(store.execute(
+            effect.toString(), sourceId, store.generation(), vectors.getString("originalText").toByteArray()
+        )))
+    }
+
+    private fun indexScenario(store: ProtectedStore, scenario: Int, vectors: JSONObject) {
+        val steps = indexSteps(vectors, scenario)
+        repeat(steps.length()) { applyIndexStep(store, steps.getJSONObject(it), vectors) }
+    }
+
+    fun testProtectedSearchUsesCurrentProjectionAndCoreRanking() = withCase { context ->
+        val vectors = vectors()
+        val id = "source-synthetic"
+        val other = "source-delete"
+        var store = fixtureStore(context)
+        val spec = searchSpec("합성은 \"참고\"*", id)
+        expect("SEARCH_NOT_READY") { store.projectionIndex().search(spec, ::core) }
+        store.recover(authority())
+        expect("INVALID_SEARCH_SCOPE") {
+            val foreign = JSONObject(spec).put("ownerId", "another-owner")
+            store.projectionIndex().search(foreign.toString(), ::core)
+        }
+        indexScenario(store, 0, vectors)
+        indexScenario(store, 5, vectors)
+        val match = JSONObject(store.projectionIndex().search(spec, ::core)).getJSONObject("result")
+        val card = match.getJSONArray("cards").getJSONObject(0)
+        assertEquals(id, card.getString("sourceId"))
+        assertEquals("original_text", card.getString("matchOrigin"))
+        assertEquals(6, card.getJSONObject("originalTextRange").getInt("endByte"))
+        assertFalse(card.has("originalHandle"))
+        val literalOr = store.projectionIndex().search(searchSpec("합성 OR 참고", id)) { input ->
+            val request = JSONObject(input)
+            if (request.getString("operation") == "source_search") {
+                assertEquals(0, request.getJSONArray("indexHits").length())
+            }
+            core(input)
+        }
+        assertEquals(0, JSONObject(literalOr).getJSONObject("result").getJSONArray("cards").length())
+        val ranked = searchResult(store, "참고", id, other)
+        assertEquals(other, ranked.getJSONArray("cards").getJSONObject(0).getString("sourceId"))
+        assertEquals(1, ranked.getInt("duplicateLineageCount"))
+
+        val correction = indexSteps(vectors, 1)
+        applyIndexStep(store, correction.getJSONObject(0), vectors)
+        assertEquals(0, searchResult(store, "참고", id).getJSONArray("cards").length())
+        assertEquals(0, searchResult(store, "수정된", id).getJSONArray("cards").length())
+        applyIndexStep(store, correction.getJSONObject(1), vectors)
+        val corrected = searchResult(store, "수정된 계획", id).getJSONArray("cards").getJSONObject(0)
+        assertEquals("user_correction", corrected.getString("matchOrigin"))
+        assertEquals(2, corrected.getJSONObject("version").getInt("rowRevision"))
+        assertTrue(corrected.isNull("originalTextRange"))
+        assertEquals(vectors.getString("originalText"), store.original(id).decodeToString())
+
+        store.close()
+        store = fixtureStore(context)
+        expect("SEARCH_NOT_READY") { store.projectionIndex().search(spec, ::core) }
+        store.recover(authority())
+        assertJson(corrected, searchResult(store, "수정된 계획", id).getJSONArray("cards").getJSONObject(0))
+        for (directory in listOf(context.filesDir, context.noBackupFilesDir)) {
+            directory.walkTopDown().filter { it.isFile }.forEach { file ->
+                val bytes = file.readBytes().toString(Charsets.ISO_8859_1)
+                for (canary in listOf(vectors.getString("originalText"), "수정된 합성 계획")) {
+                    assertFalse("plaintext in " + file.name, bytes.contains(canary.toByteArray().toString(Charsets.ISO_8859_1)))
+                }
+                assertFalse(bytes.contains("CREATE VIRTUAL TABLE"))
+            }
+        }
+    }
+
+    fun testProtectedSearchSerializesWithPeerCorrectionDeleteAndRevoke() = withCase { context ->
+        val vectors = vectors()
+        val corrected = "source-synthetic"
+        val deleted = "source-delete"
+        val revoked = "source-revoke"
+        val reader = fixtureStore(context)
+        val writer = fixtureStore(context)
+        reader.recover(authority())
+        indexScenario(writer, 0, vectors)
+        indexScenario(writer, 5, vectors)
+        indexScenario(writer, 7, vectors)
+        val pool = Executors.newFixedThreadPool(2)
+
+        fun race(id: String, scenario: Int) {
+            val processing = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val writing = CountDownLatch(1)
+            try {
+                val query = pool.submit<String> {
+                    reader.projectionIndex().search(searchSpec("참고", id)) { request ->
+                        if (JSONObject(request).getString("operation") == "source_search") {
+                            processing.countDown()
+                            check(resume.await(8, TimeUnit.SECONDS))
+                        }
+                        core(request)
+                    }
+                }
+                assertTrue(processing.await(5, TimeUnit.SECONDS))
+                val mutate = pool.submit {
+                    writing.countDown()
+                    indexScenario(writer, scenario, vectors)
+                }
+                assertTrue(writing.await(5, TimeUnit.SECONDS))
+                try {
+                    mutate.get(300, TimeUnit.MILLISECONDS)
+                    fail("peer write crossed the authoritative search transaction")
+                } catch (_: TimeoutException) {
+                    // The peer's write waits until the reader releases the transaction.
+                }
+                resume.countDown()
+                val card = JSONObject(query.get(8, TimeUnit.SECONDS)).getJSONObject("result")
+                    .getJSONArray("cards").getJSONObject(0)
+                assertEquals(id, card.getString("sourceId"))
+                assertEquals(1, card.getJSONObject("version").getInt("rowRevision"))
+                mutate.get(8, TimeUnit.SECONDS)
+                assertEquals(0, searchResult(reader, "참고", id).getJSONArray("cards").length())
+            } finally {
+                resume.countDown()
+            }
+        }
+
+        try {
+            race(corrected, 1)
+            assertEquals(1, searchResult(reader, "수정된 계획", corrected).getJSONArray("cards").length())
+            race(deleted, 6)
+            race(revoked, 8)
+            for (id in listOf(deleted, revoked)) {
+                expect("ORIGINAL_UNAVAILABLE") { reader.original(id) }
+            }
+        } finally {
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+        }
+    }
+
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
       withCase { context ->
         val store = fixtureStore(context)

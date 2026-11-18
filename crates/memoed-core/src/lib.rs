@@ -125,6 +125,11 @@ pub enum Request {
         #[serde(rename = "indexHits", default)]
         index_hits: Vec<sources::SourceIndexHit>,
     },
+    SourceSearchTerms {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        text: String,
+    },
     SourceBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -366,6 +371,7 @@ pub enum Decision {
     SourceTransferView(sources::TransferView),
     SourceTransferPreview(sources::TransferPreview),
     SourceSearch(sources::SourceSearchResult),
+    SourceSearchTerms(Vec<Vec<String>>),
     Source(Box<sources::SourceResult>),
     SourceView(sources::SourceView),
     SourceProjection(sources::SourceProjection),
@@ -422,6 +428,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
         | Request::SourceTransferWithholdView { schema_version, .. }
         | Request::SourceTransferPreview { schema_version, .. }
         | Request::SourceSearch { schema_version, .. }
+        | Request::SourceSearchTerms { schema_version, .. }
         | Request::SourceBegin { schema_version, .. }
         | Request::SourceAdvance { schema_version, .. }
         | Request::SourcePrepareEffect { schema_version, .. }
@@ -519,6 +526,9 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
             index_hits,
             ..
         } => sources::search_sources(spec, sources, index_hits).map(Decision::SourceSearch),
+        Request::SourceSearchTerms { text, .. } => {
+            sources::source_search_terms(&text).map(Decision::SourceSearchTerms)
+        }
         Request::SourceBegin { spec, .. } => {
             sources::begin_source(spec).map(|r| Decision::Source(Box::new(r)))
         }

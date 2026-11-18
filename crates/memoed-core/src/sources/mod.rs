@@ -10,5 +10,6 @@ pub use flow::*;
 pub use inference::*;
 pub use model::*;
 pub use query::*;
+pub(crate) use search_text::source_search_terms;
 pub use transfer::*;
 pub use transfer_flow::*;
