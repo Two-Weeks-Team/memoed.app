@@ -4,7 +4,12 @@ import android.test.InstrumentationTestCase
 import android.content.Context
 import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
+import example.memoed.MemoedCore
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
@@ -77,6 +82,291 @@ class RecoveryTests : InstrumentationTestCase() {
     }
     private fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
     private fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
+    private fun core(request: String) = MemoedCore.process(request.toByteArray()).decodeToString()
+    private fun searchSpec(query: String, vararg ids: String) = obj(
+        "ownerId" to "owner-synthetic", "query" to query, "sourceIds" to JSONArray(ids.toList()),
+        "limit" to 8, "includeSamples" to true
+    ).toString()
+
+    private fun searchResult(store: ProtectedStore, query: String, vararg ids: String): JSONObject {
+        val response = JSONObject(store.projectionIndex().search(searchSpec(query, *ids), ::core))
+        assertTrue(response.toString(), response.getBoolean("ok"))
+        return response.getJSONObject("result")
+    }
+
+    private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
+        .bufferedReader().use { it.readText() })
+
+    private fun indexSteps(vectors: JSONObject, scenario: Int) =
+        vectors.getJSONArray("scenarios").getJSONObject(scenario).getJSONArray("steps")
+
+    private fun applyIndexStep(store: ProtectedStore, step: JSONObject, vectors: JSONObject) {
+        val effect = step.getJSONObject("prepared").getJSONObject("effect")
+        val sourceId = step.getJSONObject("prepared").getJSONObject("state").getJSONObject("source").getString("id")
+        assertJson(step.getJSONObject("event"), JSONObject(store.execute(
+            effect.toString(), sourceId, store.generation(), vectors.getString("originalText").toByteArray()
+        )))
+    }
+
+    private fun indexScenario(store: ProtectedStore, scenario: Int, vectors: JSONObject) {
+        val steps = indexSteps(vectors, scenario)
+        repeat(steps.length()) { applyIndexStep(store, steps.getJSONObject(it), vectors) }
+    }
+
+    fun testProtectedSearchUsesCurrentProjectionAndCoreRanking() = withCase { context ->
+        val vectors = vectors()
+        val id = "source-synthetic"
+        val other = "source-delete"
+        var store = fixtureStore(context)
+        val spec = searchSpec("합성은 \"참고\"*", id)
+        expect("SEARCH_NOT_READY") { store.projectionIndex().search(spec, ::core) }
+        store.recover(authority())
+        expect("INVALID_SEARCH_SCOPE") {
+            val foreign = JSONObject(spec).put("ownerId", "another-owner")
+            store.projectionIndex().search(foreign.toString(), ::core)
+        }
+        indexScenario(store, 0, vectors)
+        indexScenario(store, 5, vectors)
+        val match = JSONObject(store.projectionIndex().search(spec, ::core)).getJSONObject("result")
+        val card = match.getJSONArray("cards").getJSONObject(0)
+        assertEquals(id, card.getString("sourceId"))
+        assertEquals("original_text", card.getString("matchOrigin"))
+        assertEquals(6, card.getJSONObject("originalTextRange").getInt("endByte"))
+        assertFalse(card.has("originalHandle"))
+        val literalOr = store.projectionIndex().search(searchSpec("합성 OR 참고", id)) { input ->
+            val request = JSONObject(input)
+            if (request.getString("operation") == "source_search") {
+                assertEquals(0, request.getJSONArray("indexHits").length())
+            }
+            core(input)
+        }
+        assertEquals(0, JSONObject(literalOr).getJSONObject("result").getJSONArray("cards").length())
+        val ranked = searchResult(store, "참고", id, other)
+        assertEquals(other, ranked.getJSONArray("cards").getJSONObject(0).getString("sourceId"))
+        assertEquals(1, ranked.getInt("duplicateLineageCount"))
+
+        val correction = indexSteps(vectors, 1)
+        applyIndexStep(store, correction.getJSONObject(0), vectors)
+        assertEquals(0, searchResult(store, "참고", id).getJSONArray("cards").length())
+        assertEquals(0, searchResult(store, "수정된", id).getJSONArray("cards").length())
+        applyIndexStep(store, correction.getJSONObject(1), vectors)
+        val corrected = searchResult(store, "수정된 계획", id).getJSONArray("cards").getJSONObject(0)
+        assertEquals("user_correction", corrected.getString("matchOrigin"))
+        assertEquals(2, corrected.getJSONObject("version").getInt("rowRevision"))
+        assertTrue(corrected.isNull("originalTextRange"))
+        assertEquals(vectors.getString("originalText"), store.original(id).decodeToString())
+
+        store.close()
+        store = fixtureStore(context)
+        expect("SEARCH_NOT_READY") { store.projectionIndex().search(spec, ::core) }
+        store.recover(authority())
+        assertJson(corrected, searchResult(store, "수정된 계획", id).getJSONArray("cards").getJSONObject(0))
+        for (directory in listOf(context.filesDir, context.noBackupFilesDir)) {
+            directory.walkTopDown().filter { it.isFile }.forEach { file ->
+                val bytes = file.readBytes().toString(Charsets.ISO_8859_1)
+                for (canary in listOf(vectors.getString("originalText"), "수정된 합성 계획")) {
+                    assertFalse("plaintext in " + file.name, bytes.contains(canary.toByteArray().toString(Charsets.ISO_8859_1)))
+                }
+                assertFalse(bytes.contains("CREATE VIRTUAL TABLE"))
+            }
+        }
+    }
+
+    fun testProtectedSearchSerializesWithPeerCorrectionDeleteAndRevoke() = withCase { context ->
+        val vectors = vectors()
+        val corrected = "source-synthetic"
+        val deleted = "source-delete"
+        val revoked = "source-revoke"
+        val reader = fixtureStore(context)
+        val writer = fixtureStore(context)
+        reader.recover(authority())
+        indexScenario(writer, 0, vectors)
+        indexScenario(writer, 5, vectors)
+        indexScenario(writer, 7, vectors)
+        val pool = Executors.newFixedThreadPool(2)
+
+        fun race(id: String, scenario: Int) {
+            val processing = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val writing = CountDownLatch(1)
+            try {
+                val query = pool.submit<String> {
+                    reader.projectionIndex().search(searchSpec("참고", id)) { request ->
+                        if (JSONObject(request).getString("operation") == "source_search") {
+                            processing.countDown()
+                            check(resume.await(8, TimeUnit.SECONDS))
+                        }
+                        core(request)
+                    }
+                }
+                assertTrue(processing.await(5, TimeUnit.SECONDS))
+                val mutate = pool.submit {
+                    writing.countDown()
+                    indexScenario(writer, scenario, vectors)
+                }
+                assertTrue(writing.await(5, TimeUnit.SECONDS))
+                try {
+                    mutate.get(300, TimeUnit.MILLISECONDS)
+                    fail("peer write crossed the authoritative search transaction")
+                } catch (_: TimeoutException) {
+                    // The peer's write waits until the reader releases the transaction.
+                }
+                resume.countDown()
+                val card = JSONObject(query.get(8, TimeUnit.SECONDS)).getJSONObject("result")
+                    .getJSONArray("cards").getJSONObject(0)
+                assertEquals(id, card.getString("sourceId"))
+                assertEquals(1, card.getJSONObject("version").getInt("rowRevision"))
+                mutate.get(8, TimeUnit.SECONDS)
+                assertEquals(0, searchResult(reader, "참고", id).getJSONArray("cards").length())
+            } finally {
+                resume.countDown()
+            }
+        }
+
+        try {
+            race(corrected, 1)
+            assertEquals(1, searchResult(reader, "수정된 계획", corrected).getJSONArray("cards").length())
+            race(deleted, 6)
+            race(revoked, 8)
+            for (id in listOf(deleted, revoked)) {
+                expect("ORIGINAL_UNAVAILABLE") { reader.original(id) }
+            }
+        } finally {
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun coreResult(operation: String, vararg fields: Pair<String, Any?>): JSONObject {
+        val request = obj("schemaVersion" to 1, "operation" to operation, *fields)
+        val response = JSONObject(core(request.toString()))
+        assertTrue(response.toString(), response.getBoolean("ok"))
+        return response.getJSONObject("result")
+    }
+
+    private fun saveLargeFixture(store: ProtectedStore, source: JSONObject) {
+        val id = source.getString("id")
+        val epoch = source.getLong("sourceEpoch")
+        var result = coreResult("source_begin", "spec" to obj(
+            "runId" to "large-$id", "clockDomain" to "search-fixture",
+            "startedAtMs" to 10, "stopAtMs" to 1000,
+            "mutation" to obj("type" to "ingest", "source" to source)
+        ))
+        fun fields(result: JSONObject): Array<Pair<String, Any?>> {
+            val state = result.getJSONObject("state")
+            return arrayOf("state" to state, "expectedRevision" to state.getLong("revision"),
+                "nowMs" to 20, "clockDomain" to "search-fixture",
+                "authority" to JSONObject(store.authority(id, epoch, 20)))
+        }
+        while (!result.getJSONObject("state").isNull("pending")) {
+            val prepared = coreResult("source_prepare_effect", *fields(result))
+            val effect = prepared.getJSONObject("effect")
+            val event = JSONObject(store.execute(effect.toString(), id, store.generation()))
+            result = coreResult("source_advance", *fields(prepared), "event" to event)
+        }
+    }
+
+    fun testProtectedSearchKeepsGlobalRankAndCoverageWithinJniByteLimit() = withCase { context ->
+        val store = fixtureStore(context)
+        store.recover(authority())
+        val template = vectors().getJSONObject("source").toString()
+        val ids = List(128) { "scope-" + it.toString().padStart(3, '0') }
+        for ((index, id) in ids.withIndex()) {
+            val source = JSONObject(template).put("id", id).put("status", "origin_missing")
+            val match = index <= 80 && index % 8 == 0
+            val prefix = when {
+                index == 0 || index == 64 -> "needle needle duplicate "
+                match -> "needle distinct $index "
+                else -> "inactive $index "
+            }
+            val body = prefix.padEnd(32_768, '"')
+            val digest = hash(body.toByteArray())
+            source.getJSONObject("original").apply {
+                put("availability", "missing"); put("handle", JSONObject.NULL)
+                put("sha256", digest); put("bytes", body.length)
+            }
+            if (index == 127) source.put("content", JSONObject.NULL)
+            else source.getJSONObject("content").apply {
+                put("body", body); put("originalSha256", digest)
+                getJSONObject("anchor").put("endByte", body.length)
+            }
+            saveLargeFixture(store, source)
+        }
+
+        fun search(spec: String): JSONObject {
+            val response = JSONObject(store.projectionIndex().search(spec) { request ->
+                assertTrue("UTF-8 request exceeds JNI transport", request.toByteArray().size <= 4 * 1024 * 1024)
+                core(request)
+            })
+            assertTrue(response.toString(), response.getBoolean("ok"))
+            return response.getJSONObject("result")
+        }
+
+        val spec = searchSpec("needle", *ids.toTypedArray())
+        val result = search(spec)
+        val cards = result.getJSONArray("cards")
+        assertEquals(ids.take(64).filterIndexed { index, _ -> index % 8 == 0 },
+            (0 until cards.length()).map { cards.getJSONObject(it).getString("sourceId") })
+        assertEquals(1, result.getInt("duplicateLineageCount"))
+        assertEquals(1, result.getInt("sourcesWithoutText"))
+        assertTrue(result.getBoolean("truncated"))
+        val time = coreResult("time_range", "precision" to "day", "local" to "2026-11-18", "zone" to "Etc/UTC")
+        val unknown = search(JSONObject(spec).put("timeFilter", time).toString())
+        assertEquals(11, unknown.getInt("unknownTimeCount"))
+        assertEquals(1, unknown.getInt("sourcesWithoutText"))
+        assertEquals("no_matches", unknown.getString("status"))
+    }
+
+    fun testPeerPublicationFencesInterruptedRecoveryBeforeCacheReset() = withCase { context ->
+        val vectors = vectors()
+        val id = "source-synthetic"
+        val reader = fixtureStore(context)
+        val recovering = fixtureStore(context)
+        val snapshot = authority(1)
+        reader.recover(snapshot)
+        indexScenario(reader, 0, vectors)
+
+        SQLiteDatabase.openDatabase(File(reader.root, "main.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use { main ->
+            // At the second connection's start boundary, inject the exact
+            // completed ready/sequence state the first recover can publish.
+            main.execSQL("""CREATE TRIGGER peer_publishes AFTER INSERT ON meta
+                WHEN NEW.k = 'recoveryDigest' AND NEW.v <> '' BEGIN
+                UPDATE meta SET v = '1' WHERE k = 'ready';
+                UPDATE meta SET v = '0' WHERE k = 'recoverySequence';
+                UPDATE meta SET v = '' WHERE k IN ('recoveryDigest', 'recoveryAttempt');
+                END""")
+        }
+        val cache = File(context.noBackupFilesDir, "MemoedStore/cache.sqlite")
+        SQLiteDatabase.openDatabase(cache.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("""CREATE TRIGGER stop_refill BEFORE INSERT ON records
+                WHEN NEW.kind = 'projection' BEGIN SELECT RAISE(ABORT, 'synthetic interrupted refill'); END""")
+        }
+        try {
+            recovering.recover(snapshot)
+            fail("expected interrupted or superseded recovery")
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            // The original implementation advances to cache rebuild and aborts.
+        } catch (error: StoreException) {
+            assertEquals("RECOVERY_SUPERSEDED", error.code)
+        }
+        assertEquals(1, searchResult(reader, "참고", id).getJSONArray("cards").length())
+
+        SQLiteDatabase.openDatabase(File(reader.root, "main.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("DROP TRIGGER peer_publishes")
+        }
+        try {
+            recovering.recover(snapshot)
+            fail("expected interrupted refill")
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            expect("SEARCH_NOT_READY") { searchResult(reader, "참고", id) }
+        }
+        SQLiteDatabase.openDatabase(cache.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("DROP TRIGGER stop_refill")
+        }
+        recovering.recover(snapshot)
+        assertEquals(1, searchResult(reader, "참고", id).getJSONArray("cards").length())
+    }
+
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
       withCase { context ->
         val store = fixtureStore(context)

@@ -298,3 +298,74 @@ fn at_most_eight_unique_lineages_are_returned_in_stable_tie_order() {
     assert_eq!(r["result"]["duplicateLineageCount"], 1);
     assert_eq!(r["result"]["truncated"], true);
 }
+
+#[test]
+fn fts_candidates_get_one_group_per_word_and_keep_particle_alternatives() {
+    let request = |text: &str| {
+        let input = json!({"schemaVersion":1,"operation":"source_search_terms","text":text});
+        serde_json::from_slice::<Value>(&process_json(&serde_json::to_vec(&input).unwrap()))
+            .unwrap()
+    };
+    let query = request("바닷가는 CAFÉ cafe\u{301}");
+    let bare = request("바닷가");
+    let caf = request("café");
+    assert_eq!(query["ok"], true, "{query}");
+    let groups = query["result"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0], caf["result"][0]);
+    assert_eq!(groups[1].as_array().unwrap().len(), 2);
+    assert_eq!(groups[1][1], bare["result"][0][0]);
+    assert_ne!(groups[1][0], groups[1][1]);
+    for token in groups.iter().flat_map(|group| group.as_array().unwrap()) {
+        let key = token.as_str().unwrap();
+        assert!(key.starts_with('m') && key.len() == 65);
+        assert!(key[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    assert_eq!(request("****\"")["result"], json!([]));
+    assert_eq!(
+        request(&"x".repeat(32_769))["error"]["code"],
+        "invalid_field"
+    );
+}
+
+#[test]
+fn merged_search_partitions_match_full_rank_lineage_and_coverage() {
+    let call = |input: Value| {
+        serde_json::from_slice::<Value>(&process_json(&serde_json::to_vec(&input).unwrap()))
+            .unwrap()
+    };
+    let mut sources: Vec<_> = (0..11)
+        .map(|i| text_source(&format!("partition-{i:02}"), &format!("합성 참고 {i}")))
+        .collect();
+    sources[9]["content"] = sources[0]["content"].clone();
+    sources[9]["original"] = sources[0]["original"].clone();
+    sources[10]["content"] = Value::Null;
+    let ids: Vec<_> = sources.iter().map(|s| &s["id"]).collect();
+    let resolved = call(json!({"schemaVersion":1,"operation":"time_range",
+                              "precision":"day","local":"2026-11-18","zone":"Etc/UTC"}));
+    let unresolved = call(json!({"schemaVersion":1,"operation":"time_range",
+                                "precision":"day","local":"2026-11-18"}));
+    for (query, time) in [
+        ("합성", Value::Null),
+        ("", Value::Null),
+        ("missing", Value::Null),
+        ("합성", resolved["result"].clone()),
+        ("합성", unresolved["result"].clone()),
+    ] {
+        let mut spec = json!({"ownerId":"owner-synthetic","query":query,
+                              "sourceIds":ids,"limit":2,"timeFilter":time,"includeSamples":true});
+        let search = |spec: &Value, rows: &[Value]| {
+            let response = call(json!({"schemaVersion":1,"operation":"source_search",
+                                       "spec":spec,"sources":rows}));
+            assert_eq!(response["ok"], true, "{response}");
+            response["result"].clone()
+        };
+        let full = search(&spec, &sources);
+        spec["limit"] = json!(8);
+        let batches: Vec<_> = sources.chunks(8).map(|rows| search(&spec, rows)).collect();
+        let merged = call(json!({"schemaVersion":1,"operation":"source_search_merge",
+                                 "limit":2,"batches":batches}));
+        assert_eq!(merged["ok"], true, "{merged}");
+        assert_eq!(merged["result"], full, "{query}: {time}");
+    }
+}

@@ -26,3 +26,8 @@ class MemoedSourceStorePorts(private val store: ProtectedStore,private val sourc
         return store.execute(effect,sourceId,generation,bytes)
     }
 }
+
+
+/** Search the local protected Store through the existing Android Core binding. */
+fun ProtectedStore.searchSources(spec: String): String =
+    projectionIndex().search(spec) { request -> MemoedCore.process(request.toByteArray()).decodeToString() }
