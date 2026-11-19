@@ -6,7 +6,12 @@ extension SourceJournal: MemoedJournal {}
 extension ProtectedStore {
     /// Query the current protected Source projections through the native Core.
     public func searchSources(spec: Data) throws -> Data {
-        try projectionIndex().search(spec: spec, processCore: MemoedNative.process)
+        try projectionIndex().search(spec: spec, includeOriginalAccess: true, processCore: MemoedNative.process)
+    }
+
+    public func openTextOriginal(access: Data, card: Data) throws -> Data {
+        try resolveTextOriginal(access: access, card: card, processCore: MemoedNative.process,
+                                processOriginal: MemoedNative.processOriginal)
     }
 }
 

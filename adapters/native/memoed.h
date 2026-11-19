@@ -25,6 +25,12 @@ typedef struct memoed_result_v1 { uint32_t status; size_t len; } memoed_result_v
  */
 MEMOED_API memoed_result_v1 memoed_process_v1(const uint8_t *input, size_t input_len,
                                             uint8_t *output, size_t output_capacity);
+/* The JSON and original each have a MEMOED_MAX_INPUT_BYTES bound. Both are
+ * immutable; the output must be disjoint from each. Status and ownership are
+ * the same as memoed_process_v1. */
+MEMOED_API memoed_result_v1 memoed_process_original_v1(const uint8_t *input, size_t input_len,
+                                                     const uint8_t *original, size_t original_len,
+                                                     uint8_t *output, size_t output_capacity);
 #ifdef __cplusplus
 }
 #endif

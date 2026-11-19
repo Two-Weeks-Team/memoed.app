@@ -48,6 +48,15 @@ authenticated projection revision and generation checks, FTS candidate
 selection, and final Core validation. A separate Store read checks access
 again when opening the original.
 
+`ProtectedStore.searchSources(spec:)` includes an `originalAccess` snapshot
+with the owner and work generation. Pass it and the chosen search card to
+`openTextOriginal(access:card:)`. The Store rechecks the active key, current
+Source and correction revisions, tombstone and original binding in one
+snapshot. The additive native `memoed_process_original_v1` ABI sends metadata
+and actual original bytes in separate 4 MiB buffers. A verified text result
+contains the same verbatim quote and half-open UTF-8 byte and UTF-16 ranges as
+the common Core. A correction selects the existing original evidence span.
+
 The adapter uses framework SQLite FTS5 with the ASCII tokenizer. It binds an
 AND of OR groups built from the common Core's fixed-width keys. User text
 never enters the FTS grammar. The database and SQLite temporary storage are

@@ -13,7 +13,7 @@ public struct ProjectionIndex: Sendable {
     public func current() throws -> [Data] { try store.projections() }
 
     /// The host supplies the synchronous, pure Core JSON entry point.
-    public func search(spec: Data, processCore: (Data) throws -> Data) throws -> Data {
+    public func search(spec: Data, includeOriginalAccess: Bool = false, processCore: (Data) throws -> Data) throws -> Data {
         guard spec.count <= 65_536 else { throw StoreError.invalidInput }
         var plan = try json(spec)
         guard plan["ownerId"] as? String == store.ownerID,
@@ -27,10 +27,15 @@ public struct ProjectionIndex: Sendable {
         guard limit <= 8 else { throw StoreError.invalidInput }
         plan["candidateMode"] = "index"
 
-        return try store.withSearchSnapshot(scope: scope) { sources, indexed in
+        return try store.withSearchSnapshot(scope: scope) { sources, indexed, generation in
             let groups = try terms(query, processCore)
             let hits = try groups.isEmpty ? [] : selectHits(groups, from: indexed, processCore)
-            return try searchBatches(plan, sources: sources, hits: hits, limit: limit, processCore)
+            let response = try searchBatches(plan, sources: sources, hits: hits, limit: limit, processCore)
+            guard includeOriginalAccess else { return response }
+            var envelope = try json(response)
+            guard envelope["ok"] as? Bool == true else { return response }
+            envelope["originalAccess"] = ["ownerId": store.ownerID, "generation": generation]
+            return try bytes(envelope)
         }
     }
 
