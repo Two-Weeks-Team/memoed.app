@@ -227,6 +227,9 @@ private func hash(_ data: Data) -> String {
         let destination = try required(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil), "PNG fixture")
         CGImageDestinationAddImage(destination, encoded, nil)
         try require(CGImageDestinationFinalize(destination), "PNG encode")
+        let camera = try neutralJPEG(width: 8_064, height: 6_048)
+        let oversized = try neutralJPEG(width: 8_192, height: 6_104)
+        let wide = try neutralJPEG(width: 8_193, height: 8)
         do {
             let writer = try ProtectedStore(root: root, ownerID: owner, keys: keys)
             defer { try? writer.close() }
@@ -238,6 +241,10 @@ private func hash(_ data: Data) -> String {
             try await ingestPhoto(writer, "photo-outside", ["kind": "photo_region", "rect": ["x": 7, "y": 1, "width": 2, "height": 2]])
             try await ingestPhoto(writer, "photo-png", region, png as Data)
             try await ingestPhoto(writer, "photo-corrupt", region, Data([255, 216, 255, 217]))
+            try await ingestPhoto(writer, "photo-interrupted", region, jpeg.dropLast(2))
+            try await ingestPhoto(writer, "photo-camera", region, camera)
+            try await ingestPhoto(writer, "photo-too-many-pixels", region, oversized)
+            try await ingestPhoto(writer, "photo-too-wide", region, wide)
         }
         let store = try ProtectedStore(root: root, ownerID: owner, keys: keys)
         defer { try? store.close() }
@@ -278,11 +285,21 @@ private func hash(_ data: Data) -> String {
             try require(blue(crop, at) && red(crop, at + 4) && red(shifted, at) && red(shifted, at + 4), "actual oriented crop vs one-pixel shift")
         }
         var checks = ["same reopened JPEG SHA, original 16×8, displayed 8×16 and exact blue/red boundary versus one-pixel shift"]
-        for id in ["photo-outside", "photo-png", "photo-corrupt", "photo-wrong-frame"] {
+        for id in ["photo-outside", "photo-png", "photo-corrupt", "photo-wrong-frame", "photo-interrupted",
+                   "photo-too-many-pixels", "photo-too-wide"] {
             try withheldPhoto(store, selection(store, id, "사진"), "unverified_anchor")
         }
         try withheld(store, hit, "unverified_anchor")
-        checks.append("displayed raster bounds, JPEG decoding and the whole-photo fingerprint gate target and original bytes")
+        checks.append("displayed raster bounds, complete JPEG framing and the whole-photo fingerprint gate target and original bytes")
+
+        let (cameraResponse, cameraBytes) = try opened(store, selection(store, "photo-camera", "사진"))
+        let cameraResult = try required(cameraResponse["result"] as? Object, "camera photo result")
+        let cameraTarget = try required(cameraResult["target"] as? Object, "camera photo target")
+        try require(cameraResult["status"] as? String == "local" && cameraBytes == camera &&
+                    cameraTarget["rasterWidth"] as? Int == 6_048 && cameraTarget["rasterHeight"] as? Int == 8_064 &&
+                    bytes(required(cameraTarget["pixelRange"] as? Object, "camera pixel range")) == bytes(rect),
+                    "bounded validation retains original 48 MP coordinates and bytes")
+        checks.append("48 MP uses the full oriented coordinates; photos above the edge or pixel limit remain unverified")
 
         var wrong = hit.card
         wrong["originalAnchor"] = ["kind": "photo_region", "rect": ["x": 4, "y": 6, "width": 2, "height": 4]]
@@ -328,6 +345,20 @@ private func hash(_ data: Data) -> String {
         try withheldPhoto(reopened, revoked, "denied")
         checks.append("peer correction stales the old card and deletion or revocation stays denied after reopen")
         return ["checks": checks, "originalSha256": digest, "displayed": [8, 16], "cropRGBA": crop, "shiftedRGBA": shifted]
+    }
+
+    private static func neutralJPEG(width: Int, height: Int) throws -> Data {
+        let pixels = Data(repeating: 137, count: width * height)
+        let provider = try required(CGDataProvider(data: pixels as CFData), "synthetic camera pixels")
+        let image = try required(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: provider,
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent), "synthetic camera image")
+        let jpeg = NSMutableData()
+        let destination = try required(CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil),
+                                       "synthetic camera JPEG")
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        try require(CGImageDestinationFinalize(destination), "synthetic camera JPEG encode")
+        return jpeg as Data
     }
 
     private static func pixels(_ image: CGImage, x: Int, y: Int) throws -> [UInt8] {

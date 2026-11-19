@@ -58,11 +58,13 @@ contains the same verbatim quote and half-open UTF-8 byte and UTF-16 ranges as
 the common Core. A correction selects the existing original evidence span.
 
 `openPhotoOriginal(access:card:)` reuses that snapshot and the Core photo
-anchor. ImageIO verifies a single complete JPEG at its oriented original
-dimensions. The result includes the `photo` target and the protected original
-JPEG in memory when the rectangle fits the oriented raster. Unsupported
-formats, unreadable images and out-of-bounds selections have no target or
-original bytes.
+anchor. It requires a single JPEG with its end marker, up to 8,192 pixels
+per edge and 50 million pixels in total. The Store checks the rectangle
+against the full oriented dimensions before a decode sample of at most
+512 pixels per edge. On success it returns the `photo` target in original
+pixel coordinates and the protected original bytes in memory. Incomplete,
+unreadable or unsupported images and out-of-bounds selections have no
+target or original bytes.
 
 The adapter uses framework SQLite FTS5 with the ASCII tokenizer. It binds an
 AND of OR groups built from the common Core's fixed-width keys. User text
