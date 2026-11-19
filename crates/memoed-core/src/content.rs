@@ -57,6 +57,10 @@ pub enum EvidenceAnchor {
     PhotoRegion {
         rect: PhotoPixelRect,
     },
+    /// A host-observed presentation timestamp on the original video's clock.
+    VideoPresentation {
+        at_ms: u32,
+    },
     UserCorrection {
         correction_revision: u64,
         base_content_revision: u64,
@@ -150,6 +154,7 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
                     SourceKind::Photo | SourceKind::Video | SourceKind::Capture,
                 ) => hash_valid(frame_sha256),
                 (EvidenceAnchor::PhotoRegion { rect }, SourceKind::Photo) => rect.valid(),
+                (EvidenceAnchor::VideoPresentation { .. }, SourceKind::Video) => true,
                 _ => false,
             };
             *correction_revision > 0
@@ -191,6 +196,7 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
         (ContentMethod::Ocr, EvidenceAnchor::PhotoRegion { rect }, SourceKind::Photo) => {
             rect.valid()
         }
+        (ContentMethod::Ocr, EvidenceAnchor::VideoPresentation { .. }, SourceKind::Video) => true,
         _ => false,
     };
     if !compatible {

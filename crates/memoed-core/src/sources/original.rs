@@ -26,6 +26,9 @@ pub enum OriginalResolution {
     PhotoOriginalRequired {
         pixel_range: Option<PhotoPixelRect>,
     },
+    VideoOriginalRequired {
+        at_ms: u32,
+    },
     ContextMemberRequired {
         handle: String,
         bytes: u64,
@@ -124,6 +127,12 @@ pub fn resolve_original(
         };
         verify_media_card(source, card)?;
         return Ok(OriginalResolution::PhotoOriginalRequired { pixel_range });
+    }
+    if let (SourceKind::Video, EvidenceAnchor::VideoPresentation { at_ms }) =
+        (&source.kind, &content.anchor)
+    {
+        verify_media_card(source, card)?;
+        return Ok(OriginalResolution::VideoOriginalRequired { at_ms: *at_ms });
     }
     if matches!(
         (&content.anchor, &source.kind, source.origin),
