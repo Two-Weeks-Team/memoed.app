@@ -1,8 +1,8 @@
 use super::{OriginalResolution, OriginalTarget, SourceDescriptor, hash_valid, opaque_id};
 use crate::{
     CoreResult, ErrorCode,
-    collection::{CapturedAsset, ContextManifest},
-    content::EvidenceAnchor,
+    collection::{AcquisitionTiming, CapturedAsset, ContextManifest, InputAction},
+    content::{ContextEventSelection, EvidenceAnchor},
 };
 
 /// The Store supplies the exact manifest saved by a claimed StoreContext
@@ -22,7 +22,7 @@ pub(super) fn select(
             unique(manifest.audio.iter().filter_map(|a| {
                 if a.mime_type != "audio/wav"
                     || *end_ms - *start_ms > 10_000
-                    || relative_interval(&manifest, a)? != (*start_ms, *end_ms)
+                    || asset_interval(&manifest, a)? != (*start_ms, *end_ms)
                 {
                     return None;
                 }
@@ -42,7 +42,7 @@ pub(super) fn select(
             frame_sha256,
         } => unique(manifest.images.iter().filter_map(|image| {
             let a = &image.asset;
-            let (start, end) = relative_interval(&manifest, a)?;
+            let (start, end) = asset_interval(&manifest, a)?;
             let selection = image.selection.as_ref()?;
             if start != *at_ms
                 || &a.sha256 != frame_sha256
@@ -66,15 +66,63 @@ pub(super) fn select(
                 },
             ))
         })),
+        EvidenceAnchor::ContextEvent { selection } => select_event(manifest, selection),
         _ => Ok(OriginalResolution::UnverifiedAnchor),
     }
 }
 
-fn relative_interval(manifest: &ContextManifest, asset: &CapturedAsset) -> Option<(u32, u32)> {
-    let timing = &asset.timing;
+fn select_event(
+    manifest: ContextManifest,
+    selection: &ContextEventSelection,
+) -> CoreResult<OriginalResolution> {
+    let key = format!("event:{}", selection.event_id);
+    let Some(&admission) = manifest.admissions.get(&key) else {
+        return Ok(OriginalResolution::UnverifiedAnchor);
+    };
+    let mut matches = manifest
+        .events
+        .iter()
+        .filter(|event| event.event_id == selection.event_id);
+    let Some(event) = matches.next() else {
+        return Ok(OriginalResolution::UnverifiedAnchor);
+    };
+    if matches.next().is_some() {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    let expected_range = (selection.start_ms, selection.end_ms);
+    if admission > manifest.ended_at_revision
+        || event.action == InputAction::Move
+        || event.target_id != selection.target_id
+        || event.coordinate_space != selection.coordinate_space
+        || event.timing.raw_clock_domain != selection.raw_clock_domain
+        || manifest.clock_domain != selection.clock_domain
+        || relative_interval(&manifest, &event.timing, admission) != Some(expected_range)
+    {
+        return Ok(OriginalResolution::UnverifiedAnchor);
+    }
+    Ok(OriginalResolution::Local {
+        target: OriginalTarget::ContextEvent {
+            context_id: manifest.context_id,
+            admission_revision: admission,
+            start_ms: selection.start_ms,
+            end_ms: selection.end_ms,
+            event: event.clone(),
+        },
+    })
+}
+
+fn asset_interval(manifest: &ContextManifest, asset: &CapturedAsset) -> Option<(u32, u32)> {
     let admitted = *manifest
         .admissions
         .get(&format!("asset:{}", asset.asset_id))?;
+    relative_interval(manifest, &asset.timing, admitted)
+}
+
+fn relative_interval(
+    manifest: &ContextManifest,
+    timing: &AcquisitionTiming,
+    admitted: u64,
+) -> Option<(u32, u32)> {
     if admitted == 0
         || !timing.verified
         || timing.mapped_clock_domain != manifest.clock_domain

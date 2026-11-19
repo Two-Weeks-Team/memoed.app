@@ -4,7 +4,7 @@
 
 - Text matching uses Unicode compatibility decomposition, canonical recomposition, lowercase, word separation and a small list of Korean particles with a two-syllable minimum stem. Matching keeps the normalized surface form and allows at most one particle variant. Every distinct query term must match. The score sums occurrences capped at 128 per term. Equal scores sort by source ID, then the first card per original hash survives and at most eight are returned.
 - `matchRange` is the first matching surface word's half-open range in the **unchanged matched body**, with UTF-8 bytes and UTF-16 code units. It can include the Korean particle on that word. The excerpt is at most 512 UTF-8 bytes and shows the first match, with a prefix of the match shown when the word exceeds that budget.
-- `originalTextRange` is an absolute UTF-8 byte range in the original text, including the starting offset of a selected excerpt. It is null for extraction and correction matches. `originalAnchor` retains the stored text span, audio chunk, frame, photo region or video presentation time. The card also carries the original hash, source kind/origin, purpose, availability and correction revision.
+- `originalTextRange` is an absolute UTF-8 byte range in the original text, including the starting offset of a selected excerpt. It is null for extraction and correction matches. `originalAnchor` retains the stored text span, audio chunk, frame, photo region, video presentation time or ContextSet event selection. The card also carries the original hash, source kind/origin, purpose, availability and correction revision.
 - `sourcesWithoutText` counts eligible supplied snapshots with no text before time or index candidate filtering. It does not measure coverage within a media file. `unknownTimeCount` counts text candidates excluded by a requested filter because their declared time is unavailable.
 
 The golden cases are synthetic. Particle suffixes can also occur inside nouns, so a query such as “고양” can match “고양이”. Korean compound variants, broader morphology, aliases and typo recovery are outside this matcher. The protected Store retains its encrypted projection format. Its FTS adapters use the common matcher's keys for candidate selection. Actual asset verification, seeking and checking access again at original open belong to the resolver and its host integration.
@@ -152,6 +152,25 @@ monitor target and selection coordinate space. The Web adapter decodes the
 matched captured file and reports its actual pixel range, starting at the
 crop's own origin. Screen selection coordinates and image pixels can use
 different units. A derived time or a different captured hash has no target.
+
+### Acquired ContextSet input events
+
+An `observed_input` capture uses a `context_event` anchor. The selection
+retains the event ID, target, coordinate space, raw and mapped clock domains,
+and the observation interval relative to the active ContextSet. The Store
+authenticates the same claimed manifest and its current Source before Core
+matches the exact admitted event. A byte-identical imported manifest lacks
+the stored Collection provenance.
+
+Core requires the canonical observation label `입력 이벤트` for this method.
+User-supplied descriptions can enter the separate correction layer and are
+identified as user correction matches in search.
+
+The `context_event` target carries the original input observation, including
+raw ticks, mapped bounds, admission revision and coordinates. The returned
+interval describes the clock mapping's uncertainty. The observation can be
+opened in an event-only ContextSet. The target describes the saved input
+event and carries no media payload.
 
 ### Standalone photo originals
 
