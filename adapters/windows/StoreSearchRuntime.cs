@@ -12,4 +12,7 @@ public static class StoreSearchRuntime
 
     public static (string Response, byte[]? Original) OpenPhotoOriginal(this ProtectedStore store, string access, string card) =>
         store.ResolvePhotoOriginal(access, card, MemoedCore.ProcessText);
+
+    public static (string Response, byte[]? Original) OpenVideoOriginal(this ProtectedStore store, string access, string card) =>
+        store.ResolveVideoOriginal(access, card, MemoedCore.ProcessText);
 }
