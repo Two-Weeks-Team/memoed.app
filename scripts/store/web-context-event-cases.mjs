@@ -55,9 +55,9 @@ export async function contextEventCases(){
    const runtime=createMemoedSource({core,ports,journal:connection.journal(runId,id,1),clock,clockDomain:domain});
    await runtime.start({runId,clockDomain:domain,startedAtMs:3100,stopAtMs:5000,mutation});return runtime.run();
   };
-  const ingest=async(connection,id,root,anchor,method='observed_input')=>{
+  const ingest=async(connection,id,root,anchor,method='observed_input',body='입력 이벤트')=>{
    const source={...structuredClone(vectors.source),id,ownerId,kind:'capture',origin:'own_capture',original:root.original,
-    content:{...vectors.source.content,body:'합성 입력 이벤트',method,originalSha256:root.original.sha256,anchor}};
+    content:{...vectors.source.content,body,method,originalSha256:root.original.sha256,anchor}};
    const view=await mutate(connection,'ingest-'+id,{type:'ingest',source},root.raw);
    check(view.saved&&view.indexed,'input event was not saved and indexed: '+id);
   };
@@ -74,6 +74,10 @@ export async function contextEventCases(){
   const anchor={kind:'context_event',selection:{eventId:'fixture-down',targetId,coordinateSpace,rawClockDomain:rawDomain,
    clockDomain:domain,startMs:144,endMs:149}};
   await ingest(store,id,root,anchor);
+  const unsupported='fixture-event-unsupported-claim',unsupportedRoot=await capture(unsupported);
+  let rejected;
+  try{await ingest(store,unsupported,unsupportedRoot,anchor,'observed_input','예약 완료 및 녹화 저장');}
+  catch(error){rejected=error;}
   const revoke='fixture-event-revoke',revokeRoot=await capture(revoke);
   await ingest(store,revoke,revokeRoot,anchor);
   const mismatches={
@@ -98,6 +102,17 @@ export async function contextEventCases(){
    event.x===-12&&event.y===34&&event.timing.rawTicks==='9890000123'&&event.timing.lowerMs===2144&&event.timing.upperMs===2149,
   'original event coordinates or raw and mapped clocks changed');
   checks.push(`reopen returns the admitted input only, with coordinates -12/34, raw 9890000123 ns and observed [144,149] ms; manifest ${root.original.sha256}`);
+  const unsupportedQueries=await Promise.all(['예약','녹화'].map(query=>search(store,unsupported,query)));
+  if(!rejected){
+   const claimed=unsupportedQueries[0].result.cards[0],verified=claimed&&await open(store)(unsupportedQueries[0].originalAccess,claimed);
+   throw Error('unsupported input claim was accepted: '+JSON.stringify({
+    cards:unsupportedQueries.flatMap(result=>result.result.cards).map(card=>({matchOrigin:card.matchOrigin,excerpt:card.excerpt})),
+    originalStatus:verified?.status,observedAction:verified?.target?.event.action
+   }));
+  }
+  check(rejected.message==='invalid_field'&&!await store.source(unsupported)&&
+   unsupportedQueries.every(result=>result.result.cards.length===0),'unsupported observation claim remained searchable after reopening');
+  checks.push('reservation and recording claims are rejected as input observations before protected Source storage and indexing');
   for(const name of Object.keys(mismatches)){
    check(absent(await open(store)(...await pick(store,'event-'+name)),'unverified_anchor'),'different input resolved: '+name);
   }
@@ -120,10 +135,11 @@ export async function contextEventCases(){
   }finally{peer.close();}
   checks.push('foreign owner or Source and stale generation are refused before original reads');
   const corrected=await mutate(store,'correct-event',{type:'correct_text',source:await store.source(id),
-   body:'정정한 합성 이벤트',recordedAtMs:1794691000124});
+   body:'정정한 예약 완료 메모',recordedAtMs:1794691000124});
   check(corrected.indexed&&absent(await open(store)(...hit),'stale'),'old revision returned event');
-  const current=await pick(store,id,'정정한');
-  check((await open(store)(...current)).target?.event.eventId==='fixture-down','current correction changed the original event');
+  const current=await pick(store,id,'예약');
+  check(current[1].matchOrigin==='user_correction'&&(await open(store)(...current)).target?.event.eventId==='fixture-down',
+   'current user correction was not separated from the original event');
   for(const [sourceId,entry,snapshot,type] of [[id,root,current,'delete'],[revoke,revokeRoot,await pick(store,revoke),'revoke']]){
    check((await open(store)(...snapshot)).status==='local','removal fixture had no original event');
    const gone=await mutate(store,type+'-'+sourceId,{type,source:await store.source(sourceId),recordedAtMs:1794691000125});

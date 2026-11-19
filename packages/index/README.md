@@ -162,6 +162,10 @@ authenticates the same claimed manifest and its current Source before Core
 matches the exact admitted event. A byte-identical imported manifest lacks
 the stored Collection provenance.
 
+Core requires the canonical observation label `입력 이벤트` for this method.
+User-supplied descriptions can enter the separate correction layer and are
+identified as user correction matches in search.
+
 The `context_event` target carries the original input observation, including
 raw ticks, mapped bounds, admission revision and coordinates. The returned
 interval describes the clock mapping's uncertainty. The observation can be

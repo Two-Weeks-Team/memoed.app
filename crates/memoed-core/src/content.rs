@@ -234,7 +234,7 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
             ContentMethod::ObservedInput,
             EvidenceAnchor::ContextEvent { selection },
             SourceKind::Capture,
-        ) => selection.valid(),
+        ) => selection.valid() && content.body == "입력 이벤트",
         _ => false,
     };
     if !compatible {
