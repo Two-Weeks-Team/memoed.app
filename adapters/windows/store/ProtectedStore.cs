@@ -8,7 +8,7 @@ using System.Text.Encodings.Web;
 namespace Memoed.Store;
 
 [SupportedOSPlatform("windows")]
-public sealed class ProtectedStore : IDisposable
+public sealed partial class ProtectedStore : IDisposable
 {
     internal static readonly JsonSerializerOptions JsonOptions=new(){Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     internal static JsonObject Object(string json)=>JsonNode.Parse(json)?.AsObject()??throw new InvalidOperationException("INVALID_JSON");
@@ -516,26 +516,33 @@ public sealed class ProtectedStore : IDisposable
     public int RotateKey()=>Write(()=>{int next=ActiveKey+1;var key=keys.Key(next,true);CryptographicOperations.ZeroMemory(key);SetMeta("activeKey",next.ToString());return next;});
     public ProjectionIndex ProjectionIndex()=>new(this);
     public SourceJournal Journal(string runId,string sourceId,long generation)=>new(this,Opaque(runId),Opaque(sourceId),generation);
-    internal object? JournalOperation(string operation,string runId,string sourceId,long generation,JsonObject input)
+    internal object? JournalOperation(string operation,string runId,string sourceId,long generation,JsonObject input,bool collection=false)
     {
-        object? Perform()=>JournalLocked(operation,runId,sourceId,generation,input);
+        object? Perform()=>JournalLocked(operation,runId,sourceId,generation,input,collection);
         return operation is "load" or "loadOutcome"?ReadTransaction(Perform):Write(Perform,reservationCount:1);
     }
-    private object? JournalLocked(string operation,string runId,string sourceId,long generation,JsonObject input)
+    private object? JournalLocked(string operation,string runId,string sourceId,long generation,JsonObject input,bool collection)
     {
-        CheckGeneration(generation);Require(RecordSource("journal",runId) is null||RecordSource("journal",runId)==sourceId,"FOREIGN_JOURNAL");var saved=ReadObject("journal",runId);var source=SourceMetadataLocked(sourceId)?.Source;bool dead=TombstoneLocked(sourceId) is not null||(source is not null&&Removed(source));
-        if(saved is not null){var state=saved["state"]!.AsObject();var spec=state["spec"]!;Require(spec["ownerId"]!.GetValue<string>()==OwnerId&&spec["runId"]!.GetValue<string>()==runId&&state["source"]!["id"]!.GetValue<string>()==sourceId,"FOREIGN_JOURNAL");if(dead)Require(SourceJournal.TombstoneJournal(saved,sourceId),"SOURCE_REMOVED");}
+        CheckGeneration(generation);Require(RecordSource("journal",runId) is null||RecordSource("journal",runId)==sourceId,"FOREIGN_JOURNAL");
+        var saved=collection?ReadCollectionRow("journal",runId,sourceId,generation):ReadObject("journal",runId);
+        var source=SourceMetadataLocked(sourceId)?.Source;bool dead=TombstoneLocked(sourceId) is not null||(source is not null&&Removed(source));
+        bool Bound(JsonNode? state) => collection ? runId == sourceId && IsCollectionState(state, runId) :
+            (string?)state?["spec"]?["ownerId"] == OwnerId && (string?)state?["spec"]?["runId"] == runId && (string?)state?["source"]?["id"] == sourceId;
+        if(saved is not null){Require(Bound(saved["state"]),"FOREIGN_JOURNAL");if(dead)Require(!collection&&SourceJournal.TombstoneJournal(saved,sourceId),"SOURCE_REMOVED");}
         if(operation=="load")return saved is null?null:Canonical(saved);
         if(operation=="commit"){
-            var result=input["result"]!.AsObject();var state=result["state"]!;long expected=input["expected"]!.GetValue<long>(),revision=state["revision"]!.GetValue<long>();Require(expected>=0&&revision==expected+1&&state["spec"]!["ownerId"]!.GetValue<string>()==OwnerId&&state["spec"]!["runId"]!.GetValue<string>()==runId&&state["source"]!["id"]!.GetValue<string>()==sourceId,"INVALID_JOURNAL_STATE");if(dead)Require(SourceJournal.TombstoneJournal(result,sourceId),"SOURCE_REMOVED");if((saved?["state"]?["revision"]?.GetValue<long>()??0)!=expected)return false;PutObject("journal",runId,sourceId,revision,result);return true;
+            var result=input["result"]!.AsObject();var state=result["state"]!;long expected=input["expected"]!.GetValue<long>(),revision=state["revision"]!.GetValue<long>();Require(expected>=0&&revision==expected+1&&Bound(state),"INVALID_JOURNAL_STATE");if(dead)Require(!collection&&SourceJournal.TombstoneJournal(result,sourceId),"SOURCE_REMOVED");if((saved?["state"]?["revision"]?.GetValue<long>()??0)!=expected)return false;PutObject("journal",runId,sourceId,revision,result);return true;
         }
         var effect=input["effect"]?.AsObject();var id=Opaque(input["effectId"]?.GetValue<string>()??effect?["id"]?.GetValue<string>()??"");Require(id.StartsWith(runId+":",StringComparison.Ordinal),"FOREIGN_EFFECT");
-        JsonObject? Scoped(string kind){Require(RecordSource(kind,id) is null||RecordSource(kind,id)==sourceId,"FOREIGN_JOURNAL");return ReadObject(kind,id);}
+        JsonObject? Scoped(string kind){if(collection)return ReadCollectionRow(kind,id,sourceId,generation);Require(RecordSource(kind,id) is null||RecordSource(kind,id)==sourceId,"FOREIGN_JOURNAL");return ReadObject(kind,id);}
         if(operation=="claim"){
             long expected=input["expected"]!.GetValue<long>();if(saved?["state"]?["revision"]?.GetValue<long>()!=expected||saved["state"]?["pending"]?["id"]?.GetValue<string>()!=id)return false;if(Scoped("claim") is not null)return false;PutObject("claim",id,sourceId,expected,new(){["runId"]=runId,["effect"]=saved["state"]!["pending"]!.DeepClone()});return true;
         }
         if(operation=="recordOutcome"){
-            var ev=input["event"]!.AsObject();var claim=Scoped("claim");Require(saved is not null&&effect is not null&&ev["effectId"]!.GetValue<string>()==id&&claim?["runId"]?.GetValue<string>()==runId&&Same(claim?["effect"],effect),"UNCLAIMED_OR_DIFFERENT_EFFECT");var record=new JsonObject{["effect"]=effect!.DeepClone(),["event"]=ev.DeepClone()};var old=Scoped("outcome");if(old is not null)Require(Same(old,record),"OUTCOME_CONFLICT");else PutObject("outcome",id,sourceId,1,record);return null;
+            var ev=input["event"]!.AsObject();var claim=Scoped("claim");Require(saved is not null&&effect is not null&&ev["effectId"]!.GetValue<string>()==id&&claim?["runId"]?.GetValue<string>()==runId&&Same(claim?["effect"],effect),"UNCLAIMED_OR_DIFFERENT_EFFECT");var record=new JsonObject{["effect"]=effect!.DeepClone(),["event"]=ev.DeepClone()};var old=Scoped("outcome");
+            if(collection&&(string?)effect!["kind"]=="store_context"&&(string?)ev["type"]=="command_completed"&&(bool?)ev["success"]==true)
+                Require(old is not null,"CONTEXT_OUTCOME_NOT_COMMITTED");
+            if(old is not null)Require(Same(old,record),"OUTCOME_CONFLICT");else PutObject("outcome",id,sourceId,1,record);return null;
         }
         if(operation=="loadOutcome"){
             var record=Scoped("outcome");if(record is null)return null;Require(saved is not null&&record["effect"]?["id"]?.GetValue<string>()==id&&record["event"]?["effectId"]?.GetValue<string>()==id,"FOREIGN_OUTCOME");return record["effect"]?["kind"]?.GetValue<string>()==input["kind"]!.GetValue<string>()?Canonical(record["event"]):null;

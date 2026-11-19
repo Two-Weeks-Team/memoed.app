@@ -184,14 +184,27 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         string @event;
         try { @event = await completion; }
         catch { @event = new JsonObject { ["type"] = "effect_failed", ["effectId"] = id, ["error"] = "unknown" }.ToJsonString(); }
-        await journal.RecordOutcomeAsync(effect.ToJsonString(), @event);
-        await serial.WaitAsync();
+        bool outcomeRecorded = false;
         try
         {
-            operations.Remove(id, out var cancellation); cancellation?.Dispose();
-            if (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed" || (Object(@event)["type"]?.GetValue<string>() == "host_completed" && current?["state"]?["interruptedHostEffectId"]?.GetValue<string>() == id)) await AdvanceAsync(Object(@event));
+            await journal.RecordOutcomeAsync(effect.ToJsonString(), @event);
+            outcomeRecorded = true;
         }
-        finally { serial.Release(); }
+        finally
+        {
+            // A Collection port can durably publish success before the ordinary journal call.
+            // On failure, let the next pump read that outcome once the operation has exited.
+            if (outcomeRecorded || engine == MemoedEngine.Collection)
+            {
+                await serial.WaitAsync();
+                try
+                {
+                    operations.Remove(id, out var cancellation); cancellation?.Dispose();
+                    if (outcomeRecorded && (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed" || (Object(@event)["type"]?.GetValue<string>() == "host_completed" && current?["state"]?["interruptedHostEffectId"]?.GetValue<string>() == id))) await AdvanceAsync(Object(@event));
+                }
+                finally { serial.Release(); }
+            }
+        }
         return true;
     }
     public async Task<string?> RunAsync()

@@ -5,6 +5,13 @@ namespace Memoed.Store;
 [SupportedOSPlatform("windows")]
 public sealed class SourceJournal(ProtectedStore store,string runId,string sourceId,long generation)
 {
+    private readonly bool collection;
+
+    internal SourceJournal(ProtectedStore store, string contextId, long generation) : this(store, contextId, contextId, generation)
+    {
+        collection = true;
+    }
+
     internal static bool TombstoneJournal(JsonObject result,string sourceId)
     {
         bool Source(JsonObject? s)=>s is not null&&s["id"]?.GetValue<string>()==sourceId&&ProtectedStore.Removed(s)&&new[]{"original","content","correction","sourceDeclaredAt"}.All(k=>s[k] is null);
@@ -26,9 +33,10 @@ public sealed class SourceJournal(ProtectedStore store,string runId,string sourc
         if(!receipts.TryGetValue(e[query?"targetKey":"idempotencyKey"]!.GetValue<string>(),out var receipt))return false;
         return ProtectedStore.Same(ev,new JsonObject{["type"]=query?"receipt_found":"receipt",["effectId"]=id,["receipt"]=receipt.DeepClone()});
     }
-    public Task<bool> CommitAsync(long expectedRevision,string result)=>Task.FromResult((bool)store.JournalOperation("commit",runId,sourceId,generation,new(){["expected"]=expectedRevision,["result"]=JsonNode.Parse(result)})!);
-    public Task<bool> ClaimAsync(string effectId,long expectedRevision)=>Task.FromResult((bool)store.JournalOperation("claim",runId,sourceId,generation,new(){["effectId"]=effectId,["expected"]=expectedRevision})!);
-    public Task RecordOutcomeAsync(string effect,string result){store.JournalOperation("recordOutcome",runId,sourceId,generation,new(){["effect"]=JsonNode.Parse(effect),["event"]=JsonNode.Parse(result)});return Task.CompletedTask;}
-    public Task<string?> LoadAsync(string id){ProtectedStore.Require(id==runId,"FOREIGN_RUN");return Task.FromResult(store.JournalOperation("load",runId,sourceId,generation,[]) as string);}
-    public Task<string?> LoadOutcomeAsync(string effectId,string kind)=>Task.FromResult(store.JournalOperation("loadOutcome",runId,sourceId,generation,new(){["effectId"]=effectId,["kind"]=kind}) as string);
+    private object? Operate(string operation, JsonObject input) => store.JournalOperation(operation,runId,sourceId,generation,input,collection);
+    public Task<bool> CommitAsync(long expectedRevision,string result)=>Task.FromResult((bool)Operate("commit",new(){["expected"]=expectedRevision,["result"]=JsonNode.Parse(result)})!);
+    public Task<bool> ClaimAsync(string effectId,long expectedRevision)=>Task.FromResult((bool)Operate("claim",new(){["effectId"]=effectId,["expected"]=expectedRevision})!);
+    public Task RecordOutcomeAsync(string effect,string result){Operate("recordOutcome",new(){["effect"]=JsonNode.Parse(effect),["event"]=JsonNode.Parse(result)});return Task.CompletedTask;}
+    public Task<string?> LoadAsync(string id){ProtectedStore.Require(id==runId,"FOREIGN_RUN");return Task.FromResult(Operate("load",[]) as string);}
+    public Task<string?> LoadOutcomeAsync(string effectId,string kind)=>Task.FromResult(Operate("loadOutcome",new(){["effectId"]=effectId,["kind"]=kind}) as string);
 }
