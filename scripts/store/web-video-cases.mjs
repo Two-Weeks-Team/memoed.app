@@ -60,6 +60,11 @@ export async function videoOriginalCases(){
   const wasm=await import('/target/web-pkg/memoed_wasm.js');await wasm.default();
   const core=createMemoedCore(wasm),vectors=await fetch('/target/store-vectors.json').then(r=>r.json());
   check(await sha(clip)===clipHash,'preserved video fixture changed');
+  // Synthetic yellow 160×90 VP9 at 30000/1001 fps. ffprobe reports
+  // adjacent PTS 968/1001 ms and 1969/2002 ms in this exact original.
+  const fractional=new Uint8Array(await (await fetch('/scripts/store/fixtures/video-pts-rounding.webm')).arrayBuffer());
+  const fractionalHash='d6179f0723b0e20f3c0590fcd6e6ab1d9f774d47c4f6315fa9b46e8c42ed2e05';
+  check(await sha(fractional)===fractionalHash,'millisecond rounding fixture changed');
   store=await openProtectedStore({database,ownerId});await store.recover(authority);
   const mutate=async(runId,mutation,original=async()=>clip)=>{
    const {id,sourceEpoch}=mutation.source;
@@ -77,6 +82,7 @@ export async function videoOriginalCases(){
   };
   const anchor=atMs=>({kind:'video_presentation',atMs});
   for(const time of [0,1000,1500,2000,3000,3001])await ingest('sample-'+time,anchor(time));
+  for(const time of [1001,1002,2002])await ingest('fractional-'+time,anchor(time),fractional);
   await ingest('sample-revoke',anchor(2000));
   await ingest('sample-frame-fingerprint',{kind:'frame',atMs:2000,
    frameSha256:'469cf65d3ac998c4433b8b33bb36cbd1ea33e8637a891e1db0809485b9f16489'});
@@ -100,6 +106,27 @@ export async function videoOriginalCases(){
    index===channel||index===3||value<rgba[channel]/2)),
   'fixture seeks did not resolve distinguishable red/green/blue frames: '+JSON.stringify(colors));
   checks.push('reopen resolves 0/1/2-second WebM frames with RGB samples '+JSON.stringify(colors));
+  const prototype=HTMLVideoElement.prototype,observe=prototype.requestVideoFrameCallback,rounding=[];
+  let observed;
+  prototype.requestVideoFrameCallback=function(callback){
+   return observe.call(this,(now,metadata)=>{
+    observed.push({seekSeconds:this.currentTime,presentedSeconds:metadata.mediaTime});
+    callback(now,metadata);
+   });
+  };
+  try{
+   for(const atMs of [1001,2002,1002]){
+    observed=[];
+    const opened=await open(...await pick('fractional-'+atMs));
+    rounding.push({atMs,status:opened.status,targetAtMs:opened.target?.atMs,
+     sha256:opened.bytes&&await sha(opened.bytes),observed:observed.at(-1)});
+   }
+  }finally{prototype.requestVideoFrameCallback=observe;}
+  check(rounding.slice(0,2).every(r=>r.status==='local'&&r.targetAtMs===r.atMs&&r.sha256===fractionalHash&&
+   r.observed?.presentedSeconds===r.atMs/1000)&&rounding[2].status==='unverified_anchor'&&
+   !rounding[2].targetAtMs&&!rounding[2].sha256&&rounding[2].observed?.presentedSeconds===1.001,
+  'exact and inter-frame millisecond observations differ: '+JSON.stringify(rounding));
+  checks.push('actual WebM millisecond boundary observations '+JSON.stringify(rounding));
   for(const id of ['sample-1500','sample-3000','sample-3001','sample-frame-fingerprint','sample-asset-as-frame','sample-unsupported-container','sample-truncated-webm']){
    check(absent(await open(...await pick(id)),'unverified_anchor'),'unsupported or unverified video anchor opened: '+id);
   }
@@ -131,7 +158,6 @@ export async function videoOriginalCases(){
   const reopen=createProtectedOriginalResolver({store,wasm});
   check(absent(await reopen(...current),'denied'),'reopen resurrected a removed video');
   checks.push('correction stales an old video card; deletion and revocation purge the asset and remain closed after reopening');
-  const prototype=HTMLVideoElement.prototype,observe=prototype.requestVideoFrameCallback;
   const presented=Promise.withResolvers(),release=Promise.withResolvers();
   prototype.requestVideoFrameCallback=function(callback){
    return observe.call(this,(now,metadata)=>{

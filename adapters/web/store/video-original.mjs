@@ -2,6 +2,8 @@ const EBML_HEADER=[0x1a,0x45,0xdf,0xa3];
 const DOC_TYPE=0x4282;
 const WEBM=[0x77,0x65,0x62,0x6d];
 const FRAME_WAIT_MS=4000;
+const SEEK_BIAS_MS=0.0005;
+const TIME_ROUNDOFF_MS=0.000001;
 
 function vint(bytes,offset,limit,size){
  const lead=bytes[offset];
@@ -66,10 +68,14 @@ export async function videoTarget(bytes,atMs){
   if(!first||!Number.isFinite(durationMs)||atMs>=durationMs||!video.videoWidth||!video.videoHeight)return null;
   // The initial frame is observed before any seek, so a fresh callback
   // paired with seeked reports which frame the requested position displays.
-  const frame=atMs===0?first:await observeFrame(video,()=>{video.currentTime=atMs/1000;},true);
-  // Nanosecond tolerance covers only the browser seconds-to-ms conversion.
-  if(!frame||!(Math.abs(frame.mediaTime*1000-atMs)<0.000001)||
-   !(Math.abs(video.currentTime*1000-atMs)<0.000001))return null;
+  // Half a microsecond prevents binary seconds rounding down to the prior
+  // tick when Chromium converts the requested seek to whole microseconds.
+  const seekMs=atMs===0?0:Math.min(atMs+SEEK_BIAS_MS,durationMs);
+  const frame=atMs===0?first:await observeFrame(video,()=>{video.currentTime=seekMs/1000;},true);
+  const positionMs=video.currentTime*1000;
+  // The displayed frame still has to match the stored PTS to one nanosecond.
+  if(!frame||!(Math.abs(frame.mediaTime*1000-atMs)<TIME_ROUNDOFF_MS)||
+   !(positionMs>=atMs-TIME_ROUNDOFF_MS&&positionMs<=seekMs+TIME_ROUNDOFF_MS))return null;
   return {kind:'video',mimeType:'video/webm',atMs,durationMs};
  }catch{return null;}
  finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
