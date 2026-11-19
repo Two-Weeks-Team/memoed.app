@@ -3,9 +3,8 @@ package co.twoweeks.memoed.store
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
-import java.io.ByteArrayInputStream
-import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.json.JSONObject
 import kotlin.math.abs
 
@@ -26,12 +25,7 @@ internal fun photoTarget(raw: ByteArray, selection: Any?): JSONObject? {
     if (bounds.outMimeType != "image/jpeg" || width !in 1..MaxPhotoEdge || height !in 1..MaxPhotoEdge ||
         width.toLong() * height > MaxPhotoPixels) return null
 
-    val orientation = try {
-        val exif = ExifInterface(ByteArrayInputStream(raw))
-        if (exif.getAttribute(ExifInterface.TAG_ORIENTATION) == null) 1
-        else exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0)
-    } catch (_: IOException) { return null }
-    if (orientation !in 1..8) return null
+    val orientation = jpegOrientation(raw) ?: return null
     val transposed = orientation >= 5
     val rasterWidth = if (transposed) height else width
     val rasterHeight = if (transposed) width else height
@@ -65,6 +59,57 @@ internal fun photoTarget(raw: ByteArray, selection: Any?): JSONObject? {
     } finally { sample.recycle() }
     return obj("kind" to "photo", "mimeType" to "image/jpeg", "orientation" to "from-image", "coordinateSpace" to "oriented_image_pixels",
         "rasterWidth" to rasterWidth, "rasterHeight" to rasterHeight, "pixelRange" to range)
+}
+
+private val ExifSignature = byteArrayOf(0x45, 0x78, 0x69, 0x66, 0, 0)
+
+// Android 8's framework ExifInterface requires a 5,000-byte signature probe.
+// Read only the primary IFD in the bounded JPEG APP1 segment, including on newer versions.
+private fun jpegOrientation(raw: ByteArray): Int? {
+    var offset = 2
+    var orientation: Int? = null
+    while (offset < raw.size) {
+        if (raw[offset] != 0xff.toByte()) return null
+        while (offset < raw.size && raw[offset] == 0xff.toByte()) offset++
+        if (offset >= raw.size) return null
+        val marker = raw[offset++].toInt() and 0xff
+        if (marker == 0xda) return orientation ?: 1
+        if (marker !in 0xc0..0xfe || marker in 0xd0..0xd9 || offset + 2 > raw.size) return null
+        val size = ((raw[offset].toInt() and 0xff) shl 8) or (raw[offset + 1].toInt() and 0xff)
+        if (size < 2 || size > raw.size - offset) return null
+        val body = offset + 2
+        if (marker == 0xe1 && size >= 2 + ExifSignature.size && ExifSignature.indices.all { raw[body + it] == ExifSignature[it] }) {
+            if (orientation != null) return null
+            val tiff = ByteBuffer.wrap(raw, body + ExifSignature.size, size - 2 - ExifSignature.size).slice()
+            orientation = primaryExifOrientation(tiff) ?: return null
+        }
+        offset += size
+    }
+    return null
+}
+
+private fun primaryExifOrientation(tiff: ByteBuffer): Int? {
+    if (tiff.limit() < 8) return null
+    tiff.order(when (tiff.getShort(0).toInt()) {
+        0x4d4d -> ByteOrder.BIG_ENDIAN
+        0x4949 -> ByteOrder.LITTLE_ENDIAN
+        else -> return null
+    })
+    if (tiff.getShort(2).toInt() != 42) return null
+    val directory = tiff.getInt(4)
+    if (directory !in 8..(tiff.limit() - 6)) return null
+    val count = tiff.getShort(directory).toInt() and 0xffff
+    val first = directory + 2
+    if (count > (tiff.limit() - first - 4) / 12) return null
+    var orientation: Int? = null
+    repeat(count) { entry ->
+        val offset = first + 12 * entry
+        if (tiff.getShort(offset).toInt() == 0x0112) {
+            if (orientation != null || tiff.getShort(offset + 2).toInt() != 3 || tiff.getInt(offset + 4) != 1) return null
+            orientation = tiff.getShort(offset + 8).toInt().takeIf { it in 1..8 } ?: return null
+        }
+    }
+    return orientation ?: 1
 }
 
 internal fun orientPhotoSample(bitmap: Bitmap, orientation: Int): Bitmap {

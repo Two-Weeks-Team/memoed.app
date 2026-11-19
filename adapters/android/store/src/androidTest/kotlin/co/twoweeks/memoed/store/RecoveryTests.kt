@@ -180,6 +180,7 @@ class RecoveryTests : InstrumentationTestCase() {
             assertJson(rect, preflight.getJSONObject("pixelRange"))
             assertPhotoTarget(store.openPhotoOriginal(access, card, ::core), raw, rect)
             assertPhotoOrientation(raw)
+            assertPhotoExifVariants(raw, rect)
 
             for (invalid in listOf(tooWide, truncated)) {
                 val selection = hit(invalid)
@@ -236,7 +237,7 @@ class RecoveryTests : InstrumentationTestCase() {
     }
 
     private fun assertPhotoTarget(opened: PhotoOriginalResolution, raw: ByteArray, rect: JSONObject) {
-        assertTrue(opened.original?.contentEquals(raw) == true)
+        assertTrue(opened.response, opened.original?.contentEquals(raw) == true)
         val result = JSONObject(opened.response).getJSONObject("result")
         assertEquals("local", result.getString("status"))
         val target = result.getJSONObject("target")
@@ -270,6 +271,20 @@ class RecoveryTests : InstrumentationTestCase() {
                 assertTrue(android.graphics.Color.red(right) > 240 && android.graphics.Color.blue(right) < 16)
             } finally { if (oriented !== raster) oriented.recycle() }
         } finally { raster.recycle() }
+    }
+
+    private fun assertPhotoExifVariants(raw: ByteArray, rect: JSONObject) {
+        // This synthetic fixture has a 36-byte APP1 segment at offset 20.
+        val withoutExif = raw.copyOfRange(0, 20) + raw.copyOfRange(56, raw.size)
+        val originalRaster = requireNotNull(photoTarget(withoutExif, null))
+        assertEquals(16, originalRaster.getInt("rasterWidth"))
+        assertEquals(8, originalRaster.getInt("rasterHeight"))
+        assertJson(obj("x" to 0, "y" to 0, "width" to 16, "height" to 8), originalRaster.getJSONObject("pixelRange"))
+        val littleEndian = byteArrayOf(0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0)
+        val converted = raw.copyOf().apply { littleEndian.copyInto(this, destinationOffset = 30) }
+        assertJson(requireNotNull(photoTarget(raw, rect)), requireNotNull(photoTarget(converted, rect)))
+        val invalid = raw.copyOf().apply { this[49] = 0 }
+        assertNull(photoTarget(invalid, rect))
     }
 
     private fun indexSteps(vectors: JSONObject, scenario: Int) =

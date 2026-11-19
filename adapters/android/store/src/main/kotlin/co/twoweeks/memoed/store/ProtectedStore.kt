@@ -501,11 +501,9 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         requireStore(access.toByteArray().size <= 65_536 && card.toByteArray().size <= 4 * 1024 * 1024, "INVALID_ORIGINAL_SELECTION")
         val json = JSONObject(access)
         val originalCard = JSONObject(card)
-        val generation = when (val value = json.opt("generation")) {
-            is Int -> value.toLong()
-            is Long -> value
-            else -> throw StoreException("INVALID_ORIGINAL_SELECTION")
-        }
+        val value = json.opt("generation")
+        requireStore(value is Int || value is Long, "INVALID_ORIGINAL_SELECTION")
+        val generation = (value as Number).toLong()
         requireStore(generation in 1..9_007_199_254_740_991L, "INVALID_ORIGINAL_SELECTION")
         val selection = PhotoRequest(opaque(json.getString("ownerId")), opaque(originalCard.getString("sourceId")), generation, originalCard)
         val selected = withCurrentPhoto(selection, processCore, { SelectedPhoto(it) }) { original, range ->
