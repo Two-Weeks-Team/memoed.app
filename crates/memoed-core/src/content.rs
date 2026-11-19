@@ -53,11 +53,31 @@ pub enum EvidenceAnchor {
         at_ms: u32,
         frame_sha256: String,
     },
+    /// A region of the original photo after applying its image orientation.
+    PhotoRegion {
+        rect: PhotoPixelRect,
+    },
     UserCorrection {
         correction_revision: u64,
         base_content_revision: u64,
         original_anchor: Box<EvidenceAnchor>,
     },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhotoPixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+impl PhotoPixelRect {
+    fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.x.checked_add(self.width).is_some()
+            && self.y.checked_add(self.height).is_some()
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -129,6 +149,7 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
                     EvidenceAnchor::Frame { frame_sha256, .. },
                     SourceKind::Photo | SourceKind::Video | SourceKind::Capture,
                 ) => hash_valid(frame_sha256),
+                (EvidenceAnchor::PhotoRegion { rect }, SourceKind::Photo) => rect.valid(),
                 _ => false,
             };
             *correction_revision > 0
@@ -167,6 +188,9 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
             EvidenceAnchor::Frame { frame_sha256, .. },
             SourceKind::Photo | SourceKind::Video | SourceKind::Capture,
         ) => hash_valid(frame_sha256),
+        (ContentMethod::Ocr, EvidenceAnchor::PhotoRegion { rect }, SourceKind::Photo) => {
+            rect.valid()
+        }
         _ => false,
     };
     if !compatible {

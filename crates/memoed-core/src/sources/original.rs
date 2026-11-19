@@ -5,7 +5,8 @@ use super::{
 };
 use crate::collection::CaptureRegion;
 use crate::{
-    CoreResult, ErrorCode, MAX_INPUT_BYTES, SourceKind, content::EvidenceAnchor, content::sha256,
+    CoreResult, ErrorCode, MAX_INPUT_BYTES, SourceKind,
+    content::{EvidenceAnchor, PhotoPixelRect, sha256},
 };
 use serde::Serialize;
 
@@ -22,6 +23,9 @@ pub enum OriginalResolution {
     Missing,
     UnverifiedAnchor,
     VerificationRequired,
+    PhotoOriginalRequired {
+        pixel_range: Option<PhotoPixelRect>,
+    },
     ContextMemberRequired {
         handle: String,
         bytes: u64,
@@ -65,9 +69,8 @@ pub enum OriginalTarget {
 }
 
 /// Hosts hold the same Store read boundary for preflight, decryption and the
-/// second evaluation. VerificationRequired is an internal instruction to read
-/// the original, never an open target. Neither the card nor the original is
-/// an authority snapshot.
+/// media verification. The required statuses instruct the Store to read or
+/// verify an original. Neither the card nor the original is an authority snapshot.
 pub fn resolve_original(
     owner_id: &str,
     expected_generation: u64,
@@ -110,6 +113,18 @@ pub fn resolve_original(
         OriginalAvailability::Missing => return Ok(OriginalResolution::Missing),
         OriginalAvailability::Local => {}
     }
+    if source.kind == SourceKind::Photo {
+        let pixel_range = match &content.anchor {
+            EvidenceAnchor::PhotoRegion { rect } => Some(*rect),
+            EvidenceAnchor::Frame {
+                at_ms: 0,
+                frame_sha256,
+            } if *frame_sha256 == original.sha256 => None,
+            _ => return Ok(OriginalResolution::UnverifiedAnchor),
+        };
+        verify_media_card(source, card)?;
+        return Ok(OriginalResolution::PhotoOriginalRequired { pixel_range });
+    }
     if matches!(
         (&content.anchor, &source.kind, source.origin),
         (
@@ -118,14 +133,7 @@ pub fn resolve_original(
             SourceOrigin::OwnCapture
         )
     ) {
-        let match_origin = if source.correction.is_some() {
-            SearchMatchOrigin::UserCorrection
-        } else {
-            SearchMatchOrigin::Extraction
-        };
-        if card.match_origin != match_origin || card.original_text_range.is_some() {
-            return Err(ErrorCode::OriginalMismatch.into());
-        }
+        verify_media_card(source, card)?;
         // A frame can belong to an ordinary capture. Let the Store establish
         // ContextSet provenance before applying the manifest input bound.
         if original.bytes > MAX_INPUT_BYTES as u64
@@ -181,6 +189,18 @@ pub fn resolve_original(
             quote: quote.into(),
         },
     })
+}
+
+fn verify_media_card(source: &SourceDescriptor, card: &SourceSearchCard) -> CoreResult<()> {
+    let match_origin = if source.correction.is_some() {
+        SearchMatchOrigin::UserCorrection
+    } else {
+        SearchMatchOrigin::Extraction
+    };
+    if card.match_origin != match_origin || card.original_text_range.is_some() {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    Ok(())
 }
 
 fn verify_bytes(original: &super::OriginalDescriptor, text: &str) -> CoreResult<()> {
