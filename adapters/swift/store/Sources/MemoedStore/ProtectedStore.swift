@@ -43,6 +43,17 @@ struct Row: Codable {
     var nonce: Data; var ciphertext: Data
 }
 
+enum StorePayloadLimit {
+    case standard, capturedImage
+
+    var bytes: Int {
+        switch self {
+        case .standard: return 64 * 1024 * 1024
+        case .capturedImage: return 100 * 1024 * 1024
+        }
+    }
+}
+
 func readBoundedOriginalEnvelope(_ url: URL, maximumBytes: Int) throws -> Data {
     let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { throw StoreError.missingOriginal }
@@ -277,9 +288,10 @@ public final class ProtectedStore: @unchecked Sendable {
     private func identity(_ row: Row) throws -> Data {
         try bytes(["format":1,"keyVersion":row.keyVersion,"ownerId":ownerID,"kind":row.kind,"id":row.id,"sourceId":row.source,"rowRevision":row.revision,"generation":row.generation])
     }
-    func seal(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data) throws -> Row {
+    func seal(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data,
+              limit: StorePayloadLimit = .standard) throws -> Row {
         try opaque(id); try opaque(source)
-        guard revision > 0, payload.count <= 64*1024*1024, let nonce = noncePool.popLast() else { throw StoreError.nonceExhausted }
+        guard revision > 0, payload.count <= limit.bytes, let nonce = noncePool.popLast() else { throw StoreError.nonceExhausted }
         var row = Row(kind:kind,id:id,source:source,revision:revision,generation:try generationLocked(),keyVersion:writeKeyVersion,nonce:nonce,ciphertext:Data())
         let box = try AES.GCM.seal(payload,using:keys.key(version:row.keyVersion,create:false),nonce:AES.GCM.Nonce(data:nonce),authenticating:identity(row))
         row.ciphertext = box.ciphertext + box.tag; return row
@@ -359,14 +371,14 @@ public final class ProtectedStore: @unchecked Sendable {
         return try unseal(file)
     }
     public func stagedOriginal(handle: String) throws -> Data? { try snapshot { try opaque(handle); if let row = try stored("media",handle), try tombstoneLocked(row.source) != nil { throw StoreError.removed }; return try originalLocked(handle) } }
-    func stage(_ sourceID: String, _ handle: String, _ data: Data) throws {
+    func stage(_ sourceID: String, _ handle: String, _ data: Data, limit: StorePayloadLimit = .standard) throws {
         try opaque(sourceID); try opaque(handle); guard !data.isEmpty else { throw StoreError.invalidInput }
         if let source = try sourceLocked(sourceID), removed(source) { throw StoreError.removed }
         if try tombstoneLocked(sourceID) != nil { throw StoreError.removed }
         if let existing = try stored("media",handle) {
             guard existing.source == sourceID, try originalLocked(handle) == data else { throw StoreError.conflict }; return
         }
-        let row = try seal("original",handle,source:sourceID,revision:1,payload:data)
+        let row = try seal("original",handle,source:sourceID,revision:1,payload:data,limit:limit)
         let temporary = root.appendingPathComponent("Media").appendingPathComponent(UUID().uuidString + ".tmp")
         let fd = Darwin.open(temporary.path,O_WRONLY | O_CREAT | O_EXCL,0o600)
         guard fd >= 0 else { throw StoreError.missingOriginal }

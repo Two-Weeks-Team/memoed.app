@@ -224,10 +224,17 @@ public actor MemoedRuntime {
         let event: Data
         do { event = try await task.value }
         catch { event = try bytes(["type": "effect_failed", "effectId": id, "error": "unknown"]) }
-        try await journal.recordOutcome(effect: effect, event: event)
+        let recordingError: (any Error)?
+        do {
+            try await journal.recordOutcome(effect: effect, event: event)
+            recordingError = nil
+        } catch { recordingError = error }
         // Persist late outcomes without publishing them into a newer/cancelled state.
         await lock(); defer { unlock() }
         operations.removeValue(forKey: id)
+        // A completed effect may already have committed a durable outcome with
+        // its Store write. Let the next run reconcile it even after this error.
+        if let recordingError { throw recordingError }
         let pending = try current.flatMap { try object($0)["state"] as? [String: Any] }?["pending"] as? [String: Any]
         let eventType = try object(event)["type"] as? String
         let state = try current.flatMap { try object($0)["state"] as? [String: Any] }

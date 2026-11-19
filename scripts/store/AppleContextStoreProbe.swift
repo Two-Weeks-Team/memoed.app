@@ -1,7 +1,9 @@
 import CryptoKit
 import CSQLite
 import Foundation
+import ImageIO
 import MemoedStore
+import zlib
 
 private typealias Object = [String: Any]
 private enum ProbeError: Error { case expected(String), interrupted }
@@ -44,19 +46,23 @@ private final class Clock: @unchecked Sendable {
 
 private actor Acquisition: MemoedPorts {
     let clock: Clock
+    let frame: Data?
     private(set) var start: String?
     private(set) var calls = 0
-    init(_ clock: Clock) { self.clock = clock }
+    init(_ clock: Clock, frame: Data? = nil) { self.clock = clock; self.frame = frame }
     func authority() throws -> Data {
-        try bytes(["ownerId":owner,"scopeDigest":scope,"permissionEpoch":7,"targets":[],
-                   "audioAllowed":true,"imagesAllowed":false,"eventsAllowed":false,"observedAtMs":clock.now(),"revoked":false])
+        try bytes(["ownerId":owner,"scopeDigest":scope,"permissionEpoch":7,"targets":frame == nil ? [] : ["fixture-screen"],
+                   "audioAllowed":true,"imagesAllowed":frame != nil,"eventsAllowed":false,"observedAtMs":clock.now(),"revoked":false])
     }
     func execute(effect: Data, context: MemoedExecutionContext) throws -> Data {
         let command = try object(effect)
         let kind = try needed(command["kind"] as? String,"acquisition command kind")
         let id = try needed(command["id"] as? String,"acquisition command ID")
-        try require(kind == "start_acquisition" || kind == "stop_acquisition", "unexpected acquisition command")
         calls += 1
+        if kind == "capture_frame", let frame {
+            return try bytes(["type":"frame_received","effectId":id,"asset":object(frame)])
+        }
+        try require(kind == "start_acquisition" || kind == "stop_acquisition", "unexpected acquisition command")
         if kind == "start_acquisition" { start = id }
         return try bytes(["type":"command_completed","effectId":id,"success":true,"receiptId":"fixture-" + kind])
     }
@@ -80,20 +86,29 @@ private actor Originals {
     }
 }
 
-private struct InterruptedJournal: MemoedJournal {
+private actor InterruptedJournal: MemoedJournal {
     let journal: SourceJournal
     let beforeOutcome: Bool
+    private var interrupted = false
+
+    init(journal: SourceJournal, beforeOutcome: Bool) { self.journal = journal; self.beforeOutcome = beforeOutcome }
 
     func commit(expectedRevision: UInt64, result: Data) async throws -> Bool {
-        if !beforeOutcome, (try object(result)["view"] as? Object)?["saved"] as? Bool == true { throw ProbeError.interrupted }
+        if !beforeOutcome, !interrupted, (try object(result)["view"] as? Object)?["saved"] as? Bool == true {
+            interrupted = true
+            throw ProbeError.interrupted
+        }
         return try await journal.commit(expectedRevision:expectedRevision,result:result)
     }
     func claim(effectID: String, expectedRevision: UInt64) async throws -> Bool {
         try await journal.claim(effectID:effectID,expectedRevision:expectedRevision)
     }
     func recordOutcome(effect: Data, event: Data) async throws {
-        if beforeOutcome, try object(effect)["kind"] as? String == "store_context",
-           try object(event)["success"] as? Bool == true { throw ProbeError.interrupted }
+        if beforeOutcome, !interrupted, try object(effect)["kind"] as? String == "store_context",
+           try object(event)["success"] as? Bool == true {
+            interrupted = true
+            throw ProbeError.interrupted
+        }
         try await journal.recordOutcome(effect:effect,event:event)
     }
     func load(runID: String) async throws -> Data? { try await journal.load(runID:runID) }
@@ -127,6 +142,12 @@ private actor ObservedPorts: MemoedPorts {
 }
 
 @main struct AppleContextStoreProbe {
+    private static func spec(_ id: String, images: Bool = false) -> Object {
+        ["runId":id,"ownerId":owner,"clockDomain":clockDomain,"pressedAtMs":1000,"stopAtMs":10000,
+         "scopeDigest":scope,"permissionEpoch":7,"targets":images ? ["fixture-screen"] : [],
+         "audioAllowed":true,"imagesAllowed":images,"eventsAllowed":false]
+    }
+
     private static func wav(_ sample: Int16) -> Data {
         func little<T: FixedWidthInteger>(_ value: T) -> Data {
             withUnsafeBytes(of:value.littleEndian) { Data($0) }
@@ -153,8 +174,8 @@ private actor ObservedPorts: MemoedPorts {
         return try object(needed(await runtime.run(),"Source view"))
     }
 
-    private static func exercise(_ vectors: URL, beforeOutcome: Bool) async throws -> Object {
-        let mode = beforeOutcome ? "before-outcome" : "before-state"
+    private static func exercise(_ vectors: URL, beforeOutcome: Bool, sameRuntime: String? = nil) async throws -> Object {
+        let mode = sameRuntime ?? (beforeOutcome ? "before-outcome" : "before-state")
         let id = "context-" + mode, root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-context-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let keys = Keys(), clock = Clock(), first = wav(32), last = wav(64)
@@ -168,9 +189,7 @@ private actor ObservedPorts: MemoedPorts {
         let observed = ObservedPorts(delegate:ports,journal:journal)
         let runtime = MemoedRuntime(core:MemoedNative.process,ports:observed,journal:InterruptedJournal(journal:journal,beforeOutcome:beforeOutcome),
                                     engine:.collection,clockDomain:clockDomain,clock:clock.now)
-        let spec: Object = ["runId":id,"ownerId":owner,"clockDomain":clockDomain,"pressedAtMs":1000,"stopAtMs":10000,
-                            "scopeDigest":scope,"permissionEpoch":7,"targets":[],"audioAllowed":true,"imagesAllowed":false,"eventsAllowed":false]
-        _ = try await runtime.start(spec:bytes(spec))
+        _ = try await runtime.start(spec:bytes(spec(id)))
         clock.at(2000); _ = try await runtime.send(event:bytes(["type":"tick"])); _ = try await runtime.run()
         let started = try needed(await acquisition.start,"Core start claim")
         for (name,raw,start,end) in [("chunk-first",first,2075,2325),("chunk-last",last,2575,2825)] {
@@ -196,6 +215,17 @@ private actor ObservedPorts: MemoedPorts {
         let handle = try needed(rootDescriptor["handle"] as? String,"original manifest handle")
         try require(rootDescriptor["sha256"] as? String == hash(raw) && receipt["receiptId"] as? String == handle &&
                     receipt["success"] as? Bool == true && store.stagedOriginal(handle:handle) == raw,"exact manifest and durable receipt")
+        if let sameRuntime {
+            let reads = await originals.reads, calls = await acquisition.calls
+            let result: Data
+            if sameRuntime == "same-run" { result = try needed(await runtime.run(),"same run view") }
+            else { result = try await runtime.refresh() }
+            let view = try object(result)
+            let readsAfter = await originals.reads, callsAfter = await acquisition.calls, saves = await observed.saves
+            try require(view["saved"] as? Bool == true && readsAfter == reads && callsAfter == calls && saves == 3,
+                        "\(sameRuntime) after durable outcome stayed \(view["phase"] ?? "missing"); saves \(saves) reads \(readsAfter) capture \(callsAfter)")
+            return ["recovered":sameRuntime,"reexecutions":readsAfter - reads + callsAfter - calls,"saved":true]
+        }
         try store.close()
 
         let reopened = try ProtectedStore(root:root,ownerID:owner,keys:keys)
@@ -251,9 +281,80 @@ private actor ObservedPorts: MemoedPorts {
                 "firstSha256":hash(first),"lastSha256":hash(last)]
     }
 
-    private static func run(_ vectors: URL) async throws -> Object {
+    private static func largePNG() throws -> Data {
+        let base = try needed(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAGklEQVR4nGP8z0AaYGIYdBoYGRhI88Ug9AMAUtoCDdb3DUwAAAAASUVORK5CYII="),"synthetic PNG")
+        let end = 12, textLength = 64 * 1024 * 1024
+        var text = Data("tEXtsynthetic\0".utf8)
+        text.append(Data(repeating:120,count:textLength + 4 - text.count))
+        let crc = text.withUnsafeBytes { raw in crc32(0,raw.bindMemory(to:UInt8.self).baseAddress,uInt(raw.count)) }
+        func big(_ value: UInt32) -> Data { withUnsafeBytes(of:value.bigEndian) { Data($0) } }
+        return base.dropLast(end) + big(UInt32(textLength)) + text + big(UInt32(crc)) + base.suffix(end)
+    }
+
+    private static func mixed() async throws -> Object {
+        let id = "context-mixed-media", root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-mixed-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = Keys(), clock = Clock(), image = try largePNG(), audio = wav(32)
+        let imageHandle = id + "-large-png", audioHandle = id + "-audio", imageHash = hash(image), audioHash = hash(audio)
+        let store = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? store.close() }
+        try recover(store)
+        do {
+            try store.putOriginal(sourceID:"ordinary-cap",handle:"ordinary-cap",bytes:image)
+            throw ProbeError.expected("ordinary original exceeded the existing 64 MiB limit")
+        } catch StoreError.nonceExhausted { }
+        let frame = try bytes(["assetId":"large-image","handle":imageHandle,"sha256":imageHash,"bytes":image.count,"mimeType":"image/png",
+                               "timing":["rawClockDomain":clockDomain,"rawTicks":"2210","rawUnit":"ms","mappingId":"fixture-image-map",
+                                         "mappedClockDomain":clockDomain,"verified":true,"lowerMs":2210,"upperMs":2210]])
+        let acquisition = Acquisition(clock,frame:frame), journal = try store.collectionJournal(contextID:id,generation:1)
+        let ports = MemoedCollectionStorePorts(store:store,contextID:id,generation:1,acquisition:acquisition) { handle in
+            if handle == imageHandle { return image }
+            if handle == audioHandle { return audio }
+            return nil
+        }
+        let observed = ObservedPorts(delegate:ports,journal:journal)
+        let runtime = MemoedRuntime(core:MemoedNative.process,ports:observed,journal:journal,engine:.collection,clockDomain:clockDomain,clock:clock.now)
+        _ = try await runtime.start(spec:bytes(spec(id,images:true)))
+        clock.at(2000); _ = try await runtime.send(event:bytes(["type":"tick"])); _ = try await runtime.run()
+        let started = try needed(await acquisition.start,"mixed start claim")
+        clock.at(2200); _ = try await runtime.send(event:bytes(["type":"request_frame","targetId":"fixture-screen"]))
+        clock.at(2220); _ = try await runtime.run()
+        clock.at(2400)
+        let audioAsset: Object = ["assetId":"mixed-audio","handle":audioHandle,"sha256":audioHash,"bytes":audio.count,"mimeType":"audio/wav",
+                                  "timing":["rawClockDomain":clockDomain,"rawTicks":"2100","rawUnit":"ms","mappingId":"fixture-audio-map",
+                                            "mappedClockDomain":clockDomain,"verified":true,"lowerMs":2100,"upperMs":2350]]
+        _ = try await runtime.send(event:bytes(["type":"audio_received","startEffectId":started,"asset":audioAsset]))
+        clock.at(2500); _ = try await runtime.send(event:bytes(["type":"release"]))
+        let view = try object(needed(await runtime.run(),"mixed Collection view"))
+        let effect = try object(needed(await observed.latest,"mixed StoreContext"))
+        let manifest = try needed(effect["manifest"] as? Object,"Core admitted mixed manifest")
+        let images = try needed(manifest["images"] as? [Object],"Core admitted images")
+        let admitted = (images.first?["asset"] as? Object)?["bytes"] as? Int
+        try require(admitted == image.count && (manifest["audio"] as? [Object])?.count == 1,"Core must admit both originals")
+        try require(view["saved"] as? Bool == true && store.contextOriginal(contextID:id) != nil,
+                    "Core admitted \(admitted ?? 0)-byte PNG with WAV; mixed save phase \(view["phase"] ?? "missing")")
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        let readImage = try needed(reopened.stagedOriginal(handle:imageHandle),"reopened admitted PNG")
+        let readAudio = try needed(reopened.stagedOriginal(handle:audioHandle),"reopened admitted WAV")
+        try require(readImage.count == image.count && hash(readImage) == imageHash && readAudio == audio && hash(readAudio) == audioHash,
+                    "mixed recovered byte length and hashes")
+        let decoded = CGImageSourceCreateWithData(readImage as CFData,nil).flatMap { CGImageSourceCreateImageAtIndex($0,0,nil) }
+        try require(decoded?.width == 16 && decoded?.height == 8,"actual ImageIO decodes the synthetic PNG pixels")
+        let gate = try object(MemoedNative.processOriginal(bytes(["schemaVersion":1,"operation":"audio_gate","wav":[]]),readAudio))
+        try require((gate["result"] as? Object)?["sampleCount"] as? Int == 4000,"mixed reopened WAV sample count")
+        return ["imageBytes":readImage.count,"imageSha256":imageHash,"wavBytes":readAudio.count,"wavSha256":audioHash,"samples":4000]
+    }
+
+    private static func run(_ vectors: URL, only: String? = nil) async throws -> Object {
+        if only == "same-runtime" { return try await exercise(vectors,beforeOutcome:true,sameRuntime:"same-run") }
+        if only == "mixed" { return try await mixed() }
         let outcomes = try await [exercise(vectors,beforeOutcome:true),exercise(vectors,beforeOutcome:false)]
-        return ["status":"passed","outcomes":outcomes,"os":ProcessInfo.processInfo.operatingSystemVersionString,
+        let same = try await [exercise(vectors,beforeOutcome:true,sameRuntime:"same-run"),
+                              exercise(vectors,beforeOutcome:true,sameRuntime:"same-refresh")]
+        return ["status":"passed","outcomes":outcomes,"sameRuntime":same,"mixed":try await mixed(),"os":ProcessInfo.processInfo.operatingSystemVersionString,
                 "sqlite":String(cString:sqlite3_libversion())]
     }
 
@@ -265,7 +366,7 @@ private actor ObservedPorts: MemoedPorts {
         catch { result = ["status":"failed","error":String(describing:error)] }
         try bytes(result).write(to:URL.documentsDirectory.appendingPathComponent("result.json"),options:.atomic)
         #else
-        let result = try await run(URL(fileURLWithPath:CommandLine.arguments[1]))
+        let result = try await run(URL(fileURLWithPath:CommandLine.arguments[1]),only:CommandLine.arguments.dropFirst(2).first)
         FileHandle.standardOutput.write(try bytes(result) + Data([10]))
         #endif
     }

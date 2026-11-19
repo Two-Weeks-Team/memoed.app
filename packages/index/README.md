@@ -164,10 +164,12 @@ journal under the Source scope.
 
 Apple `MemoedCollectionStorePorts` uses the protected `collectionJournal`
 for the same current claim. Existing encrypted Media files hold the exact
-manifest and members, with the Store's 64 MiB limit per member. SQLite
+manifest and members. Core-admitted captured images share a 100 MiB limit.
+The ordinary Store limit remains 64 MiB per payload. SQLite
 publishes their registrations, the provenance descriptor, and the successful
 `StoreContext` outcome in one transaction. Recovery removes unregistered
-files and reconciles a committed outcome without repeating acquisition.
+files and reconciles a committed outcome without repeating acquisition. The
+same runtime can reconcile after a failure while acknowledging that outcome.
 `contextOriginal(contextID:)` provides the authenticated descriptor for
 Source ingestion. The Apple search-to-WAV opener is a separate adapter step.
 

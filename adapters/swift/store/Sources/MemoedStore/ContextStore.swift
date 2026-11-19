@@ -4,12 +4,14 @@ private struct ContextOriginalFile: Equatable, Sendable {
     let handle: String
     let digest: String
     let byteCount: Int
+    let limit: StorePayloadLimit
 
-    init(_ asset: Object) throws {
+    init(_ asset: Object, limit: StorePayloadLimit = .standard) throws {
+        self.limit = limit
         handle = try text(asset["handle"])
         digest = try text(asset["sha256"])
         let count = try integer(asset["bytes"])
-        guard count <= 64 * 1024 * 1024 else { throw StoreError.invalidInput }
+        guard count <= limit.bytes else { throw StoreError.invalidInput }
         byteCount = Int(count)
         try opaque(handle)
     }
@@ -43,11 +45,14 @@ private struct ContextSave: Sendable {
         root = try ContextOriginalFile(["handle":"context-" + digest,"sha256":digest,"bytes":manifest.count])
         var files: [ContextOriginalFile] = []
         var seen = [root.handle:root]
-        for asset in audio + (try images.map { image in
-            guard let asset = image["asset"] as? Object else { throw StoreError.invalidInput }
-            return asset
-        }) {
-            let file = try ContextOriginalFile(asset)
+        let capturedImages = try images.map { image in
+            guard let asset = image["asset"] as? Object, let mime = asset["mimeType"] as? String,
+                  ["image/png","image/jpeg","image/webp"].contains(mime) else { throw StoreError.invalidInput }
+            return try ContextOriginalFile(asset,limit:.capturedImage)
+        }
+        guard capturedImages.reduce(0, { $0 + $1.byteCount }) <= StorePayloadLimit.capturedImage.bytes
+        else { throw StoreError.invalidInput }
+        for file in try audio.map({ try ContextOriginalFile($0) }) + capturedImages {
             if let existing = seen[file.handle] {
                 guard existing == file else { throw StoreError.conflict }
             } else {
@@ -138,7 +143,7 @@ extension ProtectedStore {
                               let existing = try originalLocked(member.handle,generation:generation,boundedBytes:member.byteCount),
                               existing == data else { throw StoreError.conflict }
                     } else {
-                        try stage(contextID,member.handle,data)
+                        try stage(contextID,member.handle,data,limit:member.limit)
                     }
                 }
                 try put("context_manifest",contextID,source:contextID,revision:1,payload:bytes(save.root.descriptor))
