@@ -148,25 +148,128 @@ class RecoveryTests : InstrumentationTestCase() {
         assertEquals("6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9", hash(raw))
         val id = "android-photo-exif6"
         val rect = obj("x" to 2, "y" to 3, "width" to 4, "height" to 8)
+        val tooWide = "android-photo-outside"
+        val truncated = "android-photo-truncated"
+        val revoked = "android-photo-revoked"
         fixtureStore(context).use { store ->
             store.recover(authority())
             runPhotoSource(store, photoSource(id, raw, rect), "ingest", raw)
+            runPhotoSource(store, photoSource(tooWide, raw, obj("x" to 7, "y" to 0, "width" to 2, "height" to 1)), "ingest", raw)
+            val short = raw.copyOf(raw.size - 2)
+            runPhotoSource(store, photoSource(truncated, short, rect), "ingest", short)
+            runPhotoSource(store, photoSource(revoked, raw, rect), "ingest", raw)
         }
-        fixtureStore(context).use { store ->
+        val removedHits = fixtureStore(context).use { store ->
             store.recover(authority())
-            val response = JSONObject(store.projectionIndex().search(searchSpec("사진", id), ::core))
-            val card = response.getJSONObject("result").getJSONArray("cards").getJSONObject(0)
+            fun hit(sourceId: String, query: String = "사진"): Pair<String, String> {
+                val response = JSONObject(store.searchSources(searchSpec(query, sourceId), ::core))
+                assertTrue(response.toString(), response.getBoolean("ok"))
+                return response.getJSONObject("originalAccess").toString() to
+                    response.getJSONObject("result").getJSONArray("cards").getJSONObject(0).toString()
+            }
+            val (access, card) = hit(id)
+            assertEquals(store.generation(), JSONObject(access).getLong("generation"))
+            assertEquals(store.ownerId, JSONObject(access).getString("ownerId"))
+            assertFalse(JSONObject(store.projectionIndex().search(searchSpec("사진", id), ::core)).has("originalAccess"))
             assertTrue(store.original(id).contentEquals(raw))
             val request = obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to store.ownerId,
                 "expectedGeneration" to store.generation(), "currentGeneration" to store.generation(),
-                "source" to JSONObject(store.source(id)!!), "card" to card)
+                "source" to JSONObject(store.source(id)!!), "card" to JSONObject(card))
             val preflight = JSONObject(core(request.toString())).getJSONObject("result")
             assertEquals("photo_original_required", preflight.getString("status"))
             assertJson(rect, preflight.getJSONObject("pixelRange"))
-            val hostOpen = ProtectedStore::class.java.methods.any { it.name == "openPhotoOriginal" }
-            assertTrue("ANDROID_PHOTO_RED api=${android.os.Build.VERSION.SDK_INT} reopened exact JPEG; " +
-                "Core photo_original_required; host target available=$hostOpen", hostOpen && response.has("originalAccess"))
+            assertPhotoTarget(store.openPhotoOriginal(access, card, ::core), raw, rect)
+            assertPhotoOrientation(raw)
+
+            for (invalid in listOf(tooWide, truncated)) {
+                val selection = hit(invalid)
+                assertPhotoUnavailable(store.openPhotoOriginal(selection.first, selection.second, ::core), "unverified_anchor")
+            }
+            val wrongOwner = JSONObject(access).put("ownerId", "foreign-owner").toString()
+            assertPhotoUnavailable(store.openPhotoOriginal(wrongOwner, card, ::core), "denied")
+            val wrongGeneration = JSONObject(access).put("generation", store.generation() + 1).toString()
+            assertPhotoUnavailable(store.openPhotoOriginal(wrongGeneration, card, ::core), "stale")
+
+            val file = File(store.root, "Media/${hash("$id-original".toByteArray())}.blob")
+            val sealed = file.readBytes()
+            val changed = JSONObject(sealed.decodeToString()).put("generation", store.generation() + 1)
+            file.writeText(changed.toString())
+            try { expect("FOREIGN_ORIGINAL") { store.openPhotoOriginal(access, card, ::core) } }
+            finally { file.writeBytes(sealed) }
+
+            fixtureStore(context).use { writer ->
+                writer.recover(authority())
+                val worker = Executors.newSingleThreadExecutor()
+                var discarded: ByteArray? = null
+                try {
+                    val raced = store.openPhotoOriginal(access, card, ::core) { bytes, range ->
+                        val target = photoTarget(bytes, range)
+                        assertNotNull(target)
+                        discarded = bytes
+                        worker.submit {
+                            runPhotoSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 사진")
+                        }.get(12, TimeUnit.SECONDS)
+                        target
+                    }
+                    assertPhotoUnavailable(raced, "stale")
+                    assertTrue(discarded!!.all { it == 0.toByte() })
+                } finally { worker.shutdownNow() }
+            }
+            val current = hit(id, "정정한 합성 사진")
+            assertEquals("user_correction", JSONObject(current.second).getString("matchOrigin"))
+            assertPhotoTarget(store.openPhotoOriginal(current.first, current.second, ::core), raw, rect)
+            val revocation = hit(revoked)
+            assertPhotoTarget(store.openPhotoOriginal(revocation.first, revocation.second, ::core), raw, rect)
+            runPhotoSource(store, JSONObject(store.source(id)!!), "delete")
+            runPhotoSource(store, JSONObject(store.source(revoked)!!), "revoke")
+            assertPhotoUnavailable(store.openPhotoOriginal(current.first, current.second, ::core), "denied")
+            assertPhotoUnavailable(store.openPhotoOriginal(revocation.first, revocation.second, ::core), "denied")
+            listOf(current, revocation)
         }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            for (removed in removedHits)
+                assertPhotoUnavailable(store.openPhotoOriginal(removed.first, removed.second, ::core), "denied")
+        }
+        println("ANDROID_PHOTO_GREEN api=${android.os.Build.VERSION.SDK_INT} EXIF6 native pixels and 8x16 raster, exact 728 bytes, " +
+            "range, encoded integrity, owner/generation, correction after decode before final snapshot, deletion/revocation/reopen PASS")
+    }
+
+    private fun assertPhotoTarget(opened: PhotoOriginalResolution, raw: ByteArray, rect: JSONObject) {
+        assertTrue(opened.original?.contentEquals(raw) == true)
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals("local", result.getString("status"))
+        val target = result.getJSONObject("target")
+        assertEquals("photo", target.getString("kind"))
+        assertEquals("image/jpeg", target.getString("mimeType"))
+        assertEquals("from-image", target.getString("orientation"))
+        assertEquals("oriented_image_pixels", target.getString("coordinateSpace"))
+        assertEquals(8, target.getInt("rasterWidth"))
+        assertEquals(16, target.getInt("rasterHeight"))
+        assertJson(rect, target.getJSONObject("pixelRange"))
+    }
+
+    private fun assertPhotoUnavailable(opened: PhotoOriginalResolution, status: String) {
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals(opened.response, status, result.getString("status"))
+        assertFalse(result.has("target"))
+        assertNull(opened.original)
+    }
+
+    private fun assertPhotoOrientation(raw: ByteArray) {
+        val raster = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size))
+        try {
+            val oriented = orientPhotoSample(raster, 6)
+            try {
+                assertEquals(8, oriented.width)
+                assertEquals(16, oriented.height)
+                // The independent JPEG oracle puts blue on the left and red on the right after EXIF6.
+                val left = oriented.getPixel(0, 0)
+                val right = oriented.getPixel(7, 0)
+                assertTrue(android.graphics.Color.blue(left) > 240 && android.graphics.Color.red(left) < 16)
+                assertTrue(android.graphics.Color.red(right) > 240 && android.graphics.Color.blue(right) < 16)
+            } finally { if (oriented !== raster) oriented.recycle() }
+        } finally { raster.recycle() }
     }
 
     private fun indexSteps(vectors: JSONObject, scenario: Int) =
