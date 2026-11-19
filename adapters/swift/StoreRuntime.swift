@@ -13,6 +13,10 @@ extension ProtectedStore {
         try resolveTextOriginal(access: access, card: card, processCore: MemoedNative.process,
                                 processOriginal: MemoedNative.processOriginal)
     }
+
+    public func openPhotoOriginal(access: Data, card: Data) throws -> PhotoOriginalResolution {
+        try resolvePhotoOriginal(access: access, card: card, processCore: MemoedNative.process)
+    }
 }
 
 /// Local Source I/O port. Core decides admission, retries and recovery; this

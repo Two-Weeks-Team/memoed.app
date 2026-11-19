@@ -1,7 +1,9 @@
 import CryptoKit
 import CSQLite
 import Foundation
+import ImageIO
 import MemoedStore
+import UniformTypeIdentifiers
 
 private typealias Object = [String: Any]
 private enum ProbeError: Error { case expected(String) }
@@ -193,15 +195,169 @@ private func hash(_ data: Data) -> String {
                 "os": ProcessInfo.processInfo.operatingSystemVersionString, "sqlite": String(cString: sqlite3_libversion())]
     }
 
+    private static func exercisePhoto(vectors: URL, sample: URL) async throws -> Object {
+        let fixture = try object(Data(contentsOf: vectors)), jpeg = try Data(contentsOf: sample)
+        let template = try required(fixture["source"] as? Object, "photo fixture source")
+        let digest = "6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9"
+        try require(hash(jpeg) == digest, "preserved EXIF 6 original SHA")
+        let root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-photo-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = ProbeKeys()
+        let rect: Object = ["x": 3, "y": 6, "width": 2, "height": 4]
+        let region: Object = ["kind": "photo_region", "rect": rect]
+        func ingestPhoto(_ store: ProtectedStore, _ id: String, _ anchor: Object, _ raw: Data = jpeg) async throws {
+            var source = template
+            source["id"] = id
+            source["kind"] = "photo"
+            let hash = hash(raw)
+            source["original"] = ["sha256": hash, "bytes": raw.count, "availability": "local", "handle": id]
+            var content = try required(source["content"] as? Object, "photo content")
+            content["method"] = "ocr"
+            content["body"] = "합성 방향 사진"
+            content["originalSha256"] = hash
+            content["anchor"] = anchor
+            source["content"] = content
+            let view = try await mutate(store, id, "ingest", source: source, original: raw)
+            try require(view["saved"] as? Bool == true && view["indexed"] as? Bool == true, "save and index photo \(id)")
+        }
+
+        let source = try required(CGImageSourceCreateWithData(jpeg as CFData, nil), "JPEG source")
+        let encoded = try required(CGImageSourceCreateImageAtIndex(source, 0, nil), "encoded JPEG")
+        let png = NSMutableData()
+        let destination = try required(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil), "PNG fixture")
+        CGImageDestinationAddImage(destination, encoded, nil)
+        try require(CGImageDestinationFinalize(destination), "PNG encode")
+        do {
+            let writer = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+            defer { try? writer.close() }
+            try recover(writer)
+            try await ingestPhoto(writer, "photo-area", region)
+            try await ingestPhoto(writer, "photo-revoke", region)
+            try await ingestPhoto(writer, "photo-whole", ["kind": "frame", "atMs": 0, "frameSha256": digest])
+            try await ingestPhoto(writer, "photo-wrong-frame", ["kind": "frame", "atMs": 0, "frameSha256": String(repeating: "a", count: 64)])
+            try await ingestPhoto(writer, "photo-outside", ["kind": "photo_region", "rect": ["x": 7, "y": 1, "width": 2, "height": 2]])
+            try await ingestPhoto(writer, "photo-png", region, png as Data)
+            try await ingestPhoto(writer, "photo-corrupt", region, Data([255, 216, 255, 217]))
+        }
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? store.close() }
+        try recover(store)
+        func opened(_ store: ProtectedStore, _ hit: Selection) throws -> (Object, Data?) {
+            let result = try store.openPhotoOriginal(access: bytes(hit.access), card: bytes(hit.card))
+            return (try object(result.response), result.original)
+        }
+        func withheldPhoto(_ store: ProtectedStore, _ hit: Selection, _ status: String) throws {
+            let (response, raw) = try opened(store, hit)
+            let result = try required(response["result"] as? Object, "photo result")
+            try require(result["status"] as? String == status && result["target"] == nil && raw == nil, "photo must return \(status)")
+        }
+        let hit = try selection(store, "photo-area", "사진")
+        let (response, raw) = try opened(store, hit)
+        let result = try required(response["result"] as? Object, "photo response")
+        let target = try required(result["target"] as? Object, "photo target")
+        let range = try required(target["pixelRange"] as? Object, "photo pixel range")
+        let original = try required(raw, "authenticated JPEG bytes")
+        try require(result["status"] as? String == "local" && hash(original) == digest && target["rasterWidth"] as? Int == 8 &&
+                    target["rasterHeight"] as? Int == 16 && target["coordinateSpace"] as? String == "oriented_image_pixels" &&
+                    target["orientation"] as? String == "from-image" && bytes(range) == bytes(rect), "oriented target and protected SHA")
+        let (whole, _) = try opened(store, selection(store, "photo-whole", "사진"))
+        let wholeRange = ((whole["result"] as? Object)?["target"] as? Object)?["pixelRange"] as? Object
+        let full: Object = ["x": 0, "y": 0, "width": 8, "height": 16]
+        try require(try bytes(required(wholeRange, "whole photo region")) == bytes(full), "whole raster matches legacy SHA")
+
+        let returnedImage = try required(CGImageSourceCreateWithData(original as CFData, nil), "returned photo source")
+        let rendered = try required(CGImageSourceCreateThumbnailAtIndex(returnedImage, 0,
+            [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+             kCGImageSourceThumbnailMaxPixelSize: 16] as CFDictionary), "oriented JPEG raster")
+        try require(encoded.width == 16 && encoded.height == 8 && rendered.width == 8 && rendered.height == 16, "Apple decoded orientation 6")
+        let crop = try pixels(rendered, x: 3, y: 6), shifted = try pixels(rendered, x: 4, y: 6)
+        func blue(_ rgb: [UInt8], _ at: Int) -> Bool { rgb[at + 2] > 140 && rgb[at] < 105 }
+        func red(_ rgb: [UInt8], _ at: Int) -> Bool { rgb[at] > 155 && rgb[at + 2] < 120 }
+        for row in 0..<4 {
+            let at = row * 8
+            try require(blue(crop, at) && red(crop, at + 4) && red(shifted, at) && red(shifted, at + 4), "actual oriented crop vs one-pixel shift")
+        }
+        var checks = ["same reopened JPEG SHA, original 16×8, displayed 8×16 and exact blue/red boundary versus one-pixel shift"]
+        for id in ["photo-outside", "photo-png", "photo-corrupt", "photo-wrong-frame"] {
+            try withheldPhoto(store, selection(store, id, "사진"), "unverified_anchor")
+        }
+        try withheld(store, hit, "unverified_anchor")
+        checks.append("displayed raster bounds, JPEG decoding and the whole-photo fingerprint gate target and original bytes")
+
+        var wrong = hit.card
+        wrong["originalAnchor"] = ["kind": "photo_region", "rect": ["x": 4, "y": 6, "width": 2, "height": 4]]
+        let (changed, changedBytes) = try opened(store, Selection(access: hit.access, card: wrong))
+        try require((changed["error"] as? Object)?["code"] as? String == "original_mismatch" && changedBytes == nil, "shifted card rejected")
+        wrong = hit.card
+        wrong["originalSha256"] = String(repeating: "b", count: 64)
+        let (mismatch, foreignBytes) = try opened(store, Selection(access: hit.access, card: wrong))
+        try require((mismatch["error"] as? Object)?["code"] as? String == "original_mismatch" && foreignBytes == nil, "wrong asset SHA rejected")
+        wrong = hit.card
+        wrong["sourceId"] = "other-photo"
+        try withheldPhoto(store, Selection(access: hit.access, card: wrong), "denied")
+        var access = hit.access
+        access["ownerId"] = "other-owner"
+        try withheldPhoto(store, Selection(access: access, card: hit.card), "denied")
+        access = hit.access
+        access["generation"] = 2
+        try withheldPhoto(store, Selection(access: access, card: hit.card), "stale")
+        checks.append("shifted selection, original SHA, owner, source and generation are fenced")
+
+        let writer = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? writer.close() }
+        try recover(writer)
+        let current = try object(required(writer.source("photo-area"), "photo source"))
+        _ = try await mutate(writer, "photo-area", "correct_text", source: current,
+                             changes: ["body": "정정한 사진 선택", "recordedAtMs": 1794691000124])
+        try withheldPhoto(store, hit, "stale")
+        let corrected = try selection(store, "photo-area", "정정한"), revoked = try selection(store, "photo-revoke", "사진")
+        let (correctedResult, correctedBytes) = try opened(store, corrected)
+        try require(corrected.card["matchOrigin"] as? String == "user_correction" &&
+                    (correctedResult["result"] as? Object)?["status"] as? String == "local" && correctedBytes == jpeg, "corrected view opens same original")
+        for (id, action, snapshot) in [("photo-area", "delete", corrected), ("photo-revoke", "revoke", revoked)] {
+            let source = try object(required(writer.source(id), "current photo removal source"))
+            let view = try await mutate(writer, id, action, source: source, changes: ["recordedAtMs": 1794691000125])
+            try require(view["purged"] as? Bool == true, "durable photo \(action)")
+            try withheldPhoto(store, snapshot, "denied")
+        }
+        try store.close()
+        let reopened = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        try withheldPhoto(reopened, corrected, "denied")
+        try withheldPhoto(reopened, revoked, "denied")
+        checks.append("peer correction stales the old card and deletion or revocation stays denied after reopen")
+        return ["checks": checks, "originalSha256": digest, "displayed": [8, 16], "cropRGBA": crop, "shiftedRGBA": shifted]
+    }
+
+    private static func pixels(_ image: CGImage, x: Int, y: Int) throws -> [UInt8] {
+        let area = try required(image.cropping(to: CGRect(x: x, y: y, width: 2, height: 4)), "pixel area")
+        var rgba = [UInt8](repeating: 0, count: 32)
+        try rgba.withUnsafeMutableBytes { output in
+            let context = try required(CGContext(data: output.baseAddress, width: 2, height: 4, bitsPerComponent: 8,
+                bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), "RGBA context")
+            context.draw(area, in: CGRect(x: 0, y: 0, width: 2, height: 4))
+        }
+        return rgba
+    }
+
+    private static func exerciseBoth(vectors: URL, photo: URL) async throws -> Object {
+        var result = try await exercise(vectors: vectors)
+        result["photo"] = try await exercisePhoto(vectors: vectors, sample: photo)
+        return result
+    }
+
     static func main() async throws {
         #if os(iOS)
         let vectors = try required(Bundle.main.url(forResource: "store-vectors", withExtension: "json"), "bundled vectors")
+        let photo = try required(Bundle.main.url(forResource: "portrait-exif6", withExtension: "jpg"), "bundled JPEG")
         let output: Object
-        do { output = try await exercise(vectors: vectors) }
+        do { output = try await exerciseBoth(vectors: vectors, photo: photo) }
         catch { output = ["status": "failed", "error": String(describing: error)] }
         try bytes(output).write(to: URL.documentsDirectory.appendingPathComponent("result.json"), options: .atomic)
         #else
-        let output = try await exercise(vectors: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let output = try await exerciseBoth(vectors: URL(fileURLWithPath: CommandLine.arguments[1]),
+                                            photo: URL(fileURLWithPath: CommandLine.arguments[2]))
         FileHandle.standardOutput.write(try bytes(output) + Data([10]))
         #endif
     }

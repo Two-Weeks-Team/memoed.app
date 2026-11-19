@@ -57,6 +57,13 @@ and actual original bytes in separate 4 MiB buffers. A verified text result
 contains the same verbatim quote and half-open UTF-8 byte and UTF-16 ranges as
 the common Core. A correction selects the existing original evidence span.
 
+`openPhotoOriginal(access:card:)` reuses that snapshot and the Core photo
+anchor. ImageIO verifies a single complete JPEG at its oriented original
+dimensions. The result includes the `photo` target and the protected original
+JPEG in memory when the rectangle fits the oriented raster. Unsupported
+formats, unreadable images and out-of-bounds selections have no target or
+original bytes.
+
 The adapter uses framework SQLite FTS5 with the ASCII tokenizer. It binds an
 AND of OR groups built from the common Core's fixed-width keys. User text
 never enters the FTS grammar. The database and SQLite temporary storage are

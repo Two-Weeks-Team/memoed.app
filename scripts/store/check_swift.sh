@@ -11,7 +11,7 @@ swiftc -swift-version 6 -I adapters/swift/store/Sources/CSQLite -parse-as-librar
 swiftc -swift-version 6 -I "$output" -I adapters/swift/store/Sources/CSQLite "${bridge[@]}" \
   scripts/store/AppleTextOriginalProbe.swift "$output/libMemoedStore.a" target/debug/libmemoed_native.a -lsqlite3 \
   -o "$output/apple-text-original"
-"$output/apple-text-original" target/store-vectors.json
+"$output/apple-text-original" target/store-vectors.json scripts/store/fixtures/portrait-exif6.jpg
 for sdk in iphoneos iphonesimulator; do
   triple=arm64-apple-ios26.0
   if [[ "$sdk" == iphonesimulator ]]; then triple=arm64-apple-ios26.0-simulator; fi
