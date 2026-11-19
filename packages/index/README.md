@@ -143,3 +143,12 @@ WAV sample extent under the same lock. The selected bytes accompany the local
 target in memory. Gap, partial, unsupported and unverified ranges have no open
 target. ContextSet deletion purges the manifest, originals and Collection
 journal under the Source scope.
+
+### Acquired ContextSet screen regions
+
+Original opening matches the current frame fingerprint to one admitted and
+verified acquisition. The returned target preserves its clock interval,
+monitor target and selection coordinate space. The Web adapter decodes the
+matched captured file and reports its actual pixel range, starting at the
+crop's own origin. Screen selection coordinates and image pixels can use
+different units. A derived time or a different captured hash has no target.
