@@ -315,10 +315,14 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     func mediaURL(_ handle: String) -> URL { root.appendingPathComponent("Media").appendingPathComponent(hash(Data(handle.utf8)) + ".blob") }
-    func originalLocked(_ handle: String) throws -> Data? {
+    func originalLocked(_ handle: String, generation: Int64? = nil) throws -> Data? {
         guard let descriptor = try stored("media",handle) else { return nil }
         let file = try JSONDecoder().decode(Row.self,from:Data(contentsOf:mediaURL(handle)))
         guard file.kind == "original",file.id == handle,file.source == descriptor.source else { throw StoreError.authentication }
+        if let generation {
+            guard descriptor.generation == generation, file.generation == generation,
+                  file.revision == descriptor.revision else { throw StoreError.authentication }
+        }
         return try unseal(file)
     }
     public func stagedOriginal(handle: String) throws -> Data? { try snapshot { try opaque(handle); if let row = try stored("media",handle), try tombstoneLocked(row.source) != nil { throw StoreError.removed }; return try originalLocked(handle) } }
@@ -356,10 +360,18 @@ public final class ProtectedStore: @unchecked Sendable {
     public func putOriginal(sourceID: String, handle: String, bytes: Data) throws { try write(reserving:2) { try stage(sourceID,handle,bytes) } }
     public func original(sourceID: String) throws -> Data {
         try snapshot {
-        guard try tombstoneLocked(sourceID) == nil else { throw StoreError.missingOriginal }
-        guard let source = try sourceLocked(sourceID), !removed(source), let original = source["original"] as? Object, original["availability"] as? String == "local", let handle = original["handle"] as? String,
-              let row = try stored("media",handle), row.source == sourceID, let data = try originalLocked(handle), hash(data) == original["sha256"] as? String, data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }; return data
+            guard try tombstoneLocked(sourceID) == nil, let source = try sourceLocked(sourceID), !removed(source) else {
+                throw StoreError.missingOriginal
+            }
+            return try originalLocked(sourceID, source: source)
         }
+    }
+    private func originalLocked(_ sourceID: String, source: Object, generation: Int64? = nil) throws -> Data {
+        guard let original = source["original"] as? Object, original["availability"] as? String == "local",
+              let handle = original["handle"] as? String, let row = try stored("media",handle), row.source == sourceID,
+              let data = try originalLocked(handle, generation: generation), hash(data) == original["sha256"] as? String,
+              data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
+        return data
     }
     public func execute(effect: Data, sourceID: String, generation: Int64, originalBytes: Data? = nil) throws -> Data {
         let decoded = Result { try json(effect) }
@@ -618,7 +630,7 @@ public final class ProtectedStore: @unchecked Sendable {
             }
         }
     }
-    func withSearchSnapshot<T>(scope: [String], _ evaluate: ([Object], [Object]) throws -> T) throws -> T {
+    func withSearchSnapshot<T>(scope: [String], _ evaluate: ([Object], [Object], Int64) throws -> T) throws -> T {
         try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
             let generation = try generationLocked()
@@ -629,7 +641,46 @@ public final class ProtectedStore: @unchecked Sendable {
                 if try currentProjectionLocked(id,source:source,generation:generation) != nil { indexed.append(source) }
             }
             // Keep the Store writer lock through FTS and final Core validation.
-            return try evaluate(sources,indexed)
+            return try evaluate(sources,indexed,generation)
+        }
+    }
+
+    /// Verify an original text selection while the Store holds its current snapshot.
+    public func resolveTextOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                    processOriginal: (Data, Data) throws -> Data) throws -> Data {
+        guard access.count <= 65_536, card.count <= 4 * 1024 * 1024 else { throw StoreError.invalidInput }
+        let access = try json(access), card = try json(card)
+        let owner = try text(access["ownerId"]), expected = try integer(access["generation"])
+        let sourceID = try text(card["sourceId"])
+        try opaque(owner); try opaque(sourceID)
+        func status(_ value: String) throws -> Data {
+            try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]])
+        }
+        guard owner == ownerID else { return try status("denied") }
+        return try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            guard try tombstoneLocked(sourceID) == nil else { return try status("denied") }
+            let current = try generationLocked()
+            guard current == expected else { return try status("stale") }
+            guard let source = try searchableSourceLocked(sourceID) else { return try status("denied") }
+            let request = try bytes(["schemaVersion": 1, "operation": "source_original_resolve", "ownerId": owner,
+                                     "expectedGeneration": expected, "currentGeneration": current, "source": source, "card": card])
+            let preflight = try processCore(request), envelope = try json(preflight)
+            guard envelope["ok"] as? Bool == true else { return preflight }
+            guard let result = envelope["result"] as? Object, let decision = result["status"] as? String else {
+                throw StoreError.invalidInput
+            }
+            switch decision {
+            case "denied", "stale", "other_device", "missing", "unverified_anchor":
+                return preflight
+            case "verification_required":
+                guard let content = source["content"] as? Object, let anchor = content["anchor"] as? Object,
+                      anchor["kind"] as? String == "text" else { return try status("unverified_anchor") }
+                let raw = try originalLocked(sourceID, source: source, generation: current)
+                return try processOriginal(request, raw)
+            default:
+                return try status("unverified_anchor")
+            }
         }
     }
     /// Durable generation barrier first, then per-Source cleanup, checkpoint,

@@ -42,3 +42,27 @@ with ThreadPoolExecutor(max_workers=8) as pool:
  results=list(pool.map(native,[b'{}']*64))
 assert all(r['error']['code']=='invalid_json' for r in results)
 print(f'{len(cases)} shared vectors: CLI + native {platform}; invalid UTF8/null/length/overlap/short buffer + 64 concurrent calls PASS')
+
+raw_call = lib.memoed_process_original_v1
+raw_call.argtypes = [ctypes.c_void_p, ctypes.c_size_t] * 3
+raw_call.restype = Result
+vector = next(case for case in cases if case['id'] == 'audio_signal')
+metadata = json.dumps({**vector['input'], 'wav': []}).encode()
+original = bytes(vector['input']['wav'])
+metadata_buffer = ctypes.create_string_buffer(metadata)
+original_buffer = ctypes.create_string_buffer(original)
+arguments = (metadata_buffer, len(metadata), original_buffer, len(original))
+required = raw_call(*arguments, None, 0)
+assert required.status == 3 and 0 < required.len <= MAX
+output = ctypes.create_string_buffer(required.len)
+assert raw_call(*arguments, output, required.len - 1).status == 3
+assert output.raw == bytes(required.len)
+assert raw_call(metadata_buffer, len(metadata), None, MAX + 1, output, required.len).status == 2
+assert raw_call(metadata_buffer, len(metadata), None, 1, output, required.len).status == 1
+assert output.raw == bytes(required.len)
+assert raw_call(*arguments, metadata_buffer, len(metadata)).status == 5
+assert raw_call(*arguments, original_buffer, len(original)).status == 5
+written = raw_call(*arguments, output, required.len)
+assert written.status == 0 and json.loads(output.raw[:written.len]) == vector['expected']
+assert metadata_buffer.raw[:-1] == metadata and original_buffer.raw[:-1] == original
+print(f'Native {platform} original buffer: valid WAV, null/length/overlap/short buffer and unchanged inputs PASS')
