@@ -116,6 +116,7 @@ internal static class ProjectionSearchChecks
         {
             store.Recover(Authority);
             Apply(fixture, "ingest-a", store);
+            Apply(fixture, "ingest-revoke", store);
             store.Dispose();
             using var reopened = new ProtectedStore(store.Root, Owner);
             reopened.Recover(Authority);
@@ -138,7 +139,94 @@ internal static class ProjectionSearchChecks
             Check(response["originalAccess"] is JsonObject access && (string?)access["ownerId"] == Owner &&
                 (long?)access["generation"] == reopened.Generation,
                 "WINDOWS_TEXT_ORIGINAL: protected search did not bind owner and generation for original opening");
+            var selection = response["originalAccess"]!.AsObject();
+            CheckTextTarget(OpenText(reopened, selection, card), 7, 13, 3, 5, "참고");
+
+            var wrongOwner = selection.DeepClone().AsObject();
+            wrongOwner["ownerId"] = "owner-foreign";
+            Check(Status(OpenText(reopened, wrongOwner, card)) == "denied", "original ownership fence");
+            var wrongHash = card.DeepClone().AsObject();
+            wrongHash["originalSha256"] = new string('0', 64);
+            var mismatch = ProtectedStore.Object(reopened.OpenTextOriginal(selection.ToJsonString(), wrongHash.ToJsonString()));
+            Check((string?)mismatch["error"]?["code"] == "original_mismatch" && mismatch["result"] is null,
+                "card digest must match the authenticated source");
+
+            var keyVersion = reopened.RotateKey();
+            var key = Directory.GetFiles(Path.Combine(reopened.Root, "Keys"), $"v{keyVersion}.key", SearchOption.AllDirectories).Single();
+            var moved = key + ".fixture-hidden";
+            File.Move(key, moved);
+            try { Reject("KEY_MISSING", () => OpenText(reopened, selection, card)); }
+            finally { File.Move(moved, key); }
+            CheckTextTarget(OpenText(reopened, selection, card), 7, 13, 3, 5, "참고");
+
+            var revokeCard = Search(reopened, "참고", "source-revoke")["cards"]!.AsArray().Single()!;
+            using (var writer = new ProtectedStore(reopened.Root, Owner))
+            {
+                Reject("SEARCH_NOT_READY", () => OpenText(reopened, selection, card));
+                reopened.Recover(Authority);
+                Apply(fixture, "correct-a", writer, skipIndex: true);
+                Check(Status(OpenText(reopened, selection, card)) == "stale", "original open fences correction before projection rebuild");
+                reopened.Recover(Authority);
+                var corrected = Search(reopened, "수정된")["cards"]!.AsArray().Single()!;
+                CheckTextTarget(OpenText(reopened, selection, corrected), 0, 27, 0, 11, (string)fixture["originalText"]!);
+                Apply(fixture, "hide-a", writer);
+                Check(Status(OpenText(reopened, selection, corrected)) == "denied", "hidden original access is denied");
+                Apply(fixture, "unhide-a", writer);
+                var beforeDelete = Search(reopened, "수정된")["cards"]!.AsArray().Single()!;
+                Apply(fixture, "revoke-b", writer, skipIndex: true);
+                Apply(fixture, "delete-a", writer, skipIndex: true);
+                Check(Status(OpenText(reopened, selection, revokeCard)) == "denied" &&
+                    Status(OpenText(reopened, selection, beforeDelete)) == "denied", "opening rechecks deletion and revocation before cache purge");
+            }
+
+            reopened.Dispose();
+            using var afterRemoval = new ProtectedStore(store.Root, Owner);
+            afterRemoval.Recover(Authority);
+            Check(Status(OpenText(afterRemoval, selection, card)) == "denied" &&
+                Status(OpenText(afterRemoval, selection, revokeCard)) == "denied", "removed originals stay denied after reopen");
+            Check(!Directory.EnumerateFiles(Path.Combine(afterRemoval.Root, "Media")).Any(), "recovery purges removed originals");
+
+            Check(afterRemoval.DeleteAll() == (long)selection["generation"]! + 1, "erase advances the work generation");
+            afterRemoval.Recover(Authority);
+            VerifyWebTextOriginal(fixture, afterRemoval, selection);
+            ScanStore(afterRemoval.Root, (string)fixture["originalText"]!, "Cafe\u0301 주차");
         });
+        Console.WriteLine("WINDOWS_TEXT_ORIGINAL: exact note and 4 MiB Web quote, peer mutations, key, erase and reopen PASS");
+    }
+
+    private static JsonObject OpenText(ProtectedStore store, JsonNode access, JsonNode card) =>
+        Result(store.OpenTextOriginal(access.ToJsonString(), card.ToJsonString()));
+
+    private static void CheckTextTarget(JsonObject result, int startByte, int endByte, int startUtf16, int endUtf16, string quote)
+    {
+        var expected = new JsonObject
+        {
+            ["kind"] = "text", ["startByte"] = startByte, ["endByte"] = endByte,
+            ["startUtf16"] = startUtf16, ["endUtf16"] = endUtf16, ["quote"] = quote
+        };
+        Check(Status(result) == "local" && JsonNode.DeepEquals(result["target"], expected), "exact original UTF-8 and UTF-16 range");
+    }
+
+    private static void VerifyWebTextOriginal(JsonObject fixture, ProtectedStore store, JsonNode previousAccess)
+    {
+        const string prefix = "\uFEFF앞😀 ";
+        const string body = "Cafe\u0301 주차";
+        var original = new byte[4 * 1024 * 1024];
+        original.AsSpan().Fill((byte)'x');
+        Encoding.UTF8.GetBytes(prefix + body).CopyTo(original, 0);
+        var endByte = Encoding.UTF8.GetByteCount(prefix + body);
+        var source = SyntheticSource(fixture, "web-local", body, "web", original, "local",
+            new() { ["kind"] = "text", ["startByte"] = 11, ["endByte"] = endByte });
+        source["content"]!["method"] = "original_text_excerpt";
+        source["original"]!["handle"] = "web-local-original";
+        IngestSynthetic(store, source, original);
+
+        var response = ProtectedStore.Object(store.SearchSources(Plan("café", ["web-local"]).ToJsonString()));
+        var card = response["result"]!["cards"]!.AsArray().Single()!;
+        var access = response["originalAccess"]!;
+        Check(Status(OpenText(store, previousAccess, card)) == "stale", "a fresh card cannot use a pre-erase generation");
+        CheckTextTarget(OpenText(store, access, card), 11, 17, 5, 10, "Cafe\u0301");
+        Reject("INVALID_ORIGINAL_SELECTION", () => store.OpenTextOriginal(new string(' ', 65_537), card.ToJsonString()));
     }
 
     private static void VerifyCurrentRevision(JsonObject fixture)
@@ -217,7 +305,7 @@ internal static class ProjectionSearchChecks
         Reject("ORIGINAL_UNAVAILABLE", () => reader.Original("source-revoke"));
     }
 
-    private static void ScanStore(string root, string original)
+    private static void ScanStore(string root, string original, params string[] additionalCanaries)
     {
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
         {
@@ -225,7 +313,7 @@ internal static class ProjectionSearchChecks
             using var copy = new MemoryStream();
             input.CopyTo(copy);
             var persisted = copy.ToArray();
-            foreach (var canary in new[] { original, "수정된 합성 계획", "CREATE VIRTUAL TABLE candidates" })
+            foreach (var canary in new[] { original, "수정된 합성 계획", "CREATE VIRTUAL TABLE candidates" }.Concat(additionalCanaries))
                 Check(persisted.AsSpan().IndexOf(Encoding.UTF8.GetBytes(canary)) < 0, "plaintext on disk");
         }
     }
@@ -257,7 +345,7 @@ internal static class ProjectionSearchChecks
         return Result(MemoedCore.ProcessText(fields.ToJsonString(ProtectedStore.JsonOptions)));
     }
 
-    private static void IngestSynthetic(ProtectedStore store, JsonObject source)
+    private static void IngestSynthetic(ProtectedStore store, JsonObject source, byte[]? original = null)
     {
         var id = (string)source["id"]!;
         var epoch = (long)source["sourceEpoch"]!;
@@ -285,7 +373,7 @@ internal static class ProjectionSearchChecks
             var prepared = Core("source_prepare_effect", Fields(result));
             var effect = prepared["effect"]!.ToJsonString();
             var advance = Fields(prepared);
-            advance["event"] = ProtectedStore.Object(store.Execute(effect, id, store.Generation));
+            advance["event"] = ProtectedStore.Object(store.Execute(effect, id, store.Generation, original));
             result = Core("source_advance", advance);
         }
     }
@@ -355,6 +443,18 @@ internal static class ProjectionSearchChecks
                 "own speech and web article remain distinct");
             Check(JsonNode.DeepEquals(cards[0]!["originalAnchor"], anchor) &&
                 (string?)cards[0]!["originalAvailability"] == "other_device", "audio acquisition anchor and access");
+
+            var access = new JsonObject { ["ownerId"] = Owner, ["generation"] = store.Generation };
+            Check(Status(OpenText(store, access, cards[1]!)) == "denied", "shared original needs fresh authority");
+            foreach (var availability in new[] { "other_device", "missing" })
+            {
+                var id = "web-" + availability;
+                var remote = SyntheticSource(fixture, id, article, "web", articleBytes, availability,
+                    new() { ["kind"] = "text", ["startByte"] = 0, ["endByte"] = articleBytes.Length });
+                IngestSynthetic(store, remote);
+                var selected = Search(store, "parking", id)["cards"]!.AsArray().Single()!;
+                Check(Status(OpenText(store, access, selected)) == availability, "unavailable original preserves access status");
+            }
         });
     }
 

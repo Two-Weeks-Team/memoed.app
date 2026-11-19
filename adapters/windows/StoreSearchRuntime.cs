@@ -5,5 +5,8 @@ using Memoed.Store;
 public static class StoreSearchRuntime
 {
     public static string SearchSources(this ProtectedStore store, string spec) =>
-        store.ProjectionIndex().Search(spec, MemoedCore.ProcessText);
+        store.ProjectionIndex().Search(spec, includeOriginalAccess: true, MemoedCore.ProcessText);
+
+    public static string OpenTextOriginal(this ProtectedStore store, string access, string card) =>
+        store.ResolveTextOriginal(access, card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal);
 }
