@@ -3,6 +3,7 @@ package example.memoed
 import co.twoweeks.memoed.store.PhotoOriginalResolution
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.SourceJournal
+import co.twoweeks.memoed.store.VideoOriginalResolution
 import org.json.JSONObject
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -37,3 +38,7 @@ fun ProtectedStore.searchSources(spec: String): String = searchSources(spec, ::p
 /** Open the JPEG selected by a card and its original access from [searchSources]. */
 fun ProtectedStore.openPhotoOriginal(access: String, card: String): PhotoOriginalResolution =
     openPhotoOriginal(access, card, ::processStoreCore)
+
+/** Open the MP4 at the verified presentation timestamp selected by [searchSources]. */
+fun ProtectedStore.openVideoOriginal(access: String, card: String): VideoOriginalResolution =
+    openVideoOriginal(access, card, ::processStoreCore)
