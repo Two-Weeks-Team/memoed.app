@@ -126,12 +126,23 @@ public final class ProtectedStore: @unchecked Sendable {
         #endif
         var u = url; var values = URLResourceValues(); values.isExcludedFromBackup = cache; try u.setResourceValues(values)
     }
+    static func protectListedFile(_ url: URL, cache: Bool, media: Bool = false) throws {
+        do { try protect(url, cache: cache, media: media) }
+        catch let error as CocoaError where url.pathExtension == "tmp" &&
+            (error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile) {
+            // Another opener may have moved a staging file after enumeration.
+            var status = stat()
+            let parent = url.deletingLastPathComponent().path
+            guard lstat(url.path, &status) == -1, errno == ENOENT,
+                  lstat(parent, &status) == 0, status.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw error }
+        }
+    }
     private func protectExistingFiles() throws {
         for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             let name = url.lastPathComponent
-            try Self.protect(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal") || name.hasSuffix(".tmp"))
+            try Self.protectListedFile(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal") || name.hasSuffix(".tmp"))
         }
-        for url in try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Media"), includingPropertiesForKeys: nil) { try Self.protect(url, cache:url.pathExtension == "tmp", media:true) }
+        for url in try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Media"), includingPropertiesForKeys: nil) { try Self.protectListedFile(url, cache:url.pathExtension == "tmp", media:true) }
     }
     private func protectReopenedDatabases() throws {
         // The open WAL connections retain their sidecars until close. Erase
