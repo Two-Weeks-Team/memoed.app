@@ -648,13 +648,30 @@ public final class ProtectedStore: @unchecked Sendable {
     /// Verify an original text selection while the Store holds its current snapshot.
     public func resolveTextOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
                                     processOriginal: (Data, Data) throws -> Data) throws -> Data {
+        try withoutActuallyEscaping(processOriginal) { processOriginal in
+            try resolveOriginal(access: access, card: card, processCore: processCore, mode: .text(processOriginal)).response
+        }
+    }
+
+    /// Return an authenticated JPEG and its oriented bounds from one current snapshot.
+    public func resolvePhotoOriginal(access: Data, card: Data, processCore: (Data) throws -> Data) throws -> PhotoOriginalResolution {
+        try resolveOriginal(access: access, card: card, processCore: processCore, mode: .photo)
+    }
+
+    private enum OriginalMode {
+        case text((Data, Data) throws -> Data)
+        case photo
+    }
+
+    private func resolveOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                 mode: OriginalMode) throws -> PhotoOriginalResolution {
         guard access.count <= 65_536, card.count <= 4 * 1024 * 1024 else { throw StoreError.invalidInput }
         let access = try json(access), card = try json(card)
         let owner = try text(access["ownerId"]), expected = try integer(access["generation"])
         let sourceID = try text(card["sourceId"])
         try opaque(owner); try opaque(sourceID)
-        func status(_ value: String) throws -> Data {
-            try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]])
+        func status(_ value: String) throws -> PhotoOriginalResolution {
+            PhotoOriginalResolution(response: try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]]), original: nil)
         }
         guard owner == ownerID else { return try status("denied") }
         return try snapshot(checkingActiveKey: true) {
@@ -666,18 +683,23 @@ public final class ProtectedStore: @unchecked Sendable {
             let request = try bytes(["schemaVersion": 1, "operation": "source_original_resolve", "ownerId": owner,
                                      "expectedGeneration": expected, "currentGeneration": current, "source": source, "card": card])
             let preflight = try processCore(request), envelope = try json(preflight)
-            guard envelope["ok"] as? Bool == true else { return preflight }
+            guard envelope["ok"] as? Bool == true else { return PhotoOriginalResolution(response: preflight, original: nil) }
             guard let result = envelope["result"] as? Object, let decision = result["status"] as? String else {
                 throw StoreError.invalidInput
             }
-            switch decision {
-            case "denied", "stale", "other_device", "missing", "unverified_anchor":
-                return preflight
-            case "verification_required":
+            switch (decision, mode) {
+            case ("denied", _), ("stale", _), ("other_device", _), ("missing", _), ("unverified_anchor", _):
+                return PhotoOriginalResolution(response: preflight, original: nil)
+            case ("verification_required", .text(let processOriginal)):
                 guard let content = source["content"] as? Object, let anchor = content["anchor"] as? Object,
                       anchor["kind"] as? String == "text" else { return try status("unverified_anchor") }
                 let raw = try originalLocked(sourceID, source: source, generation: current)
-                return try processOriginal(request, raw)
+                return PhotoOriginalResolution(response: try processOriginal(request, raw), original: nil)
+            case ("photo_original_required", .photo):
+                let raw = try originalLocked(sourceID, source: source, generation: current)
+                guard let target = try photoTarget(raw, pixelRange: result["pixelRange"]) else { return try status("unverified_anchor") }
+                let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target]])
+                return PhotoOriginalResolution(response: response, original: raw)
             default:
                 return try status("unverified_anchor")
             }
