@@ -41,7 +41,7 @@ internal static partial class ContextStoreChecks
         return bytes;
     }
 
-    private sealed class Capture(JsonObject fixture, byte[] image, long audioEndMs) : IMemoedPorts
+    private sealed class Capture(JsonObject fixture, byte[] image, long audioEndMs, bool regionCapture) : IMemoedPorts
     {
         internal long Now = 1000;
         internal int Commands;
@@ -73,6 +73,7 @@ internal static partial class ContextStoreChecks
                 var asset = fixture["frameAsset"]!.DeepClone();
                 asset["sha256"] = ProtectedStore.Hash(image);
                 asset["bytes"] = image.Length;
+                if (regionCapture) asset["timing"]!["upperMs"] = 2302;
                 return Task.FromResult(new JsonObject
                 {
                     ["type"] = "frame_received", ["effectId"] = id, ["asset"] = asset
@@ -165,9 +166,11 @@ internal static partial class ContextStoreChecks
         foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault, Image);
         Console.WriteLine("WINDOWS_CONTEXT_STORE: exact mixed originals, atomic outcome, rollback, same-runtime/reopen recovery, delete/revoke PASS");
         foreach (WavCase wavCase in Enum.GetValues<WavCase>()) await RunCase(fixture, vectorSource, Fault.None, Image, wavCase);
+        await RunCase(fixture, vectorSource, Fault.None, ScreenPng, verifyPng: true);
     }
 
-    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image, WavCase? wavCase = null)
+    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image, WavCase? wavCase = null,
+        bool verifyPng = false)
     {
         var spec = fixture["spec"]!;
         var owner = (string)spec["ownerId"]!;
@@ -178,7 +181,7 @@ internal static partial class ContextStoreChecks
             ["schemaVersion"] = 1, ["policyVersion"] = 1, ["ownerId"] = owner,
             ["confirmed"] = true, ["sequence"] = 0, ["tombstones"] = new JsonArray()
         }.ToJsonString();
-        var capture = new Capture(fixture, image, wavCase == WavCase.ShortClock ? 2324 : 2325);
+        var capture = new Capture(fixture, image, wavCase == WavCase.ShortClock ? 2324 : 2325, verifyPng);
         long Clock() => capture.Now;
         var root = Path.Combine(Path.GetTempPath(), "memoed-windows-context-" + Guid.NewGuid());
         ProtectedStore? store = null;
@@ -195,8 +198,12 @@ internal static partial class ContextStoreChecks
             capture.Now = 2000;
             await runtime.SendAsync("""{"type":"tick"}""");
             await runtime.RunAsync();
-            capture.Now = 2300;
-            await runtime.SendAsync("""{"type":"request_frame","targetId":"synthetic-window"}""");
+            if (verifyPng) await SelectScreenRegion(runtime, capture, clockDomain);
+            else
+            {
+                capture.Now = 2300;
+                await runtime.SendAsync("""{"type":"request_frame","targetId":"synthetic-window"}""");
+            }
             await runtime.RunAsync();
             capture.Now = 2326;
             await runtime.SendAsync(capture.AudioReceived());
@@ -329,6 +336,7 @@ internal static partial class ContextStoreChecks
                 source["origin"] = "own_capture";
                 source["original"] = descriptor.DeepClone();
                 source["content"] = wavCase is WavCase range ? AudioContent(vectorSource, descriptor, range) : null;
+                if (verifyPng) source["content"] = ScreenContent(vectorSource, descriptor, image);
                 await MutateSource(store, source, "ingest", clockDomain);
                 Check(store.Original(id).SequenceEqual(raw), "ordinary Source did not bind the protected manifest");
                 (string Access, string Card)? openedWav = null;
@@ -338,6 +346,13 @@ internal static partial class ContextStoreChecks
                     store = new ProtectedStore(root, owner);
                     store.Recover(authority);
                     openedWav = await VerifyWav(store, source, clockDomain, authority, raw, audio);
+                }
+                if (verifyPng)
+                {
+                    store.Dispose();
+                    store = new ProtectedStore(root, owner);
+                    store.Recover(authority);
+                    VerifyPng(store, owner, id, clockDomain, raw);
                 }
                 var current = ProtectedStore.Object(store.Source(id)!);
                 await MutateSource(store, current, fault == Fault.BeforeStateCommit || wavCase == WavCase.Revoke ? "revoke" : "delete", clockDomain);
