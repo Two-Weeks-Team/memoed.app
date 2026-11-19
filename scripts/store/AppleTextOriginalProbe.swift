@@ -2,7 +2,7 @@ import CryptoKit
 import CSQLite
 import Foundation
 import ImageIO
-import MemoedStore
+@testable import MemoedStore
 import UniformTypeIdentifiers
 
 private typealias Object = [String: Any]
@@ -10,6 +10,21 @@ private enum ProbeError: Error { case expected(String) }
 private struct ProbeKeys: StoreKeyProvider {
     let key = SymmetricKey(size: .bits256)
     func key(version: Int, create: Bool) throws -> SymmetricKey { key }
+}
+
+private final class CancelOnSecondCoreCall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+
+    func process(_ request: Data) throws -> Data {
+        let response = try MemoedNative.process(request)
+        let shouldCancel = lock.withLock {
+            calls += 1
+            return calls == 2
+        }
+        if shouldCancel { withUnsafeCurrentTask { $0?.cancel() } }
+        return response
+    }
 }
 
 private func object(_ data: Data) throws -> Object {
@@ -372,9 +387,180 @@ private func hash(_ data: Data) -> String {
         return rgba
     }
 
-    private static func exerciseBoth(vectors: URL, photo: URL) async throws -> Object {
+    private static func exerciseVideo(vectors: URL, sample: URL, compatible: URL, unsupported: URL) async throws -> Object {
+        let fixture = try object(Data(contentsOf: vectors)), mp4 = try Data(contentsOf: sample)
+        let iso6 = try Data(contentsOf: compatible)
+        let template = try required(fixture["source"] as? Object, "video source")
+        let digest = "bf86815a536d8e3a29b7ce4db53f71e3f9b6acb578d8c0939338d8205b208a9c"
+        try require(hash(mp4) == digest, "preserved H.264 original SHA")
+        try require(hash(iso6) == "225ff66d4ad17750c2508ecae54239c7f7c427825079b44834796c16e6a56a93",
+                    "preserved compatible MP4 SHA")
+        let root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-video-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = ProbeKeys()
+
+        func anchor(_ atMs: Int) -> Object { ["kind": "video_presentation", "atMs": atMs] }
+        func ingestVideo(_ store: ProtectedStore, _ id: String, _ anchor: Object,
+                         _ raw: Data = mp4, availability: String = "local") async throws {
+            let digest = hash(raw)
+            var source = template
+            source["id"] = id
+            source["kind"] = "video"
+            source["original"] = ["sha256": digest, "bytes": raw.count, "availability": availability,
+                                  "handle": availability == "local" ? id as Any : NSNull()]
+            var content = try required(source["content"] as? Object, "video content")
+            content["method"] = "ocr"
+            content["body"] = "합성 원본 영상"
+            content["originalSha256"] = digest
+            content["anchor"] = anchor
+            source["content"] = content
+            let view = try await mutate(store, id, "ingest", source: source, original: availability == "local" ? raw : nil)
+            try require(view["saved"] as? Bool == true && view["indexed"] as? Bool == true, "save and index video \(id)")
+        }
+        do {
+            let writer = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+            defer { try? writer.close() }
+            try recover(writer)
+            for at in [0, 1000, 1001, 1002, 2002, 3003, 3004] {
+                try await ingestVideo(writer, "video-\(at)", anchor(at))
+            }
+            try await ingestVideo(writer, "video-revoke", anchor(1001))
+            try await ingestVideo(writer, "video-frame", ["kind": "frame", "atMs": 1001, "frameSha256": digest])
+            try await ingestVideo(writer, "video-webm", anchor(1001), Data(contentsOf: unsupported))
+            try await ingestVideo(writer, "video-truncated", anchor(1001), mp4.prefix(40))
+            try await ingestVideo(writer, "video-oversize", anchor(1001), mp4 + Data(count: maxVideoOriginalBytes + 1 - mp4.count))
+            try await ingestVideo(writer, "video-remote", anchor(1001), availability: "other_device")
+            try await ingestVideo(writer, "video-iso6", anchor(1001), iso6)
+            try await ingestVideo(writer, "video-iso6-between", anchor(1002), iso6)
+            try await ingestVideo(writer, "video-iso6-end", anchor(3003), iso6)
+        }
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? store.close() }
+        try recover(store)
+        func openVideo(_ store: ProtectedStore, _ hit: Selection) async throws -> MediaOriginalResolution {
+            try await store.openVideoOriginal(access: bytes(hit.access), card: bytes(hit.card))
+        }
+        func withheldVideo(_ opened: MediaOriginalResolution, _ status: String) throws {
+            let result = try required(object(opened.response)["result"] as? Object, "video result")
+            try require(result["status"] as? String == status && result["target"] == nil && opened.original == nil,
+                        "video must return \(status)")
+        }
+        let hit = try selection(store, "video-1001", "영상")
+        for at in [0, 1001, 2002] {
+            let opened = try await openVideo(store, selection(store, "video-\(at)", "영상"))
+            let result = try required(object(opened.response)["result"] as? Object, "verified video result")
+            let target = try required(result["target"] as? Object, "verified video target \(at)")
+            try require(result["status"] as? String == "local" && opened.original == mp4 &&
+                        target["kind"] as? String == "video" && target["mimeType"] as? String == "video/mp4" &&
+                        target["atMs"] as? Int == at && target["durationMs"] as? Double == 3003,
+                        "exact presentation sample and bytes at \(at)")
+        }
+        var checks = ["reopen verifies actual MP4 presentation samples 0, 1001 and 2002 ms with the original SHA"]
+        let envelopeURL = store.mediaURL("video-1001")
+        let envelopeSize = try required(envelopeURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, "generated envelope size")
+        try require(try readBoundedOriginalEnvelope(envelopeURL, maximumBytes: envelopeSize).count == envelopeSize,
+                    "bounded read accepts an existing Store-generated envelope")
+        do {
+            _ = try readBoundedOriginalEnvelope(envelopeURL, maximumBytes: envelopeSize - 1)
+            throw ProbeError.expected("bounded read accepted a genuine envelope over the selected limit")
+        } catch StoreError.authentication { }
+        checks.append("the bounded envelope reader accepts a genuine Store file at the byte limit and rejects the same file above it")
+        for id in ["video-1000", "video-1002", "video-3003", "video-3004", "video-frame",
+                   "video-webm", "video-truncated", "video-oversize"] {
+            try await withheldVideo(openVideo(store, selection(store, id, "영상")), "unverified_anchor")
+        }
+        try await withheldVideo(openVideo(store, selection(store, "video-remote", "영상")), "other_device")
+        checks.append("inter-frame, exact end, unsupported containers, missing sample, byte cap and remote status return no media")
+
+        var rejected = hit.access
+        rejected["ownerId"] = "foreign-owner"
+        try await withheldVideo(openVideo(store, Selection(access: rejected, card: hit.card)), "denied")
+        rejected = hit.access
+        rejected["generation"] = 2
+        try await withheldVideo(openVideo(store, Selection(access: rejected, card: hit.card)), "stale")
+        var card = hit.card
+        card["sourceId"] = "missing-source"
+        try await withheldVideo(openVideo(store, Selection(access: hit.access, card: card)), "denied")
+        for (key, value) in [("originalSha256", String(repeating: "a", count: 64) as Any), ("originalAnchor", anchor(2002) as Any)] {
+            card = hit.card
+            card[key] = value
+            let result = try await openVideo(store, Selection(access: hit.access, card: card))
+            try require(try (object(result.response)["error"] as? Object)?["code"] as? String == "original_mismatch" &&
+                        result.original == nil, "changed video \(key) cannot open")
+        }
+        checks.append("changed digest or time, foreign owner or Source and stale generation are fenced")
+
+        let iso6Opened = try await openVideo(store, selection(store, "video-iso6", "영상"))
+        let iso6Result = try required(object(iso6Opened.response)["result"] as? Object, "compatible MP4 result")
+        let iso6Target = iso6Result["target"] as? Object
+        let fixtureCore = CancelOnSecondCoreCall()
+        let accessBytes = try bytes(hit.access), cardBytes = try bytes(hit.card)
+        let opening = Task {
+            try await store.resolveVideoOriginal(access: accessBytes, card: cardBytes, processCore: fixtureCore.process)
+        }
+        let cancellation: String
+        do {
+            let result = try await opening.value
+            let status = (try object(result.response)["result"] as? Object)?["status"] as? String ?? "missing"
+            cancellation = "returned \(status) with \(result.original?.count ?? 0) bytes"
+        } catch is CancellationError { cancellation = "canceled" }
+        try require(iso6Opened.original == iso6 && iso6Target?["atMs"] as? Int == 1001 && cancellation == "canceled",
+                    "compatible MP4 result \(iso6Result["status"] ?? "missing"); final-snapshot cancellation \(cancellation)")
+        for id in ["video-iso6-between", "video-iso6-end"] {
+            try await withheldVideo(openVideo(store, selection(store, id, "영상")), "unverified_anchor")
+        }
+        checks.append("compatible iso6 MP4 opens its exact sample and rejects inter-frame and end times")
+        checks.append("cancellation during the final real Core snapshot returns no original")
+
+        let writer = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? writer.close() }
+        try recover(writer)
+        func openDuringMutation(_ hit: Selection, id: String, action: String) async throws -> MediaOriginalResolution {
+            try await store.resolveVideoOriginal(access: bytes(hit.access), card: bytes(hit.card), processCore: MemoedNative.process) { raw, atMs in
+                let target = try await videoTarget(raw, atMs)
+                try require(target != nil, "mutation fixture reached actual presentation sample")
+                let source = try object(required(writer.source(id), "current video source"))
+                var changes: Object = ["recordedAtMs": 1794691000125]
+                if action == "correct_text" { changes["body"] = "정정한 합성 영상" }
+                let view = try await mutate(writer, id, action, source: source, changes: changes)
+                try require(view[action == "correct_text" ? "indexed" : "purged"] as? Bool == true, "durable video \(action)")
+                return target
+            }
+        }
+        try await withheldVideo(openDuringMutation(hit, id: "video-1001", action: "correct_text"), "stale")
+        let corrected = try selection(store, "video-1001", "정정한"), revoked = try selection(store, "video-revoke", "영상")
+        try await withheldVideo(openDuringMutation(corrected, id: "video-1001", action: "delete"), "denied")
+        try await withheldVideo(openDuringMutation(revoked, id: "video-revoke", action: "revoke"), "denied")
+        try store.close()
+        let reopened = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        for selection in [corrected, revoked] { try await withheldVideo(openVideo(reopened, selection), "denied") }
+        checks.append("a peer correction, deletion or revocation during media verification invalidates the result and remains fenced after reopening")
+
+        let closing = try selection(reopened, "video-2002", "영상")
+        do {
+            _ = try await reopened.resolveVideoOriginal(access: bytes(closing.access), card: bytes(closing.card),
+                                                         processCore: MemoedNative.process) { raw, atMs in
+                let target = try await videoTarget(raw, atMs)
+                try require(target != nil, "close fixture reached actual presentation sample")
+                try reopened.close()
+                return target
+            }
+            throw ProbeError.expected("closed video Store returned a result")
+        } catch StoreError.closed { }
+        do {
+            _ = try await openVideo(reopened, closing)
+            throw ProbeError.expected("closed video Store reopened a selection")
+        } catch StoreError.closed { }
+        checks.append("closing inside a real video verification prevents both the in-flight result and the next open")
+        return ["checks": checks, "originalSha256": digest, "exactMs": [0, 1001, 2002], "durationMs": 3003]
+    }
+
+    private static func exerciseAll(vectors: URL, photo: URL, video: URL, iso6: URL, webm: URL) async throws -> Object {
         var result = try await exercise(vectors: vectors)
         result["photo"] = try await exercisePhoto(vectors: vectors, sample: photo)
+        result["video"] = try await exerciseVideo(vectors: vectors, sample: video, compatible: iso6, unsupported: webm)
         return result
     }
 
@@ -382,13 +568,19 @@ private func hash(_ data: Data) -> String {
         #if os(iOS)
         let vectors = try required(Bundle.main.url(forResource: "store-vectors", withExtension: "json"), "bundled vectors")
         let photo = try required(Bundle.main.url(forResource: "portrait-exif6", withExtension: "jpg"), "bundled JPEG")
+        let video = try required(Bundle.main.url(forResource: "apple-video-pts", withExtension: "mp4"), "bundled MP4")
+        let iso6 = try required(Bundle.main.url(forResource: "apple-video-iso6", withExtension: "mp4"), "bundled compatible MP4")
+        let webm = try required(Bundle.main.url(forResource: "video-pts-rounding", withExtension: "webm"), "bundled WebM")
         let output: Object
-        do { output = try await exerciseBoth(vectors: vectors, photo: photo) }
+        do { output = try await exerciseAll(vectors: vectors, photo: photo, video: video, iso6: iso6, webm: webm) }
         catch { output = ["status": "failed", "error": String(describing: error)] }
         try bytes(output).write(to: URL.documentsDirectory.appendingPathComponent("result.json"), options: .atomic)
         #else
-        let output = try await exerciseBoth(vectors: URL(fileURLWithPath: CommandLine.arguments[1]),
-                                            photo: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let output = try await exerciseAll(vectors: URL(fileURLWithPath: CommandLine.arguments[1]),
+                                           photo: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                           video: URL(fileURLWithPath: CommandLine.arguments[3]),
+                                           iso6: URL(fileURLWithPath: CommandLine.arguments[4]),
+                                           webm: URL(fileURLWithPath: CommandLine.arguments[5]))
         FileHandle.standardOutput.write(try bytes(output) + Data([10]))
         #endif
     }

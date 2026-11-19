@@ -209,8 +209,24 @@ decodes and rectangles outside the displayed raster return
 
 A `video_presentation` anchor records a host-observed presentation time in
 whole milliseconds on the original video's media timeline. The source content
-binds that time to the original SHA-256. The Web Store authenticates the
-current asset, then checks the actual seek position and the browser's
+binds that time to the original SHA-256.
+
+Apple `openVideoOriginal(access:card:)` authenticates the original in a
+protected Store snapshot. AVFoundation reads it in memory with all external
+media references forbidden. The adapter recognizes the MP4 major or a compatible
+brand in the file type header. It supports a single H.264 video track in an
+ISO MP4 up to 16 MiB and 120 seconds, with coded dimensions up to
+4,096 pixels per edge and 4,096 × 2,160 pixels in total. It requests a decode
+sample at the stored time, compares the returned presentation timestamp as
+rational time, and requires that time to precede the exclusive media end.
+The decoded sample is bounded to 512 pixels per edge. Before returning the
+`video` target and original bytes, a fresh Store snapshot rechecks the key,
+tombstone, generation, Source revision and original. The read bounds the
+sealed envelope and verifies its ciphertext length before decrypting it.
+Closure or cancellation can block an in-flight open. Unsupported or inexact
+samples yield `unverified_anchor`.
+
+The Web Store authenticates the current asset, then checks the actual seek position and the browser's
 reported presentation timestamp on the same WebM bytes. The time is inside
 the half-open interval from zero to the media duration. Opening returns the
 authenticated asset and a `video` target containing `atMs` and `durationMs`.

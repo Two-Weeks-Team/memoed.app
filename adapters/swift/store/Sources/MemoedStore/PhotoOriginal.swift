@@ -2,10 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-public struct PhotoOriginalResolution: Sendable {
-    public let response: Data
-    public let original: Data?
-}
+public typealias PhotoOriginalResolution = MediaOriginalResolution
 
 private let maxPhotoEdge = 8_192
 private let maxPhotoPixels = 50_000_000
