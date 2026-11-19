@@ -43,6 +43,27 @@ struct Row: Codable {
     var nonce: Data; var ciphertext: Data
 }
 
+func readBoundedOriginalEnvelope(_ url: URL, maximumBytes: Int) throws -> Data {
+    let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { throw StoreError.missingOriginal }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_size > 0, info.st_size <= maximumBytes else { throw StoreError.authentication }
+    let size = Int(info.st_size)
+    guard let data = try file.read(upToCount: size), data.count == size else { throw StoreError.authentication }
+    if let extra = try file.read(upToCount: 1), !extra.isEmpty { throw StoreError.authentication }
+    return data
+}
+
+private func sealedOriginalLimit(plaintextBytes: Int) -> Int {
+    let base64Length = ((plaintextBytes + 16 + 2) / 3) * 4
+    // JSON can escape each Base64 slash. The rest of Row, including two
+    // opaque IDs of at most 256 ASCII bytes, fits within 2 KiB.
+    return 2 * base64Length + 2048
+}
+
 /// System SQLite + authenticated payload encryption. The SQLite pages are not
 /// SQLCipher encrypted. Opaque control columns are deliberately cleartext.
 public final class ProtectedStore: @unchecked Sendable {
@@ -320,10 +341,17 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     func mediaURL(_ handle: String) -> URL { root.appendingPathComponent("Media").appendingPathComponent(hash(Data(handle.utf8)) + ".blob") }
-    func originalLocked(_ handle: String, generation: Int64? = nil) throws -> Data? {
+    func originalLocked(_ handle: String, generation: Int64? = nil, boundedVideoBytes: Int? = nil) throws -> Data? {
         guard let descriptor = try stored("media",handle) else { return nil }
-        let file = try JSONDecoder().decode(Row.self,from:Data(contentsOf:mediaURL(handle)))
+        let encoded: Data
+        if let boundedVideoBytes {
+            encoded = try readBoundedOriginalEnvelope(mediaURL(handle), maximumBytes: sealedOriginalLimit(plaintextBytes: boundedVideoBytes))
+        } else {
+            encoded = try Data(contentsOf: mediaURL(handle))
+        }
+        let file = try JSONDecoder().decode(Row.self, from: encoded)
         guard file.kind == "original",file.id == handle,file.source == descriptor.source else { throw StoreError.authentication }
+        if let boundedVideoBytes, file.ciphertext.count != boundedVideoBytes + 16 { throw StoreError.authentication }
         if let generation {
             guard descriptor.generation == generation, file.generation == generation,
                   file.revision == descriptor.revision else { throw StoreError.authentication }
@@ -371,10 +399,12 @@ public final class ProtectedStore: @unchecked Sendable {
             return try originalLocked(sourceID, source: source)
         }
     }
-    private func originalLocked(_ sourceID: String, source: Object, generation: Int64? = nil) throws -> Data {
+    private func originalLocked(_ sourceID: String, source: Object, generation: Int64? = nil,
+                                boundedVideoBytes: Int? = nil) throws -> Data {
         guard let original = source["original"] as? Object, original["availability"] as? String == "local",
               let handle = original["handle"] as? String, let row = try stored("media",handle), row.source == sourceID,
-              let data = try originalLocked(handle, generation: generation), hash(data) == original["sha256"] as? String,
+              let data = try originalLocked(handle, generation: generation, boundedVideoBytes: boundedVideoBytes),
+              hash(data) == original["sha256"] as? String,
               data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
         return data
     }
@@ -672,6 +702,7 @@ public final class ProtectedStore: @unchecked Sendable {
                               verify: @Sendable (Data, UInt32) async throws -> VideoOriginalTarget?) async throws -> MediaOriginalResolution {
         try Task.checkCancellation()
         let selected = try resolveOriginal(access: access, card: card, processCore: processCore, mode: .video)
+        try Task.checkCancellation()
         guard let raw = selected.original else { return selected }
         guard let result = try json(selected.response)["result"] as? Object,
               let atMs = UInt32(exactly: try integer(result["atMs"], zero: true)) else { throw StoreError.invalidInput }
@@ -680,11 +711,20 @@ public final class ProtectedStore: @unchecked Sendable {
         let target = try await verify(raw, atMs)
         try Task.checkCancellation()
         let current = try resolveOriginal(access: access, card: card, processCore: processCore, mode: .video)
-        guard let currentBytes = current.original else { return current }
-        guard currentBytes == raw else { throw StoreError.authentication }
-        guard let target else { return try originalStatus("unverified_anchor") }
-        let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target.response]])
-        return MediaOriginalResolution(response: response, original: raw)
+        let opened: MediaOriginalResolution
+        if let currentBytes = current.original {
+            guard currentBytes == raw else { throw StoreError.authentication }
+            if let target {
+                let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target.response]])
+                opened = MediaOriginalResolution(response: response, original: raw)
+            } else {
+                opened = try originalStatus("unverified_anchor")
+            }
+        } else {
+            opened = current
+        }
+        try Task.checkCancellation()
+        return opened
     }
 
     private enum OriginalMode {
@@ -734,7 +774,8 @@ public final class ProtectedStore: @unchecked Sendable {
             case ("video_original_required", .video):
                 guard let original = source["original"] as? Object, let count = original["bytes"] as? Int,
                       (16...maxVideoOriginalBytes).contains(count) else { return try originalStatus("unverified_anchor") }
-                return MediaOriginalResolution(response: preflight, original: try originalLocked(sourceID, source: source, generation: current))
+                let raw = try originalLocked(sourceID, source: source, generation: current, boundedVideoBytes: count)
+                return MediaOriginalResolution(response: preflight, original: raw)
             default:
                 return try originalStatus("unverified_anchor")
             }

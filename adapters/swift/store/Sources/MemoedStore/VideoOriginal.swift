@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 let maxVideoOriginalBytes = 16 * 1024 * 1024
 private let maxVideoDuration = CMTime(value: 120, timescale: 1)
+private let maxFileTypeBoxBytes = 4 * 1024
 private let mp4Brands = ["isom", "iso2", "mp41", "mp42"].map { Data($0.utf8) }
 
 struct VideoOriginalTarget: Sendable {
@@ -46,12 +47,20 @@ private final class VideoOriginalResource: NSObject, AVAssetResourceLoaderDelega
     }
 }
 
-func videoTarget(_ raw: Data, _ atMs: UInt32) async throws -> VideoOriginalTarget? {
+private func supportsMP4(_ raw: Data) -> Bool {
     guard (16...maxVideoOriginalBytes).contains(raw.count),
-          raw.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8),
-          mp4Brands.contains(Data(raw.dropFirst(8).prefix(4))) else { return nil }
+          raw.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8) else { return false }
     let headerLength = raw.prefix(4).reduce(0) { $0 * 256 + Int($1) }
-    guard (16...raw.count).contains(headerLength) else { return nil }
+    guard (16...min(raw.count, maxFileTypeBoxBytes)).contains(headerLength), headerLength % 4 == 0 else { return false }
+    if mp4Brands.contains(Data(raw.dropFirst(8).prefix(4))) { return true }
+    let compatible = raw.dropFirst(16).prefix(headerLength - 16)
+    return stride(from: compatible.startIndex, to: compatible.endIndex, by: 4).contains { offset in
+        mp4Brands.contains(Data(compatible[offset..<(offset + 4)]))
+    }
+}
+
+func videoTarget(_ raw: Data, _ atMs: UInt32) async throws -> VideoOriginalTarget? {
+    guard supportsMP4(raw) else { return nil }
     try Task.checkCancellation()
 
     let resource = VideoOriginalResource(raw)
