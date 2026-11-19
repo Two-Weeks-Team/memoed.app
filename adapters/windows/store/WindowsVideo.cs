@@ -24,7 +24,7 @@ internal static class WindowsVideo
     internal static JsonObject? Target(byte[] original, JsonNode? selection)
     {
         long requested = (long)(uint)selection! * WindowsMp4.TicksPerMillisecond;
-        if (!WindowsMp4.TryDuration(original, out long duration) || requested >= duration) return null;
+        if (!WindowsMp4.TryTiming(original, out var timing) || !timing.Contains(requested)) return null;
 
         int apartment = CoInitializeEx(0, 0);
         if (apartment < 0 && apartment != DifferentApartment) Marshal.ThrowExceptionForHR(apartment);
@@ -45,14 +45,14 @@ internal static class WindowsVideo
             Marshal.ThrowExceptionForHR(MFCreateAttributes(out options, 1));
             options.SetUINT32(in DisableDxva, 1);
             Marshal.ThrowExceptionForHR(MFCreateSourceReaderFromByteStream(stream, options, out reader));
-            if (!DurationMatches(reader, duration) || !ConfigureDecoder(reader)) return null;
+            if (!DurationMatches(reader, timing, requested) || !ConfigureDecoder(reader)) return null;
 
             if (requested != 0)
             {
                 var time = new PropVariant { Type = SignedLongVariant, SignedLong = requested };
                 reader.SetCurrentPosition(in Guid.Empty, in time);
             }
-            return DecodeAt(reader, requested, duration);
+            return DecodeAt(reader, requested, timing.DurationMs);
         }
         catch (COMException error) when (((uint)error.ErrorCode >> 16) == 0xC00D)
         {
@@ -70,13 +70,13 @@ internal static class WindowsVideo
         }
     }
 
-    private static bool DurationMatches(SourceReader reader, long duration)
+    private static bool DurationMatches(SourceReader reader, WindowsMp4.Timing timing, long requested)
     {
         var value = default(PropVariant);
         try
         {
             reader.GetPresentationAttribute(MediaSource, in PresentationDuration, out value);
-            return value.Type == UnsignedLongVariant && value.UnsignedLong == (ulong)duration;
+            return value.Type == UnsignedLongVariant && (ulong)requested < value.UnsignedLong && timing.MatchesNativeDuration(value.UnsignedLong);
         }
         finally { PropVariantClear(ref value); }
     }
@@ -113,7 +113,7 @@ internal static class WindowsVideo
             (ulong)width * height <= 4096UL * 2160;
     }
 
-    private static JsonObject? DecodeAt(SourceReader reader, long requested, long duration)
+    private static JsonObject? DecodeAt(SourceReader reader, long requested, double durationMs)
     {
         for (int i = 0; i < MaxReadSamples; i++)
         {
@@ -133,7 +133,7 @@ internal static class WindowsVideo
                         {
                             ["kind"] = "video", ["mimeType"] = "video/mp4",
                             ["atMs"] = timestamp / WindowsMp4.TicksPerMillisecond,
-                            ["durationMs"] = (double)duration / WindowsMp4.TicksPerMillisecond
+                            ["durationMs"] = durationMs
                         };
                     }
                 }

@@ -8,9 +8,28 @@ internal static class WindowsMp4
     internal const long TicksPerMillisecond = 10_000;
     private const ulong TicksPerSecond = 10_000_000;
 
-    internal static bool TryDuration(ReadOnlySpan<byte> raw, out long duration)
+    internal readonly record struct Timing(uint MovieScale, ulong MovieTicks, uint MediaScale, ulong MediaTicks)
     {
-        duration = 0;
+        internal double DurationMs => Math.Min(MovieTicks * 1000.0 / MovieScale, MediaTicks * 1000.0 / MediaScale);
+
+        internal bool Contains(long requested) => requested >= 0 && (ulong)requested < 120 * TicksPerSecond &&
+            (ulong)requested * MovieScale < MovieTicks * TicksPerSecond &&
+            (ulong)requested * MediaScale < MediaTicks * TicksPerSecond;
+
+        internal bool MatchesNativeDuration(ulong reported) =>
+            MatchesClock(reported, MovieTicks, MovieScale) || MatchesClock(reported, MediaTicks, MediaScale);
+
+        private static bool MatchesClock(ulong reported, ulong ticks, uint scale)
+        {
+            ulong value = ticks * TicksPerSecond;
+            ulong floor = value / scale;
+            return reported == floor || (value % scale != 0 && reported == floor + 1);
+        }
+    }
+
+    internal static bool TryTiming(ReadOnlySpan<byte> raw, out Timing timing)
+    {
+        timing = default;
         if (raw.Length is < 16 or > MaxEncodedBytes || !raw.Slice(4, 4).SequenceEqual("ftyp"u8) ||
             Find(raw, "ftyp"u8, out var type) != 1 || !SupportedBrands(type) ||
             Find(raw, "moov"u8, out var movie) != 1 || Find(raw, "mdat"u8, out var data) != 1 || data.IsEmpty ||
@@ -22,8 +41,12 @@ internal static class WindowsMp4
             Find(media, "hdlr"u8, out var handler) != 1 || handler.Length < 12 || !handler.Slice(8, 4).SequenceEqual("vide"u8) ||
             Find(media, "minf"u8, out var mediaInfo) != 1 || !HasLocalAvcEntry(mediaInfo)) return false;
 
-        if (movieTicks * mediaScale != mediaTicks * movieScale || movieTicks * TicksPerSecond % movieScale != 0) return false;
-        duration = (long)(movieTicks * TicksPerSecond / movieScale);
+        // The movie header can quantize the exact track duration to the movie timescale.
+        // Only the difference caused by one movie tick's rounding is in this subset.
+        ulong movieLength = movieTicks * mediaScale;
+        ulong mediaLength = mediaTicks * movieScale;
+        if (Math.Max(movieLength, mediaLength) - Math.Min(movieLength, mediaLength) >= mediaScale) return false;
+        timing = new Timing(movieScale, movieTicks, mediaScale, mediaTicks);
         return true;
     }
 
