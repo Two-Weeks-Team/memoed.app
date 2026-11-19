@@ -1,8 +1,11 @@
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Memoed.Store;
 
 internal static partial class ContextStoreChecks
 {
+    private enum ScreenCase { Exact, InteriorTime, WrongHash, Truncated, Oversized, Revoke }
+
     private static readonly byte[] ScreenPng = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nGPkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZjssB8AAAAASUVORK5CYII=");
 
@@ -32,7 +35,7 @@ internal static partial class ContextStoreChecks
         capture.Now = 2310;
     }
 
-    private static JsonObject ScreenContent(JsonObject template, JsonObject descriptor, byte[] frame)
+    private static JsonObject ScreenContent(JsonObject template, JsonObject descriptor, byte[] frame, ScreenCase screenCase)
     {
         var content = template["content"]!.DeepClone().AsObject();
         content["purpose"] = "own_record";
@@ -40,35 +43,122 @@ internal static partial class ContextStoreChecks
         content["methodVersion"] = "fixture-ocr-v1";
         content["body"] = "합성 화면 영역에 있는 기록";
         content["originalSha256"] = descriptor["sha256"]!.DeepClone();
-        content["anchor"] = new JsonObject { ["kind"] = "frame", ["atMs"] = 300, ["frameSha256"] = ProtectedStore.Hash(frame) };
+        content["anchor"] = new JsonObject
+        {
+            ["kind"] = "frame", ["atMs"] = screenCase == ScreenCase.InteriorTime ? 301 : 300,
+            ["frameSha256"] = screenCase == ScreenCase.WrongHash ? new string('f', 64) : ProtectedStore.Hash(frame)
+        };
         return content;
     }
 
-    private static void VerifyPng(ProtectedStore store, string owner, string id, string clockDomain, byte[] manifest)
+    private static (string Access, string Card) FindPng(ProtectedStore store, string owner, string id)
     {
         var search = ProtectedStore.Object(store.SearchSources(new JsonObject
         {
             ["ownerId"] = owner, ["query"] = "화면", ["sourceIds"] = new JsonArray(id), ["limit"] = 8, ["includeSamples"] = true
         }.ToJsonString()));
-        var access = search["originalAccess"]!;
-        var card = search["result"]!["cards"]!.AsArray().Single()!;
-        var coreRequest = new JsonObject
+        Check((bool?)search["ok"] == true && (string?)search["result"]?["status"] == "matches", "protected PNG search did not match");
+        return (search["originalAccess"]!.ToJsonString(), search["result"]!["cards"]!.AsArray().Single()!.ToJsonString());
+    }
+
+    private static JsonNode PngResult((string Response, byte[]? Original) opened)
+    {
+        var response = ProtectedStore.Object(opened.Response);
+        Check((bool?)response["ok"] == true, "PNG open did not return an access state");
+        return response["result"]!;
+    }
+
+    private static void CheckPngUnavailable((string Response, byte[]? Original) opened, string status)
+    {
+        var result = PngResult(opened);
+        Check((string?)result["status"] == status && result["target"] is null && opened.Original is null, "PNG open expected " + status);
+    }
+
+    private static void CheckPngTarget((string Response, byte[]? Original) opened, string clockDomain)
+    {
+        var result = PngResult(opened);
+        var target = result["target"];
+        var selection = target?["selection"];
+        var pixels = target?["pixelRange"];
+        Check((string?)result["status"] == "local" && (string?)target?["kind"] == "context_screen" &&
+            (string?)target?["assetId"] == "synthetic-frame" && (string?)target?["targetId"] == "synthetic-window" &&
+            (string?)target?["clockDomain"] == clockDomain && (int?)target?["acquiredStartMs"] == 300 && (int?)target?["acquiredEndMs"] == 302 &&
+            (int?)selection?["x"] == 21 && (int?)selection?["y"] == 33 && (int?)selection?["width"] == 4 && (int?)selection?["height"] == 3 &&
+            (string?)selection?["coordinateSpace"] == "fixture-screen-px" && (int?)pixels?["x"] == 0 && (int?)pixels?["y"] == 0 &&
+            (int?)pixels?["width"] == 4 && (int?)pixels?["height"] == 3 &&
+            opened.Original is { } raw && raw.AsSpan().SequenceEqual(ScreenPng), "exact selected screen PNG or reference rectangles did not open");
+    }
+
+    private static async Task<(string Access, string Card)> VerifyPng(ProtectedStore store, JsonObject source, string clockDomain,
+        string authority, ScreenCase screenCase)
+    {
+        var owner = (string)source["ownerId"]!;
+        var id = (string)source["id"]!;
+        var selection = FindPng(store, owner, id);
+        var opened = store.OpenContextPngOriginal(selection.Access, selection.Card);
+        if (screenCase is ScreenCase.Exact or ScreenCase.Revoke) CheckPngTarget(opened, clockDomain);
+        else CheckPngUnavailable(opened, "unverified_anchor");
+        Console.WriteLine($"WINDOWS_CONTEXT_PNG case={screenCase} status={PngResult(opened)["status"]} bytes={opened.Original?.Length ?? 0} PASS");
+        if (screenCase != ScreenCase.Exact) return selection;
+
+        var raster = WindowsImaging.DecodePng(opened.Original!) ?? throw new InvalidOperationException("WINDOWS_CONTEXT_PNG: native raster missing");
+        try
         {
-            ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = owner,
-            ["expectedGeneration"] = access["generation"]!.DeepClone(), ["currentGeneration"] = store.Generation,
-            ["source"] = ProtectedStore.Object(store.Source(id)!), ["card"] = card.DeepClone()
-        }.ToJsonString();
-        var required = ProtectedStore.Object(MemoedCore.ProcessOriginal(coreRequest, manifest))["result"]!;
-        var pending = required["pendingTarget"]!;
-        Check((string?)required["status"] == "context_member_required" && (string?)required["handle"] == "protected-synthetic-frame" &&
-            (string?)pending["clockDomain"] == clockDomain && (int?)pending["acquiredStartMs"] == 300 &&
-            (int?)pending["acquiredEndMs"] == 302 && (int?)pending["selection"]?["x"] == 21 &&
-            (int?)pending["selection"]?["width"] == 4, "actual Core did not select the exact acquired PNG and region");
-        Check(store.StagedOriginal("protected-synthetic-frame")!.AsSpan().SequenceEqual(ScreenPng), "protected PNG did not survive reopen");
-        var opened = store.OpenPhotoOriginal(access.ToJsonString(), card.ToJsonString());
-        var result = ProtectedStore.Object(opened.Response)["result"]!;
-        Console.WriteLine($"WINDOWS_CONTEXT_PNG: actual search and Core selected [300,302] and 4x3 region after reopen, host status={result["status"]}");
-        Check((string?)result["status"] == "local" && result["target"] is not null && opened.Original is not null,
-            "WINDOWS_CONTEXT_PNG: selected screen has no Windows open target");
+            const string rasterSha256 = "ac68ce46a36710d6051a14f544a96e7a54f26b82568c74d16bc510e504e47f8a";
+            Check(raster.Width == 4 && raster.Height == 3 && raster.Pixels.Length == 48 &&
+                ProtectedStore.Hash(raster.Pixels) == rasterSha256, "WIC decoded different BGRA pixel channels");
+            var codec = Path.Combine(Environment.SystemDirectory, "WindowsCodecs.dll");
+            Console.WriteLine($"WINDOWS_CONTEXT_PNG_WIC version={System.Diagnostics.FileVersionInfo.GetVersionInfo(codec).FileVersion} bgraSha256={rasterSha256} PASS");
+        }
+        finally { CryptographicOperations.ZeroMemory(raster.Pixels); }
+
+        var obsolete = ProtectedStore.Object(selection.Access);
+        obsolete["generation"] = store.Generation + 1;
+        CheckPngUnavailable(store.OpenContextPngOriginal(obsolete.ToJsonString(), selection.Card), "stale");
+        obsolete["ownerId"] = "foreign-owner";
+        obsolete["generation"] = store.Generation;
+        CheckPngUnavailable(store.OpenContextPngOriginal(obsolete.ToJsonString(), selection.Card), "denied");
+        await RejectOrdinaryScreen(store, source, clockDomain);
+
+        using var writer = new ProtectedStore(store.Root, owner);
+        writer.Recover(authority);
+        byte[]? verified = null;
+        var raced = store.ResolveContextPngOriginal(selection.Access, selection.Card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal,
+            (raw, target) =>
+            {
+                var decoded = WindowsImaging.PngTarget(raw, target);
+                Check(decoded is not null, "WIC did not decode the race fixture");
+                verified = raw;
+                Task.Run(() => MutateSource(writer, ProtectedStore.Object(writer.Source(id)!), "correct_text", clockDomain,
+                    "합성 화면 내용을 정정했습니다.")).WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
+                return decoded;
+            });
+        CheckPngUnavailable(raced, "stale");
+        Check(verified is not null && verified.All(value => value == 0), "stale PNG was not released after correction");
+        var corrected = FindPng(store, owner, id);
+        Check((string?)ProtectedStore.Object(corrected.Card)["matchOrigin"] == "user_correction", "screen search did not use the current correction");
+        CheckPngTarget(store.OpenContextPngOriginal(corrected.Access, corrected.Card), clockDomain);
+        Console.WriteLine("WINDOWS_CONTEXT_PNG: owner/generation denial, ordinary staging denial, peer correction after WIC before final snapshot PASS");
+        return corrected;
+    }
+
+    private static async Task RejectOrdinaryScreen(ProtectedStore store, JsonObject template, string clockDomain)
+    {
+        const string id = "ordinary-screen-import";
+        var original = new JsonObject
+        {
+            ["sha256"] = ProtectedStore.Hash(ScreenPng), ["bytes"] = ScreenPng.Length, ["availability"] = "local", ["handle"] = id
+        };
+        var source = template.DeepClone().AsObject();
+        source["id"] = id;
+        source["original"] = original;
+        source["content"] = ScreenContent(template, original, ScreenPng, ScreenCase.Exact);
+        store.PutOriginal(id, id, ScreenPng);
+        await MutateSource(store, source, "ingest", clockDomain);
+        var selection = FindPng(store, (string)source["ownerId"]!, id);
+        Check(store.ContextOriginal(id) is null, "ordinary staging acquired screen provenance");
+        CheckPngUnavailable(store.ResolveContextPngOriginal(selection.Access, selection.Card, MemoedCore.ProcessText,
+            (_, _) => throw new InvalidOperationException("ordinary PNG reached original validation")), "unverified_anchor");
+        await MutateSource(store, ProtectedStore.Object(store.Source(id)!), "delete", clockDomain);
     }
 }
