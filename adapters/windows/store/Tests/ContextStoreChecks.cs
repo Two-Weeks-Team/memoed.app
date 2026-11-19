@@ -177,6 +177,7 @@ internal static partial class ContextStoreChecks
             };
             await RunCase(fixture, vectorSource, Fault.None, image, screenCase: screenCase);
         }
+        await RunContextEvent(vectorSource);
     }
 
     private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image, WavCase? wavCase = null,
