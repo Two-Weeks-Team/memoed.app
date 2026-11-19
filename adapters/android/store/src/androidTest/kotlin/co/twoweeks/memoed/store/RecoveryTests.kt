@@ -97,6 +97,78 @@ class RecoveryTests : InstrumentationTestCase() {
     private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
         .bufferedReader().use { it.readText() })
 
+    private fun photoFixture(): ByteArray = android.util.Base64.decode("""
+        /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgIC
+        AgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoK
+        CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAIABADASIAAhEBAxEB/8QAHwAAAQUBAQEB
+        AQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAk
+        M2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKj
+        pKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAA
+        AAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl
+        8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmq
+        srO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD80f8Ahqr/AKkP/wAqn/2q
+        j/hqr/qQ/wDyqf8A2qiiv9Uv+JJfoxf9CD/y6xv/AM0n6B/xN99In/od/wDlthP/AJnP/9k=
+    """.trimIndent(), android.util.Base64.DEFAULT)
+
+    private fun photoSource(id: String, raw: ByteArray, rect: JSONObject): JSONObject {
+        val original = obj("sha256" to hash(raw), "bytes" to raw.size, "availability" to "local", "handle" to "$id-original")
+        val source = JSONObject(vectors().getJSONObject("source").toString())
+        val content = source.getJSONObject("content").put("purpose", "own_record").put("method", "ocr")
+            .put("methodVersion", "fixture-photo-v1").put("body", "합성 사진 영역").put("originalSha256", hash(raw))
+            .put("anchor", obj("kind" to "photo_region", "rect" to rect))
+        return source.put("id", id).put("kind", "photo").put("origin", "own_capture").put("original", original).put("content", content)
+    }
+
+    private fun runPhotoSource(store: ProtectedStore, source: JSONObject, operation: String, raw: ByteArray? = null, body: String? = null) {
+        fun command(name: String, request: JSONObject): JSONObject {
+            val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", name).toString()))
+            assertTrue(response.toString(), response.getBoolean("ok"))
+            return response.getJSONObject("result")
+        }
+        val id = source.getString("id")
+        val clock = "store-fixture-clock"
+        val mutation = obj("type" to operation, "source" to source)
+        if (operation != "ingest") mutation.put("recordedAtMs", 1794691005000L)
+        if (body != null) mutation.put("body", body)
+        var result = command("source_begin", obj("spec" to obj("runId" to "$operation-$id", "clockDomain" to clock,
+            "startedAtMs" to 10, "stopAtMs" to 1000, "mutation" to mutation)))
+        fun fields(state: JSONObject) = obj("state" to state, "expectedRevision" to state.getLong("revision"),
+            "nowMs" to 20, "clockDomain" to clock, "authority" to JSONObject(store.authority(id, source.getLong("sourceEpoch"), 20)))
+        while (!result.getJSONObject("state").isNull("pending")) {
+            val prepared = command("source_prepare_effect", fields(result.getJSONObject("state")))
+            val effect = prepared.getJSONObject("effect")
+            val event = JSONObject(store.execute(effect.toString(), id, store.generation(), raw))
+            result = command("source_advance", fields(prepared.getJSONObject("state")).put("event", event))
+        }
+        assertTrue(result.toString(), result.getJSONObject("view").getBoolean(if (operation in listOf("delete", "revoke")) "purged" else "indexed"))
+    }
+
+    fun testProtectedPhotoOriginalAfterReopen() = withCase { context ->
+        val raw = photoFixture()
+        assertEquals("6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9", hash(raw))
+        val id = "android-photo-exif6"
+        val rect = obj("x" to 2, "y" to 3, "width" to 4, "height" to 8)
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            runPhotoSource(store, photoSource(id, raw, rect), "ingest", raw)
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val response = JSONObject(store.projectionIndex().search(searchSpec("사진", id), ::core))
+            val card = response.getJSONObject("result").getJSONArray("cards").getJSONObject(0)
+            assertTrue(store.original(id).contentEquals(raw))
+            val request = obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to store.ownerId,
+                "expectedGeneration" to store.generation(), "currentGeneration" to store.generation(),
+                "source" to JSONObject(store.source(id)!!), "card" to card)
+            val preflight = JSONObject(core(request.toString())).getJSONObject("result")
+            assertEquals("photo_original_required", preflight.getString("status"))
+            assertJson(rect, preflight.getJSONObject("pixelRange"))
+            val hostOpen = ProtectedStore::class.java.methods.any { it.name == "openPhotoOriginal" }
+            assertTrue("ANDROID_PHOTO_RED api=${android.os.Build.VERSION.SDK_INT} reopened exact JPEG; " +
+                "Core photo_original_required; host target available=$hostOpen", hostOpen && response.has("originalAccess"))
+        }
+    }
+
     private fun indexSteps(vectors: JSONObject, scenario: Int) =
         vectors.getJSONArray("scenarios").getJSONObject(scenario).getJSONArray("steps")
 
