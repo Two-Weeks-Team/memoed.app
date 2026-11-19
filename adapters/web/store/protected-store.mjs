@@ -1,6 +1,7 @@
 import {utf8,decode,digest,opaque,revision,canonical,newKey,validKey,encrypt,decrypt} from './key-store.mjs';
 import {SourceJournal} from './source-journal.mjs';
 import {ProjectionIndex} from './projection-index.mjs';
+import {videoTarget} from './video-original.mjs';
 import {createMemoedCore} from '../memoed.mjs';
 
 const STORES=['meta','keys','records','cache','nonces'];
@@ -359,6 +360,12 @@ class ProtectedStore {
    if(preflight.status==='photo_original_required'){
     const bytes=await this.#originalBytes(source,currentGeneration);
     const target=await photoTarget(bytes,preflight.pixelRange);
+    assert(!this.#closed,'STORE_CLOSED');
+    return target?{status:'local',target,bytes}:{status:'unverified_anchor'};
+   }
+   if(preflight.status==='video_original_required'){
+    const bytes=await this.#originalBytes(source,currentGeneration);
+    const target=await videoTarget(bytes,preflight.atMs);
     assert(!this.#closed,'STORE_CLOSED');
     return target?{status:'local',target,bytes}:{status:'unverified_anchor'};
    }
