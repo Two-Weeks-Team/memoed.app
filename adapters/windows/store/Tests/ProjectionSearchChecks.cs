@@ -227,8 +227,35 @@ internal static class ProjectionSearchChecks
                 CheckPhotoUnavailable(OpenPhoto(reopened, access, card), "stale");
                 current = Select(id, "정정한");
                 CheckPhotoTarget(OpenPhoto(reopened, access, current), rect);
-                ChangePhoto(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
-                CheckPhotoUnavailable(OpenPhoto(reopened, access, current), "denied");
+
+                string? unavailableKey = null;
+                try
+                {
+                    Reject("KEY_MISSING", () => reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(),
+                        MemoedCore.ProcessText, (raw, selection) =>
+                        {
+                            var target = WindowsJpeg.Target(raw, selection);
+                            var version = writer.RotateKey();
+                            unavailableKey = Directory.GetFiles(Path.Combine(writer.Root, "Keys"), $"v{version}.key",
+                                SearchOption.AllDirectories).Single();
+                            File.Move(unavailableKey, unavailableKey + ".fixture-hidden");
+                            return target;
+                        }));
+                }
+                finally
+                {
+                    if (unavailableKey is not null && File.Exists(unavailableKey + ".fixture-hidden"))
+                        File.Move(unavailableKey + ".fixture-hidden", unavailableKey);
+                }
+
+                var removed = reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(), MemoedCore.ProcessText,
+                    (raw, selection) =>
+                    {
+                        var target = WindowsJpeg.Target(raw, selection);
+                        ChangePhoto(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
+                        return target;
+                    });
+                CheckPhotoUnavailable(removed, "denied");
             }
             reopened.Dispose();
             using var afterDelete = new ProtectedStore(store.Root, Owner);
