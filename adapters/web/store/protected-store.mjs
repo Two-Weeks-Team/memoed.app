@@ -15,6 +15,21 @@ const assert=(condition,code)=>{if(!condition)throw Error(code);};
 const resolveOriginal=Symbol('resolveOriginal');
 const storeContext=Symbol('storeContext');
 const contextImageMaxBytes=100*1024*1024;
+async function photoTarget(bytes,rect){
+ // The supported standalone format is JPEG. Decode the authenticated bytes
+ // with their own orientation before interpreting any stored coordinates.
+ if(bytes[0]!==0xff||bytes[1]!==0xd8||bytes[2]!==0xff)return null;
+ let bitmap;
+ try{bitmap=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}),{imageOrientation:'from-image'});}
+ catch{return null;}
+ try{
+  const {width,height}=bitmap;
+  const pixelRange=rect??{x:0,y:0,width,height};
+  if(!width||!height||pixelRange.x+pixelRange.width>width||pixelRange.y+pixelRange.height>height)return null;
+  return {kind:'photo',mimeType:'image/jpeg',orientation:'from-image',coordinateSpace:'oriented_image_pixels',
+   rasterWidth:width,rasterHeight:height,pixelRange};
+ }finally{bitmap.close();}
+}
 // Copy the accepted view, including its offset/length. Invalid inputs retain
 // their normal validation path; no caller-owned backing buffer crosses await.
 const ownedBytes=value=>value instanceof Uint8Array?new Uint8Array(value):value;
@@ -341,6 +356,12 @@ class ProtectedStore {
     return response.result;
    };
    const preflight=resolve();
+   if(preflight.status==='photo_original_required'){
+    const bytes=await this.#originalBytes(source,currentGeneration);
+    const target=await photoTarget(bytes,preflight.pixelRange);
+    assert(!this.#closed,'STORE_CLOSED');
+    return target?{status:'local',target,bytes}:{status:'unverified_anchor'};
+   }
    if(preflight.status!=='verification_required')return preflight;
    if(source.kind==='capture'){
     const original=await this.#contextOriginal(source.id,currentGeneration);
