@@ -350,10 +350,14 @@ public sealed class ProtectedStore : IDisposable
 
     /// <summary>Resolves the selected region of an authenticated JPEG and returns the original bytes.</summary>
     public (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
-        ResolveOriginal(accessJson, cardJson, processCore, processText: null);
+        ResolvePhotoOriginal(accessJson, cardJson, processCore, WindowsJpeg.Target);
+
+    internal (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<byte[], JsonNode?, JsonObject?> verify) =>
+        ResolveOriginal(accessJson, cardJson, processCore, processText: null, verify);
 
     private (string Response, byte[]? Original) ResolveOriginal(string accessJson, string cardJson, Func<string, string> processCore,
-        Func<string, byte[], string>? processText)
+        Func<string, byte[], string>? processText, Func<byte[], JsonNode?, JsonObject?>? verify = null)
     {
         Require(Encoding.UTF8.GetByteCount(accessJson) <= 65_536 && Encoding.UTF8.GetByteCount(cardJson) <= MaxTextOriginalBytes,
             "INVALID_ORIGINAL_SELECTION");
@@ -389,7 +393,7 @@ public sealed class ProtectedStore : IDisposable
                 case "denied" or "stale" or "other_device" or "missing" or "unverified_anchor":
                     return (preflight, null);
                 case "photo_original_required" when processText is null:
-                    return OpenJpeg(id, source["original"]!.AsObject(), current, envelope["result"]!["pixelRange"]);
+                    return OpenJpeg(id, source["original"]!.AsObject(), current, envelope["result"]!["pixelRange"], verify!);
                 case "verification_required" when processText is not null:
                     if ((string?)source["content"]?["anchor"]?["kind"] != "text") return (OriginalStatus("unverified_anchor"), null);
                     var original = ReadBoundedOriginal(id, source["original"]!.AsObject(), current, MaxTextOriginalBytes);
@@ -408,7 +412,8 @@ public sealed class ProtectedStore : IDisposable
         ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = status }
     }.ToJsonString(JsonOptions);
 
-    private (string Response, byte[]? Original) OpenJpeg(string id, JsonObject original, long generation, JsonNode? selection)
+    private (string Response, byte[]? Original) OpenJpeg(string id, JsonObject original, long generation, JsonNode? selection,
+        Func<byte[], JsonNode?, JsonObject?> verify)
     {
         if ((long)original["bytes"]! > WindowsJpeg.MaxEncodedBytes) return (OriginalStatus("unverified_anchor"), null);
         var raw = ReadBoundedOriginal(id, original, generation, WindowsJpeg.MaxEncodedBytes);
@@ -416,7 +421,7 @@ public sealed class ProtectedStore : IDisposable
         try
         {
             Require(Hash(raw) == (string?)original["sha256"], "ORIGINAL_INTEGRITY_FAILED");
-            if (WindowsJpeg.Target(raw, selection) is not { } target) return (OriginalStatus("unverified_anchor"), null);
+            if (verify(raw, selection) is not { } target) return (OriginalStatus("unverified_anchor"), null);
             var response = new JsonObject
             {
                 ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = "local", ["target"] = target }

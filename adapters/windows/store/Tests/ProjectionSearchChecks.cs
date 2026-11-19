@@ -136,6 +136,19 @@ internal static class ProjectionSearchChecks
         AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//2Q==
         """);
 
+    // Normal 8,064×6,048 JPEG, EXIF 6, generated from two bands of synthetic color with Pillow 12.1.1.
+    private static readonly byte[] LargePhotoCompressed = Convert.FromBase64String("""
+        H4sIAAAAAAACE+3QMU7cQBQG4Dex19gRILwyu0sEWrHxKkByBwrESiBxDSRukC4chZIyfRokUM4QSBNO4njpgIoWfd907/0z
+        b2a6P92/2DhdnCwipYjUr+geY3b8/eI84uwsDiKi7HvDyGLZL+JJ9zeOosjzQZ4Xg8GgKIqVar2qyrIarq19XN8cjkabw6YZ
+        f9rdHk+mW02z82VnOvs8n89H2/vf9tqvu+28XR6S+q1VWdVVVbeTZtK+WXcTdTm+ml5maRYf6pTVqbuLUX/lFM/kRV9vNl5U
+        +6fcxTill/GyWFnG69fxh1jNUj8pq+Mwfsftr+sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgndlLi/anbwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHhvfnT3/wGQAZG2kV0EAA==
+        """);
+    private const string LargePhotoHash = "f6e1acdbb24622a5f623a84867a1abbe202fd9df6722cf050f8cf248641eea36";
+
     private static void VerifyPhotoOriginalAccess(JsonObject fixture)
     {
         InStore(store =>
@@ -227,6 +240,58 @@ internal static class ProjectionSearchChecks
         var codecDll = Path.Combine(Environment.SystemDirectory, "WindowsCodecs.dll");
         var codecVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(codecDll).FileVersion;
         Console.WriteLine($"WINDOWS_PHOTO_ORIGINAL: WIC {codecVersion}, exact JPEG, oriented bounds, authority and reopen PASS");
+    }
+
+    private static void VerifyPhotoVerificationConcurrency(JsonObject fixture)
+    {
+        using var input = new System.IO.Compression.GZipStream(new MemoryStream(LargePhotoCompressed), System.IO.Compression.CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        input.CopyTo(output);
+        var original = output.ToArray();
+        Check(ProtectedStore.Hash(original) == LargePhotoHash, "high-resolution synthetic JPEG identity");
+        InStore(reader =>
+        {
+            const string id = "photo-large";
+            const int displayWidth = 6_048, displayHeight = 8_064;
+            var rect = new JsonObject { ["x"] = 3023, ["y"] = 4030, ["width"] = 2, ["height"] = 4 };
+            reader.Recover(Authority);
+            IngestPhoto(fixture, reader, id, original, new() { ["kind"] = "photo_region", ["rect"] = rect.DeepClone() });
+            using var writer = new ProtectedStore(reader.Root, Owner);
+            reader.Recover(Authority);
+            var search = ProtectedStore.Object(reader.SearchSources(Plan("사진", [id]).ToJsonString()));
+            var access = search["originalAccess"]!;
+            var card = search["result"]!["cards"]!.AsArray().Single()!;
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            long before = process.PeakWorkingSet64;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var opened = reader.ResolvePhotoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText, (raw, selection) =>
+            {
+                var start = System.Diagnostics.Stopwatch.StartNew();
+                var target = WindowsJpeg.Target(raw, selection);
+                Console.WriteLine($"WINDOWS_PHOTO_WIC_SAMPLE elapsed_ms={start.ElapsedMilliseconds} bytes={raw.Length} display={displayWidth}x{displayHeight}");
+                return target;
+            });
+            process.Refresh();
+            Console.WriteLine($"WINDOWS_PHOTO_RESOURCE open_ms={timer.ElapsedMilliseconds} whole_process_peak_before={before} whole_process_peak_after={process.PeakWorkingSet64} process_private_after={process.PrivateMemorySize64}");
+            CheckPhotoTarget(opened, rect, displayWidth, displayHeight, LargePhotoHash);
+
+            var raced = reader.ResolvePhotoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText, (raw, selection) =>
+            {
+                var overlap = System.Diagnostics.Stopwatch.StartNew();
+                var write = Task.Run(() =>
+                {
+                    ChangePhoto(writer, id, "correct_text", 1794691000210L, "다시 정정한 합성 사진");
+                    return overlap.ElapsedMilliseconds;
+                });
+                var target = WindowsJpeg.Target(raw, selection);
+                long wicMs = overlap.ElapsedMilliseconds;
+                long peerMs = write.WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
+                Console.WriteLine($"WINDOWS_PHOTO_WIC_RACE wic_ms={wicMs} peer_commit_ms={peerMs} transaction_during_validation=PASS");
+                return target;
+            });
+            CheckPhotoUnavailable(raced, "stale");
+        });
+        Console.WriteLine("WINDOWS_PHOTO_WIC_RACE: peer correction during verification invalidates the selected JPEG PASS");
     }
 
     private static void IngestPhoto(JsonObject fixture, ProtectedStore store, string id, byte[] raw, JsonObject anchor,
@@ -780,6 +845,7 @@ internal static class ProjectionSearchChecks
     internal static void Run(JsonObject fixture)
     {
         VerifyPhotoOriginalAccess(fixture);
+        VerifyPhotoVerificationConcurrency(fixture);
         VerifyTextOriginalAccess(fixture);
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);
