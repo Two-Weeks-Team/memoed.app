@@ -46,7 +46,8 @@ private fun decodeVideoFrame(raw: ByteArray, timing: Mp4Timing, requestedUs: Lon
         extractor.setDataSource(MemoryVideo(raw))
         if (extractor.trackCount != 1) return null
         val format = extractor.getTrackFormat(0)
-        if (format.getString(MediaFormat.KEY_MIME) != MediaFormat.MIMETYPE_VIDEO_AVC || !boundedVideoFormat(format)) return null
+        if (format.getString(MediaFormat.KEY_MIME) != MediaFormat.MIMETYPE_VIDEO_AVC || !boundedVideoFormat(format) ||
+            !format.containsKey(MediaFormat.KEY_DURATION)) return null
         val durationUs = format.getLong(MediaFormat.KEY_DURATION)
         if (requestedUs >= durationUs || !timing.matchesNativeDuration(durationUs)) return null
         if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) &&
@@ -72,7 +73,8 @@ private fun decodeVideoFrame(raw: ByteArray, timing: Mp4Timing, requestedUs: Lon
 }
 
 private fun boundedVideoFormat(format: MediaFormat) =
-    boundedVideoSize(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT))
+    format.containsKey(MediaFormat.KEY_WIDTH) && format.containsKey(MediaFormat.KEY_HEIGHT) &&
+        boundedVideoSize(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT))
 
 private fun readVideoFrame(extractor: MediaExtractor, codec: MediaCodec, requestedUs: Long): Long? {
     val started = SystemClock.elapsedRealtimeNanos()
@@ -90,8 +92,9 @@ private fun readVideoFrame(extractor: MediaExtractor, codec: MediaCodec, request
                     sentEnd = true
                 } else {
                     val pts = extractor.sampleTime
+                    val unsupported = MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME
                     if (extractor.sampleTrackIndex != 0 || pts !in 0..MaxVideoDurationUs ||
-                        extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0) return null
+                        extractor.sampleFlags and unsupported != 0) return null
                     val input = codec.getInputBuffer(inputIndex) ?: return null
                     input.clear()
                     val bytes = extractor.readSampleData(input, 0)
@@ -111,7 +114,7 @@ private fun readVideoFrame(extractor: MediaExtractor, codec: MediaCodec, request
                 if (++decoded > MaxVideoSamples) return null
                 if (requestedSampleQueued && info.presentationTimeUs == requestedUs &&
                     boundedVideoFormat(codec.getOutputFormat(outputIndex)) && codec.getOutputBuffer(outputIndex)?.hasRemaining() == true) {
-                    return info.presentationTimeUs
+                    return info.presentationTimeUs.takeIf { SystemClock.elapsedRealtimeNanos() - started < DecodeBudgetNanos }
                 }
             }
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return null
