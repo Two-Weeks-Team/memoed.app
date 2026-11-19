@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="../Memoed.Store.csproj" />
     <Compile Include="../../MemoedCore.cs" Link="MemoedCore.cs" />
+    <Compile Include="../../MemoedRuntime.cs" Link="MemoedRuntime.cs" />
+    <Compile Include="../../StoreRuntime.cs" Link="StoreRuntime.cs" />
     <Compile Include="../../StoreSearchRuntime.cs" Link="StoreSearchRuntime.cs" />
     <None Include="../../../../target/debug/memoed_native.dll" Condition="$([MSBuild]::IsOSPlatform('Windows'))" CopyToOutputDirectory="PreserveNewest" Link="memoed_native.dll" />
   </ItemGroup>

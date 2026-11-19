@@ -191,6 +191,7 @@ static class StoreChecks
         initializationChecks=await InitializationChecks.Run();
 #endif
         ProjectionSearchChecks.Run(fixture);
+        await ContextStoreChecks.Run(args[0]);
 #if DEBUG
         await ProtectionMeasurements.Run();
 #endif
