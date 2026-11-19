@@ -10,7 +10,7 @@ internal static class ContextStoreChecks
     private static readonly byte[] Image = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOULzzIwMDAxAAGAA9UAVWTdlQCAAAAAElFTkSuQmCC");
     private static readonly byte[] Audio = Wav();
-    private enum Fault { None, AbortTransaction, BeforeOrdinaryOutcome, BeforeStateCommit }
+    private enum Fault { None, AbortTransaction, BeforeOrdinaryOutcome, BeforeStateCommit, AbortTransactionAndOutcome }
 
     private static byte[] LargePng()
     {
@@ -149,8 +149,8 @@ internal static class ContextStoreChecks
         var fixturePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(vectorsPath))!, "..", "fixtures", "core", "collection.json");
         var fixture = ProtectedStore.Object(File.ReadAllText(fixturePath));
         var vectorSource = ProtectedStore.Object(File.ReadAllText(vectorsPath))["source"]!.AsObject();
-        foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault, Image);
         await RunCase(fixture, vectorSource, Fault.None, LargePng());
+        foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault, Image);
         Console.WriteLine("WINDOWS_CONTEXT_STORE: exact mixed originals, atomic outcome, rollback, same-runtime/reopen recovery, delete/revoke PASS");
     }
 
@@ -190,26 +190,62 @@ internal static class ContextStoreChecks
             capture.Now = 2500;
             await runtime.SendAsync("""{"type":"release"}""");
 
-            if (fault == Fault.AbortTransaction)
+            if (fault is Fault.AbortTransaction or Fault.AbortTransactionAndOutcome)
             {
+                bool abortOutcome = fault == Fault.AbortTransactionAndOutcome;
+                if (abortOutcome) Check(await runtime.StepAsync(), "did not finish acquisition before blocking the Store outcome");
                 using (var db = new SQLite(Path.Combine(root, "main.sqlite")))
+                {
                     db.Exec("""
                         CREATE TRIGGER fixture_abort_context BEFORE INSERT ON records
                         WHEN NEW.kind='context_manifest' BEGIN SELECT RAISE(ABORT,'fixture context abort'); END
                         """);
-                var view = ProtectedStore.Object((await runtime.RunAsync())!);
+                    if (abortOutcome) db.Exec("""
+                        CREATE TRIGGER fixture_abort_outcome BEFORE INSERT ON records
+                        WHEN NEW.kind='outcome' BEGIN SELECT RAISE(ABORT,'fixture outcome abort'); END
+                        """);
+                }
+                JsonObject view;
+                if (abortOutcome)
+                {
+                    try
+                    {
+                        await runtime.RunAsync();
+                        throw new InvalidOperationException("controlled outcome write fault did not occur");
+                    }
+                    catch (InvalidOperationException error) when (error.Message == "SQLITE_STEP_19") { }
+                    var failedId = (string)journal.StoreEffect!["id"]!;
+                    Check(await journal.LoadOutcomeAsync(failedId, "store_context") is null, "aborted ordinary outcome was committed");
+                    view = ProtectedStore.Object((await runtime.ViewAsync())!);
+                    Check((string?)view["phase"] == "finalizing", "both writes failed outside finalizing");
+                }
+                else view = ProtectedStore.Object((await runtime.RunAsync())!);
                 Check((string?)view["phase"] != "saved" && store.ContextOriginal(id) is null &&
                     store.StagedOriginal(capture.ImageHandle) is null && store.StagedOriginal("context-wav") is null,
                     "aborted publication exposed a protected root or member");
                 using (var db = new SQLite(Path.Combine(root, "main.sqlite")))
+                {
                     db.Exec("DROP TRIGGER fixture_abort_context");
+                    if (abortOutcome) db.Exec("DROP TRIGGER fixture_abort_outcome");
+                }
                 Check(capture.Loads == 2 && journal.StoreEffect is not null &&
                     Directory.EnumerateFiles(Path.Combine(root, "Media")).Any(), "abort did not reach staged protected members");
                 var loads = capture.Loads;
                 store.Recover(authority);
-                await runtime.RunAsync();
+                view = ProtectedStore.Object((await runtime.RunAsync())!);
                 Check(capture.Loads == loads && !Directory.EnumerateFiles(Path.Combine(root, "Media")).Any(),
                     "aborted effect replayed or left protected orphans after recovery");
+                if (abortOutcome)
+                {
+                    Check((string?)view["phase"] == "save_failed" && (bool?)view["canRetrySave"] == true,
+                        $"after both writes failed, same runtime phase={view["phase"]} canRetrySave={view["canRetrySave"]}");
+                    await runtime.SendAsync("""{"type":"retry_save"}""");
+                    view = ProtectedStore.Object((await runtime.RunAsync())!);
+                    Check((string?)view["phase"] == "saved" && capture.Commands == 3 && capture.Loads == loads + 2 &&
+                        store.StagedOriginal(capture.ImageHandle)!.AsSpan().SequenceEqual(image) &&
+                        store.StagedOriginal("context-wav")!.SequenceEqual(Audio), "explicit Store retry did not recover exact originals");
+                    Console.WriteLine("WINDOWS_CONTEXT_STORE case=AbortTransactionAndOutcome no implicit replay, same-runtime explicit retry PASS");
+                }
                 return;
             }
 
