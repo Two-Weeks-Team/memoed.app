@@ -15,4 +15,7 @@ public static class StoreSearchRuntime
 
     public static (string Response, byte[]? Original) OpenVideoOriginal(this ProtectedStore store, string access, string card) =>
         store.ResolveVideoOriginal(access, card, MemoedCore.ProcessText);
+
+    public static (string Response, byte[]? Original) OpenContextWavOriginal(this ProtectedStore store, string access, string card) =>
+        store.ResolveContextWavOriginal(access, card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal);
 }
