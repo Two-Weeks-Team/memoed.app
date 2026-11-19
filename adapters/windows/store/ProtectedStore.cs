@@ -319,7 +319,7 @@ public sealed class ProtectedStore : IDisposable
         return result;
     });
 
-    internal T WithSearchSnapshot<T>(IReadOnlyList<string> scope, Func<List<JsonObject>, List<JsonObject>, T> evaluate) =>
+    internal T WithSearchSnapshot<T>(IReadOnlyList<string> scope, Func<List<JsonObject>, List<JsonObject>, long, T> evaluate) =>
         ReadTransaction(() =>
         {
             RequireSearchReady();
@@ -335,8 +335,90 @@ public sealed class ProtectedStore : IDisposable
                 if (CurrentProjection(id, source, generation) is not null) indexed.Add(source);
             }
             // Both FTS and the final Core validation run under the writer lock.
-            return evaluate(sources, indexed);
+            return evaluate(sources, indexed, generation);
         });
+
+    private const int MaxTextOriginalBytes = 4 * 1024 * 1024;
+
+    /// <summary>Validates a text card and opens its original in one protected Store snapshot.</summary>
+    public string ResolveTextOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<string, byte[], string> processOriginal)
+    {
+        Require(Encoding.UTF8.GetByteCount(accessJson) <= 65_536 && Encoding.UTF8.GetByteCount(cardJson) <= MaxTextOriginalBytes,
+            "INVALID_ORIGINAL_SELECTION");
+        var access = Object(accessJson);
+        var card = Object(cardJson);
+        var owner = Opaque((string?)access["ownerId"] ?? "");
+        var id = Opaque((string?)card["sourceId"] ?? "");
+        Require(access["generation"] is JsonValue value && value.TryGetValue<long>(out var generation) &&
+            generation is > 0 and <= 9_007_199_254_740_991, "INVALID_ORIGINAL_SELECTION");
+        var expected = (long)access["generation"]!;
+        if (owner != OwnerId) return OriginalStatus("denied");
+
+        return ReadTransaction(() =>
+        {
+            RequireSearchReady();
+            CryptographicOperations.ZeroMemory(keys.Key(ActiveKey, false));
+            if (TombstoneLocked(id) is not null) return OriginalStatus("denied");
+            var current = GenerationLocked;
+            if (expected != current) return OriginalStatus("stale");
+            var source = SearchableSource(id);
+            if (source is null) return OriginalStatus("denied");
+            var request = new JsonObject
+            {
+                ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = owner,
+                ["expectedGeneration"] = expected, ["currentGeneration"] = current, ["source"] = source, ["card"] = card
+            }.ToJsonString(JsonOptions);
+            var preflight = processCore(request);
+            var envelope = Object(preflight);
+            if ((bool?)envelope["ok"] != true) return preflight;
+            var status = (string?)envelope["result"]?["status"];
+            switch (status)
+            {
+                case "denied" or "stale" or "other_device" or "missing" or "unverified_anchor":
+                    return preflight;
+                case "photo_original_required" or "video_original_required" or "context_member_required":
+                    return OriginalStatus("unverified_anchor");
+                case "verification_required":
+                    if ((string?)source["content"]?["anchor"]?["kind"] != "text") return OriginalStatus("unverified_anchor");
+                    var original = ReadTextOriginal(id, source["original"]!.AsObject(), current);
+                    try { return processOriginal(request, original); }
+                    finally { CryptographicOperations.ZeroMemory(original); }
+                default:
+                    throw new InvalidOperationException("INVALID_ORIGINAL_RESULT");
+            }
+        });
+    }
+
+    private static string OriginalStatus(string status) => new JsonObject
+    {
+        ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = status }
+    }.ToJsonString(JsonOptions);
+
+    private byte[] ReadTextOriginal(string id, JsonObject original, long generation)
+    {
+        int length = (int)original["bytes"]!;
+        Require(length is > 0 and <= MaxTextOriginalBytes, "ORIGINAL_INTEGRITY_FAILED");
+        var handle = Opaque((string)original["handle"]!);
+        var descriptor = Stored("media", handle);
+        Require(descriptor is not null && descriptor.Source == id && descriptor.Generation == generation, "FOREIGN_ORIGINAL");
+        var metadata = Object(Encoding.UTF8.GetString(Unseal(descriptor!)));
+        Require((int?)metadata["bytes"] == length && Same(metadata["sha256"], original["sha256"]), "ORIGINAL_INTEGRITY_FAILED");
+
+        // The stored JSON contains Base64 ciphertext and a bounded identity, nonce and tag.
+        int maxSealedBytes = 4 * ((length + 2) / 3) + 4096;
+        using var stream = File.OpenRead(MediaFile(handle));
+        long sealedLength = stream.Length;
+        Require(sealedLength is > 0 && sealedLength <= maxSealedBytes, "ORIGINAL_INTEGRITY_FAILED");
+        var sealedBytes = new byte[(int)sealedLength];
+        stream.ReadExactly(sealedBytes);
+        Require(stream.ReadByte() == -1, "ORIGINAL_INTEGRITY_FAILED");
+        var row = JsonSerializer.Deserialize<Row>(sealedBytes);
+        Require(row is not null && row.Kind == "original" && row.Id == handle && row.Source == id &&
+            row.Generation == generation && row.Revision == descriptor!.Revision && row.Ciphertext.Length == length,
+            "ORIGINAL_INTEGRITY_FAILED");
+        return Unseal(row!);
+    }
     public int RotateKey()=>Write(()=>{int next=ActiveKey+1;var key=keys.Key(next,true);CryptographicOperations.ZeroMemory(key);SetMeta("activeKey",next.ToString());return next;});
     public ProjectionIndex ProjectionIndex()=>new(this);
     public SourceJournal Journal(string runId,string sourceId,long generation)=>new(this,Opaque(runId),Opaque(sourceId),generation);

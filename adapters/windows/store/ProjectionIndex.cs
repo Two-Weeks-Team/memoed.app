@@ -11,7 +11,9 @@ public sealed class ProjectionIndex(ProtectedStore store)
     public IReadOnlyList<string> Current() => store.Projections();
 
     /// <summary>Runs the Store snapshot through a trusted, synchronous Core entry point.</summary>
-    public string Search(string spec, Func<string, string> processCore)
+    public string Search(string spec, Func<string, string> processCore) => Search(spec, false, processCore);
+
+    public string Search(string spec, bool includeOriginalAccess, Func<string, string> processCore)
     {
         Require(Encoding.UTF8.GetByteCount(spec) <= 65_536, "INVALID_SEARCH_SCOPE");
         var plan = Object(spec);
@@ -32,11 +34,16 @@ public sealed class ProjectionIndex(ProtectedStore store)
         var limit = (int)plan["limit"]!;
         plan["candidateMode"] = "index";
 
-        return store.WithSearchSnapshot(scope, (sources, indexed) =>
+        return store.WithSearchSnapshot(scope, (sources, indexed, generation) =>
         {
             var groups = Terms(query, processCore);
             var hits = SelectHits(groups, indexed, processCore);
-            return SearchBatches(plan, sources, hits, limit, processCore);
+            var response = SearchBatches(plan, sources, hits, limit, processCore);
+            if (!includeOriginalAccess) return response;
+            var envelope = Object(response);
+            if ((bool?)envelope["ok"] != true) return response;
+            envelope["originalAccess"] = new JsonObject { ["ownerId"] = store.OwnerId, ["generation"] = generation };
+            return envelope.ToJsonString(JsonOptions);
         });
     }
 
