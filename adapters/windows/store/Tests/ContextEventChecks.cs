@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Memoed.Store;
@@ -109,14 +110,53 @@ internal static partial class ContextStoreChecks
         return source;
     }
 
-    private static (string Access, string Card) FindEvent(ProtectedStore store, string id, string query = "이벤트")
-    {
-        var search = ProtectedStore.Object(store.SearchSources(new JsonObject
+    private static JsonObject SearchEvent(ProtectedStore store, string id, string query) =>
+        ProtectedStore.Object(store.SearchSources(new JsonObject
         {
             ["ownerId"] = EventOwner, ["query"] = query, ["sourceIds"] = new JsonArray(id), ["limit"] = 8, ["includeSamples"] = true
         }.ToJsonString()));
+
+    private static (string Access, string Card) FindEvent(ProtectedStore store, string id, string query = "이벤트")
+    {
+        var search = SearchEvent(store, id, query);
         Check((bool?)search["ok"] == true && (string?)search["result"]?["status"] == "matches", "protected event search did not match");
         return (search["originalAccess"]!.ToJsonString(), search["result"]!["cards"]!.AsArray().Single()!.ToJsonString());
+    }
+
+    private static string OpenEvent(ProtectedStore store, (string Access, string Card) hit) => store.OpenContextEventOriginal(hit.Access, hit.Card);
+
+    private static JsonNode EventResult(string response)
+    {
+        var envelope = ProtectedStore.Object(response);
+        Check((bool?)envelope["ok"] == true, "event open did not return an access state");
+        return envelope["result"]!;
+    }
+
+    private static void CheckEventUnavailable(string response, string status)
+    {
+        var result = EventResult(response);
+        Check((string?)result["status"] == status && result["target"] is null && result["bytes"] is null,
+            $"event open expected {status}, received {result["status"]}");
+    }
+
+    private static void CheckEventTarget(string response, string id, JsonObject manifest)
+    {
+        var result = EventResult(response);
+        var target = result["target"];
+        var input = target?["event"];
+        var observed = manifest["events"]!.AsArray().Single(item => (string?)item?["eventId"] == "fixture-down");
+        var expectedInput = ProtectedStore.Object("""
+            {"eventId":"fixture-down","gestureId":"fixture-gesture","action":"down","routing":"pass_through",
+             "targetId":"fixture-window","x":-12,"y":34,"coordinateSpace":"fixture-window-px",
+             "timing":{"rawClockDomain":"fixture-input-clock","rawTicks":"9890000123","rawUnit":"ns",
+                       "mappingId":"fixture-input-map","mappedClockDomain":"fixture-context-clock",
+                       "verified":true,"lowerMs":2144,"upperMs":2149}}
+            """);
+        Check((string?)result["status"] == "local" && result["bytes"] is null && (string?)target?["kind"] == "context_event" &&
+            (string?)target?["contextId"] == id && (int?)target?["admissionRevision"] == 4 &&
+            ProtectedStore.Same(target?["admissionRevision"], manifest["admissions"]!["event:fixture-down"]) &&
+            (int?)target?["startMs"] == 144 && (int?)target?["endMs"] == 149, "admitted event, relative timing, or provenance changed");
+        Check(ProtectedStore.Same(input, observed) && ProtectedStore.Same(input, expectedInput), "raw or mapped observation changed");
     }
 
     private static async Task RunContextEvent(JsonObject vectorSource)
@@ -146,10 +186,137 @@ internal static partial class ContextStoreChecks
             Check((string?)core["status"] == "local" && (string?)eventTarget?["kind"] == "context_event" &&
                 (string?)eventTarget?["event"]?["eventId"] == "fixture-down" && (int?)eventTarget?["startMs"] == 144 &&
                 (int?)eventTarget?["endMs"] == 149, "actual Core did not select the admitted input event");
-            var opened = ProtectedStore.Object(reopened.OpenTextOriginal(hit.Access, hit.Card))["result"]!;
-            Console.WriteLine($"WINDOWS_CONTEXT_EVENT: actual search and Core selected admitted [144,149] after reopen, host status={opened["status"]}");
-            Check((string?)opened["status"] == "local" && opened["target"] is not null, "WINDOWS_CONTEXT_EVENT: selected input has no Windows open target");
+            string response = OpenEvent(reopened, hit);
+            var opened = EventResult(response);
+            CheckEventTarget(response, id, captured.Manifest);
+            Console.WriteLine($"WINDOWS_CONTEXT_EVENT: admitted revision 4, (-12,34), 9890000123 ns and [144,149] after reopen, host status={opened["status"]} PASS");
+            Check((string?)ProtectedStore.Object(hit.Card)["matchOrigin"] == "extraction" &&
+                (string?)SearchEvent(reopened, id, "예약")["result"]?["status"] == "no_matches", "input observation acquired an unrelated claim");
+            CheckWavUnavailable(reopened.OpenContextWavOriginal(hit.Access, hit.Card), "unverified_anchor");
+            CheckPngUnavailable(reopened.OpenContextPngOriginal(hit.Access, hit.Card), "unverified_anchor");
+            CheckEventProtection(reopened, hit);
+            await RejectStagedEvent(directory + "-ordinary", vectorSource, id, captured.Original, captured.Raw);
+            await CheckOtherEventSelections(reopened, vectorSource);
+
+            using (var writer = new ProtectedStore(directory, EventOwner))
+            {
+                writer.Recover(EventAuthority);
+                await MutateSource(writer, ProtectedStore.Object(writer.Source(id)!), "correct_text", EventClock, "정정한 예약 완료 메모");
+            }
+            CheckEventUnavailable(OpenEvent(reopened, hit), "stale");
+            var current = FindEvent(reopened, id, "예약");
+            Check((string?)ProtectedStore.Object(current.Card)["matchOrigin"] == "user_correction", "corrected claim was not separately attributed");
+            CheckEventTarget(OpenEvent(reopened, current), id, captured.Manifest);
+
+            const string revoked = "fixture-event-revoked";
+            var revokeCapture = await CaptureEvent(reopened, revoked);
+            await MutateSource(reopened, EventSource(vectorSource, revoked, revokeCapture.Original, EventSelection()), "ingest", EventClock);
+            var revokeHit = FindEvent(reopened, revoked);
+            CheckEventTarget(OpenEvent(reopened, revokeHit), revoked, revokeCapture.Manifest);
+            await RemoveEvent(reopened, id, current, captured.Original, "delete");
+            await RemoveEvent(reopened, revoked, revokeHit, revokeCapture.Original, "revoke");
+            using var afterRemoval = new ProtectedStore(directory, EventOwner);
+            afterRemoval.Recover(EventAuthority);
+            CheckEventUnavailable(OpenEvent(afterRemoval, current), "denied");
+            CheckEventUnavailable(OpenEvent(afterRemoval, revokeHit), "denied");
+            Console.WriteLine("WINDOWS_CONTEXT_EVENT: correction attribution, stale card, delete/revoke and reopen PASS");
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    private static void CheckEventProtection(ProtectedStore store, (string Access, string Card) hit)
+    {
+        var denied = ProtectedStore.Object(hit.Access);
+        denied["ownerId"] = "foreign-owner";
+        CheckEventUnavailable(OpenEvent(store, (denied.ToJsonString(), hit.Card)), "denied");
+        denied["ownerId"] = EventOwner;
+        denied["generation"] = store.Generation + 1;
+        CheckEventUnavailable(OpenEvent(store, (denied.ToJsonString(), hit.Card)), "stale");
+        var other = ProtectedStore.Object(hit.Card);
+        other["sourceId"] = "unknown-event-source";
+        CheckEventUnavailable(OpenEvent(store, (hit.Access, other.ToJsonString())), "denied");
+
+        var key = Directory.GetFiles(Path.Combine(store.Root, "Keys"), "v1.key", SearchOption.AllDirectories).Single();
+        var parked = key + ".fixture";
+        File.Move(key, parked);
+        try
+        {
+            OpenEvent(store, hit);
+            throw new InvalidOperationException("event opened without its active key");
+        }
+        catch (InvalidOperationException error) when (error.Message == "KEY_MISSING") { }
+        finally { File.Move(parked, key); }
+
+        var blob = Directory.EnumerateFiles(Path.Combine(store.Root, "Media")).Single();
+        var sealedBytes = File.ReadAllBytes(blob);
+        var envelope = ProtectedStore.Object(Encoding.UTF8.GetString(sealedBytes));
+        var ciphertext = Convert.FromBase64String((string)envelope["Ciphertext"]!);
+        ciphertext[0] ^= 1;
+        envelope["Ciphertext"] = Convert.ToBase64String(ciphertext);
+        File.WriteAllText(blob, envelope.ToJsonString());
+        try
+        {
+            OpenEvent(store, hit);
+            throw new InvalidOperationException("tampered protected event opened");
+        }
+        catch (CryptographicException) { }
+        finally { File.WriteAllBytes(blob, sealedBytes); }
+        Console.WriteLine("WINDOWS_CONTEXT_EVENT: owner/source/generation, active key, tampered manifest and one protected manifest only PASS");
+    }
+
+    private static async Task RejectStagedEvent(string directory, JsonObject template, string id, JsonObject original, byte[] raw)
+    {
+        try
+        {
+            using var imported = new ProtectedStore(directory, EventOwner);
+            imported.Recover(EventAuthority);
+            imported.PutOriginal(id, (string)original["handle"]!, raw);
+            await MutateSource(imported, EventSource(template, id, original, EventSelection()), "ingest", EventClock);
+            Check(imported.ContextOriginal(id) is null && imported.Original(id).AsSpan().SequenceEqual(raw), "ordinary staging changed event provenance");
+            CheckEventUnavailable(OpenEvent(imported, FindEvent(imported, id)), "unverified_anchor");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    private static async Task CheckOtherEventSelections(ProtectedStore store, JsonObject template)
+    {
+        foreach (var (name, changed) in new (string, JsonObject)[]
+        {
+            ("move", new() { ["eventId"] = "fixture-move", ["startMs"] = 170, ["endMs"] = 179 }),
+            ("different-event", new() { ["eventId"] = "fixture-up" }),
+            ("target", new() { ["targetId"] = "other-window" }),
+            ("coordinates", new() { ["coordinateSpace"] = "other-window-px" }),
+            ("raw-clock", new() { ["rawClockDomain"] = "other-input-clock" }),
+            ("mapped-clock", new() { ["clockDomain"] = "other-context-clock" }),
+            ("range", new() { ["startMs"] = 145 })
+        })
+        {
+            var id = "fixture-event-" + name;
+            var captured = await CaptureEvent(store, id);
+            var selection = EventSelection();
+            foreach (var (key, value) in changed) selection[key] = value!.DeepClone();
+            await MutateSource(store, EventSource(template, id, captured.Original, selection), "ingest", EventClock);
+            CheckEventUnavailable(OpenEvent(store, FindEvent(store, id)), "unverified_anchor");
+        }
+        const string unsupported = "fixture-event-unsupported-claim";
+        var context = await CaptureEvent(store, unsupported);
+        try
+        {
+            await MutateSource(store, EventSource(template, unsupported, context.Original, EventSelection(), "예약 완료 및 녹화 저장"),
+                "ingest", EventClock);
+            throw new InvalidOperationException("input observation became an unsupported claim");
+        }
+        catch (InvalidOperationException error) when (error.Message == "invalid_field") { }
+        foreach (var query in new[] { "예약", "녹화" })
+            Check((string?)SearchEvent(store, unsupported, query)["result"]?["status"] == "no_matches", "unsupported event claim was indexed");
+        Console.WriteLine("WINDOWS_CONTEXT_EVENT: ordinary staging, seven anchor mismatches, and unsupported observed_input search claims refused PASS");
+    }
+
+    private static async Task RemoveEvent(ProtectedStore store, string id, (string Access, string Card) hit, JsonObject original, string operation)
+    {
+        await MutateSource(store, ProtectedStore.Object(store.Source(id)!), operation, EventClock);
+        CheckEventUnavailable(OpenEvent(store, hit), "denied");
+        Check(store.ContextOriginal(id) is null && store.StagedOriginal((string)original["handle"]!) is null &&
+            (string?)SearchEvent(store, id, "이벤트")["result"]?["status"] == "no_matches", "removed input survived Store purge");
     }
 }
