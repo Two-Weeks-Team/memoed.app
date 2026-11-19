@@ -151,6 +151,7 @@ class RecoveryTests : InstrumentationTestCase() {
         val raw = fixture("apple-video-pts.mp4")
         val cfr = fixture("android-video-h264-2997.mp4")
         val id = "android-video-exact"
+        val deletedId = "android-video-delete"
         assertEquals("bf86815a536d8e3a29b7ce4db53f71e3f9b6acb578d8c0939338d8205b208a9c", hash(raw))
         assertEquals("ec286ac01ddc9e4a29a8418966def91507b422d76e02f0b4a662ae0ff318b779", hash(cfr))
         fixtureStore(context).use { store ->
@@ -160,6 +161,7 @@ class RecoveryTests : InstrumentationTestCase() {
                 runMediaSource(store, source, "ingest", bytes)
             }
             video(id, raw, 1001)
+            video(deletedId, raw, 1001)
             for (pts in listOf(0, 1000, 1002, 2002, 3003, 3004)) video("android-video-$pts", raw, pts)
             for (pts in listOf(1000, 1001, 1002, 1102)) video("android-video-cfr-$pts", cfr, pts)
             video("android-video-truncated", raw.copyOf(40), 1001)
@@ -208,12 +210,13 @@ class RecoveryTests : InstrumentationTestCase() {
                 val peer = Executors.newSingleThreadExecutor()
                 try {
                     fun race(hit: Pair<JSONObject, JSONObject>, operation: String, status: String) {
+                        val sourceId = hit.second.getString("sourceId")
                         var discarded: ByteArray? = null
                         val result = store.openVideoOriginal(hit.first.toString(), hit.second.toString(), ::core) { bytes, anchor ->
                             val target = requireNotNull(videoTarget(bytes, anchor))
                             discarded = bytes
                             peer.submit {
-                                runMediaSource(writer, JSONObject(writer.source(id)!!), operation,
+                                runMediaSource(writer, JSONObject(writer.source(sourceId)!!), operation,
                                     body = if (operation == "correct_text") "정정한 합성 영상" else null)
                             }.get(12, TimeUnit.SECONDS)
                             target
@@ -225,16 +228,21 @@ class RecoveryTests : InstrumentationTestCase() {
                     val current = find(id, "정정한")
                     assertEquals("user_correction", current.second.getString("matchOrigin"))
                     assertVideoTarget(open(current), raw, 1001, 3003.0)
+                    val toDelete = find(deletedId)
+                    race(toDelete, "delete", "denied")
                     race(current, "revoke", "denied")
+                    assertVideoUnavailable(open(toDelete), "denied")
                     assertVideoUnavailable(open(current), "denied")
-                    current
+                    listOf(current, toDelete)
                 } finally { peer.shutdownNow() }
             }
         }
         fixtureStore(context).use { store ->
             store.recover(authority())
-            assertVideoUnavailable(store.openVideoOriginal(removed.first.toString(), removed.second.toString(), ::core), "denied")
+            for ((ticket, card) in removed)
+                assertVideoUnavailable(store.openVideoOriginal(ticket.toString(), card.toString(), ::core), "denied")
             assertNull(store.stagedOriginal("$id-original"))
+            assertNull(store.stagedOriginal("$deletedId-original"))
         }
         val canary = raw.toString(Charsets.ISO_8859_1)
         listOf(context.filesDir, context.noBackupFilesDir).flatMap { it.walkTopDown().filter { f -> f.isFile }.toList() }.forEach {
@@ -242,7 +250,7 @@ class RecoveryTests : InstrumentationTestCase() {
         }
         val codec = android.media.MediaCodec.createDecoderByType(android.media.MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
-            println("ANDROID_VIDEO_GREEN api=${android.os.Build.VERSION.SDK_INT} decoder=${codec.name} exact PTS 0/1001/2002ms and 29.97fps 1001ms; non-frame and end rejected; correction, revocation and reopen PASS")
+            println("ANDROID_VIDEO_GREEN api=${android.os.Build.VERSION.SDK_INT} decoder=${codec.name} exact PTS 0/1001/2002ms and 29.97fps 1001ms; non-frame and end rejected; correction, deletion, revocation and reopen PASS")
         } finally { codec.release() }
     }
 
