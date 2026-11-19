@@ -55,7 +55,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private var lease: StoreLease? = null
     private var closed = false
     private var ready = false
-    private val recordSchema="CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))"
+    private val recordSchema="CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))"
     init {
         opaque(ownerId)
         for (directory in listOf(root,privateRoot,media)) {
@@ -65,12 +65,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         try {
             lease=StoreLease.acquire(root)
             db = database(File(root,"main.sqlite"))
-            val mainTables=tables(db)
-            requireStore(mainTables.isEmpty()||mainTables==setOf("meta","records"),"UNSUPPORTED_MAIN_SCHEMA")
-            verifyIntegrity(db)
-            db.execSQL("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
-            for (connection in listOf(db)) connection.execSQL("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))")
+            // Publish the canonical schema with the initial identity and sentinel.
             transaction(allowDeleting=true) {
+                val mainTables=tables(db)
+                requireStore(mainTables.isEmpty()||mainTables==setOf("meta","records"),"UNSUPPORTED_MAIN_SCHEMA")
+                verifyIntegrity(db)
+                db.execSQL("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+                db.execSQL(recordSchema)
                 val initialized=meta("schema")!=null
                 if(!initialized) {
                     requireStore(count("SELECT count(*) FROM records")==0L&&(media.listFiles()?.isEmpty() ?: true),"STORE_METADATA_MISSING")
@@ -108,6 +109,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         cache=database(file)
         val existing=tables(cache)
         requireStore(existing.isEmpty()||existing==setOf("records"),"CACHE_CORRUPT")
+        // A peer can create the cache table after the empty-schema observation.
         if(existing.isEmpty()) cache.execSQL(recordSchema)
         // API 26 may return no table_info rows. Prepared SELECT metadata
         // still exposes the exact ordered columns without reading any records.
