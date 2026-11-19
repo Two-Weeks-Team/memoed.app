@@ -2,7 +2,7 @@ const EBML_HEADER=[0x1a,0x45,0xdf,0xa3];
 const DOC_TYPE=0x4282;
 const WEBM=[0x77,0x65,0x62,0x6d];
 const FRAME_WAIT_MS=4000;
-const SEEK_BIAS_MS=0.0005;
+const SEEK_BIAS_MS=0.001;
 const TIME_ROUNDOFF_MS=0.000001;
 
 function vint(bytes,offset,limit,size){
@@ -68,7 +68,7 @@ export async function videoTarget(bytes,atMs){
   if(!first||!Number.isFinite(durationMs)||atMs>=durationMs||!video.videoWidth||!video.videoHeight)return null;
   // The initial frame is observed before any seek, so a fresh callback
   // paired with seeked reports which frame the requested position displays.
-  // Half a microsecond prevents binary seconds rounding down to the prior
+  // One microsecond prevents binary seconds rounding down to the prior
   // tick when Chromium converts the requested seek to whole microseconds.
   const seekMs=atMs===0?0:Math.min(atMs+SEEK_BIAS_MS,durationMs);
   const frame=atMs===0?first:await observeFrame(video,()=>{video.currentTime=seekMs/1000;},true);
