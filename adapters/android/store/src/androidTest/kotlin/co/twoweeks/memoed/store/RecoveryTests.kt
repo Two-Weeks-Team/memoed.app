@@ -110,16 +110,19 @@ class RecoveryTests : InstrumentationTestCase() {
         j/hqr/qQ/wDyqf8A2qiiv9Uv+JJfoxf9CD/y6xv/AM0n6B/xN99In/od/wDlthP/AJnP/9k=
     """.trimIndent(), android.util.Base64.DEFAULT)
 
-    private fun photoSource(id: String, raw: ByteArray, rect: JSONObject): JSONObject {
+    private fun photoSource(id: String, raw: ByteArray, rect: JSONObject): JSONObject =
+        mediaSource(id, raw, "photo", "합성 사진 영역", obj("kind" to "photo_region", "rect" to rect))
+
+    private fun mediaSource(id: String, raw: ByteArray, kind: String, body: String, anchor: JSONObject): JSONObject {
         val original = obj("sha256" to hash(raw), "bytes" to raw.size, "availability" to "local", "handle" to "$id-original")
         val source = JSONObject(vectors().getJSONObject("source").toString())
         val content = source.getJSONObject("content").put("purpose", "own_record").put("method", "ocr")
-            .put("methodVersion", "fixture-photo-v1").put("body", "합성 사진 영역").put("originalSha256", hash(raw))
-            .put("anchor", obj("kind" to "photo_region", "rect" to rect))
-        return source.put("id", id).put("kind", "photo").put("origin", "own_capture").put("original", original).put("content", content)
+            .put("methodVersion", "fixture-$kind-v1").put("body", body).put("originalSha256", hash(raw))
+            .put("anchor", anchor)
+        return source.put("id", id).put("kind", kind).put("origin", "own_capture").put("original", original).put("content", content)
     }
 
-    private fun runPhotoSource(store: ProtectedStore, source: JSONObject, operation: String, raw: ByteArray? = null, body: String? = null) {
+    private fun runMediaSource(store: ProtectedStore, source: JSONObject, operation: String, raw: ByteArray? = null, body: String? = null) {
         fun command(name: String, request: JSONObject): JSONObject {
             val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", name).toString()))
             assertTrue(response.toString(), response.getBoolean("ok"))
@@ -143,6 +146,132 @@ class RecoveryTests : InstrumentationTestCase() {
         assertTrue(result.toString(), result.getJSONObject("view").getBoolean(if (operation in listOf("delete", "revoke")) "purged" else "indexed"))
     }
 
+    fun testProtectedVideoOriginalAfterReopen() = withCase { context ->
+        fun fixture(name: String) = instrumentation.context.assets.open(name).use { it.readBytes() }
+        val raw = fixture("apple-video-pts.mp4")
+        val cfr = fixture("android-video-h264-2997.mp4")
+        val id = "android-video-exact"
+        val deletedId = "android-video-delete"
+        assertEquals("bf86815a536d8e3a29b7ce4db53f71e3f9b6acb578d8c0939338d8205b208a9c", hash(raw))
+        assertEquals("ec286ac01ddc9e4a29a8418966def91507b422d76e02f0b4a662ae0ff318b779", hash(cfr))
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            fun video(sourceId: String, bytes: ByteArray, atMs: Int) {
+                val source = mediaSource(sourceId, bytes, "video", "합성 영상 표시", obj("kind" to "video_presentation", "atMs" to atMs))
+                runMediaSource(store, source, "ingest", bytes)
+            }
+            video(id, raw, 1001)
+            video(deletedId, raw, 1001)
+            for (pts in listOf(0, 1000, 1002, 2002, 3003, 3004)) video("android-video-$pts", raw, pts)
+            for (pts in listOf(1000, 1001, 1002, 1102)) video("android-video-cfr-$pts", cfr, pts)
+            video("android-video-truncated", raw.copyOf(40), 1001)
+            val reference = raw.toString(Charsets.ISO_8859_1).indexOf("url ")
+            assertTrue(reference >= 0 && raw[reference + 7] == 1.toByte())
+            video("android-video-external", raw.copyOf().apply { this[reference + 7] = 0 }, 1001)
+        }
+        val removed = fixtureStore(context).use { store ->
+            store.recover(authority())
+            fun find(sourceId: String, query: String = "영상"): Pair<JSONObject, JSONObject> {
+                val spec = searchSpec(query, sourceId)
+                val search = JSONObject(store.searchSources(spec, ::core))
+                assertTrue(search.toString(), search.getBoolean("ok"))
+                val cards = search.getJSONObject("result").getJSONArray("cards")
+                assertEquals(1, cards.length())
+                return search.getJSONObject("originalAccess") to cards.getJSONObject(0)
+            }
+            fun open(access: JSONObject, card: JSONObject) = store.openVideoOriginal(access.toString(), card.toString(), ::core)
+            fun open(hit: Pair<JSONObject, JSONObject>) = open(hit.first, hit.second)
+            val (access, card) = find(id)
+            assertEquals(id, card.getString("sourceId"))
+            assertEquals(hash(raw), card.getString("originalSha256"))
+            assertEquals(1001, card.getJSONObject("originalAnchor").getInt("atMs"))
+            assertTrue(store.original(id).contentEquals(raw))
+            val request = obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to store.ownerId,
+                "expectedGeneration" to access.getLong("generation"), "currentGeneration" to store.generation(),
+                "source" to JSONObject(store.source(id)!!), "card" to card)
+            val preflight = JSONObject(core(request.toString())).getJSONObject("result")
+            assertEquals("video_original_required", preflight.getString("status"))
+            assertEquals(1001, preflight.getInt("atMs"))
+            assertVideoTarget(open(access, card), raw, 1001, 3003.0)
+            for (pts in listOf(0, 2002)) assertVideoTarget(open(find("android-video-$pts")), raw, pts, 3003.0)
+            assertVideoTarget(open(find("android-video-cfr-1001")), cfr, 1001, 1101.1)
+            for (name in listOf("1000", "1002", "3003", "3004", "cfr-1000", "cfr-1002", "cfr-1102", "truncated", "external"))
+                assertVideoUnavailable(open(find("android-video-$name")), "unverified_anchor")
+
+            assertVideoUnavailable(open(JSONObject(access.toString()).put("ownerId", "foreign-owner"), card), "denied")
+            assertVideoUnavailable(open(JSONObject(access.toString()).put("generation", store.generation() + 1), card), "stale")
+            val mismatched = JSONObject(card.toString()).apply { getJSONObject("originalAnchor").put("atMs", 2002) }
+            val wrong = open(access, mismatched)
+            assertNull(wrong.original)
+            assertEquals("original_mismatch", JSONObject(wrong.response).getJSONObject("error").getString("code"))
+
+            fixtureStore(context).use { writer ->
+                writer.recover(authority())
+                val peer = Executors.newSingleThreadExecutor()
+                try {
+                    fun race(hit: Pair<JSONObject, JSONObject>, operation: String, status: String) {
+                        val sourceId = hit.second.getString("sourceId")
+                        var discarded: ByteArray? = null
+                        val result = store.openVideoOriginal(hit.first.toString(), hit.second.toString(), ::core) { bytes, anchor ->
+                            val target = requireNotNull(videoTarget(bytes, anchor))
+                            discarded = bytes
+                            peer.submit {
+                                runMediaSource(writer, JSONObject(writer.source(sourceId)!!), operation,
+                                    body = if (operation == "correct_text") "정정한 합성 영상" else null)
+                            }.get(12, TimeUnit.SECONDS)
+                            target
+                        }
+                        assertVideoUnavailable(result, status)
+                        assertTrue(discarded!!.all { it == 0.toByte() })
+                    }
+                    race(access to card, "correct_text", "stale")
+                    val current = find(id, "정정한")
+                    assertEquals("user_correction", current.second.getString("matchOrigin"))
+                    assertVideoTarget(open(current), raw, 1001, 3003.0)
+                    val toDelete = find(deletedId)
+                    race(toDelete, "delete", "denied")
+                    race(current, "revoke", "denied")
+                    assertVideoUnavailable(open(toDelete), "denied")
+                    assertVideoUnavailable(open(current), "denied")
+                    listOf(current, toDelete)
+                } finally { peer.shutdownNow() }
+            }
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            for ((ticket, card) in removed)
+                assertVideoUnavailable(store.openVideoOriginal(ticket.toString(), card.toString(), ::core), "denied")
+            assertNull(store.stagedOriginal("$id-original"))
+            assertNull(store.stagedOriginal("$deletedId-original"))
+        }
+        val canary = raw.toString(Charsets.ISO_8859_1)
+        listOf(context.filesDir, context.noBackupFilesDir).flatMap { it.walkTopDown().filter { f -> f.isFile }.toList() }.forEach {
+            assertFalse("plaintext MP4 in owned file", it.readBytes().toString(Charsets.ISO_8859_1).contains(canary))
+        }
+        val codec = android.media.MediaCodec.createDecoderByType(android.media.MediaFormat.MIMETYPE_VIDEO_AVC)
+        try {
+            println("ANDROID_VIDEO_GREEN api=${android.os.Build.VERSION.SDK_INT} decoder=${codec.name} exact PTS 0/1001/2002ms and 29.97fps 1001ms; non-frame and end rejected; correction, deletion, revocation and reopen PASS")
+        } finally { codec.release() }
+    }
+
+    private fun assertVideoTarget(opened: VideoOriginalResolution, raw: ByteArray, atMs: Int, durationMs: Double) {
+        assertTrue(opened.response, opened.original?.contentEquals(raw) == true)
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals("local", result.getString("status"))
+        val target = result.getJSONObject("target")
+        assertEquals("video", target.getString("kind"))
+        assertEquals("video/mp4", target.getString("mimeType"))
+        assertEquals(atMs, target.getInt("atMs"))
+        assertEquals(durationMs, target.getDouble("durationMs"), 0.000001)
+    }
+
+    private fun assertVideoUnavailable(opened: VideoOriginalResolution, status: String) {
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals(opened.response, status, result.getString("status"))
+        assertFalse(result.has("target"))
+        assertNull(opened.original)
+    }
+
     fun testProtectedPhotoOriginalAfterReopen() = withCase { context ->
         val raw = photoFixture()
         assertEquals("6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9", hash(raw))
@@ -153,11 +282,11 @@ class RecoveryTests : InstrumentationTestCase() {
         val revoked = "android-photo-revoked"
         fixtureStore(context).use { store ->
             store.recover(authority())
-            runPhotoSource(store, photoSource(id, raw, rect), "ingest", raw)
-            runPhotoSource(store, photoSource(tooWide, raw, obj("x" to 7, "y" to 0, "width" to 2, "height" to 1)), "ingest", raw)
+            runMediaSource(store, photoSource(id, raw, rect), "ingest", raw)
+            runMediaSource(store, photoSource(tooWide, raw, obj("x" to 7, "y" to 0, "width" to 2, "height" to 1)), "ingest", raw)
             val short = raw.copyOf(raw.size - 2)
-            runPhotoSource(store, photoSource(truncated, short, rect), "ingest", short)
-            runPhotoSource(store, photoSource(revoked, raw, rect), "ingest", raw)
+            runMediaSource(store, photoSource(truncated, short, rect), "ingest", short)
+            runMediaSource(store, photoSource(revoked, raw, rect), "ingest", raw)
         }
         val removedHits = fixtureStore(context).use { store ->
             store.recover(authority())
@@ -208,7 +337,7 @@ class RecoveryTests : InstrumentationTestCase() {
                         assertNotNull(target)
                         discarded = bytes
                         worker.submit {
-                            runPhotoSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 사진")
+                            runMediaSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 사진")
                         }.get(12, TimeUnit.SECONDS)
                         target
                     }
@@ -221,8 +350,8 @@ class RecoveryTests : InstrumentationTestCase() {
             assertPhotoTarget(store.openPhotoOriginal(current.first, current.second, ::core), raw, rect)
             val revocation = hit(revoked)
             assertPhotoTarget(store.openPhotoOriginal(revocation.first, revocation.second, ::core), raw, rect)
-            runPhotoSource(store, JSONObject(store.source(id)!!), "delete")
-            runPhotoSource(store, JSONObject(store.source(revoked)!!), "revoke")
+            runMediaSource(store, JSONObject(store.source(id)!!), "delete")
+            runMediaSource(store, JSONObject(store.source(revoked)!!), "revoke")
             assertPhotoUnavailable(store.openPhotoOriginal(current.first, current.second, ::core), "denied")
             assertPhotoUnavailable(store.openPhotoOriginal(revocation.first, revocation.second, ::core), "denied")
             listOf(current, revocation)
