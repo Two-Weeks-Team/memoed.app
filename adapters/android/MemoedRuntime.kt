@@ -35,6 +35,7 @@ class MemoedRuntime(
     private val mutex = Mutex()
     private var current: JSONObject? = null
     private val operations = mutableMapOf<String, Job>()
+    private var unrecordedCollectionStoreFailure: Pair<String, String>? = null
     suspend fun checkInput(measurement: String): String = mutex.withLock {
         val state=current?.getJSONObject("state") ?: error("RUN_NOT_STARTED")
         val snapshot=authority()
@@ -132,7 +133,11 @@ class MemoedRuntime(
             val effect = current?.getJSONObject("state")?.optJSONObject("pending") ?: return@withLock false
             val id = effect.getString("id")
             if (operations.containsKey(id)) return@withLock false
-            val event = journal.loadOutcome(id, effect.getString("kind")) ?: return@withLock false
+            val recorded = journal.loadOutcome(id, effect.getString("kind"))
+            val failed = unrecordedCollectionStoreFailure?.takeIf { it.first == id }
+            val event = recorded ?: failed?.second ?: return@withLock false
+            if (recorded == null) journal.recordOutcome(effect.toString(), event)
+            if (failed != null) unrecordedCollectionStoreFailure = null
             advance(JSONObject(event)); true
         }
         if (recovered) return true
@@ -166,10 +171,20 @@ class MemoedRuntime(
             val completion = scope.async(start = CoroutineStart.LAZY) {
                 val event = outcome.await()
                 withContext(NonCancellable) {
-                    journal.recordOutcome(encoded, event)
-                    mutex.withLock {
-                        operations.remove(id)
-                        if (engine!=MemoedEngine.WORKFLOW || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed" || (JSONObject(event).optString("type") == "host_completed" && current?.getJSONObject("state")?.optString("interruptedHostEffectId") == id)) advance(JSONObject(event))
+                    val collectionStore = engine == MemoedEngine.COLLECTION && effect.getString("kind") == "store_context"
+                    var recorded = false
+                    try {
+                        journal.recordOutcome(encoded, event)
+                        recorded = true
+                    } finally {
+                        if (recorded || collectionStore) mutex.withLock {
+                            operations.remove(id)
+                            // A Store success can already be durable. If both writes failed,
+                            // retry the failure record on the next pump without reexecuting capture.
+                            if (!recorded && JSONObject(event).optString("type") == "effect_failed")
+                                unrecordedCollectionStoreFailure = id to event
+                            if (recorded && (engine!=MemoedEngine.WORKFLOW || current?.getJSONObject("state")?.optJSONObject("pending")?.optString("id") == id || JSONObject(event).optString("type") == "reservation_committed" || (JSONObject(event).optString("type") == "host_completed" && current?.getJSONObject("state")?.optString("interruptedHostEffectId") == id))) advance(JSONObject(event))
+                        }
                     }
                 }
                 true

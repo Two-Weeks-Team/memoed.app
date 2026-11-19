@@ -97,6 +97,94 @@ class RecoveryTests : InstrumentationTestCase() {
     private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
         .bufferedReader().use { it.readText() })
 
+    fun testProtectedCollectionManifestNeedsAnExactClaim() = withCase { context ->
+        val id = "protected-event-context"
+        val domain = "fixture-context-clock"
+        val target = "fixture-window"
+        val spec = obj("runId" to id, "ownerId" to "owner-synthetic", "clockDomain" to domain,
+            "pressedAtMs" to 1000, "stopAtMs" to 10000, "scopeDigest" to "fixture-input-only",
+            "permissionEpoch" to 9, "targets" to JSONArray(listOf(target)), "audioAllowed" to false,
+            "imagesAllowed" to false, "eventsAllowed" to true)
+        fun execute(operation: String, request: JSONObject): JSONObject {
+            val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", "collection_$operation").put("clockDomain", domain).toString()))
+            assertTrue(response.toString(), response.getBoolean("ok"))
+            return response.getJSONObject("result")
+        }
+        val (effect, outcome) = fixtureStore(context).use { store ->
+            store.recover(authority())
+            val journal = store.collectionJournal(id, store.generation())
+            var state = execute("begin", obj("spec" to spec))
+            assertTrue(journal.commit(0, state.toString()))
+            fun revision() = state.getJSONObject("state").getLong("revision")
+            var now = 2000
+            fun change(operation: String, event: JSONObject? = null) {
+                val expected = revision()
+                val authority = obj("ownerId" to store.ownerId, "scopeDigest" to "fixture-input-only", "permissionEpoch" to 9,
+                    "targets" to JSONArray(listOf(target)), "audioAllowed" to false, "imagesAllowed" to false, "eventsAllowed" to true,
+                    "observedAtMs" to now, "revoked" to false)
+                val request = obj("state" to state.getJSONObject("state"), "expectedRevision" to expected, "nowMs" to now, "authority" to authority)
+                if (event != null) request.put("event", event)
+                state = execute(operation, request)
+                if (revision() != expected) assertTrue(journal.commit(expected, state.toString()))
+            }
+            fun command(kind: String) {
+                change("prepare_effect")
+                val effect = state.getJSONObject("effect")
+                val effectId = effect.getString("id")
+                assertEquals(kind, effect.getString("kind"))
+                assertTrue(journal.claim(effectId, revision()))
+                val receipt = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to "synthetic-$kind")
+                journal.recordOutcome(effect.toString(), receipt.toString())
+                change("advance", receipt)
+            }
+            change("advance", obj("type" to "tick"))
+            command("start_acquisition")
+            for ((action, at) in listOf("down" to 2150, "up" to 2200)) {
+                now = at
+                change("advance", obj("type" to "input_observed", "input" to obj("eventId" to "fixture-$action",
+                    "gestureId" to "fixture-gesture", "action" to action, "routing" to "pass_through", "targetId" to target,
+                    "x" to -12, "y" to 34, "coordinateSpace" to "fixture-window-px", "timing" to obj(
+                        "rawClockDomain" to domain, "rawTicks" to (at - 1).toString(), "rawUnit" to "ms", "mappingId" to "fixture-map",
+                        "mappedClockDomain" to domain, "verified" to true, "lowerMs" to at - 1, "upperMs" to at - 1))))
+            }
+            now = 3000
+            change("advance", obj("type" to "release"))
+            command("stop_acquisition")
+            change("prepare_effect")
+            val effect = state.getJSONObject("effect")
+            val effectId = effect.getString("id")
+            assertEquals("store_context", effect.getString("kind"))
+            val raw = effect.getString("manifestJson").encodeToByteArray()
+            val handle = "context-${hash(raw)}"
+            store.putOriginal(id, handle, raw)
+            assertNull(store.contextOriginal(id))
+            expect("UNCLAIMED_CONTEXT") { store.storeContext(effect.toString(), id, store.generation(), ::core) }
+            assertTrue(journal.claim(effectId, revision()))
+            val fake = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to handle)
+            expect("CONTEXT_SUCCESS_NOT_ATOMIC") { journal.recordOutcome(effect.toString(), fake.toString()) }
+            assertNull(journal.loadOutcome(effectId, "store_context"))
+            val outcome = store.storeContext(effect.toString(), id, store.generation(), ::core)
+            assertEquals(outcome, store.storeContext(effect.toString(), id, store.generation(), ::core))
+            journal.recordOutcome(effect.toString(), outcome)
+            assertEquals(outcome, journal.loadOutcome(effectId, "store_context"))
+            assertEquals(hash(raw), JSONObject(store.contextOriginal(id)!!).getString("sha256"))
+            assertTrue(store.stagedOriginal(handle)!!.contentEquals(raw))
+            effect to outcome
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val journal = store.collectionJournal(id, store.generation())
+            assertEquals(outcome, journal.loadOutcome(effect.getString("id"), "store_context"))
+            val handle = JSONObject(store.contextOriginal(id)!!).getString("handle")
+            assertTrue(store.stagedOriginal(handle)!!.contentEquals(effect.getString("manifestJson").encodeToByteArray()))
+            val snapshot = JSONObject(authority(1)).put("tombstones", JSONArray().put(obj("sourceId" to id, "sourceEpoch" to 2)))
+            store.recover(snapshot.toString())
+            assertNull(store.contextOriginal(id))
+            assertNull(store.stagedOriginal(handle))
+            expect("SOURCE_REMOVED") { journal.loadOutcome(effect.getString("id"), "store_context") }
+        }
+    }
+
     private fun photoFixture(): ByteArray = android.util.Base64.decode("""
         /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgIC
         AgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoK

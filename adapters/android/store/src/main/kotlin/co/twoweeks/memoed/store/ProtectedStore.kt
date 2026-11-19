@@ -39,6 +39,7 @@ internal fun version(s: JSONObject?) = s?.let { obj("rowRevision" to it.getLong(
 internal fun same(a: Any?,b: Any?) = canonical(a)==canonical(b)
 internal fun removed(s: JSONObject) = s.optString("status") in listOf("deleted","access_revoked")
 internal val purgeScopes = listOf("original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications")
+private const val MaxContextManifestBytes = 256 * 1024
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -610,36 +611,141 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun rotateKey(): Int = transaction { val next=activeKey()+1;keyStore.key(next,true);setMeta("activeKey",next.toString());next }
     fun projectionIndex() = ProjectionIndex(this)
     fun journal(runId: String,sourceId: String,generation: Long) = SourceJournal(this,opaque(runId),opaque(sourceId),generation)
-    internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject): Any? = transaction {
+    fun collectionJournal(contextId: String, generation: Long) =
+        SourceJournal(this, opaque(contextId), contextId, generation, collection = true)
+
+    private fun requireCollectionReady() {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        keyStore.key(activeKey(), false)
+    }
+
+    private fun collectionRow(kind: String, id: String, contextId: String, generation: Long): JSONObject? {
+        val row = stored(kind, id) ?: return null
+        requireStore(row.getString("sourceId") == contextId && row.getLong("generation") == generation, "FOREIGN_JOURNAL")
+        return JSONObject(unseal(row).decodeToString())
+    }
+
+    private fun matchesCollection(state: JSONObject?, contextId: String): Boolean {
+        val spec = state?.optJSONObject("spec") ?: return false
+        return !state.has("source") && spec.opt("runId") == contextId && spec.opt("ownerId") == ownerId && spec.opt("audioAllowed") is Boolean
+    }
+
+    private fun contextRemoved(contextId: String) =
+        tombstoneLocked(contextId) != null || sourceMetadataLocked(contextId)?.value?.let(::removed) == true
+
+    private fun contextOriginalLocked(contextId: String, generation: Long): JSONObject? {
+        val descriptor = collectionRow("context_manifest", contextId, contextId, generation) ?: return null
+        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextManifestBytes)
+        requireStore(descriptor.opt("availability") == "local" && media.handle == "context-${media.sha}", "CONTEXT_BINDING_FAILED")
+        requireStore(mediaFile(media.handle).isFile, "CONTEXT_ORIGINAL_MISSING")
+        // A reused success still has to point to the same authenticated original bytes.
+        readOriginalLocked(contextId, media).fill(0)
+        return descriptor
+    }
+
+    fun contextOriginal(contextId: String): String? = transaction {
+        opaque(contextId)
+        requireCollectionReady()
+        if (contextRemoved(contextId)) null else contextOriginalLocked(contextId, generationLocked())?.let(::canonical)
+    }
+
+    /** Publish the exact Core manifest and the successful outcome of a currently claimed event-only Collection. */
+    fun storeContext(effectJson: String, contextId: String, generation: Long, processCore: (String) -> String,
+        checkActive: () -> Unit = {}): String {
+        opaque(contextId)
+        requireStore(effectJson.toByteArray().size <= 4 * 1024 * 1024, "INVALID_CONTEXT_EFFECT")
+        val effect = JSONObject(effectJson)
+        val id = opaque(effect.getString("id"))
+        requireStore(effect.opt("kind") == "store_context" && id.startsWith("$contextId:"), "INVALID_CONTEXT_EFFECT")
+        val manifest = effect.getJSONObject("manifest")
+        val manifestBytes = effect.getString("manifestJson").encodeToByteArray()
+        try {
+            requireStore(manifestBytes.size in 1..MaxContextManifestBytes, "INVALID_CONTEXT_EFFECT")
+            val digest = hash(manifestBytes)
+            requireStore(effect.opt("manifestSha256") == digest && manifest.opt("contextId") == contextId &&
+                manifest.opt("ownerId") == ownerId && same(JSONObject(manifestBytes.decodeToString()), manifest), "CONTEXT_BINDING_FAILED")
+            return transaction {
+                checkActive()
+                checkGeneration(generation)
+                requireCollectionReady()
+                requireStore(!contextRemoved(contextId), "SOURCE_REMOVED")
+                val saved = collectionRow("journal", contextId, contextId, generation)?.optJSONObject("state")
+                val claim = collectionRow("claim", id, contextId, generation)
+                requireStore(matchesCollection(saved, contextId) && claim?.opt("runId") == contextId &&
+                    same(claim.optJSONObject("effect"), effect) && same(saved?.optJSONObject("pending"), effect), "UNCLAIMED_CONTEXT")
+                val validation = processCore(obj("schemaVersion" to 1, "operation" to "collection_withhold_view", "state" to saved).toString())
+                requireStore(JSONObject(validation).opt("ok") == true, "INVALID_CONTEXT_STATE")
+                requireStore(manifest.getJSONArray("audio").length() == 0 && manifest.getJSONArray("images").length() == 0,
+                    "CONTEXT_MEDIA_UNSUPPORTED")
+
+                val handle = "context-$digest"
+                val descriptor = obj("sha256" to digest, "bytes" to manifestBytes.size, "availability" to "local", "handle" to handle)
+                val event = obj("type" to "command_completed", "effectId" to id, "success" to true, "receiptId" to handle)
+                val outcome = obj("effect" to effect, "event" to event)
+                val previous = collectionRow("outcome", id, contextId, generation)
+                val published = contextOriginalLocked(contextId, generation)
+                if (previous != null) {
+                    requireStore(same(previous, outcome) && same(published, descriptor), "CONTEXT_OUTCOME_CONFLICT")
+                    return@transaction canonical(event)
+                }
+                if (published == null) {
+                    requireStore(sourceMetadataLocked(contextId) == null, "CONTEXT_SOURCE_ALREADY_EXISTS")
+                    stage(contextId, handle, manifestBytes)
+                    put("context_manifest", contextId, contextId, 1, canonical(descriptor).encodeToByteArray())
+                } else requireStore(same(published, descriptor), "CONTEXT_ORIGINAL_CONFLICT")
+                put("outcome", id, contextId, 1, canonical(outcome).encodeToByteArray())
+                checkActive()
+                canonical(event)
+            }
+        } finally { manifestBytes.fill(0) }
+    }
+
+    internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,collection: Boolean): Any? = transaction {
         checkGeneration(generation)
-        stored("journal",runId)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") }
-        val saved=readObject("journal",runId);val source=sourceMetadataLocked(sourceId)?.value;val dead=tombstoneLocked(sourceId)!=null||(source?.let(::removed) ?: false)
-        if(saved!=null) { val state=saved.getJSONObject("state");val spec=state.getJSONObject("spec");requireStore(spec.getString("ownerId")==ownerId&&spec.getString("runId")==runId&&state.getJSONObject("source").getString("id")==sourceId,"FOREIGN_JOURNAL");if(dead) requireStore(tombstoneJournal(saved,sourceId),"SOURCE_REMOVED") }
+        if (collection) requireCollectionReady()
+        fun scoped(kind: String, id: String): JSONObject? {
+            if (collection) return collectionRow(kind, id, sourceId, generation)
+            stored(kind,id)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") }
+            return readObject(kind,id)
+        }
+        fun matches(state: JSONObject): Boolean {
+            if (collection) return matchesCollection(state, runId)
+            val spec = state.getJSONObject("spec")
+            return spec.getString("ownerId")==ownerId && spec.getString("runId")==runId && state.getJSONObject("source").getString("id")==sourceId
+        }
+        val saved=scoped("journal",runId)
+        val dead=contextRemoved(sourceId)
+        if (collection) requireStore(!dead, "SOURCE_REMOVED")
+        if(saved!=null) {
+            requireStore(matches(saved.getJSONObject("state")),"FOREIGN_JOURNAL")
+            if(dead) requireStore(tombstoneJournal(saved,sourceId),"SOURCE_REMOVED")
+        }
         if(operation=="load") return@transaction saved?.let(::canonical)
         if(operation=="commit") {
-            val result=input.getJSONObject("result");val state=result.getJSONObject("state");val spec=state.getJSONObject("spec");val expected=input.getLong("expected");val revision=state.getLong("revision")
-            requireStore(expected>=0&&revision==expected+1&&spec.getString("ownerId")==ownerId&&spec.getString("runId")==runId&&state.getJSONObject("source").getString("id")==sourceId,"INVALID_JOURNAL_STATE")
+            val result=input.getJSONObject("result");val state=result.getJSONObject("state");val expected=input.getLong("expected");val revision=state.getLong("revision")
+            requireStore(expected>=0&&revision==expected+1&&matches(state),"INVALID_JOURNAL_STATE")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
             put("journal",runId,sourceId,revision,canonical(result).toByteArray());return@transaction true
         }
         val effect=input.optJSONObject("effect");val id=opaque(input.optString("effectId",effect?.getString("id") ?: ""));requireStore(id.startsWith(runId+":"),"FOREIGN_EFFECT")
-        fun scoped(kind: String): JSONObject? { stored(kind,id)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") };return readObject(kind,id) }
         when(operation) {
             "claim" -> {
                 val state=saved?.getJSONObject("state");val expected=input.getLong("expected")
                 if(state?.getLong("revision")!=expected||state.optJSONObject("pending")?.getString("id")!=id) return@transaction false
-                if(scoped("claim")!=null) return@transaction false
+                if(scoped("claim",id)!=null) return@transaction false
                 put("claim",id,sourceId,expected,canonical(obj("runId" to runId,"effect" to state.getJSONObject("pending"))).toByteArray());true
             }
             "recordOutcome" -> {
-                val event=input.getJSONObject("event");val claim=scoped("claim")
+                val event=input.getJSONObject("event");val claim=scoped("claim",id)
                 requireStore(saved!=null&&effect!=null&&event.getString("effectId")==id&&claim?.optString("runId")==runId&&same(claim.getJSONObject("effect"),effect),"UNCLAIMED_OR_DIFFERENT_EFFECT")
-                val record=obj("effect" to effect,"event" to event);val old=scoped("outcome")
+                val record=obj("effect" to effect,"event" to event);val old=scoped("outcome",id)
+                if (collection && effect?.opt("kind") == "store_context" && event.opt("type") == "command_completed" && event.opt("success") == true)
+                    requireStore(old != null, "CONTEXT_SUCCESS_NOT_ATOMIC")
                 if(old!=null) requireStore(same(old,record),"OUTCOME_CONFLICT") else put("outcome",id,sourceId,1,canonical(record).toByteArray());null
             }
             "loadOutcome" -> {
-                val out=scoped("outcome") ?: return@transaction null
+                val out=scoped("outcome",id) ?: return@transaction null
                 requireStore(saved!=null&&out.getJSONObject("effect").getString("id")==id&&out.getJSONObject("event").getString("effectId")==id,"FOREIGN_OUTCOME")
                 if(out.getJSONObject("effect").getString("kind")==input.getString("kind")) canonical(out.getJSONObject("event")) else null
             }
