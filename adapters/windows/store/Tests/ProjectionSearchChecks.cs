@@ -110,6 +110,62 @@ internal static class ProjectionSearchChecks
 
     private static string? Status(JsonObject result) => (string?)result["status"];
 
+    // Shared synthetic 16×8 JPEG with EXIF orientation 6 from the Apple and Web probes.
+    private static readonly byte[] Portrait = Convert.FromBase64String("""
+        /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQEC
+        AgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYH
+        CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAIABADASIAAhEBAxEB/8QA
+        HwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKB
+        kaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWG
+        h4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QA
+        HwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEI
+        FEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE
+        hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oA
+        DAMBAAIRAxEAPwD80f8Ahqr/AKkP/wAqn/2qj/hqr/qQ/wDyqf8A2qiiv9Uv+JJfoxf9CD/y6xv/AM0n6B/xN99In/od/wDl
+        thP/AJnP/9k=
+        """);
+    private const string PortraitHash = "6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9";
+
+    private static void VerifyPhotoOriginalAccess(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            Check(ProtectedStore.Hash(Portrait) == PortraitHash, "preserved JPEG fixture changed");
+            store.Recover(Authority);
+            const string id = "photo-oriented";
+            var rect = new JsonObject { ["x"] = 3, ["y"] = 6, ["width"] = 2, ["height"] = 4 };
+            var source = SyntheticSource(fixture, id, "합성 방향 사진", "photo", Portrait, "local",
+                new() { ["kind"] = "photo_region", ["rect"] = rect.DeepClone() });
+            source["origin"] = "own_capture";
+            source["original"]!["handle"] = "photo-oriented-original";
+            source["content"]!["method"] = "ocr";
+            IngestSynthetic(store, source, Portrait);
+            store.Dispose();
+            using var reopened = new ProtectedStore(store.Root, Owner);
+            reopened.Recover(Authority);
+
+            var search = ProtectedStore.Object(reopened.SearchSources(Plan("사진", [id]).ToJsonString()));
+            var card = search["result"]!["cards"]!.AsArray().Single()!;
+            var access = search["originalAccess"]!;
+            Check((string?)card["sourceId"] == id && (string?)card["originalSha256"] == PortraitHash &&
+                (string?)card["originalAnchor"]?["kind"] == "photo_region", "ordinary protected search returns the current photo anchor");
+            Check(ProtectedStore.Hash(reopened.Original(id)) == PortraitHash, "DPAPI Store reopens the exact JPEG");
+            var preflight = Core("source_original_resolve", new()
+            {
+                ["ownerId"] = Owner, ["expectedGeneration"] = (long)access["generation"]!,
+                ["currentGeneration"] = reopened.Generation, ["source"] = JsonNode.Parse(reopened.Source(id)!),
+                ["card"] = card.DeepClone()
+            });
+            Check(Status(preflight) == "photo_original_required" && JsonNode.DeepEquals(preflight["pixelRange"], rect),
+                "actual Core requires a verified oriented JPEG selection");
+            var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
+            var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
+            Console.WriteLine($"WINDOWS_PHOTO_ORIGINAL build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
+            Check(typeof(StoreSearchRuntime).GetMethod("OpenPhotoOriginal") is not null,
+                "WINDOWS_PHOTO_ORIGINAL: protected search has no Windows JPEG original opener");
+        });
+    }
+
     private static void VerifyTextOriginalAccess(JsonObject fixture)
     {
         InStore(store =>
@@ -613,6 +669,7 @@ internal static class ProjectionSearchChecks
 
     internal static void Run(JsonObject fixture)
     {
+        VerifyPhotoOriginalAccess(fixture);
         VerifyTextOriginalAccess(fixture);
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);
