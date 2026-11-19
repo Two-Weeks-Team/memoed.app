@@ -110,6 +110,257 @@ internal static class ProjectionSearchChecks
 
     private static string? Status(JsonObject result) => (string?)result["status"];
 
+    // Shared synthetic 16×8 JPEG with EXIF orientation 6 from the Apple and Web probes.
+    private static readonly byte[] Portrait = Convert.FromBase64String("""
+        /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQEC
+        AgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYH
+        CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAIABADASIAAhEBAxEB/8QA
+        HwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKB
+        kaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWG
+        h4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QA
+        HwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEI
+        FEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOE
+        hYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oA
+        DAMBAAIRAxEAPwD80f8Ahqr/AKkP/wAqn/2qj/hqr/qQ/wDyqf8A2qiiv9Uv+JJfoxf9CD/y6xv/AM0n6B/xN99In/od/wDl
+        thP/AJnP/9k=
+        """);
+    private const string PortraitHash = "6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9";
+
+    // Synthetic 8,193×1 grayscale JPEG from Pillow 12.1.1.
+    private static readonly byte[] WidePhoto = Convert.FromBase64String("""
+        /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcp
+        LDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABIAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAA
+        AAD/2gAIAQEAAD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//2Q==
+        """);
+
+    // Normal 8,064×6,048 JPEG, EXIF 6, generated from two bands of synthetic color with Pillow 12.1.1.
+    private static readonly byte[] LargePhotoCompressed = Convert.FromBase64String("""
+        H4sIAAAAAAACE+3QMU7cQBQG4Dex19gRILwyu0sEWrHxKkByBwrESiBxDSRukC4chZIyfRokUM4QSBNO4njpgIoWfd907/0z
+        b2a6P92/2DhdnCwipYjUr+geY3b8/eI84uwsDiKi7HvDyGLZL+JJ9zeOosjzQZ4Xg8GgKIqVar2qyrIarq19XN8cjkabw6YZ
+        f9rdHk+mW02z82VnOvs8n89H2/vf9tqvu+28XR6S+q1VWdVVVbeTZtK+WXcTdTm+ml5maRYf6pTVqbuLUX/lFM/kRV9vNl5U
+        +6fcxTill/GyWFnG69fxh1jNUj8pq+Mwfsftr+sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgndlLi/anbwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHhvfnT3/wGQAZG2kV0EAA==
+        """);
+    private const string LargePhotoHash = "f6e1acdbb24622a5f623a84867a1abbe202fd9df6722cf050f8cf248641eea36";
+
+    private static void VerifyPhotoOriginalAccess(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            Check(ProtectedStore.Hash(Portrait) == PortraitHash, "preserved JPEG fixture changed");
+            store.Recover(Authority);
+            const string id = "photo-oriented";
+            var rect = new JsonObject { ["x"] = 3, ["y"] = 6, ["width"] = 2, ["height"] = 4 };
+            IngestPhoto(fixture, store, id, Portrait, new() { ["kind"] = "photo_region", ["rect"] = rect.DeepClone() });
+            var whole = new JsonObject { ["kind"] = "frame", ["atMs"] = 0, ["frameSha256"] = PortraitHash };
+            IngestPhoto(fixture, store, "photo-whole", Portrait, whole.DeepClone().AsObject());
+            // The shared fixture's APP1 section contains its EXIF orientation.
+            var withoutExif = Portrait[..20].Concat(Portrait[56..]).ToArray();
+            var withoutExifHash = ProtectedStore.Hash(withoutExif);
+            IngestPhoto(fixture, store, "photo-no-exif", withoutExif,
+                new() { ["kind"] = "frame", ["atMs"] = 0, ["frameSha256"] = withoutExifHash });
+            var outside = rect.DeepClone().AsObject();
+            outside["x"] = 7;
+            IngestPhoto(fixture, store, "photo-outside", Portrait, new() { ["kind"] = "photo_region", ["rect"] = outside });
+            var shortJpeg = Portrait[..^2];
+            IngestPhoto(fixture, store, "photo-truncated", shortJpeg,
+                new() { ["kind"] = "frame", ["atMs"] = 0, ["frameSha256"] = ProtectedStore.Hash(shortJpeg) });
+            IngestPhoto(fixture, store, "photo-remote", Portrait, whole.DeepClone().AsObject(), "other_device");
+            IngestPhoto(fixture, store, "photo-too-wide", WidePhoto,
+                new() { ["kind"] = "frame", ["atMs"] = 0, ["frameSha256"] = ProtectedStore.Hash(WidePhoto) });
+            store.Dispose();
+            using var reopened = new ProtectedStore(store.Root, Owner);
+            reopened.Recover(Authority);
+
+            var search = ProtectedStore.Object(reopened.SearchSources(Plan("사진", [id]).ToJsonString()));
+            var card = search["result"]!["cards"]!.AsArray().Single()!;
+            var access = search["originalAccess"]!;
+            Check((string?)card["sourceId"] == id && (string?)card["originalSha256"] == PortraitHash &&
+                (string?)card["originalAnchor"]?["kind"] == "photo_region", "ordinary protected search returns the current photo anchor");
+            Check(ProtectedStore.Hash(reopened.Original(id)) == PortraitHash, "DPAPI Store reopens the exact JPEG");
+            var preflight = Core("source_original_resolve", new()
+            {
+                ["ownerId"] = Owner, ["expectedGeneration"] = (long)access["generation"]!,
+                ["currentGeneration"] = reopened.Generation, ["source"] = JsonNode.Parse(reopened.Source(id)!),
+                ["card"] = card.DeepClone()
+            });
+            Check(Status(preflight) == "photo_original_required" && JsonNode.DeepEquals(preflight["pixelRange"], rect),
+                "actual Core requires a verified oriented JPEG selection");
+            var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
+            var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
+            Console.WriteLine($"WINDOWS_PHOTO_ORIGINAL build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
+            CheckPhotoTarget(OpenPhoto(reopened, access, card), rect);
+
+            JsonNode Select(string sourceId, string query = "사진") =>
+                Search(reopened, query, sourceId)["cards"]!.AsArray().Single()!;
+            var wholeRect = new JsonObject { ["x"] = 0, ["y"] = 0, ["width"] = 8, ["height"] = 16 };
+            CheckPhotoTarget(OpenPhoto(reopened, access, Select("photo-whole")), wholeRect);
+            var landscapeRect = new JsonObject { ["x"] = 0, ["y"] = 0, ["width"] = 16, ["height"] = 8 };
+            CheckPhotoTarget(OpenPhoto(reopened, access, Select("photo-no-exif")), landscapeRect, 16, 8, withoutExifHash);
+            foreach (var invalid in new[] { "photo-outside", "photo-truncated", "photo-too-wide" })
+                CheckPhotoUnavailable(OpenPhoto(reopened, access, Select(invalid)), "unverified_anchor");
+            CheckPhotoUnavailable(OpenPhoto(reopened, access, Select("photo-remote")), "other_device");
+
+            var stale = access.DeepClone().AsObject();
+            stale["generation"] = reopened.Generation + 1;
+            CheckPhotoUnavailable(OpenPhoto(reopened, stale, card), "stale");
+            var foreign = access.DeepClone().AsObject();
+            foreign["ownerId"] = "owner-foreign";
+            CheckPhotoUnavailable(OpenPhoto(reopened, foreign, card), "denied");
+            var shifted = card.DeepClone().AsObject();
+            shifted["originalAnchor"]!["rect"]!["x"] = 4;
+            var wrong = OpenPhoto(reopened, access, shifted);
+            Check((string?)ProtectedStore.Object(wrong.Response)["error"]?["code"] == "original_mismatch" && wrong.Original is null,
+                "Core rejects card coordinates that differ from the protected source");
+
+            JsonNode current;
+            using (var writer = new ProtectedStore(reopened.Root, Owner))
+            {
+                reopened.Recover(Authority);
+                ChangePhoto(writer, id, "correct_text", 1794691000124L, "정정한 합성 사진");
+                CheckPhotoUnavailable(OpenPhoto(reopened, access, card), "stale");
+                current = Select(id, "정정한");
+                CheckPhotoTarget(OpenPhoto(reopened, access, current), rect);
+
+                string? unavailableKey = null;
+                try
+                {
+                    Reject("KEY_MISSING", () => reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(),
+                        MemoedCore.ProcessText, (raw, selection) =>
+                        {
+                            var target = WindowsJpeg.Target(raw, selection);
+                            var version = writer.RotateKey();
+                            unavailableKey = Directory.GetFiles(Path.Combine(writer.Root, "Keys"), $"v{version}.key",
+                                SearchOption.AllDirectories).Single();
+                            File.Move(unavailableKey, unavailableKey + ".fixture-hidden");
+                            return target;
+                        }));
+                }
+                finally
+                {
+                    if (unavailableKey is not null && File.Exists(unavailableKey + ".fixture-hidden"))
+                        File.Move(unavailableKey + ".fixture-hidden", unavailableKey);
+                }
+
+                var removed = reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(), MemoedCore.ProcessText,
+                    (raw, selection) =>
+                    {
+                        var target = WindowsJpeg.Target(raw, selection);
+                        ChangePhoto(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
+                        return target;
+                    });
+                CheckPhotoUnavailable(removed, "denied");
+            }
+            reopened.Dispose();
+            using var afterDelete = new ProtectedStore(store.Root, Owner);
+            afterDelete.Recover(Authority);
+            CheckPhotoUnavailable(OpenPhoto(afterDelete, access, current), "denied");
+            Check(afterDelete.StagedOriginal(id + "-original") is null, "recovery purges the removed JPEG");
+            ScanStore(afterDelete.Root, "합성 방향 사진", "정정한 합성 사진");
+        });
+        var codecDll = Path.Combine(Environment.SystemDirectory, "WindowsCodecs.dll");
+        var codecVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(codecDll).FileVersion;
+        Console.WriteLine($"WINDOWS_PHOTO_ORIGINAL: WIC {codecVersion}, exact JPEG, oriented bounds, authority and reopen PASS");
+    }
+
+    private static void VerifyPhotoVerificationConcurrency(JsonObject fixture)
+    {
+        using var input = new System.IO.Compression.GZipStream(new MemoryStream(LargePhotoCompressed), System.IO.Compression.CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        input.CopyTo(output);
+        var original = output.ToArray();
+        Check(ProtectedStore.Hash(original) == LargePhotoHash, "high-resolution synthetic JPEG identity");
+        InStore(reader =>
+        {
+            const string id = "photo-large";
+            const int displayWidth = 6_048, displayHeight = 8_064;
+            var rect = new JsonObject { ["x"] = 3023, ["y"] = 4030, ["width"] = 2, ["height"] = 4 };
+            reader.Recover(Authority);
+            IngestPhoto(fixture, reader, id, original, new() { ["kind"] = "photo_region", ["rect"] = rect.DeepClone() });
+            using var writer = new ProtectedStore(reader.Root, Owner);
+            reader.Recover(Authority);
+            var search = ProtectedStore.Object(reader.SearchSources(Plan("사진", [id]).ToJsonString()));
+            var access = search["originalAccess"]!;
+            var card = search["result"]!["cards"]!.AsArray().Single()!;
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            long before = process.PeakWorkingSet64;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var opened = reader.ResolvePhotoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText, (raw, selection) =>
+            {
+                var start = System.Diagnostics.Stopwatch.StartNew();
+                var target = WindowsJpeg.Target(raw, selection);
+                Console.WriteLine($"WINDOWS_PHOTO_WIC_SAMPLE elapsed_ms={start.ElapsedMilliseconds} bytes={raw.Length} display={displayWidth}x{displayHeight}");
+                return target;
+            });
+            process.Refresh();
+            Console.WriteLine($"WINDOWS_PHOTO_RESOURCE open_ms={timer.ElapsedMilliseconds} whole_process_peak_before={before} whole_process_peak_after={process.PeakWorkingSet64} process_private_after={process.PrivateMemorySize64}");
+            CheckPhotoTarget(opened, rect, displayWidth, displayHeight, LargePhotoHash);
+
+            var raced = reader.ResolvePhotoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText, (raw, selection) =>
+            {
+                var overlap = System.Diagnostics.Stopwatch.StartNew();
+                var write = Task.Run(() =>
+                {
+                    ChangePhoto(writer, id, "correct_text", 1794691000210L, "다시 정정한 합성 사진");
+                    return overlap.ElapsedMilliseconds;
+                });
+                var target = WindowsJpeg.Target(raw, selection);
+                long wicMs = overlap.ElapsedMilliseconds;
+                long peerMs = write.WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
+                Console.WriteLine($"WINDOWS_PHOTO_WIC_RACE wic_ms={wicMs} peer_commit_ms={peerMs} transaction_during_validation=PASS");
+                return target;
+            });
+            CheckPhotoUnavailable(raced, "stale");
+        });
+        Console.WriteLine("WINDOWS_PHOTO_WIC_RACE: peer correction during verification invalidates the selected JPEG PASS");
+    }
+
+    private static void IngestPhoto(JsonObject fixture, ProtectedStore store, string id, byte[] raw, JsonObject anchor,
+        string availability = "local")
+    {
+        var source = SyntheticSource(fixture, id, "합성 방향 사진", "photo", raw, availability, anchor);
+        source["origin"] = "own_capture";
+        if (availability == "local") source["original"]!["handle"] = id + "-original";
+        source["content"]!["method"] = "ocr";
+        IngestSynthetic(store, source, availability == "local" ? raw : null);
+    }
+
+    private static void ChangePhoto(ProtectedStore store, string id, string operation, long timestamp,
+        string? correction = null, bool stopBeforeIndex = false)
+    {
+        var source = ProtectedStore.Object(store.Source(id)!);
+        var mutation = new JsonObject { ["type"] = operation, ["source"] = source, ["recordedAtMs"] = timestamp };
+        if (correction is not null) mutation["body"] = correction;
+        MutateSynthetic(store, id, (long)source["sourceEpoch"]!, operation + "-" + id, mutation, stopBeforeIndex: stopBeforeIndex);
+    }
+
+    private static (string Response, byte[]? Original) OpenPhoto(ProtectedStore store, JsonNode access, JsonNode card) =>
+        store.OpenPhotoOriginal(access.ToJsonString(), card.ToJsonString());
+
+    private static void CheckPhotoTarget((string Response, byte[]? Original) opened, JsonObject rect,
+        int width = 8, int height = 16, string hash = PortraitHash)
+    {
+        var result = Result(opened.Response);
+        var target = result["target"];
+        Check(Status(result) == "local" && opened.Original is { } original && ProtectedStore.Hash(original) == hash &&
+            (string?)target?["kind"] == "photo" && (string?)target?["mimeType"] == "image/jpeg" &&
+            (string?)target?["orientation"] == "from-image" && (string?)target?["coordinateSpace"] == "oriented_image_pixels" &&
+            (int?)target?["rasterWidth"] == width && (int?)target?["rasterHeight"] == height && JsonNode.DeepEquals(target?["pixelRange"], rect),
+            $"opens the authenticated JPEG at the exact oriented pixel range ({Status(result)}, expected {width}×{height})");
+    }
+
+    private static void CheckPhotoUnavailable((string Response, byte[]? Original) opened, string expected)
+    {
+        var result = Result(opened.Response);
+        Check(Status(result) == expected && result["target"] is null && opened.Original is null, "photo access status " + expected);
+    }
+
     private static void VerifyTextOriginalAccess(JsonObject fixture)
     {
         InStore(store =>
@@ -348,16 +599,22 @@ internal static class ProjectionSearchChecks
     private static void IngestSynthetic(ProtectedStore store, JsonObject source, byte[]? original = null)
     {
         var id = (string)source["id"]!;
-        var epoch = (long)source["sourceEpoch"]!;
+        MutateSynthetic(store, id, (long)source["sourceEpoch"]!, "search-" + id,
+            new() { ["type"] = "ingest", ["source"] = source }, original);
+    }
+
+    private static void MutateSynthetic(ProtectedStore store, string id, long epoch, string runId,
+        JsonObject mutation, byte[]? original = null, bool stopBeforeIndex = false)
+    {
         var result = Core("source_begin", new()
         {
             ["spec"] = new JsonObject
             {
-                ["runId"] = "search-" + id,
+                ["runId"] = runId,
                 ["clockDomain"] = "search-fixture",
                 ["startedAtMs"] = 10,
                 ["stopAtMs"] = 1000,
-                ["mutation"] = new JsonObject { ["type"] = "ingest", ["source"] = source }
+                ["mutation"] = mutation
             }
         });
         JsonObject Fields(JsonObject response) => new()
@@ -371,6 +628,7 @@ internal static class ProjectionSearchChecks
         while (result["state"]!["pending"] is not null)
         {
             var prepared = Core("source_prepare_effect", Fields(result));
+            if (stopBeforeIndex && (string?)prepared["effect"]!["kind"] == "apply_index") return;
             var effect = prepared["effect"]!.ToJsonString();
             var advance = Fields(prepared);
             advance["event"] = ProtectedStore.Object(store.Execute(effect, id, store.Generation, original));
@@ -613,6 +871,8 @@ internal static class ProjectionSearchChecks
 
     internal static void Run(JsonObject fixture)
     {
+        VerifyPhotoOriginalAccess(fixture);
+        VerifyPhotoVerificationConcurrency(fixture);
         VerifyTextOriginalAccess(fixture);
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);

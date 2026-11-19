@@ -340,9 +340,68 @@ public sealed class ProtectedStore : IDisposable
 
     private const int MaxTextOriginalBytes = 4 * 1024 * 1024;
 
+    private sealed record OriginalRequest(string Owner, string Id, long ExpectedGeneration, JsonObject Card);
+    private sealed record CurrentOriginal(string Request, string Response, JsonObject Source, JsonObject Result, long Generation);
+    private sealed record PhotoIdentity(string Handle, long Length, string Sha256, long Revision, long Generation, int KeyVersion, string Nonce);
+    private sealed record SelectedPhoto(string Response, byte[]? Original = null, PhotoIdentity? Identity = null, JsonNode? Range = null);
+
     /// <summary>Validates a text card and opens its original in one protected Store snapshot.</summary>
     public string ResolveTextOriginal(string accessJson, string cardJson, Func<string, string> processCore,
         Func<string, byte[], string> processOriginal)
+    {
+        ArgumentNullException.ThrowIfNull(processOriginal);
+        var selection = ParseOriginalRequest(accessJson, cardJson);
+        return WithCurrentOriginal(selection, processCore, response => response, current =>
+        {
+            if ((string?)current.Result["status"] != "verification_required" ||
+                (string?)current.Source["content"]?["anchor"]?["kind"] != "text") return OriginalStatus("unverified_anchor");
+            var original = current.Source["original"]!.AsObject();
+            var descriptor = RequireOriginalDescriptor(selection.Id, original, current.Generation);
+            var raw = ReadBoundedOriginal(descriptor, original, MaxTextOriginalBytes);
+            try { return processOriginal(current.Request, raw); }
+            finally { CryptographicOperations.ZeroMemory(raw); }
+        });
+    }
+
+    /// <summary>Resolves a JPEG and rechecks Store authority after the native decoder returns.</summary>
+    public (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
+        ResolvePhotoOriginal(accessJson, cardJson, processCore, WindowsJpeg.Target);
+
+    internal (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<byte[], JsonNode?, JsonObject?> verify)
+    {
+        var selection = ParseOriginalRequest(accessJson, cardJson);
+        var selected = WithCurrentOriginal(selection, processCore, response => new SelectedPhoto(response),
+            current => SelectJpeg(selection.Id, current));
+        if (selected.Original is not { } raw) return (selected.Response, null);
+
+        bool returned = false;
+        try
+        {
+            // Native WIC work may be expensive. A peer can commit while these immutable bytes are decoded.
+            var target = verify(raw, selected.Range);
+            var opened = WithCurrentOriginal<(string Response, byte[]? Original)>(selection, processCore, response => (response, null), current =>
+            {
+                if ((string?)current.Result["status"] != "photo_original_required") return (OriginalStatus("unverified_anchor"), null);
+                var original = current.Source["original"]!.AsObject();
+                var descriptor = RequireOriginalDescriptor(selection.Id, original, current.Generation);
+                if (DescribePhoto(descriptor, original) != selected.Identity || !Same(current.Result["pixelRange"], selected.Range))
+                    return (OriginalStatus("stale"), null);
+                if (!File.Exists(MediaFile(descriptor.Id))) return (OriginalStatus("missing"), null);
+                if (target is null) return (OriginalStatus("unverified_anchor"), null);
+                var response = new JsonObject
+                {
+                    ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = "local", ["target"] = target }
+                }.ToJsonString(JsonOptions);
+                return (response, raw);
+            });
+            returned = opened.Original is not null;
+            return opened;
+        }
+        finally { if (!returned) CryptographicOperations.ZeroMemory(raw); }
+    }
+
+    private static OriginalRequest ParseOriginalRequest(string accessJson, string cardJson)
     {
         Require(Encoding.UTF8.GetByteCount(accessJson) <= 65_536 && Encoding.UTF8.GetByteCount(cardJson) <= MaxTextOriginalBytes,
             "INVALID_ORIGINAL_SELECTION");
@@ -352,41 +411,39 @@ public sealed class ProtectedStore : IDisposable
         var id = Opaque((string?)card["sourceId"] ?? "");
         Require(access["generation"] is JsonValue value && value.TryGetValue<long>(out var generation) &&
             generation is > 0 and <= 9_007_199_254_740_991, "INVALID_ORIGINAL_SELECTION");
-        var expected = (long)access["generation"]!;
-        if (owner != OwnerId) return OriginalStatus("denied");
+        return new OriginalRequest(owner, id, (long)access["generation"]!, card);
+    }
 
+    private T WithCurrentOriginal<T>(OriginalRequest selection, Func<string, string> processCore, Func<string, T> unavailable,
+        Func<CurrentOriginal, T> choose)
+    {
+        if (selection.Owner != OwnerId) return unavailable(OriginalStatus("denied"));
         return ReadTransaction(() =>
         {
             RequireSearchReady();
             CryptographicOperations.ZeroMemory(keys.Key(ActiveKey, false));
-            if (TombstoneLocked(id) is not null) return OriginalStatus("denied");
+            if (TombstoneLocked(selection.Id) is not null) return unavailable(OriginalStatus("denied"));
             var current = GenerationLocked;
-            if (expected != current) return OriginalStatus("stale");
-            var source = SearchableSource(id);
-            if (source is null) return OriginalStatus("denied");
+            if (selection.ExpectedGeneration != current) return unavailable(OriginalStatus("stale"));
+            var source = SearchableSource(selection.Id);
+            if (source is null) return unavailable(OriginalStatus("denied"));
             var request = new JsonObject
             {
-                ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = owner,
-                ["expectedGeneration"] = expected, ["currentGeneration"] = current, ["source"] = source, ["card"] = card
+                ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = selection.Owner,
+                ["expectedGeneration"] = selection.ExpectedGeneration, ["currentGeneration"] = current,
+                ["source"] = source, ["card"] = selection.Card.DeepClone()
             }.ToJsonString(JsonOptions);
             var preflight = processCore(request);
             var envelope = Object(preflight);
-            if ((bool?)envelope["ok"] != true) return preflight;
-            var status = (string?)envelope["result"]?["status"];
-            switch (status)
+            if ((bool?)envelope["ok"] != true) return unavailable(preflight);
+            if (envelope["result"] is not JsonObject result) throw new InvalidOperationException("INVALID_ORIGINAL_RESULT");
+            return (string?)result["status"] switch
             {
-                case "denied" or "stale" or "other_device" or "missing" or "unverified_anchor":
-                    return preflight;
-                case "photo_original_required" or "video_original_required" or "context_member_required":
-                    return OriginalStatus("unverified_anchor");
-                case "verification_required":
-                    if ((string?)source["content"]?["anchor"]?["kind"] != "text") return OriginalStatus("unverified_anchor");
-                    var original = ReadTextOriginal(id, source["original"]!.AsObject(), current);
-                    try { return processOriginal(request, original); }
-                    finally { CryptographicOperations.ZeroMemory(original); }
-                default:
-                    throw new InvalidOperationException("INVALID_ORIGINAL_RESULT");
-            }
+                "denied" or "stale" or "other_device" or "missing" or "unverified_anchor" => unavailable(preflight),
+                "verification_required" or "photo_original_required" or "video_original_required" or "context_member_required" =>
+                    choose(new CurrentOriginal(request, preflight, source, result, current)),
+                _ => throw new InvalidOperationException("INVALID_ORIGINAL_RESULT")
+            };
         });
     }
 
@@ -395,27 +452,51 @@ public sealed class ProtectedStore : IDisposable
         ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = status }
     }.ToJsonString(JsonOptions);
 
-    private byte[] ReadTextOriginal(string id, JsonObject original, long generation)
+    private SelectedPhoto SelectJpeg(string id, CurrentOriginal current)
     {
-        int length = (int)original["bytes"]!;
-        Require(length is > 0 and <= MaxTextOriginalBytes, "ORIGINAL_INTEGRITY_FAILED");
+        if ((string?)current.Result["status"] != "photo_original_required") return new SelectedPhoto(OriginalStatus("unverified_anchor"));
+        var original = current.Source["original"]!.AsObject();
+        if ((long)original["bytes"]! > WindowsJpeg.MaxEncodedBytes) return new SelectedPhoto(OriginalStatus("unverified_anchor"));
+        var descriptor = RequireOriginalDescriptor(id, original, current.Generation);
+        var identity = DescribePhoto(descriptor, original);
+        var raw = ReadBoundedOriginal(descriptor, original, WindowsJpeg.MaxEncodedBytes);
+        if (Hash(raw) != identity.Sha256)
+        {
+            CryptographicOperations.ZeroMemory(raw);
+            throw new InvalidOperationException("ORIGINAL_INTEGRITY_FAILED");
+        }
+        return new SelectedPhoto(current.Response, raw, identity, current.Result["pixelRange"]);
+    }
+
+    private static PhotoIdentity DescribePhoto(Row descriptor, JsonObject original) =>
+        new(descriptor.Id, (long)original["bytes"]!, (string)original["sha256"]!, descriptor.Revision, descriptor.Generation,
+            descriptor.KeyVersion, Convert.ToHexString(descriptor.Nonce));
+
+    private Row RequireOriginalDescriptor(string id, JsonObject original, long generation)
+    {
         var handle = Opaque((string)original["handle"]!);
         var descriptor = Stored("media", handle);
         Require(descriptor is not null && descriptor.Source == id && descriptor.Generation == generation, "FOREIGN_ORIGINAL");
         var metadata = Object(Encoding.UTF8.GetString(Unseal(descriptor!)));
-        Require((int?)metadata["bytes"] == length && Same(metadata["sha256"], original["sha256"]), "ORIGINAL_INTEGRITY_FAILED");
+        Require(Same(metadata["bytes"], original["bytes"]) && Same(metadata["sha256"], original["sha256"]), "ORIGINAL_INTEGRITY_FAILED");
+        return descriptor!;
+    }
 
+    private byte[] ReadBoundedOriginal(Row descriptor, JsonObject original, int byteLimit)
+    {
+        int length = (int)original["bytes"]!;
+        Require(length > 0 && length <= byteLimit, "ORIGINAL_INTEGRITY_FAILED");
         // The stored JSON contains Base64 ciphertext and a bounded identity, nonce and tag.
         int maxSealedBytes = 4 * ((length + 2) / 3) + 4096;
-        using var stream = File.OpenRead(MediaFile(handle));
+        using var stream = File.OpenRead(MediaFile(descriptor.Id));
         long sealedLength = stream.Length;
         Require(sealedLength is > 0 && sealedLength <= maxSealedBytes, "ORIGINAL_INTEGRITY_FAILED");
         var sealedBytes = new byte[(int)sealedLength];
         stream.ReadExactly(sealedBytes);
         Require(stream.ReadByte() == -1, "ORIGINAL_INTEGRITY_FAILED");
         var row = JsonSerializer.Deserialize<Row>(sealedBytes);
-        Require(row is not null && row.Kind == "original" && row.Id == handle && row.Source == id &&
-            row.Generation == generation && row.Revision == descriptor!.Revision && row.Ciphertext.Length == length,
+        Require(row is not null && row.Kind == "original" && row.Id == descriptor.Id && row.Source == descriptor.Source &&
+            row.Generation == descriptor.Generation && row.Revision == descriptor.Revision && row.Ciphertext.Length == length,
             "ORIGINAL_INTEGRITY_FAILED");
         return Unseal(row!);
     }
