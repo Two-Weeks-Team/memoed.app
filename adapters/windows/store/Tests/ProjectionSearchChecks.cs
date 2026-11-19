@@ -110,6 +110,71 @@ internal static class ProjectionSearchChecks
 
     private static string? Status(JsonObject result) => (string?)result["status"];
 
+    // Shared synthetic H.264 MP4. Native track ticks are 0, 30030, 60060 at 30000 Hz.
+    private static readonly byte[] Video = Convert.FromBase64String("""
+        AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAL9bW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAC7sAAQAA
+        AQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAgAAAkx0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAC7sAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAA
+        AAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAu7AAAAAAABAAAAAAHE
+        bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAB1MAABX+pVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRl
+        b0hhbmRsZXIAAAABb21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAA
+        AQAAAS9zdGJsAAAAp3N0c2QAAAAAAAAAAQAAAJdhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAIAAQABIAAAASAAAAAAA
+        AAABDExhdmMgbGlieDI2NAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAALWF2Y0MBQsAK/+EAFWdCwArZAgmhAAADA+kAAAfQ
+        DxImSAEABWjLg8sgAAAAFGJ0cnQAAAAAAAAIGwAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAwAAdU4AAAAYc3RzcwAAAAAAAAAC
+        AAAAAQAAAAMAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAMAAAABAAAAIHN0c3oAAAAAAAAAAAAAAAMAAAKlAAAANQAAADEAAAAU
+        c3RjbwAAAAAAAAABAAADLQAAAD11ZHRhAAAANW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAA
+        CGlsc3QAAAAIZnJlZQAAAxNtZGF0AAACcAYF//9s3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2
+        MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4u
+        b3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MToweDExMSBt
+        ZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0x
+        IHRyZWxsaXM9MSA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0t
+        MiB0aHJlYWRzPTIgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxh
+        Y2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MjUw
+        IGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9
+        MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAA
+        gAAAAC1liIQFvEYoAAw1xwABOhjgADYNJycnJycnJ1111111111111111111111114AAAAAxQZo4Cv+o4AY4AA/c4nxPifE+
+        J8T4nz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fwAAAC1liIIBbxGKAAP2McAAbBo4AAjQycnJycnJyddddddddddddddd
+        dddddddddeA=
+        """);
+    private const string VideoHash = "bf86815a536d8e3a29b7ce4db53f71e3f9b6acb578d8c0939338d8205b208a9c";
+
+    private static void VerifyVideoOriginalAccess(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            Check(ProtectedStore.Hash(Video) == VideoHash, "preserved MP4 fixture changed");
+            store.Recover(Authority);
+            const string id = "video-exact";
+            var source = SyntheticSource(fixture, id, "합성 원본 영상", "video", Video, "local",
+                new() { ["kind"] = "video_presentation", ["atMs"] = 1001 });
+            source["original"]!["handle"] = id + "-original";
+            source["content"]!["method"] = "ocr";
+            IngestSynthetic(store, source, Video);
+            store.Dispose();
+            using var reopened = new ProtectedStore(store.Root, Owner);
+            reopened.Recover(Authority);
+            var search = ProtectedStore.Object(reopened.SearchSources(Plan("영상", [id]).ToJsonString()));
+            var card = search["result"]!["cards"]!.AsArray().Single()!;
+            var access = search["originalAccess"]!;
+            Check((string?)card["sourceId"] == id && (string?)card["originalSha256"] == VideoHash &&
+                (int?)card["originalAnchor"]?["atMs"] == 1001, "ordinary protected search returns the video presentation anchor");
+            Check(ProtectedStore.Hash(reopened.Original(id)) == VideoHash, "DPAPI Store reopens exact H.264 MP4 bytes");
+            var preflight = Core("source_original_resolve", new()
+            {
+                ["ownerId"] = Owner, ["expectedGeneration"] = (long)access["generation"]!,
+                ["currentGeneration"] = reopened.Generation, ["source"] = JsonNode.Parse(reopened.Source(id)!),
+                ["card"] = card.DeepClone()
+            });
+            Check(Status(preflight) == "video_original_required" && (int?)preflight["atMs"] == 1001,
+                "actual Core requires a verified original video presentation timestamp");
+            var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
+            var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
+            Console.WriteLine($"WINDOWS_VIDEO_ORIGINAL build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
+            Check(typeof(StoreSearchRuntime).GetMethod("OpenVideoOriginal") is not null,
+                "WINDOWS_VIDEO_ORIGINAL: protected search has no Windows MP4 original opener");
+        });
+    }
+
     // Shared synthetic 16×8 JPEG with EXIF orientation 6 from the Apple and Web probes.
     private static readonly byte[] Portrait = Convert.FromBase64String("""
         /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQEC
@@ -871,6 +936,7 @@ internal static class ProjectionSearchChecks
 
     internal static void Run(JsonObject fixture)
     {
+        VerifyVideoOriginalAccess(fixture);
         VerifyPhotoOriginalAccess(fixture);
         VerifyPhotoVerificationConcurrency(fixture);
         VerifyTextOriginalAccess(fixture);
