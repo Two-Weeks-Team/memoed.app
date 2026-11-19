@@ -73,7 +73,7 @@ export async function photoOriginalCases(){
   const pick=async(id,query)=>{const result=await find(id,query);check(result.result?.cards.length===1,'photo search card missing: '+id);
    return [result.originalAccess,result.result.cards[0]];};
   check(await sha(await store.original(whole))===portraitHash,'reopen lost the original JPEG');
-  const full=await open(...await pick(whole));
+  const wholeHit=await pick(whole),full=await open(...wholeHit);
   check(full.status==='local','protected standalone photo opened as '+full.status);
   check(full.target.kind==='photo'&&full.target.pixelRange.width===8&&full.target.pixelRange.height===16&&
    await sha(full.bytes)===portraitHash,'whole photo did not preserve its displayed bounds and raw hash');
@@ -123,8 +123,26 @@ export async function photoOriginalCases(){
     !await store.stagedOriginal(id),'removed photo bytes or card survived');
   }
   store.close();store=await openProtectedStore({database,ownerId});await store.recover(authority);
-  check(absent(await createProtectedOriginalResolver({store,wasm})(...current),'denied'),'reopen resurrected deleted pixels');
+  const reopen=createProtectedOriginalResolver({store,wasm});
+  check(absent(await reopen(...current),'denied'),'reopen resurrected deleted pixels');
   checks.push('correction invalidates an old card; deletion and revocation fence current cards and purge original bytes');
+  const decode=globalThis.createImageBitmap;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let decoded=false;
+  globalThis.createImageBitmap=async(...args)=>{
+   started.resolve();await release.promise;
+   const bitmap=await decode(...args);decoded=true;return bitmap;
+  };
+  try{
+   const pending=reopen(...wholeHit).then(result=>({result}),error=>({error}));
+   await Promise.race([started.promise,pending.then(()=>{throw Error('photo open ended before the decoder gate');})]);
+   store.close();release.resolve();
+   const {result,error}=await pending;
+   check(decoded,'close regression did not exercise the real browser decoder');
+   check(error?.message==='STORE_CLOSED',`closed Store photo open returned ${result?.status??error} with ${result?.bytes?.length??0} bytes`);
+   await rejects(()=>reopen(...wholeHit),'STORE_CLOSED');
+  }finally{release.resolve();globalThis.createImageBitmap=decode;}
+  checks.push('closing during actual JPEG decoding rejects the in-flight and subsequent opens');
   return {passed:checks.length,failed:0,checks};
  }catch(error){return {passed:checks.length,failed:1,checks,error:String(error?.stack??error)};}
  finally{store?.close();await request(indexedDB.deleteDatabase(database));}

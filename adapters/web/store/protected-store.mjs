@@ -359,6 +359,7 @@ class ProtectedStore {
    if(preflight.status==='photo_original_required'){
     const bytes=await this.#originalBytes(source,currentGeneration);
     const target=await photoTarget(bytes,preflight.pixelRange);
+    assert(!this.#closed,'STORE_CLOSED');
     return target?{status:'local',target,bytes}:{status:'unverified_anchor'};
    }
    if(preflight.status!=='verification_required')return preflight;
