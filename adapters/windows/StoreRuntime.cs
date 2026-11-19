@@ -17,3 +17,18 @@ public sealed class MemoedSourceStorePorts(ProtectedStore store,string sourceId,
     public Task<string> AuthorityAsync()=>Task.FromResult(store.Authority(sourceId,missingSourceEpoch,clock()));
     public async Task<string> ExecuteAsync(string effect,CancellationToken cancellation,MemoedExecutionContext context){var e=JsonNode.Parse(effect)!;byte[]? bytes=null;if(e["kind"]!.GetValue<string>()=="stage_original"){cancellation.ThrowIfCancellationRequested();bytes=await original(e["original"]!["handle"]!.GetValue<string>());}cancellation.ThrowIfCancellationRequested();return store.Execute(effect,sourceId,generation,bytes);}
 }
+
+[SupportedOSPlatform("windows")]
+public sealed class MemoedCollectionStorePorts(ProtectedStore store, string contextId, long generation,
+    IMemoedPorts acquisition, Func<string, Task<byte[]?>> loadOriginal) : IMemoedPorts
+{
+    public Task<string> AuthorityAsync() => acquisition.AuthorityAsync();
+
+    public Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context)
+    {
+        var command = JsonNode.Parse(effect);
+        return (string?)command?["kind"] == "store_context"
+            ? store.StoreContextAsync(effect, contextId, generation, MemoedCore.ProcessText, loadOriginal, cancellation)
+            : acquisition.ExecuteAsync(effect, cancellation, context);
+    }
+}
