@@ -7,9 +7,9 @@ using System.Text.Json.Nodes;
 namespace Memoed.Store;
 
 [SupportedOSPlatform("windows")]
-internal static class WindowsJpeg
+internal static partial class WindowsImaging
 {
-    internal const int MaxEncodedBytes = 16 * 1024 * 1024;
+    internal const int MaxJpegEncodedBytes = 16 * 1024 * 1024;
     private const int MaxEdge = 8192;
     private const ulong MaxPixels = 50_000_000;
     private const int AlreadyInDifferentApartment = unchecked((int)0x80010106);
@@ -22,9 +22,9 @@ internal static class WindowsJpeg
     private static readonly Guid Gray8 = new("6fddc324-4e03-4bfe-b185-3d77768dc908");
     private static readonly Guid Bgr24 = new("6fddc324-4e03-4bfe-b185-3d77768dc90c");
 
-    internal static JsonObject? Target(byte[] jpeg, JsonNode? selection)
+    internal static JsonObject? JpegTarget(byte[] jpeg, JsonNode? selection)
     {
-        if (jpeg.Length is < 4 or > MaxEncodedBytes || jpeg[0] != 0xff || jpeg[1] != 0xd8 ||
+        if (jpeg.Length is < 4 or > MaxJpegEncodedBytes || jpeg[0] != 0xff || jpeg[1] != 0xd8 ||
             jpeg[^2] != 0xff || jpeg[^1] != 0xd9) return null;
 
         int apartment = CoInitializeEx(0, 0); // Use MTA if this thread has no apartment.
@@ -227,7 +227,7 @@ internal static class WindowsJpeg
         void CreateDecoder(in Guid format, nint vendor, out nint decoder);
         void CreateEncoder(in Guid format, nint vendor, out nint encoder);
         void CreatePalette(out nint palette);
-        void CreateFormatConverter(out nint converter);
+        void CreateFormatConverter(out FormatConverter converter);
         void CreateBitmapScaler(out nint scaler);
         void CreateBitmapClipper(out nint clipper);
         void CreateBitmapFlipRotator(out FlipRotator rotator);

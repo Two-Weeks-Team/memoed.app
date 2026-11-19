@@ -18,4 +18,7 @@ public static class StoreSearchRuntime
 
     public static (string Response, byte[]? Original) OpenContextWavOriginal(this ProtectedStore store, string access, string card) =>
         store.ResolveContextWavOriginal(access, card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal);
+
+    public static (string Response, byte[]? Original) OpenContextPngOriginal(this ProtectedStore store, string access, string card) =>
+        store.ResolveContextPngOriginal(access, card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal);
 }

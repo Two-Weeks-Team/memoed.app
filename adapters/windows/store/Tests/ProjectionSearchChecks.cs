@@ -453,7 +453,7 @@ internal static class ProjectionSearchChecks
                     Reject("KEY_MISSING", () => reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(),
                         MemoedCore.ProcessText, (raw, selection) =>
                         {
-                            var target = WindowsJpeg.Target(raw, selection);
+                            var target = WindowsImaging.JpegTarget(raw, selection);
                             var version = writer.RotateKey();
                             unavailableKey = Directory.GetFiles(Path.Combine(writer.Root, "Keys"), $"v{version}.key",
                                 SearchOption.AllDirectories).Single();
@@ -470,7 +470,7 @@ internal static class ProjectionSearchChecks
                 var removed = reopened.ResolvePhotoOriginal(access.ToJsonString(), current.ToJsonString(), MemoedCore.ProcessText,
                     (raw, selection) =>
                     {
-                        var target = WindowsJpeg.Target(raw, selection);
+                        var target = WindowsImaging.JpegTarget(raw, selection);
                         ChangeMedia(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
                         return target;
                     });
@@ -513,7 +513,7 @@ internal static class ProjectionSearchChecks
             var opened = reader.ResolvePhotoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText, (raw, selection) =>
             {
                 var start = System.Diagnostics.Stopwatch.StartNew();
-                var target = WindowsJpeg.Target(raw, selection);
+                var target = WindowsImaging.JpegTarget(raw, selection);
                 Console.WriteLine($"WINDOWS_PHOTO_WIC_SAMPLE elapsed_ms={start.ElapsedMilliseconds} bytes={raw.Length} display={displayWidth}x{displayHeight}");
                 return target;
             });
@@ -529,7 +529,7 @@ internal static class ProjectionSearchChecks
                     ChangeMedia(writer, id, "correct_text", 1794691000210L, "다시 정정한 합성 사진");
                     return overlap.ElapsedMilliseconds;
                 });
-                var target = WindowsJpeg.Target(raw, selection);
+                var target = WindowsImaging.JpegTarget(raw, selection);
                 long wicMs = overlap.ElapsedMilliseconds;
                 long peerMs = write.WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
                 Console.WriteLine($"WINDOWS_PHOTO_WIC_RACE wic_ms={wicMs} peer_commit_ms={peerMs} transaction_during_validation=PASS");

@@ -366,11 +366,11 @@ public sealed partial class ProtectedStore : IDisposable
 
     /// <summary>Resolves a JPEG and rechecks Store authority after the native decoder returns.</summary>
     public (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
-        ResolvePhotoOriginal(accessJson, cardJson, processCore, WindowsJpeg.Target);
+        ResolvePhotoOriginal(accessJson, cardJson, processCore, WindowsImaging.JpegTarget);
 
     internal (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore,
         Func<byte[], JsonNode?, JsonObject?> verify) =>
-        ResolveMediaOriginal(accessJson, cardJson, processCore, ("photo_original_required", "pixelRange", WindowsJpeg.MaxEncodedBytes), verify);
+        ResolveMediaOriginal(accessJson, cardJson, processCore, ("photo_original_required", "pixelRange", WindowsImaging.MaxJpegEncodedBytes), verify);
 
     /// <summary>Verifies the exact video presentation time and rechecks Store authority after decoding.</summary>
     public (string Response, byte[]? Original) ResolveVideoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
