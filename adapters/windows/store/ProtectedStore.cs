@@ -39,12 +39,13 @@ public sealed class ProtectedStore : IDisposable
         try {
             lease=new StoreLease(Root);db=new SQLite(Path.Combine(Root,"main.sqlite"));
             db.Exec("PRAGMA journal_mode=WAL");db.Exec("PRAGMA secure_delete=ON");db.Exec("PRAGMA synchronous=FULL");db.Exec("PRAGMA temp_store=MEMORY");db.Exec("PRAGMA busy_timeout=5000");
-            var tables=db.Rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").Select(x=>(string)x[0]!).ToHashSet();Require(tables.Count==0||tables.SetEquals(["meta","records","nonces"]),"UNSUPPORTED_STORE_SCHEMA");
-            db.Exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
-            db.Exec("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))");
-            db.Exec("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))");Require(db.Rows("PRAGMA main.quick_check")[0][0] as string=="ok","CANONICAL_DATABASE_CORRUPT");
+            // Publish the canonical schema with the initial identity and sentinel.
             db.Exec("BEGIN IMMEDIATE");
             try {
+                var tables=db.Rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").Select(x=>(string)x[0]!).ToHashSet();Require(tables.Count==0||tables.SetEquals(["meta","records","nonces"]),"UNSUPPORTED_STORE_SCHEMA");
+                db.Exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
+                db.Exec("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,key_version INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(kind,id))");
+                db.Exec("CREATE TABLE IF NOT EXISTS nonces(version INTEGER NOT NULL,nonce BLOB NOT NULL,PRIMARY KEY(version,nonce))");Require(db.Rows("PRAGMA main.quick_check")[0][0] as string=="ok","CANONICAL_DATABASE_CORRUPT");
                 bool initialized=Meta("schema") is not null;
                 if(!initialized){Require(Count("SELECT count(*) FROM records")==0&&!Directory.EnumerateFileSystemEntries(Path.Combine(Root,"Media")).Any()&&!File.Exists(Path.Combine(Root,"cache.sqlite")),"STORE_METADATA_MISSING");foreach(var (k,v) in new Dictionary<string,string>{{"schema","1"},{"policy","1"},{"owner",OwnerId},{"storeID",Guid.NewGuid().ToString()},{"generation","1"},{"activeKey","1"},{"sequence","0"},{"ready","0"},{"deleting","0"}})SetMeta(k,v);}
                 Require(Meta("schema")=="1"&&Meta("policy")=="1"&&Meta("owner")==OwnerId,"UNSUPPORTED_SCHEMA_OR_OWNER");
