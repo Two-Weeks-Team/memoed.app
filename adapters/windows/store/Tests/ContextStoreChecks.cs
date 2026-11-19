@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Memoed.Store;
 
 [SupportedOSPlatform("windows")]
-internal static class ContextStoreChecks
+internal static partial class ContextStoreChecks
 {
     private static readonly byte[] Image = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOULzzIwMDAxAAGAA9UAVWTdlQCAAAAAElFTkSuQmCC");
@@ -41,7 +41,7 @@ internal static class ContextStoreChecks
         return bytes;
     }
 
-    private sealed class Capture(JsonObject fixture, byte[] image) : IMemoedPorts
+    private sealed class Capture(JsonObject fixture, byte[] image, long audioEndMs) : IMemoedPorts
     {
         internal long Now = 1000;
         internal int Commands;
@@ -97,7 +97,7 @@ internal static class ContextStoreChecks
                 {
                     ["rawClockDomain"] = "synthetic-pcm", ["rawTicks"] = "2075000000", ["rawUnit"] = "ns",
                     ["mappingId"] = "synthetic-pcm-map", ["mappedClockDomain"] = fixture["spec"]!["clockDomain"]!.DeepClone(),
-                    ["verified"] = true, ["lowerMs"] = 2075, ["upperMs"] = 2325
+                    ["verified"] = true, ["lowerMs"] = 2075, ["upperMs"] = audioEndMs
                 }
             }
         }.ToJsonString();
@@ -164,10 +164,10 @@ internal static class ContextStoreChecks
         await RunCase(fixture, vectorSource, Fault.None, LargePng());
         foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault, Image);
         Console.WriteLine("WINDOWS_CONTEXT_STORE: exact mixed originals, atomic outcome, rollback, same-runtime/reopen recovery, delete/revoke PASS");
-        await RunCase(fixture, vectorSource, Fault.None, Image, verifyWav: true);
+        foreach (WavCase wavCase in Enum.GetValues<WavCase>()) await RunCase(fixture, vectorSource, Fault.None, Image, wavCase);
     }
 
-    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image, bool verifyWav = false)
+    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image, WavCase? wavCase = null)
     {
         var spec = fixture["spec"]!;
         var owner = (string)spec["ownerId"]!;
@@ -178,7 +178,7 @@ internal static class ContextStoreChecks
             ["schemaVersion"] = 1, ["policyVersion"] = 1, ["ownerId"] = owner,
             ["confirmed"] = true, ["sequence"] = 0, ["tombstones"] = new JsonArray()
         }.ToJsonString();
-        var capture = new Capture(fixture, image);
+        var capture = new Capture(fixture, image, wavCase == WavCase.ShortClock ? 2324 : 2325);
         long Clock() => capture.Now;
         var root = Path.Combine(Path.GetTempPath(), "memoed-windows-context-" + Guid.NewGuid());
         ProtectedStore? store = null;
@@ -328,23 +328,26 @@ internal static class ContextStoreChecks
                 source["kind"] = "capture";
                 source["origin"] = "own_capture";
                 source["original"] = descriptor.DeepClone();
-                source["content"] = verifyWav ? AudioContent(vectorSource, descriptor, 75, 325) : null;
+                source["content"] = wavCase is WavCase range ? AudioContent(vectorSource, descriptor, range) : null;
                 await MutateSource(store, source, "ingest", clockDomain);
                 Check(store.Original(id).SequenceEqual(raw), "ordinary Source did not bind the protected manifest");
-                if (verifyWav)
+                (string Access, string Card)? openedWav = null;
+                if (wavCase is WavCase audio)
                 {
                     store.Dispose();
                     store = new ProtectedStore(root, owner);
                     store.Recover(authority);
-                    VerifyWav(store, owner, id, clockDomain, raw);
+                    openedWav = await VerifyWav(store, source, clockDomain, authority, raw, audio);
                 }
                 var current = ProtectedStore.Object(store.Source(id)!);
-                await MutateSource(store, current, fault == Fault.None ? "delete" : "revoke", clockDomain);
+                await MutateSource(store, current, fault == Fault.BeforeStateCommit || wavCase == WavCase.Revoke ? "revoke" : "delete", clockDomain);
+                if (openedWav is { } removed) CheckWavUnavailable(store.OpenContextWavOriginal(removed.Access, removed.Card), "denied");
                 Check(store.ContextOriginal(id) is null && store.StagedOriginal(capture.ImageHandle) is null &&
                     store.StagedOriginal("context-wav") is null, "Source removal retained ContextSet provenance or members");
                 store.Dispose();
                 store = new ProtectedStore(root, owner);
                 store.Recover(authority);
+                if (openedWav is { } reopened) CheckWavUnavailable(store.OpenContextWavOriginal(reopened.Access, reopened.Card), "denied");
                 Check(store.ContextOriginal(id) is null && !Directory.EnumerateFiles(Path.Combine(root, "Media")).Any(),
                     "reopen restored a removed protected context");
             }
@@ -357,48 +360,12 @@ internal static class ContextStoreChecks
         }
     }
 
-    private static JsonObject AudioContent(JsonObject vectorSource, JsonObject descriptor, int start, int end)
-    {
-        var content = vectorSource["content"]!.DeepClone().AsObject();
-        content["purpose"] = "own_record";
-        content["method"] = "asr";
-        content["methodVersion"] = "fixture-asr-v1";
-        content["body"] = "숙소 주차에 관한 합성 발언";
-        content["originalSha256"] = descriptor["sha256"]!.DeepClone();
-        content["anchor"] = new JsonObject { ["kind"] = "audio", ["startMs"] = start, ["endMs"] = end };
-        return content;
-    }
-
-    private static void VerifyWav(ProtectedStore store, string owner, string id, string clockDomain, byte[] manifest)
-    {
-        var search = ProtectedStore.Object(store.SearchSources(new JsonObject
-        {
-            ["ownerId"] = owner, ["query"] = "주차", ["sourceIds"] = new JsonArray(id), ["limit"] = 8, ["includeSamples"] = true
-        }.ToJsonString()));
-        var access = search["originalAccess"]!;
-        var card = search["result"]!["cards"]!.AsArray().Single()!;
-        var coreRequest = new JsonObject
-        {
-            ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = owner,
-            ["expectedGeneration"] = access["generation"]!.DeepClone(), ["currentGeneration"] = store.Generation,
-            ["source"] = ProtectedStore.Object(store.Source(id)!), ["card"] = card.DeepClone()
-        }.ToJsonString();
-        var required = ProtectedStore.Object(MemoedCore.ProcessOriginal(coreRequest, manifest))["result"]!;
-        var pending = required["pendingTarget"]!;
-        Check((string?)required["status"] == "context_member_required" && (string?)required["handle"] == "context-wav" &&
-            (string?)pending["clockDomain"] == clockDomain && (int?)pending["startMs"] == 75 && (int?)pending["endMs"] == 325,
-            "actual Core did not select the exact acquired WAV interval");
-        Check(store.StagedOriginal("context-wav")!.AsSpan().SequenceEqual(Audio), "protected WAV did not survive reopen");
-        var opened = ProtectedStore.Object(store.OpenTextOriginal(access.ToJsonString(), card.ToJsonString()))["result"]!;
-        Console.WriteLine($"WINDOWS_CONTEXT_WAV: actual search and Core selected [75,325) after reopen, host status={opened["status"]}");
-        Check((string?)opened["status"] == "local" && opened["target"] is not null, "WINDOWS_CONTEXT_WAV: selected WAV has no Windows open target");
-    }
-
-    private static async Task MutateSource(ProtectedStore store, JsonObject source, string operation, string clockDomain)
+    private static async Task MutateSource(ProtectedStore store, JsonObject source, string operation, string clockDomain, string? body = null)
     {
         string id = (string)source["id"]!, runId = operation + "-" + id;
         var mutation = new JsonObject { ["type"] = operation, ["source"] = source };
         if (operation != "ingest") mutation["recordedAtMs"] = 1794691005000L;
+        if (body is not null) mutation["body"] = body;
         var runtime = new MemoedRuntime(MemoedCore.ProcessText,
             new MemoedSourceStorePorts(store, id, store.Generation, (long)source["sourceEpoch"]!, () => 3000,
                 handle => Task.FromResult(store.StagedOriginal(handle))),
@@ -409,6 +376,7 @@ internal static class ContextStoreChecks
             ["runId"] = runId, ["clockDomain"] = clockDomain, ["startedAtMs"] = 3000, ["stopAtMs"] = 5000, ["mutation"] = mutation
         }.ToJsonString());
         var view = ProtectedStore.Object((await runtime.RunAsync())!);
-        Check(operation == "ingest" ? (bool?)view["saved"] == true : (bool?)view["purged"] == true, "Source mutation " + operation);
+        Check(operation is "delete" or "revoke" ? (bool?)view["purged"] == true : (bool?)view["saved"] == true,
+            "Source mutation " + operation);
     }
 }
