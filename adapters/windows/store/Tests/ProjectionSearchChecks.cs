@@ -145,11 +145,25 @@ internal static class ProjectionSearchChecks
             Check(ProtectedStore.Hash(Video) == VideoHash, "preserved MP4 fixture changed");
             store.Recover(Authority);
             const string id = "video-exact";
-            var source = SyntheticSource(fixture, id, "합성 원본 영상", "video", Video, "local",
-                new() { ["kind"] = "video_presentation", ["atMs"] = 1001 });
-            source["original"]!["handle"] = id + "-original";
-            source["content"]!["method"] = "ocr";
-            IngestSynthetic(store, source, Video);
+            JsonObject At(int atMs) => new() { ["kind"] = "video_presentation", ["atMs"] = atMs };
+            IngestVideo(fixture, store, id, Video, At(1001));
+            foreach (int at in new[] { 0, 1000, 1002, 2002, 3003, 3004 })
+                IngestVideo(fixture, store, $"video-{at}", Video, At(at));
+            var compatible = Video.ToArray();
+            "iso6"u8.CopyTo(compatible.AsSpan(8, 4));
+            "iso6"u8.CopyTo(compatible.AsSpan(16, 4));
+            const string compatibleHash = "225ff66d4ad17750c2508ecae54239c7f7c427825079b44834796c16e6a56a93";
+            Check(ProtectedStore.Hash(compatible) == compatibleHash, "preserved compatible MP4 fixture changed");
+            IngestVideo(fixture, store, "video-compatible", compatible, At(1001));
+            IngestVideo(fixture, store, "video-truncated", Video[..40], At(1001));
+            var nonLocal = Video.ToArray();
+            int dataReference = nonLocal.AsSpan().IndexOf("url "u8);
+            Check(dataReference >= 0 && nonLocal[dataReference + 7] == 1, "self-contained MP4 fixture changed");
+            nonLocal[dataReference + 7] = 0;
+            IngestVideo(fixture, store, "video-nonlocal-data", nonLocal, At(1001));
+            IngestVideo(fixture, store, "video-remote", Video, At(1001), "other_device");
+            IngestVideo(fixture, store, "video-frame", Video,
+                new() { ["kind"] = "frame", ["atMs"] = 1001, ["frameSha256"] = VideoHash });
             store.Dispose();
             using var reopened = new ProtectedStore(store.Root, Owner);
             reopened.Recover(Authority);
@@ -170,9 +184,85 @@ internal static class ProjectionSearchChecks
             var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
             var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
             Console.WriteLine($"WINDOWS_VIDEO_ORIGINAL build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
-            Check(typeof(StoreSearchRuntime).GetMethod("OpenVideoOriginal") is not null,
-                "WINDOWS_VIDEO_ORIGINAL: protected search has no Windows MP4 original opener");
+            JsonNode Pick(string sourceId, string query = "영상") => Search(reopened, query, sourceId)["cards"]!.AsArray().Single()!;
+            CheckVideoTarget(OpenVideo(reopened, access, card), 1001, VideoHash);
+            CheckVideoTarget(OpenVideo(reopened, access, Pick("video-0")), 0, VideoHash);
+            CheckVideoTarget(OpenVideo(reopened, access, Pick("video-2002")), 2002, VideoHash);
+            CheckVideoTarget(OpenVideo(reopened, access, Pick("video-compatible")), 1001, compatibleHash);
+            foreach (var invalid in new[] { "video-1000", "video-1002", "video-3003", "video-3004", "video-truncated", "video-nonlocal-data", "video-frame" })
+                CheckVideoUnavailable(OpenVideo(reopened, access, Pick(invalid)), "unverified_anchor");
+            CheckVideoUnavailable(OpenVideo(reopened, access, Pick("video-remote")), "other_device");
+
+            var foreign = access.DeepClone().AsObject();
+            foreign["ownerId"] = "owner-foreign";
+            CheckVideoUnavailable(OpenVideo(reopened, foreign, card), "denied");
+            var mismatched = card.DeepClone().AsObject();
+            mismatched["originalAnchor"]!["atMs"] = 2002;
+            var wrong = OpenVideo(reopened, access, mismatched);
+            Check((string?)ProtectedStore.Object(wrong.Response)["error"]?["code"] == "original_mismatch" && wrong.Original is null,
+                "Core rejects a different video anchor even at a real frame");
+
+            JsonNode current;
+            using (var writer = new ProtectedStore(reopened.Root, Owner))
+            {
+                reopened.Recover(Authority);
+                var corrected = reopened.ResolveVideoOriginal(access.ToJsonString(), card.ToJsonString(), MemoedCore.ProcessText,
+                    (raw, selection) =>
+                    {
+                        var target = WindowsVideo.Target(raw, selection);
+                        ChangeMedia(writer, id, "correct_text", 1794691000310L, "정정한 합성 영상");
+                        return target;
+                    });
+                CheckVideoUnavailable(corrected, "stale");
+                current = Pick(id, "정정한");
+                CheckVideoTarget(OpenVideo(reopened, access, current), 1001, VideoHash);
+                var removed = reopened.ResolveVideoOriginal(access.ToJsonString(), current.ToJsonString(), MemoedCore.ProcessText,
+                    (raw, selection) =>
+                    {
+                        var target = WindowsVideo.Target(raw, selection);
+                        ChangeMedia(writer, id, "revoke", 1794691000311L, stopBeforeIndex: true);
+                        return target;
+                    });
+                CheckVideoUnavailable(removed, "denied");
+            }
+            reopened.Dispose();
+            using var afterRemoval = new ProtectedStore(store.Root, Owner);
+            afterRemoval.Recover(Authority);
+            CheckVideoUnavailable(OpenVideo(afterRemoval, access, current), "denied");
+            Check(afterRemoval.StagedOriginal(id + "-original") is null, "recovery purges the removed MP4");
+            ScanStore(afterRemoval.Root, "합성 원본 영상", "정정한 합성 영상");
         });
+        string SystemVersion(string dll) => System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(Environment.SystemDirectory, dll)).FileVersion!;
+        Console.WriteLine($"WINDOWS_VIDEO_ORIGINAL: MF {SystemVersion("mfreadwrite.dll")} / H264 {SystemVersion("msmpeg2vdec.dll")}, PTS 0/1001/2002ms, duration 3003ms, authority and reopen PASS");
+    }
+
+    private static void IngestVideo(JsonObject fixture, ProtectedStore store, string id, byte[] raw, JsonObject anchor,
+        string availability = "local")
+    {
+        var source = SyntheticSource(fixture, id, "합성 원본 영상", "video", raw, availability, anchor);
+        if (availability == "local") source["original"]!["handle"] = id + "-original";
+        source["content"]!["method"] = "ocr";
+        IngestSynthetic(store, source, availability == "local" ? raw : null);
+    }
+
+    private static (string Response, byte[]? Original) OpenVideo(ProtectedStore store, JsonNode access, JsonNode card) =>
+        store.OpenVideoOriginal(access.ToJsonString(), card.ToJsonString());
+
+    private static void CheckVideoTarget((string Response, byte[]? Original) opened, int atMs, string hash)
+    {
+        var result = Result(opened.Response);
+        var target = result["target"];
+        Check(Status(result) == "local" && opened.Original is { } raw && ProtectedStore.Hash(raw) == hash &&
+            (string?)target?["kind"] == "video" && (string?)target?["mimeType"] == "video/mp4" &&
+            (int?)target?["atMs"] == atMs && (double?)target?["durationMs"] == 3003.0,
+            $"opens exact authenticated PTS {atMs} within duration 3003ms (status={Status(result)})");
+    }
+
+    private static void CheckVideoUnavailable((string Response, byte[]? Original) opened, string expected)
+    {
+        var result = Result(opened.Response);
+        Check(Status(result) == expected && result["target"] is null && opened.Original is null,
+            $"video access status {expected} (got {Status(result)})");
     }
 
     // Shared synthetic 16×8 JPEG with EXIF orientation 6 from the Apple and Web probes.
@@ -288,7 +378,7 @@ internal static class ProjectionSearchChecks
             using (var writer = new ProtectedStore(reopened.Root, Owner))
             {
                 reopened.Recover(Authority);
-                ChangePhoto(writer, id, "correct_text", 1794691000124L, "정정한 합성 사진");
+                ChangeMedia(writer, id, "correct_text", 1794691000124L, "정정한 합성 사진");
                 CheckPhotoUnavailable(OpenPhoto(reopened, access, card), "stale");
                 current = Select(id, "정정한");
                 CheckPhotoTarget(OpenPhoto(reopened, access, current), rect);
@@ -317,7 +407,7 @@ internal static class ProjectionSearchChecks
                     (raw, selection) =>
                     {
                         var target = WindowsJpeg.Target(raw, selection);
-                        ChangePhoto(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
+                        ChangeMedia(writer, id, "delete", 1794691000125L, stopBeforeIndex: true);
                         return target;
                     });
                 CheckPhotoUnavailable(removed, "denied");
@@ -372,7 +462,7 @@ internal static class ProjectionSearchChecks
                 var overlap = System.Diagnostics.Stopwatch.StartNew();
                 var write = Task.Run(() =>
                 {
-                    ChangePhoto(writer, id, "correct_text", 1794691000210L, "다시 정정한 합성 사진");
+                    ChangeMedia(writer, id, "correct_text", 1794691000210L, "다시 정정한 합성 사진");
                     return overlap.ElapsedMilliseconds;
                 });
                 var target = WindowsJpeg.Target(raw, selection);
@@ -396,7 +486,7 @@ internal static class ProjectionSearchChecks
         IngestSynthetic(store, source, availability == "local" ? raw : null);
     }
 
-    private static void ChangePhoto(ProtectedStore store, string id, string operation, long timestamp,
+    private static void ChangeMedia(ProtectedStore store, string id, string operation, long timestamp,
         string? correction = null, bool stopBeforeIndex = false)
     {
         var source = ProtectedStore.Object(store.Source(id)!);

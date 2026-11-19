@@ -342,8 +342,8 @@ public sealed class ProtectedStore : IDisposable
 
     private sealed record OriginalRequest(string Owner, string Id, long ExpectedGeneration, JsonObject Card);
     private sealed record CurrentOriginal(string Request, string Response, JsonObject Source, JsonObject Result, long Generation);
-    private sealed record PhotoIdentity(string Handle, long Length, string Sha256, long Revision, long Generation, int KeyVersion, string Nonce);
-    private sealed record SelectedPhoto(string Response, byte[]? Original = null, PhotoIdentity? Identity = null, JsonNode? Range = null);
+    private sealed record OriginalIdentity(string Handle, long Length, string Sha256, long Revision, long Generation, int KeyVersion, string Nonce);
+    private sealed record SelectedMedia(string Response, byte[]? Original = null, OriginalIdentity? Identity = null, JsonNode? Selection = null);
 
     /// <summary>Validates a text card and opens its original in one protected Store snapshot.</summary>
     public string ResolveTextOriginal(string accessJson, string cardJson, Func<string, string> processCore,
@@ -368,24 +368,37 @@ public sealed class ProtectedStore : IDisposable
         ResolvePhotoOriginal(accessJson, cardJson, processCore, WindowsJpeg.Target);
 
     internal (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<byte[], JsonNode?, JsonObject?> verify) =>
+        ResolveMediaOriginal(accessJson, cardJson, processCore, ("photo_original_required", "pixelRange", WindowsJpeg.MaxEncodedBytes), verify);
+
+    /// <summary>Verifies the exact video presentation time and rechecks Store authority after decoding.</summary>
+    public (string Response, byte[]? Original) ResolveVideoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
+        ResolveVideoOriginal(accessJson, cardJson, processCore, WindowsVideo.Target);
+
+    internal (string Response, byte[]? Original) ResolveVideoOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<byte[], JsonNode?, JsonObject?> verify) =>
+        ResolveMediaOriginal(accessJson, cardJson, processCore, ("video_original_required", "atMs", WindowsMp4.MaxEncodedBytes), verify);
+
+    private (string Response, byte[]? Original) ResolveMediaOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        (string RequiredStatus, string SelectionKey, int ByteLimit) contract,
         Func<byte[], JsonNode?, JsonObject?> verify)
     {
         var selection = ParseOriginalRequest(accessJson, cardJson);
-        var selected = WithCurrentOriginal(selection, processCore, response => new SelectedPhoto(response),
-            current => SelectJpeg(selection.Id, current));
+        var selected = WithCurrentOriginal(selection, processCore, response => new SelectedMedia(response),
+            current => SelectMedia(selection.Id, current, contract));
         if (selected.Original is not { } raw) return (selected.Response, null);
 
         bool returned = false;
         try
         {
-            // Native WIC work may be expensive. A peer can commit while these immutable bytes are decoded.
-            var target = verify(raw, selected.Range);
+            // A peer can commit while the native decoder checks these immutable bytes.
+            var target = verify(raw, selected.Selection);
             var opened = WithCurrentOriginal<(string Response, byte[]? Original)>(selection, processCore, response => (response, null), current =>
             {
-                if ((string?)current.Result["status"] != "photo_original_required") return (OriginalStatus("unverified_anchor"), null);
+                if ((string?)current.Result["status"] != contract.RequiredStatus) return (OriginalStatus("unverified_anchor"), null);
                 var original = current.Source["original"]!.AsObject();
                 var descriptor = RequireOriginalDescriptor(selection.Id, original, current.Generation);
-                if (DescribePhoto(descriptor, original) != selected.Identity || !Same(current.Result["pixelRange"], selected.Range))
+                if (DescribeOriginal(descriptor, original) != selected.Identity || !Same(current.Result[contract.SelectionKey], selected.Selection))
                     return (OriginalStatus("stale"), null);
                 if (!File.Exists(MediaFile(descriptor.Id))) return (OriginalStatus("missing"), null);
                 if (target is null) return (OriginalStatus("unverified_anchor"), null);
@@ -452,23 +465,23 @@ public sealed class ProtectedStore : IDisposable
         ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = status }
     }.ToJsonString(JsonOptions);
 
-    private SelectedPhoto SelectJpeg(string id, CurrentOriginal current)
+    private SelectedMedia SelectMedia(string id, CurrentOriginal current, (string RequiredStatus, string SelectionKey, int ByteLimit) contract)
     {
-        if ((string?)current.Result["status"] != "photo_original_required") return new SelectedPhoto(OriginalStatus("unverified_anchor"));
+        if ((string?)current.Result["status"] != contract.RequiredStatus) return new SelectedMedia(OriginalStatus("unverified_anchor"));
         var original = current.Source["original"]!.AsObject();
-        if ((long)original["bytes"]! > WindowsJpeg.MaxEncodedBytes) return new SelectedPhoto(OriginalStatus("unverified_anchor"));
+        if ((long)original["bytes"]! > contract.ByteLimit) return new SelectedMedia(OriginalStatus("unverified_anchor"));
         var descriptor = RequireOriginalDescriptor(id, original, current.Generation);
-        var identity = DescribePhoto(descriptor, original);
-        var raw = ReadBoundedOriginal(descriptor, original, WindowsJpeg.MaxEncodedBytes);
+        var identity = DescribeOriginal(descriptor, original);
+        var raw = ReadBoundedOriginal(descriptor, original, contract.ByteLimit);
         if (Hash(raw) != identity.Sha256)
         {
             CryptographicOperations.ZeroMemory(raw);
             throw new InvalidOperationException("ORIGINAL_INTEGRITY_FAILED");
         }
-        return new SelectedPhoto(current.Response, raw, identity, current.Result["pixelRange"]);
+        return new SelectedMedia(current.Response, raw, identity, current.Result[contract.SelectionKey]);
     }
 
-    private static PhotoIdentity DescribePhoto(Row descriptor, JsonObject original) =>
+    private static OriginalIdentity DescribeOriginal(Row descriptor, JsonObject original) =>
         new(descriptor.Id, (long)original["bytes"]!, (string)original["sha256"]!, descriptor.Revision, descriptor.Generation,
             descriptor.KeyVersion, Convert.ToHexString(descriptor.Nonce));
 
