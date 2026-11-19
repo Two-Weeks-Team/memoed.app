@@ -4,7 +4,7 @@ using Memoed.Store;
 
 internal static partial class ContextStoreChecks
 {
-    private enum ScreenCase { Exact, InteriorTime, WrongHash, Truncated, Oversized, Revoke }
+    private enum ScreenCase { Exact, InteriorTime, WrongHash, Truncated, MissingEnd, Oversized, Revoke }
 
     private static readonly byte[] ScreenPng = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nGPkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZjssB8AAAAASUVORK5CYII=");
@@ -71,7 +71,8 @@ internal static partial class ContextStoreChecks
     private static void CheckPngUnavailable((string Response, byte[]? Original) opened, string status)
     {
         var result = PngResult(opened);
-        Check((string?)result["status"] == status && result["target"] is null && opened.Original is null, "PNG open expected " + status);
+        Check((string?)result["status"] == status && result["target"] is null && opened.Original is null,
+            $"PNG open expected {status}, received {result["status"]} and {opened.Original?.Length ?? 0} bytes");
     }
 
     private static void CheckPngTarget((string Response, byte[]? Original) opened, string clockDomain)

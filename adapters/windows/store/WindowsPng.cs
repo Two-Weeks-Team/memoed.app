@@ -38,7 +38,8 @@ internal static partial class WindowsImaging
             BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(8, 4)) != 13 || !png.AsSpan(12, 4).SequenceEqual("IHDR"u8)) return null;
         uint width = BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(16, 4));
         uint height = BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(20, 4));
-        if (width is 0 or > MaxPngEdge || height is 0 or > MaxPngEdge || (ulong)width * height > MaxPngPixels) return null;
+        if (width is 0 or > MaxPngEdge || height is 0 or > MaxPngEdge || (ulong)width * height > MaxPngPixels ||
+            !CompletePngContainer(png.AsSpan(8))) return null;
 
         int apartment = CoInitializeEx(0, 0);
         if (apartment < 0 && apartment != AlreadyInDifferentApartment) Marshal.ThrowExceptionForHR(apartment);
@@ -83,6 +84,23 @@ internal static partial class WindowsImaging
             Release(stream);
             if (apartment >= 0) CoUninitialize();
         }
+    }
+
+    private static bool CompletePngContainer(ReadOnlySpan<byte> chunks)
+    {
+        bool hasImageData = false;
+        // WIC can produce a raster for an incomplete IDAT. Require complete chunks and a terminal IEND first.
+        while (chunks.Length >= 12)
+        {
+            uint length = BinaryPrimitives.ReadUInt32BigEndian(chunks);
+            if (length > chunks.Length - 12) return false;
+            var type = chunks.Slice(4, 4);
+            if (type.SequenceEqual("IEND"u8))
+                return hasImageData && length == 0 && chunks.Length == 12 && BinaryPrimitives.ReadUInt32BigEndian(chunks[8..]) == 0xae426082;
+            if (type.SequenceEqual("IDAT"u8) && length > 0) hasImageData = true;
+            chunks = chunks[((int)length + 12)..];
+        }
+        return false;
     }
 
     // IWICFormatConverter derives from IWICBitmapSource. The first five slots are inherited.

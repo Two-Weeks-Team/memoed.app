@@ -171,6 +171,7 @@ internal static partial class ContextStoreChecks
             var image = screenCase switch
             {
                 ScreenCase.Truncated => ScreenPng[..45],
+                ScreenCase.MissingEnd => ScreenPng[..^12],
                 ScreenCase.Oversized => LargePng(),
                 _ => ScreenPng
             };
