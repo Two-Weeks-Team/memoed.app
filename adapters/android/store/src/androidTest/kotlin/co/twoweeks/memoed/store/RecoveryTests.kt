@@ -110,16 +110,19 @@ class RecoveryTests : InstrumentationTestCase() {
         j/hqr/qQ/wDyqf8A2qiiv9Uv+JJfoxf9CD/y6xv/AM0n6B/xN99In/od/wDlthP/AJnP/9k=
     """.trimIndent(), android.util.Base64.DEFAULT)
 
-    private fun photoSource(id: String, raw: ByteArray, rect: JSONObject): JSONObject {
+    private fun photoSource(id: String, raw: ByteArray, rect: JSONObject): JSONObject =
+        mediaSource(id, raw, "photo", "합성 사진 영역", obj("kind" to "photo_region", "rect" to rect))
+
+    private fun mediaSource(id: String, raw: ByteArray, kind: String, body: String, anchor: JSONObject): JSONObject {
         val original = obj("sha256" to hash(raw), "bytes" to raw.size, "availability" to "local", "handle" to "$id-original")
         val source = JSONObject(vectors().getJSONObject("source").toString())
         val content = source.getJSONObject("content").put("purpose", "own_record").put("method", "ocr")
-            .put("methodVersion", "fixture-photo-v1").put("body", "합성 사진 영역").put("originalSha256", hash(raw))
-            .put("anchor", obj("kind" to "photo_region", "rect" to rect))
-        return source.put("id", id).put("kind", "photo").put("origin", "own_capture").put("original", original).put("content", content)
+            .put("methodVersion", "fixture-$kind-v1").put("body", body).put("originalSha256", hash(raw))
+            .put("anchor", anchor)
+        return source.put("id", id).put("kind", kind).put("origin", "own_capture").put("original", original).put("content", content)
     }
 
-    private fun runPhotoSource(store: ProtectedStore, source: JSONObject, operation: String, raw: ByteArray? = null, body: String? = null) {
+    private fun runMediaSource(store: ProtectedStore, source: JSONObject, operation: String, raw: ByteArray? = null, body: String? = null) {
         fun command(name: String, request: JSONObject): JSONObject {
             val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", name).toString()))
             assertTrue(response.toString(), response.getBoolean("ok"))
@@ -143,6 +146,39 @@ class RecoveryTests : InstrumentationTestCase() {
         assertTrue(result.toString(), result.getJSONObject("view").getBoolean(if (operation in listOf("delete", "revoke")) "purged" else "indexed"))
     }
 
+    fun testProtectedVideoOriginalAfterReopen() = withCase { context ->
+        val raw = instrumentation.context.assets.open("apple-video-pts.mp4").use { it.readBytes() }
+        val id = "android-video-exact"
+        assertEquals("bf86815a536d8e3a29b7ce4db53f71e3f9b6acb578d8c0939338d8205b208a9c", hash(raw))
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val video = mediaSource(id, raw, "video", "합성 영상 표시", obj("kind" to "video_presentation", "atMs" to 1001))
+            runMediaSource(store, video, "ingest", raw)
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val spec = searchSpec("영상", id)
+            val search = JSONObject(store.searchSources(spec, ::core))
+            assertTrue(search.toString(), search.getBoolean("ok"))
+            val access = search.getJSONObject("originalAccess")
+            val cards = search.getJSONObject("result").getJSONArray("cards")
+            assertEquals(1, cards.length())
+            val card = cards.getJSONObject(0)
+            assertEquals(id, card.getString("sourceId"))
+            assertEquals(hash(raw), card.getString("originalSha256"))
+            assertEquals(1001, card.getJSONObject("originalAnchor").getInt("atMs"))
+            assertTrue(store.original(id).contentEquals(raw))
+            val request = obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to store.ownerId,
+                "expectedGeneration" to access.getLong("generation"), "currentGeneration" to store.generation(),
+                "source" to JSONObject(store.source(id)!!), "card" to card)
+            val preflight = JSONObject(core(request.toString())).getJSONObject("result")
+            assertEquals("video_original_required", preflight.getString("status"))
+            assertEquals(1001, preflight.getInt("atMs"))
+            val opener = ProtectedStore::class.java.methods.any { it.name == "openVideoOriginal" }
+            assertTrue("ANDROID_VIDEO_RED api=${android.os.Build.VERSION.SDK_INT} reopened exact MP4; SDK access, Core video_original_required at 1001ms; host opener available=$opener", opener)
+        }
+    }
+
     fun testProtectedPhotoOriginalAfterReopen() = withCase { context ->
         val raw = photoFixture()
         assertEquals("6030dcf7568e309bd925cfd3033c311c444182b549c32e4c69a1678f99d6bec9", hash(raw))
@@ -153,11 +189,11 @@ class RecoveryTests : InstrumentationTestCase() {
         val revoked = "android-photo-revoked"
         fixtureStore(context).use { store ->
             store.recover(authority())
-            runPhotoSource(store, photoSource(id, raw, rect), "ingest", raw)
-            runPhotoSource(store, photoSource(tooWide, raw, obj("x" to 7, "y" to 0, "width" to 2, "height" to 1)), "ingest", raw)
+            runMediaSource(store, photoSource(id, raw, rect), "ingest", raw)
+            runMediaSource(store, photoSource(tooWide, raw, obj("x" to 7, "y" to 0, "width" to 2, "height" to 1)), "ingest", raw)
             val short = raw.copyOf(raw.size - 2)
-            runPhotoSource(store, photoSource(truncated, short, rect), "ingest", short)
-            runPhotoSource(store, photoSource(revoked, raw, rect), "ingest", raw)
+            runMediaSource(store, photoSource(truncated, short, rect), "ingest", short)
+            runMediaSource(store, photoSource(revoked, raw, rect), "ingest", raw)
         }
         val removedHits = fixtureStore(context).use { store ->
             store.recover(authority())
@@ -208,7 +244,7 @@ class RecoveryTests : InstrumentationTestCase() {
                         assertNotNull(target)
                         discarded = bytes
                         worker.submit {
-                            runPhotoSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 사진")
+                            runMediaSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 사진")
                         }.get(12, TimeUnit.SECONDS)
                         target
                     }
@@ -221,8 +257,8 @@ class RecoveryTests : InstrumentationTestCase() {
             assertPhotoTarget(store.openPhotoOriginal(current.first, current.second, ::core), raw, rect)
             val revocation = hit(revoked)
             assertPhotoTarget(store.openPhotoOriginal(revocation.first, revocation.second, ::core), raw, rect)
-            runPhotoSource(store, JSONObject(store.source(id)!!), "delete")
-            runPhotoSource(store, JSONObject(store.source(revoked)!!), "revoke")
+            runMediaSource(store, JSONObject(store.source(id)!!), "delete")
+            runMediaSource(store, JSONObject(store.source(revoked)!!), "revoke")
             assertPhotoUnavailable(store.openPhotoOriginal(current.first, current.second, ::core), "denied")
             assertPhotoUnavailable(store.openPhotoOriginal(revocation.first, revocation.second, ::core), "denied")
             listOf(current, revocation)

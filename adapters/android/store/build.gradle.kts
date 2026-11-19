@@ -27,6 +27,10 @@ val fixtureVectors = tasks.register<GenerateStoreFixtures>("prepareStoreVectors"
     inputFile.set(file("../../../target/store-vectors.json"))
     outputDirectory.set(layout.buildDirectory.dir("generated/store-fixtures"))
 }
+val fixtureVideo = tasks.register<GenerateStoreFixtures>("prepareStoreVideo") {
+    inputFile.set(file("../../../scripts/store/fixtures/apple-video-pts.mp4"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/store-fixture-video"))
+}
 val fixtureCoreBridge = tasks.register<GenerateStoreFixtures>("prepareStoreCoreBridge") {
     inputFile.set(file("../example/memoed/MemoedCore.java"))
     outputDirectory.set(layout.buildDirectory.dir("generated/store-core-bridge"))
@@ -39,6 +43,7 @@ val fixtureCoreBinary = tasks.register<GenerateStoreFixtures>("prepareStoreCoreB
 androidComponents.onVariants { variant ->
     variant.androidTest?.sources?.apply {
         assets?.addGeneratedSourceDirectory(fixtureVectors) { it.outputDirectory }
+        assets?.addGeneratedSourceDirectory(fixtureVideo) { it.outputDirectory }
         java?.addGeneratedSourceDirectory(fixtureCoreBridge) { it.outputDirectory }
         jniLibs?.addGeneratedSourceDirectory(fixtureCoreBinary) { it.outputDirectory }
     }
