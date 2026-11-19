@@ -29,6 +29,16 @@ class MemoedSourceStorePorts(private val store: ProtectedStore,private val sourc
     }
 }
 
+class MemoedCollectionStorePorts(private val store: ProtectedStore, private val contextId: String,
+    private val generation: Long, private val acquisition: MemoedPorts) : MemoedPorts {
+    override suspend fun authority(): String = acquisition.authority()
+
+    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+        if (JSONObject(effect).getString("kind") != "store_context") return acquisition.execute(effect, context)
+        val operation = currentCoroutineContext()
+        return store.storeContext(effect, contextId, generation, ::processStoreCore) { operation.ensureActive() }
+    }
+}
 
 private fun processStoreCore(request: String): String = MemoedCore.process(request.toByteArray()).decodeToString()
 

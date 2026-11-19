@@ -42,10 +42,12 @@ internal fun controlOutcome(record: JSONObject,effects: Map<String,JSONObject>,r
 }
 /** Synchronous persistence API. StoreRuntime adapts it to MemoedJournal's
  * suspend signatures; Core owns scheduling and uncertainty reconciliation. */
-class SourceJournal internal constructor(private val store: ProtectedStore,private val runId: String,private val sourceId: String,private val generation: Long) {
-    fun commit(expectedRevision: Long,result: String) = store.journalOperation("commit",runId,sourceId,generation,obj("expected" to expectedRevision,"result" to JSONObject(result))) as Boolean
-    fun load(runId: String): String? { requireStore(runId==this.runId,"FOREIGN_RUN");return store.journalOperation("load",runId,sourceId,generation,JSONObject()) as String? }
-    fun claim(effectId: String,expectedRevision: Long) = store.journalOperation("claim",runId,sourceId,generation,obj("effectId" to effectId,"expected" to expectedRevision)) as Boolean
-    fun recordOutcome(effect: String,event: String) { store.journalOperation("recordOutcome",runId,sourceId,generation,obj("effect" to JSONObject(effect),"event" to JSONObject(event))) }
-    fun loadOutcome(effectId: String,kind: String) = store.journalOperation("loadOutcome",runId,sourceId,generation,obj("effectId" to effectId,"kind" to kind)) as String?
+class SourceJournal internal constructor(private val store: ProtectedStore,private val runId: String,private val sourceId: String,
+    private val generation: Long,private val collection: Boolean = false) {
+    private fun operation(kind: String,input: JSONObject) = store.journalOperation(kind,runId,sourceId,generation,input,collection)
+    fun commit(expectedRevision: Long,result: String) = operation("commit",obj("expected" to expectedRevision,"result" to JSONObject(result))) as Boolean
+    fun load(runId: String): String? { requireStore(runId==this.runId,"FOREIGN_RUN");return operation("load",JSONObject()) as String? }
+    fun claim(effectId: String,expectedRevision: Long) = operation("claim",obj("effectId" to effectId,"expected" to expectedRevision)) as Boolean
+    fun recordOutcome(effect: String,event: String) { operation("recordOutcome",obj("effect" to JSONObject(effect),"event" to JSONObject(event))) }
+    fun loadOutcome(effectId: String,kind: String) = operation("loadOutcome",obj("effectId" to effectId,"kind" to kind)) as String?
 }
