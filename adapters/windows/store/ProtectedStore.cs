@@ -344,6 +344,17 @@ public sealed class ProtectedStore : IDisposable
     public string ResolveTextOriginal(string accessJson, string cardJson, Func<string, string> processCore,
         Func<string, byte[], string> processOriginal)
     {
+        ArgumentNullException.ThrowIfNull(processOriginal);
+        return ResolveOriginal(accessJson, cardJson, processCore, processOriginal).Response;
+    }
+
+    /// <summary>Resolves the selected region of an authenticated JPEG and returns the original bytes.</summary>
+    public (string Response, byte[]? Original) ResolvePhotoOriginal(string accessJson, string cardJson, Func<string, string> processCore) =>
+        ResolveOriginal(accessJson, cardJson, processCore, processText: null);
+
+    private (string Response, byte[]? Original) ResolveOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<string, byte[], string>? processText)
+    {
         Require(Encoding.UTF8.GetByteCount(accessJson) <= 65_536 && Encoding.UTF8.GetByteCount(cardJson) <= MaxTextOriginalBytes,
             "INVALID_ORIGINAL_SELECTION");
         var access = Object(accessJson);
@@ -353,17 +364,17 @@ public sealed class ProtectedStore : IDisposable
         Require(access["generation"] is JsonValue value && value.TryGetValue<long>(out var generation) &&
             generation is > 0 and <= 9_007_199_254_740_991, "INVALID_ORIGINAL_SELECTION");
         var expected = (long)access["generation"]!;
-        if (owner != OwnerId) return OriginalStatus("denied");
+        if (owner != OwnerId) return (OriginalStatus("denied"), null);
 
-        return ReadTransaction(() =>
+        return ReadTransaction<(string Response, byte[]? Original)>(() =>
         {
             RequireSearchReady();
             CryptographicOperations.ZeroMemory(keys.Key(ActiveKey, false));
-            if (TombstoneLocked(id) is not null) return OriginalStatus("denied");
+            if (TombstoneLocked(id) is not null) return (OriginalStatus("denied"), null);
             var current = GenerationLocked;
-            if (expected != current) return OriginalStatus("stale");
+            if (expected != current) return (OriginalStatus("stale"), null);
             var source = SearchableSource(id);
-            if (source is null) return OriginalStatus("denied");
+            if (source is null) return (OriginalStatus("denied"), null);
             var request = new JsonObject
             {
                 ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = owner,
@@ -371,19 +382,21 @@ public sealed class ProtectedStore : IDisposable
             }.ToJsonString(JsonOptions);
             var preflight = processCore(request);
             var envelope = Object(preflight);
-            if ((bool?)envelope["ok"] != true) return preflight;
+            if ((bool?)envelope["ok"] != true) return (preflight, null);
             var status = (string?)envelope["result"]?["status"];
             switch (status)
             {
                 case "denied" or "stale" or "other_device" or "missing" or "unverified_anchor":
-                    return preflight;
-                case "photo_original_required" or "video_original_required" or "context_member_required":
-                    return OriginalStatus("unverified_anchor");
-                case "verification_required":
-                    if ((string?)source["content"]?["anchor"]?["kind"] != "text") return OriginalStatus("unverified_anchor");
-                    var original = ReadTextOriginal(id, source["original"]!.AsObject(), current);
-                    try { return processOriginal(request, original); }
+                    return (preflight, null);
+                case "photo_original_required" when processText is null:
+                    return OpenJpeg(id, source["original"]!.AsObject(), current, envelope["result"]!["pixelRange"]);
+                case "verification_required" when processText is not null:
+                    if ((string?)source["content"]?["anchor"]?["kind"] != "text") return (OriginalStatus("unverified_anchor"), null);
+                    var original = ReadBoundedOriginal(id, source["original"]!.AsObject(), current, MaxTextOriginalBytes);
+                    try { return (processText(request, original), null); }
                     finally { CryptographicOperations.ZeroMemory(original); }
+                case "verification_required" or "photo_original_required" or "video_original_required" or "context_member_required":
+                    return (OriginalStatus("unverified_anchor"), null);
                 default:
                     throw new InvalidOperationException("INVALID_ORIGINAL_RESULT");
             }
@@ -395,10 +408,29 @@ public sealed class ProtectedStore : IDisposable
         ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = status }
     }.ToJsonString(JsonOptions);
 
-    private byte[] ReadTextOriginal(string id, JsonObject original, long generation)
+    private (string Response, byte[]? Original) OpenJpeg(string id, JsonObject original, long generation, JsonNode? selection)
+    {
+        if ((long)original["bytes"]! > WindowsJpeg.MaxEncodedBytes) return (OriginalStatus("unverified_anchor"), null);
+        var raw = ReadBoundedOriginal(id, original, generation, WindowsJpeg.MaxEncodedBytes);
+        bool returned = false;
+        try
+        {
+            Require(Hash(raw) == (string?)original["sha256"], "ORIGINAL_INTEGRITY_FAILED");
+            if (WindowsJpeg.Target(raw, selection) is not { } target) return (OriginalStatus("unverified_anchor"), null);
+            var response = new JsonObject
+            {
+                ["schemaVersion"] = 1, ["ok"] = true, ["result"] = new JsonObject { ["status"] = "local", ["target"] = target }
+            }.ToJsonString(JsonOptions);
+            returned = true;
+            return (response, raw);
+        }
+        finally { if (!returned) CryptographicOperations.ZeroMemory(raw); }
+    }
+
+    private byte[] ReadBoundedOriginal(string id, JsonObject original, long generation, int byteLimit)
     {
         int length = (int)original["bytes"]!;
-        Require(length is > 0 and <= MaxTextOriginalBytes, "ORIGINAL_INTEGRITY_FAILED");
+        Require(length > 0 && length <= byteLimit, "ORIGINAL_INTEGRITY_FAILED");
         var handle = Opaque((string)original["handle"]!);
         var descriptor = Stored("media", handle);
         Require(descriptor is not null && descriptor.Source == id && descriptor.Generation == generation, "FOREIGN_ORIGINAL");
