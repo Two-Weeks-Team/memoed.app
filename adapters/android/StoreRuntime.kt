@@ -1,5 +1,6 @@
 package example.memoed
 
+import co.twoweeks.memoed.store.PhotoOriginalResolution
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.SourceJournal
 import org.json.JSONObject
@@ -28,6 +29,11 @@ class MemoedSourceStorePorts(private val store: ProtectedStore,private val sourc
 }
 
 
-/** Search the local protected Store through the existing Android Core binding. */
-fun ProtectedStore.searchSources(spec: String): String =
-    projectionIndex().search(spec) { request -> MemoedCore.process(request.toByteArray()).decodeToString() }
+private fun processStoreCore(request: String): String = MemoedCore.process(request.toByteArray()).decodeToString()
+
+/** Search the protected Store and return the same snapshot's original access with successful cards. */
+fun ProtectedStore.searchSources(spec: String): String = searchSources(spec, ::processStoreCore)
+
+/** Open the JPEG selected by a card and its original access from [searchSources]. */
+fun ProtectedStore.openPhotoOriginal(access: String, card: String): PhotoOriginalResolution =
+    openPhotoOriginal(access, card, ::processStoreCore)
