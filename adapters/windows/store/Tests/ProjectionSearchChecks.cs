@@ -236,6 +236,70 @@ internal static class ProjectionSearchChecks
         Console.WriteLine($"WINDOWS_VIDEO_ORIGINAL: MF {SystemVersion("mfreadwrite.dll")} / H264 {SystemVersion("msmpeg2vdec.dll")}, PTS 0/1001/2002ms, duration 3003ms, authority and reopen PASS");
     }
 
+    // Three 29.97 fps, single-track H.264 clips. Lengths are stored before their exact MP4 bytes.
+    private static readonly byte[] RoundedVideos = Convert.FromBase64String("""
+        H4sIAAAAAAACE+1Yb2gcRRSfy8XaVNsGjNgPIZnY6KfksnuXXNODJRdC21OsLYjFqvSc253Lrdm93exOkrt+MalSIxVsEYLt
+        KYjUf22EGBVrpTQB8YtYxA9qsIi2Gq1gg0YwSJPzzd6duU1NbFNrEG/Z2ffezPs7b273x7WtRvzCcZY2VdvQESpDnMLwk15Z
+        1M1mESHvoG4YvaCn6b0JBbku7w8Ild+LPIjf85fHrbVQDqMlrzK432IW6QL+YdblxPRe7g3ioqXj/GXc/gJTtkNXVMLr15WF
+        dfUICA1U3P+BIzQmFM0qrPSqCi3W3AWyESFJRaNcx/O7ribjwFT16o7T4hTqldxatWLReFGKN/dYGs7xnpM2i2nAA7WVIp1j
+        vCGLlMmLCqMI0EhBo+oe0A8GfKJPFPxYU2Mpf7C52GJDNgtPAbQ6PApak/0G3doJdPjtyu39gwjVRtCN96HUoRYPKk9Mrf9o
+        dmaGW1WaxDbzGfBRFWMWyznE3xY824zZRZnWQfcu5OZte77Fzlot3w2Yl4v08zYOfQ7W9hZlDfNlR4GuW4ERgLE2P6psJhvz
+        OXtPACU9CuPHabdOHerkW3x04LhZxDS14jY0qJrNN7D+dWYYztEgjrHTYuhhvNBDEFfHLQpnr/wZHZRgI5KrbshmHz275cKp
+        yYnIu0MNX+CJjReneKNxI5YNi2Ix2IKtgN/vx7FAS1BoIbAQ8YFC0/adW7Y1NuP2XR2gqVAZFjoMM63ROMN+QQg0+gV/C0wm
+        GDNDTU19fX0+fvINjSR9htXZxKP4EkzXQMcwmWok7RCWSYzIkojhdMNToTHNkLskMSSEBEySREvbVBJSgZCQEsUA1qmUoCls
+        98SA82PTToMRPKOWIok+AYzggXU1RZUo9wg8jVok2UklMYjlhGXoJAqmImYW1TTVBo3WVKsiM5iSu3UQFUqUvUYS3IsNoojj
+        xGZR0+5STa6Rc9BtRo143KYM1FnCAgMbktEMo4skQIgW5kRsa6pM5ycEnLScELKqE8bTUJOMWhoBJZiPaT0WSUdlQzcJ9y3D
+        DsE7TU2CC1C0CNeJW0Sn3FUfVTsTjKfVRdOwLAWEPBeF94kUwLZMk1TuYVKzgB1zviUWtRNgbMnRP/OVRC5LshXHOvw2Kc8L
+        BMkf8Am4m2cjCb4gsCb361CSkoKbgbEZNaVmrJqwydBQ6AHEIt3QP94N573po4NP3JT9eKbm+8HjG6LvPR4+M5be89WZl4eN
+        L6cbjp3fcfjXuz6r8ZoHv3tjPBT2TIPFmvYjd9Y9Nvf0yENjOWlrThrPSXHX2n7X2isu6UOXNFksZVYVe8m44mVc8TKueJn9
+        LskVL+OKl3HFO+KKd/X1jS1R39gS9Y0vs77xy+prooP7vKcnLq0fON+3+445+fmnRsXwb+bJF0c7Dk+eHmoUHpyN/PTqukfw
+        jwcG3vzayz+0FbzQ6Fxr+8acsLWubfbnsgPylUGI4RWAEJ9ffwiB6qnifOuqae41nrfI+/WUYEYJZvyTMONsCWaUYEYJZpRg
+        xv8NZlRfGczoXxxm8E9tetN1gBnH/x5mQNxr+6di29IQIr1pORDil2uEEKP/VQhxe2ARCFG7DAhRm6cHF0CI2hWCEGvzEGIh
+        dBj5N6EDK0GHEnQoQYcSdLgK6FDB6yt8+R3k0PZpqmbq6HSdevHc0AOHwreduOW1QOWz1Z80bLZn7n7nyX2X9rz/wqmd50bQ
+        S/1/ACUS7AHKGAAA
+        """);
+
+    private static void VerifyVideoDurationQuantization(JsonObject fixture)
+    {
+        using var stream = new System.IO.Compression.GZipStream(new MemoryStream(RoundedVideos), System.IO.Compression.CompressionMode.Decompress);
+        using var media = new BinaryReader(stream);
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            var failures = new List<string>();
+            foreach (var (id, hash, expectedDurationMs, afterEnd) in new (string, string, double, int)[]
+            {
+                ("rounded-no-edit", "5f74f1f47856b5261563b254c982c33caccaf799772946a58d365a2a29f4dba7", 1101.1, 1102),
+                ("rounded-identity-edit", "ec286ac01ddc9e4a29a8418966def91507b422d76e02f0b4a662ae0ff318b779", 1101.1, 1102),
+                ("fractional-100ns", "16024116b01b9ad712b07c71f4d9dc920c992a319018914282af21af8e765a4a", 31031.0 / 30, 1035),
+            })
+            {
+                int length = media.ReadInt32();
+                byte[] original = media.ReadBytes(length);
+                Check(original.Length == length && ProtectedStore.Hash(original) == hash, "quantization MP4 fixture identity");
+                IngestVideo(fixture, store, id, original, new() { ["kind"] = "video_presentation", ["atMs"] = 1001 });
+                IngestVideo(fixture, store, id + "-after-end", original, new() { ["kind"] = "video_presentation", ["atMs"] = afterEnd });
+                (string Response, byte[]? Original) Open(string sourceId)
+                {
+                    var selected = ProtectedStore.Object(store.SearchSources(Plan("영상", [sourceId]).ToJsonString()));
+                    return OpenVideo(store, selected["originalAccess"]!, selected["result"]!["cards"]!.AsArray().Single()!);
+                }
+                var opened = Open(id);
+                var status = Status(Result(opened.Response));
+                Console.WriteLine($"WINDOWS_VIDEO_DURATION fixture={id} expected_pts_ms=1001 status={status}");
+                if (status != "local")
+                {
+                    failures.Add(id + "=" + status);
+                    continue;
+                }
+                CheckVideoTarget(opened, 1001, hash, expectedDurationMs);
+                CheckVideoUnavailable(Open(id + "-after-end"), "unverified_anchor");
+            }
+            Check(failures.Count == 0, "WINDOWS_VIDEO_DURATION: expected exact video sample through legal duration quantization: " + string.Join(", ", failures));
+        });
+        Console.WriteLine("WINDOWS_VIDEO_DURATION: all three quantized 29.97 fps clips return exact PTS and reject the end boundary PASS");
+    }
+
     private static void IngestVideo(JsonObject fixture, ProtectedStore store, string id, byte[] raw, JsonObject anchor,
         string availability = "local")
     {
@@ -248,14 +312,14 @@ internal static class ProjectionSearchChecks
     private static (string Response, byte[]? Original) OpenVideo(ProtectedStore store, JsonNode access, JsonNode card) =>
         store.OpenVideoOriginal(access.ToJsonString(), card.ToJsonString());
 
-    private static void CheckVideoTarget((string Response, byte[]? Original) opened, int atMs, string hash)
+    private static void CheckVideoTarget((string Response, byte[]? Original) opened, int atMs, string hash, double durationMs = 3003.0)
     {
         var result = Result(opened.Response);
         var target = result["target"];
         Check(Status(result) == "local" && opened.Original is { } raw && ProtectedStore.Hash(raw) == hash &&
             (string?)target?["kind"] == "video" && (string?)target?["mimeType"] == "video/mp4" &&
-            (int?)target?["atMs"] == atMs && (double?)target?["durationMs"] == 3003.0,
-            $"opens exact authenticated PTS {atMs} within duration 3003ms (status={Status(result)})");
+            (int?)target?["atMs"] == atMs && (double?)target?["durationMs"] is { } actualDuration && Math.Abs(actualDuration - durationMs) < 1e-9,
+            $"opens exact authenticated PTS {atMs} within duration {durationMs}ms (status={Status(result)})");
     }
 
     private static void CheckVideoUnavailable((string Response, byte[]? Original) opened, string expected)
@@ -1027,6 +1091,7 @@ internal static class ProjectionSearchChecks
     internal static void Run(JsonObject fixture)
     {
         VerifyVideoOriginalAccess(fixture);
+        VerifyVideoDurationQuantization(fixture);
         VerifyPhotoOriginalAccess(fixture);
         VerifyPhotoVerificationConcurrency(fixture);
         VerifyTextOriginalAccess(fixture);
