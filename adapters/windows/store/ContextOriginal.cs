@@ -34,6 +34,27 @@ public sealed partial class ProtectedStore
         Func<string, string> processCore, Func<string, byte[], string> processOriginal, Func<byte[], JsonObject, JsonObject?> verify) =>
         ResolveContextMemberOriginal(accessJson, cardJson, processCore, processOriginal, ContextPng, verify);
 
+    /// <summary>Returns the admitted input event from the current protected manifest.</summary>
+    public string ResolveContextEventOriginal(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<string, byte[], string> processOriginal)
+    {
+        ArgumentNullException.ThrowIfNull(processOriginal);
+        var selection = ParseOriginalRequest(accessJson, cardJson);
+        return WithCurrentOriginal(selection, processCore, response => response, current =>
+        {
+            var root = ReadContextManifest(selection.Id, current, "context_event");
+            if (root is null) return OriginalStatus("unverified_anchor");
+            var manifest = RequireOriginalDescriptor(selection.Id, root, current.Generation);
+            if (!File.Exists(MediaFile(manifest.Id))) return OriginalStatus("missing");
+            string response = ResolveContextManifest(current, manifest, root, processOriginal);
+            var verified = Object(response);
+            if ((bool?)verified["ok"] != true) return response;
+            var result = verified["result"];
+            return (string?)result?["status"] == "local" && (string?)result?["target"]?["kind"] == "context_event"
+                ? response : OriginalStatus("unverified_anchor");
+        });
+    }
+
     private (string Response, byte[]? Original) ResolveContextMemberOriginal(string accessJson, string cardJson,
         Func<string, string> processCore, Func<string, byte[], string> processOriginal, ContextMemberFormat format,
         Func<byte[], JsonObject, JsonObject?> verify)
@@ -50,7 +71,7 @@ public sealed partial class ProtectedStore
             var target = verify(selected.Bytes, selected.Target);
             var opened = WithCurrentOriginal<(string Response, byte[]? Original)>(selection, processCore, response => (response, null), current =>
             {
-                var root = ReadContextManifest(selection.Id, current, format);
+                var root = ReadContextManifest(selection.Id, current, format.AnchorKind);
                 if (root is null) return (OriginalStatus("unverified_anchor"), null);
                 var manifest = RequireOriginalDescriptor(selection.Id, root, current.Generation);
                 var member = RequireOriginalDescriptor(selection.Id, selected.Member, current.Generation);
@@ -71,28 +92,32 @@ public sealed partial class ProtectedStore
         finally { if (!returned) CryptographicOperations.ZeroMemory(selected.Bytes); }
     }
 
-    private JsonObject? ReadContextManifest(string id, CurrentOriginal current, ContextMemberFormat format)
+    private JsonObject? ReadContextManifest(string id, CurrentOriginal current, string anchorKind)
     {
         if ((string?)current.Result["status"] != "verification_required" || (string?)current.Source["kind"] != "capture" ||
-            (string?)current.Source["content"]?["anchor"]?["kind"] != format.AnchorKind) return null;
+            (string?)current.Source["content"]?["anchor"]?["kind"] != anchorKind) return null;
         var marker = ReadCollectionRow("context_manifest", id, id, current.Generation);
         if (marker is null) return null;
         Require(Same(marker, current.Source["original"]), "CONTEXT_BINDING_FAILED");
         return marker;
     }
 
+    private string ResolveContextManifest(CurrentOriginal current, Row manifest, JsonObject root, Func<string, byte[], string> processOriginal)
+    {
+        var bytes = ReadBoundedOriginal(manifest, root, MaxTextOriginalBytes);
+        try { return processOriginal(current.Request, bytes); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
     private (string Response, SelectedContextMember? Selected) SelectContextMember(string id, CurrentOriginal current,
         Func<string, byte[], string> processOriginal, ContextMemberFormat format)
     {
-        var root = ReadContextManifest(id, current, format);
+        var root = ReadContextManifest(id, current, format.AnchorKind);
         if (root is null) return (OriginalStatus("unverified_anchor"), null);
         var manifest = RequireOriginalDescriptor(id, root, current.Generation);
         var manifestIdentity = DescribeOriginal(manifest, root);
         if (!File.Exists(MediaFile(manifest.Id))) return (OriginalStatus("missing"), null);
-        string response;
-        var bytes = ReadBoundedOriginal(manifest, root, MaxTextOriginalBytes);
-        try { response = processOriginal(current.Request, bytes); }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
+        string response = ResolveContextManifest(current, manifest, root, processOriginal);
         var verified = Object(response);
         if ((bool?)verified["ok"] != true) return (response, null);
         var selected = verified["result"]!.AsObject();
