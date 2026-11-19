@@ -22,6 +22,7 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
     private readonly SemaphoreSlim serial = new(1, 1);
     private readonly Dictionary<string, CancellationTokenSource> operations = new();
     private JsonObject? current;
+    private (string Id, string Event)? unrecordedCollectionStoreFailure;
     private readonly string? effectClockDomain = engine!=MemoedEngine.Workflow ? clockDomain ?? throw new ArgumentException("COLLECTION_CLOCK_DOMAIN_REQUIRED",nameof(clockDomain)) : null;
     private readonly Func<long> readClock = clock ?? (engine!=MemoedEngine.Workflow ? throw new ArgumentException("COLLECTION_MONOTONIC_CLOCK_REQUIRED",nameof(clock)) : () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     private long Now => readClock();
@@ -163,7 +164,18 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
             var previous = state["pending"]!;
             var previousId = previous["id"]!.GetValue<string>();
             if (operations.ContainsKey(previousId)) return false;
-            if (!operations.ContainsKey(previousId) && await journal.LoadOutcomeAsync(previousId, previous["kind"]!.GetValue<string>()) is string recorded)
+            var recorded = await journal.LoadOutcomeAsync(previousId, previous["kind"]!.GetValue<string>());
+            if (unrecordedCollectionStoreFailure is { } failed && failed.Id == previousId)
+            {
+                // Prefer the durable result. If neither write committed, retry only the failure record.
+                if (recorded is null)
+                {
+                    await journal.RecordOutcomeAsync(previous.ToJsonString(), failed.Event);
+                    recorded = failed.Event;
+                }
+                unrecordedCollectionStoreFailure = null;
+            }
+            if (recorded is not null)
             {
                 await AdvanceAsync(Object(recorded)); return true;
             }
@@ -182,8 +194,13 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
         }
         finally { serial.Release(); }
         string @event;
+        bool effectFailed = false;
         try { @event = await completion; }
-        catch { @event = new JsonObject { ["type"] = "effect_failed", ["effectId"] = id, ["error"] = "unknown" }.ToJsonString(); }
+        catch
+        {
+            effectFailed = true;
+            @event = new JsonObject { ["type"] = "effect_failed", ["effectId"] = id, ["error"] = "unknown" }.ToJsonString();
+        }
         bool outcomeRecorded = false;
         try
         {
@@ -199,6 +216,8 @@ public sealed class MemoedRuntime(Func<string, string> core, IMemoedPorts ports,
                 await serial.WaitAsync();
                 try
                 {
+                    if (!outcomeRecorded && effectFailed && engine == MemoedEngine.Collection && (string?)effect["kind"] == "store_context")
+                        unrecordedCollectionStoreFailure = (id, @event);
                     operations.Remove(id, out var cancellation); cancellation?.Dispose();
                     if (outcomeRecorded && (engine!=MemoedEngine.Workflow || current?["state"]?["pending"]?["id"]?.GetValue<string>() == id || Object(@event)["type"]?.GetValue<string>() == "reservation_committed" || (Object(@event)["type"]?.GetValue<string>() == "host_completed" && current?["state"]?["interruptedHostEffectId"]?.GetValue<string>() == id))) await AdvanceAsync(Object(@event));
                 }

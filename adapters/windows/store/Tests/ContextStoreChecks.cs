@@ -10,7 +10,7 @@ internal static class ContextStoreChecks
     private static readonly byte[] Image = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGOULzzIwMDAxAAGAA9UAVWTdlQCAAAAAElFTkSuQmCC");
     private static readonly byte[] Audio = Wav();
-    private enum Fault { None, AbortTransaction, BeforeOrdinaryOutcome, BeforeStateCommit, AbortTransactionAndOutcome }
+    private enum Fault { None, AbortTransaction, BeforeOrdinaryOutcome, BeforeStateCommit, AbortTransactionAndOutcome, LoseStoreReturn }
 
     private static byte[] LargePng()
     {
@@ -139,6 +139,18 @@ internal static class ContextStoreChecks
         }
     }
 
+    private sealed class LostStoreReturn(IMemoedPorts inner) : IMemoedPorts
+    {
+        public Task<string> AuthorityAsync() => inner.AuthorityAsync();
+        public async Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context)
+        {
+            string result = await inner.ExecuteAsync(effect, cancellation, context);
+            if ((string?)ProtectedStore.Object(effect)["kind"] == "store_context")
+                throw new InvalidOperationException("FIXTURE_STORE_RETURN_LOST");
+            return result;
+        }
+    }
+
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException("WINDOWS_CONTEXT_STORE: " + message);
@@ -175,7 +187,7 @@ internal static class ContextStoreChecks
             store.Recover(authority);
             var journal = new Journal(store.CollectionJournal(id, store.Generation), fault);
             var ports = new MemoedCollectionStorePorts(store, id, store.Generation, capture, capture.Load);
-            var runtime = new MemoedRuntime(MemoedCore.ProcessText, ports, journal, Clock,
+            var runtime = new MemoedRuntime(MemoedCore.ProcessText, fault == Fault.LoseStoreReturn ? new LostStoreReturn(ports) : ports, journal, Clock,
                 engine: MemoedEngine.Collection, clockDomain: clockDomain);
             await runtime.StartAsync(spec.ToJsonString());
             Check(store.ContextOriginal(id) is null, "unfinished collection published a root");
@@ -265,8 +277,12 @@ internal static class ContextStoreChecks
             }
             else
             {
-                string expected = fault == Fault.BeforeOrdinaryOutcome
-                    ? "FIXTURE_BEFORE_ORDINARY_COLLECTION_OUTCOME" : "FIXTURE_BEFORE_COLLECTION_STATE_COMMIT";
+                string expected = fault switch
+                {
+                    Fault.BeforeOrdinaryOutcome => "FIXTURE_BEFORE_ORDINARY_COLLECTION_OUTCOME",
+                    Fault.LoseStoreReturn => "OUTCOME_CONFLICT",
+                    _ => "FIXTURE_BEFORE_COLLECTION_STATE_COMMIT"
+                };
                 try
                 {
                     await runtime.RunAsync();
@@ -278,7 +294,7 @@ internal static class ContextStoreChecks
                 Check((bool?)durable["success"] == true && store.ContextOriginal(id) is not null,
                     "originals and success did not share a durable boundary");
                 string? view;
-                if (fault == Fault.BeforeOrdinaryOutcome) view = await runtime.RefreshAsync();
+                if (fault is Fault.BeforeOrdinaryOutcome or Fault.LoseStoreReturn) view = await runtime.RefreshAsync();
                 else
                 {
                     store.Dispose();
