@@ -3,6 +3,11 @@ import CryptoKit
 import CSQLite
 import Darwin
 
+public struct MediaOriginalResolution: Sendable {
+    public let response: Data
+    public let original: Data?
+}
+
 typealias Object = [String: Any]
 func json(_ data: Data) throws -> Object {
     guard let value = try JSONSerialization.jsonObject(with: data) as? Object else { throw StoreError.invalidInput }; return value
@@ -658,50 +663,80 @@ public final class ProtectedStore: @unchecked Sendable {
         try resolveOriginal(access: access, card: card, processCore: processCore, mode: .photo)
     }
 
+    public func resolveVideoOriginal(access: Data, card: Data,
+                                     processCore: @Sendable (Data) throws -> Data) async throws -> MediaOriginalResolution {
+        try await resolveVideoOriginal(access: access, card: card, processCore: processCore, verify: videoTarget)
+    }
+
+    func resolveVideoOriginal(access: Data, card: Data, processCore: @Sendable (Data) throws -> Data,
+                              verify: @Sendable (Data, UInt32) async throws -> VideoOriginalTarget?) async throws -> MediaOriginalResolution {
+        try Task.checkCancellation()
+        let selected = try resolveOriginal(access: access, card: card, processCore: processCore, mode: .video)
+        guard let raw = selected.original else { return selected }
+        guard let result = try json(selected.response)["result"] as? Object,
+              let atMs = UInt32(exactly: try integer(result["atMs"], zero: true)) else { throw StoreError.invalidInput }
+
+        // Decoding can suspend. Check current authority again in a fresh Store snapshot before returning bytes.
+        let target = try await verify(raw, atMs)
+        try Task.checkCancellation()
+        let current = try resolveOriginal(access: access, card: card, processCore: processCore, mode: .video)
+        guard let currentBytes = current.original else { return current }
+        guard currentBytes == raw else { throw StoreError.authentication }
+        guard let target else { return try originalStatus("unverified_anchor") }
+        let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target.response]])
+        return MediaOriginalResolution(response: response, original: raw)
+    }
+
     private enum OriginalMode {
         case text((Data, Data) throws -> Data)
         case photo
+        case video
+    }
+
+    private func originalStatus(_ value: String) throws -> MediaOriginalResolution {
+        MediaOriginalResolution(response: try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]]), original: nil)
     }
 
     private func resolveOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
-                                 mode: OriginalMode) throws -> PhotoOriginalResolution {
+                                 mode: OriginalMode) throws -> MediaOriginalResolution {
         guard access.count <= 65_536, card.count <= 4 * 1024 * 1024 else { throw StoreError.invalidInput }
         let access = try json(access), card = try json(card)
         let owner = try text(access["ownerId"]), expected = try integer(access["generation"])
         let sourceID = try text(card["sourceId"])
         try opaque(owner); try opaque(sourceID)
-        func status(_ value: String) throws -> PhotoOriginalResolution {
-            PhotoOriginalResolution(response: try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]]), original: nil)
-        }
-        guard owner == ownerID else { return try status("denied") }
+        guard owner == ownerID else { return try originalStatus("denied") }
         return try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
-            guard try tombstoneLocked(sourceID) == nil else { return try status("denied") }
+            guard try tombstoneLocked(sourceID) == nil else { return try originalStatus("denied") }
             let current = try generationLocked()
-            guard current == expected else { return try status("stale") }
-            guard let source = try searchableSourceLocked(sourceID) else { return try status("denied") }
+            guard current == expected else { return try originalStatus("stale") }
+            guard let source = try searchableSourceLocked(sourceID) else { return try originalStatus("denied") }
             let request = try bytes(["schemaVersion": 1, "operation": "source_original_resolve", "ownerId": owner,
                                      "expectedGeneration": expected, "currentGeneration": current, "source": source, "card": card])
             let preflight = try processCore(request), envelope = try json(preflight)
-            guard envelope["ok"] as? Bool == true else { return PhotoOriginalResolution(response: preflight, original: nil) }
+            guard envelope["ok"] as? Bool == true else { return MediaOriginalResolution(response: preflight, original: nil) }
             guard let result = envelope["result"] as? Object, let decision = result["status"] as? String else {
                 throw StoreError.invalidInput
             }
             switch (decision, mode) {
             case ("denied", _), ("stale", _), ("other_device", _), ("missing", _), ("unverified_anchor", _):
-                return PhotoOriginalResolution(response: preflight, original: nil)
+                return MediaOriginalResolution(response: preflight, original: nil)
             case ("verification_required", .text(let processOriginal)):
                 guard let content = source["content"] as? Object, let anchor = content["anchor"] as? Object,
-                      anchor["kind"] as? String == "text" else { return try status("unverified_anchor") }
+                      anchor["kind"] as? String == "text" else { return try originalStatus("unverified_anchor") }
                 let raw = try originalLocked(sourceID, source: source, generation: current)
-                return PhotoOriginalResolution(response: try processOriginal(request, raw), original: nil)
+                return MediaOriginalResolution(response: try processOriginal(request, raw), original: nil)
             case ("photo_original_required", .photo):
                 let raw = try originalLocked(sourceID, source: source, generation: current)
-                guard let target = try photoTarget(raw, pixelRange: result["pixelRange"]) else { return try status("unverified_anchor") }
+                guard let target = try photoTarget(raw, pixelRange: result["pixelRange"]) else { return try originalStatus("unverified_anchor") }
                 let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target]])
-                return PhotoOriginalResolution(response: response, original: raw)
+                return MediaOriginalResolution(response: response, original: raw)
+            case ("video_original_required", .video):
+                guard let original = source["original"] as? Object, let count = original["bytes"] as? Int,
+                      (16...maxVideoOriginalBytes).contains(count) else { return try originalStatus("unverified_anchor") }
+                return MediaOriginalResolution(response: preflight, original: try originalLocked(sourceID, source: source, generation: current))
             default:
-                return try status("unverified_anchor")
+                return try originalStatus("unverified_anchor")
             }
         }
     }

@@ -17,6 +17,10 @@ extension ProtectedStore {
     public func openPhotoOriginal(access: Data, card: Data) throws -> PhotoOriginalResolution {
         try resolvePhotoOriginal(access: access, card: card, processCore: MemoedNative.process)
     }
+
+    public func openVideoOriginal(access: Data, card: Data) async throws -> MediaOriginalResolution {
+        try await resolveVideoOriginal(access: access, card: card, processCore: MemoedNative.process)
+    }
 }
 
 /// Local Source I/O port. Core decides admission, retries and recovery; this
