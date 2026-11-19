@@ -58,4 +58,24 @@ final class FileProtectionTests: XCTestCase {
             }
         }
     }
+
+    func testStartupProtectionToleratesOnlyAVanishedTemporaryEntry() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-c10-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let file = media.appendingPathComponent("staging.tmp")
+        try Data("synthetic".utf8).write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o644), 0)
+        let listed = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil).first)
+        try ProtectedStore.protectListedFile(listed, cache: true, media: true)
+        try attributes(listed, mode: 0o600, excludeFromBackup: true)
+
+        try FileManager.default.removeItem(at: listed)
+        XCTAssertNoThrow(try ProtectedStore.protectListedFile(listed, cache: true, media: true))
+        XCTAssertThrowsError(try ProtectedStore.protect(listed, cache: true, media: true))
+        XCTAssertThrowsError(try ProtectedStore.protectListedFile(root.appendingPathComponent("main.sqlite"), cache: false))
+        try FileManager.default.removeItem(at: media)
+        XCTAssertThrowsError(try ProtectedStore.protectListedFile(listed, cache: true, media: true))
+    }
 }
