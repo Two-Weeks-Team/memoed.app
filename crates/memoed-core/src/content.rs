@@ -23,6 +23,7 @@ pub enum ContentMethod {
     OriginalTextExcerpt,
     Asr,
     Ocr,
+    ObservedInput,
     UserCorrection,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -61,6 +62,9 @@ pub enum EvidenceAnchor {
     VideoPresentation {
         at_ms: u32,
     },
+    ContextEvent {
+        selection: ContextEventSelection,
+    },
     UserCorrection {
         correction_revision: u64,
         base_content_revision: u64,
@@ -81,6 +85,32 @@ impl PhotoPixelRect {
             && self.height > 0
             && self.x.checked_add(self.width).is_some()
             && self.y.checked_add(self.height).is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextEventSelection {
+    pub event_id: String,
+    pub target_id: String,
+    pub coordinate_space: String,
+    pub raw_clock_domain: String,
+    pub clock_domain: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
+}
+impl ContextEventSelection {
+    fn valid(&self) -> bool {
+        self.start_ms <= self.end_ms
+            && [
+                &self.event_id,
+                &self.target_id,
+                &self.coordinate_space,
+                &self.raw_clock_domain,
+                &self.clock_domain,
+            ]
+            .into_iter()
+            .all(|id| crate::sources::opaque_id(id).is_ok())
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +185,9 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
                 ) => hash_valid(frame_sha256),
                 (EvidenceAnchor::PhotoRegion { rect }, SourceKind::Photo) => rect.valid(),
                 (EvidenceAnchor::VideoPresentation { .. }, SourceKind::Video) => true,
+                (EvidenceAnchor::ContextEvent { selection }, SourceKind::Capture) => {
+                    selection.valid()
+                }
                 _ => false,
             };
             *correction_revision > 0
@@ -197,6 +230,11 @@ pub fn content_manifest(kind: &SourceKind, content: &SourceContent) -> CoreResul
             rect.valid()
         }
         (ContentMethod::Ocr, EvidenceAnchor::VideoPresentation { .. }, SourceKind::Video) => true,
+        (
+            ContentMethod::ObservedInput,
+            EvidenceAnchor::ContextEvent { selection },
+            SourceKind::Capture,
+        ) => selection.valid(),
         _ => false,
     };
     if !compatible {

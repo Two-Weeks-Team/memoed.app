@@ -377,6 +377,7 @@ class ProtectedStore {
    }
    const bytes=await this.#originalBytes(source,currentGeneration);
    const resolved=resolve(bytes);
+   if(resolved.status==='local'&&resolved.target.kind==='context_event')assert(!this.#closed,'STORE_CLOSED');
    if(resolved.status!=='context_member_required')return resolved;
    const member=await this.#read('original',resolved.handle),target=resolved.pendingTarget;
    assert(member?.sourceId===source.id&&member.generation===currentGeneration&&member.bytes.length===resolved.bytes&&

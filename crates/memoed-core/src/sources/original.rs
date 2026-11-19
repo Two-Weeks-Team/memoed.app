@@ -3,7 +3,7 @@ use super::{
     OriginalAvailability, SearchMatchOrigin, SourceDescriptor, SourceOrigin, SourceSearchCard,
     SourceStatus, SourceVersion, opaque_id, revision, validate_source,
 };
-use crate::collection::CaptureRegion;
+use crate::collection::{CaptureRegion, ObservedInput};
 use crate::{
     CoreResult, ErrorCode, MAX_INPUT_BYTES, SourceKind,
     content::{EvidenceAnchor, PhotoPixelRect, sha256},
@@ -68,6 +68,13 @@ pub enum OriginalTarget {
         acquired_start_ms: u32,
         acquired_end_ms: u32,
         selection: CaptureRegion,
+    },
+    ContextEvent {
+        context_id: String,
+        admission_revision: u64,
+        start_ms: u32,
+        end_ms: u32,
+        event: ObservedInput,
     },
 }
 
@@ -137,7 +144,9 @@ pub fn resolve_original(
     if matches!(
         (&content.anchor, &source.kind, source.origin),
         (
-            EvidenceAnchor::Audio { .. } | EvidenceAnchor::Frame { .. },
+            EvidenceAnchor::Audio { .. }
+                | EvidenceAnchor::Frame { .. }
+                | EvidenceAnchor::ContextEvent { .. },
             SourceKind::Capture,
             SourceOrigin::OwnCapture
         )
