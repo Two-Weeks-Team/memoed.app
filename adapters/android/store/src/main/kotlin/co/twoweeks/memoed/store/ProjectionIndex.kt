@@ -10,7 +10,9 @@ class ProjectionIndex internal constructor(private val store: ProtectedStore) {
     fun current(): List<String> = store.projections()
 
     /** The host supplies the synchronous, pure Core JSON entry point. */
-    fun search(specJson: String, processCore: (String) -> String): String {
+    fun search(specJson: String, processCore: (String) -> String): String = search(specJson, false, processCore)
+
+    internal fun search(specJson: String, includeOriginalAccess: Boolean, processCore: (String) -> String): String {
         requireStore(specJson.length <= 65_536, "INVALID_SEARCH_SCOPE")
         val spec = JSONObject(specJson)
         requireStore(spec.opt("ownerId") == store.ownerId, "INVALID_SEARCH_SCOPE")
@@ -26,11 +28,16 @@ class ProjectionIndex internal constructor(private val store: ProtectedStore) {
         requireStore(query.toByteArray().size <= 1024, "INVALID_SEARCH_QUERY")
         spec.put("candidateMode", "index")
 
-        return store.withSearchSnapshot(scope) { sources, indexed ->
+        return store.withSearchSnapshot(scope) { sources, indexed, generation ->
             val groups = terms(query, processCore)
             val hits = if (groups.isEmpty() || indexed.isEmpty()) emptyList()
                 else selectHits(groups, indexed, processCore)
-            searchBatches(spec, sources, hits, processCore)
+            val result = searchBatches(spec, sources, hits, processCore)
+            if (!includeOriginalAccess) result else {
+                val response = JSONObject(result)
+                if (response.opt("ok") == true) response.put("originalAccess", obj("ownerId" to store.ownerId, "generation" to generation))
+                response.toString()
+            }
         }
     }
 

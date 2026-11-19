@@ -9,6 +9,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -468,7 +469,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     }
 
     internal fun <T> withSearchSnapshot(
-        scope: List<String>, evaluate: (List<JSONObject>, List<JSONObject>) -> T
+        scope: List<String>, evaluate: (List<JSONObject>, List<JSONObject>, Long) -> T
     ): T = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
@@ -481,7 +482,113 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
         // Source and cache mutations use the same main DB writer transaction,
         // including mutations from another connection to this Store.
-        evaluate(sources, indexed)
+        evaluate(sources, indexed, generation)
+    }
+
+    /** Returns search cards and their original-access generation from the same snapshot. */
+    fun searchSources(spec: String, processCore: (String) -> String): String = projectionIndex().search(spec, true, processCore)
+
+    private data class PhotoRequest(val owner: String, val id: String, val generation: Long, val card: JSONObject)
+    private data class PhotoMedia(val handle: String, val bytes: Int, val sha: String, val generation: Long,
+        val revision: Long, val keyVersion: Int, val nonce: String)
+    private data class SelectedPhoto(val response: String, val media: PhotoMedia? = null, val range: Any? = null, val bytes: ByteArray? = null)
+
+    fun openPhotoOriginal(access: String, card: String, processCore: (String) -> String): PhotoOriginalResolution =
+        openPhotoOriginal(access, card, processCore, ::photoTarget)
+
+    internal fun openPhotoOriginal(access: String, card: String, processCore: (String) -> String,
+        verify: (ByteArray, Any?) -> JSONObject?): PhotoOriginalResolution {
+        requireStore(access.toByteArray().size <= 65_536 && card.toByteArray().size <= 4 * 1024 * 1024, "INVALID_ORIGINAL_SELECTION")
+        val json = JSONObject(access)
+        val originalCard = JSONObject(card)
+        val value = json.opt("generation")
+        requireStore(value is Int || value is Long, "INVALID_ORIGINAL_SELECTION")
+        val generation = (value as Number).toLong()
+        requireStore(generation in 1..9_007_199_254_740_991L, "INVALID_ORIGINAL_SELECTION")
+        val selection = PhotoRequest(opaque(json.getString("ownerId")), opaque(originalCard.getString("sourceId")), generation, originalCard)
+        val selected = withCurrentPhoto(selection, processCore, { SelectedPhoto(it) }) { original, range ->
+            val size = original.getLong("bytes")
+            if (size !in 1..MaxPhotoOriginalBytes.toLong()) return@withCurrentPhoto SelectedPhoto(photoStatus("unverified_anchor"))
+            val descriptor = photoMediaLocked(selection.id, original, generation)
+            if (!mediaFile(descriptor.handle).isFile) return@withCurrentPhoto SelectedPhoto(photoStatus("missing"))
+            SelectedPhoto("", descriptor, range, readPhotoLocked(selection.id, descriptor))
+        }
+        val raw = selected.bytes ?: return PhotoOriginalResolution(selected.response)
+        var returned = false
+        try {
+            val target = verify(raw, selected.range)
+            val opened = withCurrentPhoto(selection, processCore, { PhotoOriginalResolution(it) }) { original, range ->
+                val descriptor = photoMediaLocked(selection.id, original, generation)
+                when {
+                    descriptor != selected.media || !same(range, selected.range) -> PhotoOriginalResolution(photoStatus("stale"))
+                    !mediaFile(descriptor.handle).isFile -> PhotoOriginalResolution(photoStatus("missing"))
+                    target == null -> PhotoOriginalResolution(photoStatus("unverified_anchor"))
+                    else -> PhotoOriginalResolution(obj("schemaVersion" to 1, "ok" to true,
+                        "result" to obj("status" to "local", "target" to target)).toString(), raw)
+                }
+            }
+            returned = opened.original != null
+            return opened
+        } finally { if (!returned) raw.fill(0) }
+    }
+
+    private fun photoStatus(status: String): String = obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to status)).toString()
+
+    private fun <T> withCurrentPhoto(selection: PhotoRequest, processCore: (String) -> String, unavailable: (String) -> T,
+        current: (JSONObject, Any?) -> T): T {
+        if (selection.owner != ownerId) return unavailable(photoStatus("denied"))
+        return transaction {
+            requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+            keyStore.key(activeKey(), false)
+            if (tombstoneLocked(selection.id) != null) return@transaction unavailable(photoStatus("denied"))
+            if (selection.generation != generationLocked()) return@transaction unavailable(photoStatus("stale"))
+            val source = searchableSourceLocked(selection.id) ?: return@transaction unavailable(photoStatus("denied"))
+            val response = processCore(obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to ownerId,
+                "expectedGeneration" to selection.generation, "currentGeneration" to generationLocked(),
+                "source" to source, "card" to selection.card).toString())
+            val envelope = JSONObject(response)
+            if (envelope.opt("ok") != true) return@transaction unavailable(response)
+            val result = envelope.getJSONObject("result")
+            when (result.getString("status")) {
+                "photo_original_required" -> current(source.getJSONObject("original"), result.opt("pixelRange"))
+                "denied", "stale", "missing", "other_device", "unverified_anchor" -> unavailable(response)
+                else -> unavailable(photoStatus("unverified_anchor"))
+            }
+        }
+    }
+
+    private fun photoMediaLocked(sourceId: String, original: JSONObject, generation: Long): PhotoMedia {
+        val handle = opaque(original.getString("handle"))
+        val row = stored("media", handle) ?: throw StoreException("FOREIGN_ORIGINAL")
+        requireStore(row.getString("sourceId") == sourceId && row.getLong("generation") == generation, "FOREIGN_ORIGINAL")
+        val metadata = JSONObject(unseal(row).decodeToString())
+        val size = original.getLong("bytes")
+        val sha = original.getString("sha256")
+        requireStore(size in 1..MaxPhotoOriginalBytes.toLong() && metadata.getLong("bytes") == size && metadata.getString("sha256") == sha,
+            "ORIGINAL_INTEGRITY_FAILED")
+        return PhotoMedia(handle, size.toInt(), sha, generation, row.getLong("rowRevision"), row.getInt("keyVersion"), row.getString("nonce"))
+    }
+
+    private fun readPhotoLocked(sourceId: String, media: PhotoMedia): ByteArray {
+        val file = mediaFile(media.handle)
+        // The legacy JSON envelope may escape slashes in Base64 ciphertext.
+        val maxSealedBytes = 8L * ((media.bytes + 16L + 2L) / 3L) + 4096L
+        val length = file.length()
+        requireStore(length in 1..maxSealedBytes, "ORIGINAL_INTEGRITY_FAILED")
+        val sealed = ByteArray(length.toInt())
+        DataInputStream(file.inputStream()).use { input ->
+            input.readFully(sealed)
+            requireStore(input.read() == -1, "ORIGINAL_INTEGRITY_FAILED")
+        }
+        val row = JSONObject(sealed.decodeToString())
+        requireStore(row.getString("kind") == "original" && row.getString("id") == media.handle && row.getString("sourceId") == sourceId &&
+            row.getLong("generation") == media.generation && row.getLong("rowRevision") == media.revision, "FOREIGN_ORIGINAL")
+        val raw = unseal(row)
+        if (raw.size != media.bytes || hash(raw) != media.sha) {
+            raw.fill(0)
+            throw StoreException("ORIGINAL_INTEGRITY_FAILED")
+        }
+        return raw
     }
     fun rotateKey(): Int = transaction { val next=activeKey()+1;keyStore.key(next,true);setMeta("activeKey",next.toString());next }
     fun projectionIndex() = ProjectionIndex(this)
