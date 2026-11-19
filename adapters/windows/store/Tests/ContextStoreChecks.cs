@@ -12,6 +12,20 @@ internal static class ContextStoreChecks
     private static readonly byte[] Audio = Wav();
     private enum Fault { None, AbortTransaction, BeforeOrdinaryOutcome, BeforeStateCommit }
 
+    private static byte[] LargePng()
+    {
+        const int payloadBytes = 64 * 1024 * 1024;
+        const uint payloadCrc = 0xe1857852; // CRC32 of meMo plus 64 MiB of zero bytes.
+        var bytes = new byte[Image.Length + 12 + payloadBytes];
+        var chunks = Image.AsSpan(0, Image.Length - 12); // Insert an ancillary chunk before IEND.
+        chunks.CopyTo(bytes);
+        BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(chunks.Length), payloadBytes);
+        "meMo"u8.CopyTo(bytes.AsSpan(chunks.Length + 4));
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(chunks.Length + 8 + payloadBytes), payloadCrc);
+        Image.AsSpan(chunks.Length).CopyTo(bytes.AsSpan(chunks.Length + 12 + payloadBytes));
+        return bytes;
+    }
+
     private static byte[] Wav()
     {
         var bytes = new byte[8_044];
@@ -27,7 +41,7 @@ internal static class ContextStoreChecks
         return bytes;
     }
 
-    private sealed class Capture(JsonObject fixture) : IMemoedPorts
+    private sealed class Capture(JsonObject fixture, byte[] image) : IMemoedPorts
     {
         internal long Now = 1000;
         internal int Commands;
@@ -45,7 +59,7 @@ internal static class ContextStoreChecks
         internal Task<byte[]?> Load(string handle)
         {
             Loads++;
-            return Task.FromResult<byte[]?>(handle == ImageHandle ? Image : handle == "context-wav" ? Audio : null);
+            return Task.FromResult<byte[]?>(handle == ImageHandle ? image : handle == "context-wav" ? Audio : null);
         }
 
         public Task<string> ExecuteAsync(string effect, CancellationToken cancellation, MemoedExecutionContext context)
@@ -57,8 +71,8 @@ internal static class ContextStoreChecks
             if (kind == "capture_frame")
             {
                 var asset = fixture["frameAsset"]!.DeepClone();
-                asset["sha256"] = ProtectedStore.Hash(Image);
-                asset["bytes"] = Image.Length;
+                asset["sha256"] = ProtectedStore.Hash(image);
+                asset["bytes"] = image.Length;
                 return Task.FromResult(new JsonObject
                 {
                     ["type"] = "frame_received", ["effectId"] = id, ["asset"] = asset
@@ -135,11 +149,12 @@ internal static class ContextStoreChecks
         var fixturePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(vectorsPath))!, "..", "fixtures", "core", "collection.json");
         var fixture = ProtectedStore.Object(File.ReadAllText(fixturePath));
         var vectorSource = ProtectedStore.Object(File.ReadAllText(vectorsPath))["source"]!.AsObject();
-        foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault);
+        foreach (Fault fault in Enum.GetValues<Fault>()) await RunCase(fixture, vectorSource, fault, Image);
+        await RunCase(fixture, vectorSource, Fault.None, LargePng());
         Console.WriteLine("WINDOWS_CONTEXT_STORE: exact mixed originals, atomic outcome, rollback, same-runtime/reopen recovery, delete/revoke PASS");
     }
 
-    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault)
+    private static async Task RunCase(JsonObject fixture, JsonObject vectorSource, Fault fault, byte[] image)
     {
         var spec = fixture["spec"]!;
         var owner = (string)spec["ownerId"]!;
@@ -150,7 +165,7 @@ internal static class ContextStoreChecks
             ["schemaVersion"] = 1, ["policyVersion"] = 1, ["ownerId"] = owner,
             ["confirmed"] = true, ["sequence"] = 0, ["tombstones"] = new JsonArray()
         }.ToJsonString();
-        var capture = new Capture(fixture);
+        var capture = new Capture(fixture, image);
         long Clock() => capture.Now;
         var root = Path.Combine(Path.GetTempPath(), "memoed-windows-context-" + Guid.NewGuid());
         ProtectedStore? store = null;
@@ -249,7 +264,7 @@ internal static class ContextStoreChecks
             var raw = Encoding.UTF8.GetBytes((string)manifest["manifestJson"]!);
             Check((string?)descriptor["sha256"] == (string?)manifest["manifestSha256"] &&
                 store.StagedOriginal((string)descriptor["handle"]!)!.SequenceEqual(raw) &&
-                store.StagedOriginal(capture.ImageHandle)!.SequenceEqual(Image) &&
+                store.StagedOriginal(capture.ImageHandle)!.AsSpan().SequenceEqual(image) &&
                 store.StagedOriginal("context-wav")!.SequenceEqual(Audio), "exact protected manifest or member bytes");
 
             if (fault is Fault.None or Fault.BeforeStateCommit)
@@ -273,7 +288,7 @@ internal static class ContextStoreChecks
                 Check(store.ContextOriginal(id) is null && !Directory.EnumerateFiles(Path.Combine(root, "Media")).Any(),
                     "reopen restored a removed protected context");
             }
-            Console.WriteLine($"WINDOWS_CONTEXT_STORE case={fault} acquisition={capture.Commands} members={capture.Loads} PASS");
+            Console.WriteLine($"WINDOWS_CONTEXT_STORE case={fault} acquisition={capture.Commands} members={capture.Loads} imageBytes={image.Length} PASS");
         }
         finally
         {

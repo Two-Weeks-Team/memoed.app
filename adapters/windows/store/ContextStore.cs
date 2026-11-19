@@ -6,6 +6,8 @@ namespace Memoed.Store;
 
 public sealed partial class ProtectedStore
 {
+    private const int MaxContextImageBytes = 100 * 1024 * 1024;
+
     public SourceJournal CollectionJournal(string contextId, long generation) => new(this, Opaque(contextId), generation);
 
     public string? ContextOriginal(string contextId) => ReadTransaction(() =>
@@ -31,7 +33,7 @@ public sealed partial class ProtectedStore
         var manifest = effect["manifest"]!.AsObject();
         var manifestJson = (string)effect["manifestJson"]!;
         var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
-        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var files = new Dictionary<string, (byte[] Bytes, int Limit)>(StringComparer.Ordinal);
         try
         {
             var digest = Hash(manifestBytes);
@@ -72,23 +74,26 @@ public sealed partial class ProtectedStore
                 }, reservationCount: 1);
             }
             // The claim's validated Core state defines the admitted member lengths and image budget.
-            foreach (var item in manifest["audio"]!.AsArray().Concat(manifest["images"]!.AsArray().Select(image => image!["asset"])))
+            var audio = manifest["audio"]!.AsArray().Select(asset => (Asset: asset, Limit: DefaultProtectedPayloadBytes));
+            var images = manifest["images"]!.AsArray().Select(image => (Asset: image!["asset"], Limit: MaxContextImageBytes));
+            foreach (var (asset, limit) in audio.Concat(images))
             {
                 token.ThrowIfCancellationRequested();
-                var member = item!.AsObject();
+                var member = asset!.AsObject();
                 var memberHandle = Opaque((string)member["handle"]!);
                 var length = (long)member["bytes"]!;
                 var expectedSha = (string)member["sha256"]!;
                 Require(memberHandle != handle, "CONTEXT_ORIGINAL_CONFLICT");
+                Require(length > 0 && length <= limit, "CONTEXT_MEMBER_SIZE_UNSUPPORTED");
                 if (!files.TryGetValue(memberHandle, out var owned))
                 {
                     var provided = await loadOriginal(memberHandle);
                     token.ThrowIfCancellationRequested();
                     Require(provided is not null && provided.LongLength == length, "CONTEXT_MEMBER_MISMATCH");
-                    owned = provided!.ToArray();
+                    owned = (provided!.ToArray(), limit);
                     files.Add(memberHandle, owned);
                 }
-                Require(owned.LongLength == length && Hash(owned) == expectedSha, "CONTEXT_MEMBER_MISMATCH");
+                Require(owned.Bytes.LongLength == length && Hash(owned.Bytes) == expectedSha, "CONTEXT_MEMBER_MISMATCH");
             }
 
             return Write(() =>
@@ -98,10 +103,10 @@ public sealed partial class ProtectedStore
                 if (!current.Published)
                 {
                     Require(SourceMetadataLocked(contextId) is null, "CONTEXT_SOURCE_ALREADY_EXISTS");
-                    foreach (var (memberHandle, bytes) in files)
+                    foreach (var (memberHandle, file) in files)
                     {
                         token.ThrowIfCancellationRequested();
-                        Stage(contextId, memberHandle, bytes);
+                        Stage(contextId, memberHandle, file.Bytes, file.Limit);
                     }
                     Stage(contextId, handle, manifestBytes);
                     PutObject("context_manifest", contextId, contextId, 1, descriptor);
@@ -113,7 +118,7 @@ public sealed partial class ProtectedStore
         }
         finally
         {
-            foreach (var bytes in files.Values) CryptographicOperations.ZeroMemory(bytes);
+            foreach (var file in files.Values) CryptographicOperations.ZeroMemory(file.Bytes);
             CryptographicOperations.ZeroMemory(manifestBytes);
         }
     }

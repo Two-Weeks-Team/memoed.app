@@ -10,6 +10,7 @@ namespace Memoed.Store;
 [SupportedOSPlatform("windows")]
 public sealed partial class ProtectedStore : IDisposable
 {
+    private const int DefaultProtectedPayloadBytes = 64 * 1024 * 1024;
     internal static readonly JsonSerializerOptions JsonOptions=new(){Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     internal static JsonObject Object(string json)=>JsonNode.Parse(json)?.AsObject()??throw new InvalidOperationException("INVALID_JSON");
     internal static string Canonical(JsonNode? value)=>value switch {JsonObject o=>"{"+string.Join(",",o.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>JsonSerializer.Serialize(x.Key,JsonOptions)+":"+Canonical(x.Value)))+"}",JsonArray a=>"["+string.Join(",",a.Select(Canonical))+"]",null=>"null",_=>value.ToJsonString(JsonOptions)};
@@ -116,9 +117,9 @@ public sealed partial class ProtectedStore : IDisposable
     }
     private T ReadTransaction<T>(Func<T> action){lock(serial){Require(!closed,"STORE_CLOSED");lease!.AssertHeld();db.Exec("BEGIN IMMEDIATE");try{Require(Meta("deleting")!="1","ERASE_PENDING");var result=action();db.Exec("COMMIT");return result;}catch{db.Exec("ROLLBACK");throw;}}}
     private byte[] Identity(Row r)=>Encoding.UTF8.GetBytes(Canonical(new JsonObject{["format"]=1,["ownerId"]=OwnerId,["kind"]=r.Kind,["id"]=r.Id,["sourceId"]=r.Source,["rowRevision"]=r.Revision,["generation"]=r.Generation,["keyVersion"]=r.KeyVersion}));
-    private Row Seal(string kind,string id,string source,long revision,byte[] payload)
+    private Row Seal(string kind,string id,string source,long revision,byte[] payload,int maxBytes=DefaultProtectedPayloadBytes)
     {
-        Opaque(id);Opaque(source);Require(revision>0&&payload.Length<=64*1024*1024&&noncePool.Count>0,"INVALID_PAYLOAD_OR_NONCE_RESERVATION");
+        Opaque(id);Opaque(source);Require(revision>0&&payload.Length<=maxBytes&&noncePool.Count>0,"INVALID_PAYLOAD_OR_NONCE_RESERVATION");
         var r=new Row(kind,id,source,revision,GenerationLocked,writeKey,noncePool.Pop(),new byte[payload.Length],new byte[16]);var key=keys.Key(r.KeyVersion,false);
         try{using var aes=new AesGcm(key,16);aes.Encrypt(r.Nonce,payload,r.Ciphertext,r.Tag,Identity(r));return r;}finally{CryptographicOperations.ZeroMemory(key);}
     }
@@ -168,11 +169,11 @@ public sealed partial class ProtectedStore : IDisposable
     public string Authority(string id,long missingEpoch,long nowMs)=>ReadTransaction(()=>{var source=SourceMetadataLocked(id)?.Source;var marker=TombstoneLocked(id);return Canonical(new JsonObject{["ownerId"]=OwnerId,["sourceId"]=id,["rowRevision"]=marker?["rowRevision"]?.DeepClone()??source?["rowRevision"]?.DeepClone()??JsonValue.Create(0),["contentRevision"]=marker?["contentRevision"]?.DeepClone()??source?["contentRevision"]?.DeepClone()??JsonValue.Create(0),["sourceEpoch"]=marker?["sourceEpoch"]?.DeepClone()??source?["sourceEpoch"]?.DeepClone()??JsonValue.Create(missingEpoch),["deleted"]=marker is not null||(source is not null&&Removed(source)),["observedAtMs"]=nowMs});});
     private string MediaFile(string handle)=>Path.Combine(Root,"Media",Hash(Encoding.UTF8.GetBytes(handle))+".blob");
     private byte[]? OriginalLocked(string handle){var descriptor=Stored("media",handle);if(descriptor is null)return null;var row=JsonSerializer.Deserialize<Row>(File.ReadAllBytes(MediaFile(handle)))!;Require(row.Kind=="original"&&row.Id==handle&&row.Source==descriptor.Source,"FOREIGN_ORIGINAL");return Unseal(row);}
-    private void Stage(string source,string handle,byte[] data)
+    private void Stage(string source,string handle,byte[] data,int maxBytes=DefaultProtectedPayloadBytes)
     {
         Opaque(source);Opaque(handle);Require(data.Length>0,"INVALID_ORIGINAL");var existing=SourceLocked(source);Require(TombstoneLocked(source) is null&&(existing is null||!Removed(existing)),"SOURCE_REMOVED");
         var prior=Stored("media",handle);if(prior is not null){Require(prior.Source==source&&OriginalLocked(handle)!.SequenceEqual(data),"ORIGINAL_CONFLICT");return;}
-        var sealedRow=Seal("original",handle,source,1,data);var temporary=Path.Combine(Root,"Media",Guid.NewGuid()+".tmp");
+        var sealedRow=Seal("original",handle,source,1,data,maxBytes);var temporary=Path.Combine(Root,"Media",Guid.NewGuid()+".tmp");
         using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){KeyStore.ProtectPath(temporary);stream.Write(JsonSerializer.SerializeToUtf8Bytes(sealedRow));stream.Flush(true);}
         File.Move(temporary,MediaFile(handle),true);KeyStore.ProtectPath(MediaFile(handle));
         PutObject("media",handle,source,1,new(){["sha256"]=Hash(data),["bytes"]=data.Length});
