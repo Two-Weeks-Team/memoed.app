@@ -341,17 +341,17 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     func mediaURL(_ handle: String) -> URL { root.appendingPathComponent("Media").appendingPathComponent(hash(Data(handle.utf8)) + ".blob") }
-    func originalLocked(_ handle: String, generation: Int64? = nil, boundedVideoBytes: Int? = nil) throws -> Data? {
+    func originalLocked(_ handle: String, generation: Int64? = nil, boundedBytes: Int? = nil) throws -> Data? {
         guard let descriptor = try stored("media",handle) else { return nil }
         let encoded: Data
-        if let boundedVideoBytes {
-            encoded = try readBoundedOriginalEnvelope(mediaURL(handle), maximumBytes: sealedOriginalLimit(plaintextBytes: boundedVideoBytes))
+        if let boundedBytes {
+            encoded = try readBoundedOriginalEnvelope(mediaURL(handle), maximumBytes: sealedOriginalLimit(plaintextBytes: boundedBytes))
         } else {
             encoded = try Data(contentsOf: mediaURL(handle))
         }
         let file = try JSONDecoder().decode(Row.self, from: encoded)
         guard file.kind == "original",file.id == handle,file.source == descriptor.source else { throw StoreError.authentication }
-        if let boundedVideoBytes, file.ciphertext.count != boundedVideoBytes + 16 { throw StoreError.authentication }
+        if let boundedBytes, file.ciphertext.count != boundedBytes + 16 { throw StoreError.authentication }
         if let generation {
             guard descriptor.generation == generation, file.generation == generation,
                   file.revision == descriptor.revision else { throw StoreError.authentication }
@@ -400,10 +400,10 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     private func originalLocked(_ sourceID: String, source: Object, generation: Int64? = nil,
-                                boundedVideoBytes: Int? = nil) throws -> Data {
+                                boundedBytes: Int? = nil) throws -> Data {
         guard let original = source["original"] as? Object, original["availability"] as? String == "local",
               let handle = original["handle"] as? String, let row = try stored("media",handle), row.source == sourceID,
-              let data = try originalLocked(handle, generation: generation, boundedVideoBytes: boundedVideoBytes),
+              let data = try originalLocked(handle, generation: generation, boundedBytes: boundedBytes),
               hash(data) == original["sha256"] as? String,
               data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
         return data
@@ -639,7 +639,7 @@ public final class ProtectedStore: @unchecked Sendable {
     public func journal(runID: String, sourceID: String, generation: Int64) throws -> SourceJournal {
         try opaque(runID); try opaque(sourceID); return SourceJournal(store:self,runID:runID,sourceID:sourceID,generation:generation)
     }
-    private func requireProjectionReady() throws {
+    func requireProjectionReady() throws {
         guard ready, try meta("ready") == "1" else { throw StoreError.notReady }
     }
     private func searchableSourceLocked(_ id: String) throws -> Object? {
@@ -774,7 +774,7 @@ public final class ProtectedStore: @unchecked Sendable {
             case ("video_original_required", .video):
                 guard let original = source["original"] as? Object, let count = original["bytes"] as? Int,
                       (16...maxVideoOriginalBytes).contains(count) else { return try originalStatus("unverified_anchor") }
-                let raw = try originalLocked(sourceID, source: source, generation: current, boundedVideoBytes: count)
+                let raw = try originalLocked(sourceID, source: source, generation: current, boundedBytes: count)
                 return MediaOriginalResolution(response: preflight, original: raw)
             default:
                 return try originalStatus("unverified_anchor")

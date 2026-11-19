@@ -143,7 +143,7 @@ snapshot. Remote freshness and offline labeling belong to the caller.
 
 ### Acquired ContextSet audio
 
-For locally acquired ContextSets, use the Collection runtime with
+On the Web, use the Collection runtime with
 `store.collectionJournal(contextId, generation)` and
 `createProtectedCollectionStorePorts`. The Store accepts the exact
 `StoreContext` effect from the current protected claim. It saves the exact
@@ -161,6 +161,15 @@ WAV sample extent under the same lock. The selected bytes accompany the local
 target in memory. Gap, partial, unsupported and unverified ranges have no open
 target. ContextSet deletion purges the manifest, originals and Collection
 journal under the Source scope.
+
+Apple `MemoedCollectionStorePorts` uses the protected `collectionJournal`
+for the same current claim. Existing encrypted Media files hold the exact
+manifest and members, with the Store's 64 MiB limit per member. SQLite
+publishes their registrations, the provenance descriptor, and the successful
+`StoreContext` outcome in one transaction. Recovery removes unregistered
+files and reconciles a committed outcome without repeating acquisition.
+`contextOriginal(contextID:)` provides the authenticated descriptor for
+Source ingestion. The Apple search-to-WAV opener is a separate adapter step.
 
 ### Acquired ContextSet screen regions
 

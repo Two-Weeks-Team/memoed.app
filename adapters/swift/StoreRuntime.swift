@@ -49,3 +49,30 @@ public struct MemoedSourceStorePorts: MemoedPorts {
         return try store.execute(effect:effect,sourceID:sourceID,generation:generation,originalBytes:data)
     }
 }
+
+/// Connects only the Collection's protected save to SQLite. Capture commands
+/// and fresh capture authority remain the responsibility of the acquisition port.
+public struct MemoedCollectionStorePorts: MemoedPorts {
+    private let store: ProtectedStore
+    private let contextID: String
+    private let generation: Int64
+    private let acquisition: any MemoedPorts
+    private let original: @Sendable (String) async throws -> Data?
+
+    public init(store: ProtectedStore, contextID: String, generation: Int64, acquisition: any MemoedPorts,
+                original: @escaping @Sendable (String) async throws -> Data?) {
+        self.store = store; self.contextID = contextID; self.generation = generation
+        self.acquisition = acquisition; self.original = original
+    }
+
+    public func authority() async throws -> Data { try await acquisition.authority() }
+
+    public func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+        let command = try JSONSerialization.jsonObject(with:effect) as? [String:Any]
+        if command?["kind"] as? String == "store_context" {
+            return try await store.storeCollectionContext(effect:effect,contextID:contextID,generation:generation,
+                                                         processCore:MemoedNative.process,original:original)
+        }
+        return try await acquisition.execute(effect:effect,context:context)
+    }
+}
