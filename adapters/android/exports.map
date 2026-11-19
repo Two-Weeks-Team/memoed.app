@@ -1,4 +1,4 @@
 MEMOED_JNI_1 {
-    global: Java_example_memoed_MemoedCore_process;
+    global: Java_example_memoed_MemoedCore_process; Java_example_memoed_MemoedCore_processOriginal;
     local: *;
 };

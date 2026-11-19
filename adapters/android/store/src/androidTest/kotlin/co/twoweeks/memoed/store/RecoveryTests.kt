@@ -88,6 +88,7 @@ class RecoveryTests : InstrumentationTestCase() {
     private fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
     private fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
     private fun core(request: String) = MemoedCore.process(request.toByteArray()).decodeToString()
+    private fun originalCore(request: String, raw: ByteArray) = MemoedCore.processOriginal(request.toByteArray(), raw).decodeToString()
     private fun searchSpec(query: String, vararg ids: String) = obj(
         "ownerId" to "owner-synthetic", "query" to query, "sourceIds" to JSONArray(ids.toList()),
         "limit" to 8, "includeSamples" to true
@@ -646,6 +647,179 @@ class RecoveryTests : InstrumentationTestCase() {
         repeat(steps.length()) { applyIndexStep(store, steps.getJSONObject(it), vectors) }
     }
 
+    private data class TextSelection(val access: JSONObject, val card: JSONObject)
+
+    private fun textSelection(store: ProtectedStore, query: String, id: String): TextSelection {
+        val found = JSONObject(store.projectionIndex().search(searchSpec(query, id), includeOriginalAccess = true, ::core))
+        val cards = found.getJSONObject("result").getJSONArray("cards")
+        assertEquals(1, cards.length())
+        return TextSelection(found.getJSONObject("originalAccess"), cards.getJSONObject(0))
+    }
+
+    private fun openText(store: ProtectedStore, selection: TextSelection,
+                         verify: (String, ByteArray) -> String = ::originalCore): JSONObject =
+        JSONObject(store.resolveTextOriginal(selection.access.toString(), selection.card.toString(), ::core, verify))
+
+    private fun textTarget(opened: JSONObject): JSONObject {
+        val result = opened.getJSONObject("result")
+        assertEquals("local", result.getString("status"))
+        return result.getJSONObject("target")
+    }
+
+    private fun withheldText(store: ProtectedStore, selection: TextSelection, status: String) {
+        val result = openText(store, selection) { _, _ -> error("Unavailable text must not invoke the raw original bridge") }
+            .getJSONObject("result")
+        assertEquals(status, result.getString("status"))
+        assertFalse(result.has("target"))
+    }
+
+    fun testProtectedTextSearchPermitsExactOriginalOpen() = withCase { context ->
+        val fixture = vectors()
+        val id = "source-synthetic"
+        val writer = fixtureStore(context)
+        writer.recover(authority())
+        indexScenario(writer, 0, fixture)
+        writer.close()
+        val reader = fixtureStore(context)
+        reader.recover(authority())
+        val selected = textSelection(reader, "합성", id)
+        assertEquals(id, selected.card.getString("sourceId"))
+        assertEquals(reader.ownerId, selected.access.getString("ownerId"))
+        assertEquals(reader.generation(), selected.access.getLong("generation"))
+        val legacy = JSONObject(reader.projectionIndex().search(searchSpec("합성", id), ::core))
+        assertFalse(legacy.has("originalAccess"))
+        assertJson(legacy.getJSONObject("result").getJSONArray("cards").getJSONObject(0), selected.card)
+        assertJson(obj("kind" to "text", "quote" to "합성", "startByte" to 0, "endByte" to 6,
+            "startUtf16" to 0, "endUtf16" to 2), textTarget(openText(reader, selected)))
+        SQLiteDatabase.create(null).use { db ->
+            val sqlite = db.rawQuery("SELECT sqlite_version()", null).use { rows -> rows.moveToFirst(); rows.getString(0) }
+            instrumentation.sendStatus(2, android.os.Bundle().apply { putString("systemSQLite", sqlite) })
+        }
+    }
+
+    fun testProtectedTextOriginalPreservesRawUnicodeAndIndependentByteBounds() = withCase { context ->
+        val writer = fixtureStore(context)
+        writer.recover(authority())
+        val template = vectors().getJSONObject("source").toString()
+        val excerpt = "Cafe\u0301 주차 안내"
+        val unicode = "\uFEFF앞😀 ".toByteArray()
+        val maximum = MaxTextOriginalBytes
+        val escapeCount = maximum - excerpt.toByteArray().size
+        val escapes = ByteArray(escapeCount) { if (it % 2 == 0) '"'.code.toByte() else '\\'.code.toByte() }
+        fun ingest(id: String, kind: String, prefix: ByteArray, availability: String = "local") {
+            val raw = prefix + excerpt.toByteArray()
+            val source = JSONObject(template).put("id", id).put("kind", kind)
+            source.put("original", obj("sha256" to hash(raw), "bytes" to raw.size, "availability" to availability,
+                "handle" to id.takeIf { availability == "local" }))
+            source.getJSONObject("content").put("method", "original_text_excerpt").put("body", excerpt)
+                .put("originalSha256", hash(raw)).put("anchor", obj("kind" to "text", "startByte" to prefix.size, "endByte" to raw.size))
+            val result = runSourceFixture(writer, "ingest-$id", obj("type" to "ingest", "source" to source), raw.takeIf { availability == "local" })
+            assertTrue(result.getJSONObject("view").getBoolean("indexed"))
+        }
+        ingest("text-local", "web", unicode)
+        ingest("text-note", "note", unicode)
+        ingest("text-limit", "web", escapes)
+        ingest("text-oversize", "web", escapes + byteArrayOf(34))
+        ingest("text-invalid", "web", byteArrayOf(-1))
+        ingest("text-remote", "web", unicode, "other_device")
+        writer.close()
+
+        val reader = fixtureStore(context)
+        reader.recover(authority())
+        fun check(id: String, query: String, quote: String, start: Int, end: Int, utf16Start: Int, utf16End: Int) {
+            val target = textTarget(openText(reader, textSelection(reader, query, id)))
+            assertTrue(quote.toByteArray().contentEquals(target.getString("quote").toByteArray()))
+            assertEquals(start, target.getInt("startByte")); assertEquals(end, target.getInt("endByte"))
+            assertEquals(utf16Start, target.getInt("startUtf16")); assertEquals(utf16End, target.getInt("endUtf16"))
+        }
+        check("text-local", "café", "Cafe\u0301", 11, 17, 5, 10)
+        check("text-note", "주차", "주차", 18, 24, 11, 13)
+        check("text-limit", "café", "Cafe\u0301", escapeCount, escapeCount + 6, escapeCount, escapeCount + 5)
+        for ((id, error) in listOf("text-oversize" to "input_too_large", "text-invalid" to "invalid_utf8")) {
+            val response = openText(reader, textSelection(reader, "café", id))
+            assertEquals(error, response.getJSONObject("error").getString("code"))
+        }
+        withheldText(reader, textSelection(reader, "café", "text-remote"), "other_device")
+    }
+
+    fun testProtectedTextOriginalFencesPeerMutationAndActiveKey() = withCase { context ->
+        val fixture = vectors()
+        val reader = fixtureStore(context)
+        reader.recover(authority())
+        for (scenario in listOf(0, 5, 7)) indexScenario(reader, scenario, fixture)
+        val writer = fixtureStore(context)
+        writer.recover(authority())
+        val id = "source-synthetic"
+        val hit = textSelection(reader, "합성", id)
+        withheldText(reader, hit.copy(access = JSONObject(hit.access.toString()).put("ownerId", "other-owner")), "denied")
+        withheldText(reader, hit.copy(access = JSONObject(hit.access.toString()).put("generation", 2)), "stale")
+        withheldText(reader, hit.copy(card = JSONObject(hit.card.toString()).put("sourceId", "unavailable")), "denied")
+        for ((key, value) in listOf("originalSha256" to "a".repeat(64),
+            "originalAnchor" to obj("kind" to "text", "startByte" to 1, "endByte" to 7))) {
+            val edited = hit.copy(card = JSONObject(hit.card.toString()).put(key, value))
+            val response = openText(reader, edited) { _, _ -> error("Inconsistent card must not invoke the raw original bridge") }
+            assertEquals("original_mismatch", response.getJSONObject("error").getString("code"))
+        }
+
+        val reached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val writing = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val open = pool.submit<JSONObject> {
+                openText(reader, hit) { request, raw ->
+                    reached.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                    originalCore(request, raw)
+                }
+            }
+            assertTrue(reached.await(10, TimeUnit.SECONDS))
+            val correction = pool.submit { writing.countDown(); indexScenario(writer, 1, fixture) }
+            assertTrue(writing.await(10, TimeUnit.SECONDS))
+            try { correction.get(200, TimeUnit.MILLISECONDS); fail("peer committed during original verification") }
+            catch (_: TimeoutException) { }
+            release.countDown()
+            assertEquals("합성", textTarget(open.get(10, TimeUnit.SECONDS)).getString("quote"))
+            correction.get(10, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+        }
+        withheldText(reader, hit, "stale")
+        val corrected = textSelection(reader, "수정된", id)
+        assertEquals(fixture.getString("originalText"), textTarget(openText(reader, corrected)).getString("quote"))
+        val deleted = textSelection(reader, "참고", "source-delete")
+        val revoked = textSelection(reader, "참고", "source-revoke")
+        indexScenario(writer, 6, fixture)
+        indexScenario(writer, 8, fixture)
+        withheldText(reader, deleted, "denied")
+        withheldText(reader, revoked, "denied")
+        reader.close()
+        val reopened = fixtureStore(context)
+        expect("SEARCH_NOT_READY") { openText(reopened, corrected) }
+        reopened.recover(authority())
+        withheldText(reopened, deleted, "denied")
+        withheldText(reopened, revoked, "denied")
+        writer.keyStore.deleteVersion(writer.rotateKey())
+        assertTrue(reopened.original(id).isNotEmpty())
+        expect("KEY_MISSING") { openText(reopened, corrected) }
+    }
+
+    fun testRawOriginalJniRejectsNullAndOversizeInputsWithoutChangingJsonEntryPoint() = withCase {
+        val request = obj("schemaVersion" to 1, "operation" to "source_search_terms", "text" to "합성").toString().toByteArray()
+        assertTrue(JSONObject(MemoedCore.process(request).decodeToString()).getBoolean("ok"))
+        val tooLarge = ByteArray(MaxTextOriginalBytes + 1)
+        for (call in listOf<() -> ByteArray>(
+            { MemoedCore.processOriginal(request, null) }, { MemoedCore.processOriginal(null, request) },
+            { MemoedCore.processOriginal(request, tooLarge) }, { MemoedCore.processOriginal(tooLarge, request) },
+            { MemoedCore.process(tooLarge) }
+        )) {
+            try { call(); fail("expected JNI argument rejection") }
+            catch (_: IllegalArgumentException) { }
+        }
+    }
+
     fun testProtectedSearchUsesCurrentProjectionAndCoreRanking() = withCase { context ->
         val vectors = vectors()
         val id = "source-synthetic"
@@ -778,12 +952,17 @@ class RecoveryTests : InstrumentationTestCase() {
     }
 
     private fun saveLargeFixture(store: ProtectedStore, source: JSONObject) {
+        runSourceFixture(store, "large-${source.getString("id")}", obj("type" to "ingest", "source" to source))
+    }
+
+    private fun runSourceFixture(store: ProtectedStore, runId: String, mutation: JSONObject, original: ByteArray? = null): JSONObject {
+        val source = mutation.getJSONObject("source")
         val id = source.getString("id")
         val epoch = source.getLong("sourceEpoch")
         var result = coreResult("source_begin", "spec" to obj(
-            "runId" to "large-$id", "clockDomain" to "search-fixture",
+            "runId" to runId, "clockDomain" to "search-fixture",
             "startedAtMs" to 10, "stopAtMs" to 1000,
-            "mutation" to obj("type" to "ingest", "source" to source)
+            "mutation" to mutation
         ))
         fun fields(result: JSONObject): Array<Pair<String, Any?>> {
             val state = result.getJSONObject("state")
@@ -794,9 +973,10 @@ class RecoveryTests : InstrumentationTestCase() {
         while (!result.getJSONObject("state").isNull("pending")) {
             val prepared = coreResult("source_prepare_effect", *fields(result))
             val effect = prepared.getJSONObject("effect")
-            val event = JSONObject(store.execute(effect.toString(), id, store.generation()))
+            val event = JSONObject(store.execute(effect.toString(), id, store.generation(), original))
             result = coreResult("source_advance", *fields(prepared), "event" to event)
         }
+        return result
     }
 
     fun testProtectedSearchKeepsGlobalRankAndCoverageWithinJniByteLimit() = withCase { context ->

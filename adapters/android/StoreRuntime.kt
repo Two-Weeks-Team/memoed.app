@@ -57,6 +57,11 @@ fun ProtectedStore.openPhotoOriginal(access: String, card: String): PhotoOrigina
 fun ProtectedStore.openVideoOriginal(access: String, card: String): VideoOriginalResolution =
     openVideoOriginal(access, card, ::processStoreCore)
 
+/** Verify the text anchor selected by [searchSources] against its exact protected original. */
+fun ProtectedStore.openTextOriginal(access: String, card: String): String = resolveTextOriginal(access, card, ::processStoreCore) {
+    request, original -> MemoedCore.processOriginal(request.toByteArray(), original).decodeToString()
+}
+
 /** Open the admitted ContextSet observation selected by [searchSources]. */
 fun ProtectedStore.openContextEventOriginal(access: String, card: String): String =
     openContextEventOriginal(access, card, ::processStoreCore)
