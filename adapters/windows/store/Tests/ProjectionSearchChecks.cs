@@ -110,6 +110,37 @@ internal static class ProjectionSearchChecks
 
     private static string? Status(JsonObject result) => (string?)result["status"];
 
+    private static void VerifyTextOriginalAccess(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            Apply(fixture, "ingest-a", store);
+            store.Dispose();
+            using var reopened = new ProtectedStore(store.Root, Owner);
+            reopened.Recover(Authority);
+            var response = ProtectedStore.Object(reopened.SearchSources(Plan("참고").ToJsonString()));
+            var card = response["result"]!["cards"]!.AsArray().Single()!;
+            Check((string?)card["sourceId"] == Source && (string?)card["matchOrigin"] == "original_text",
+                "ordinary protected search returns the original text card");
+            Check(reopened.Original(Source).SequenceEqual(Encoding.UTF8.GetBytes((string)fixture["originalText"]!)),
+                "ordinary protected original read authenticates the fixture bytes");
+            var preflight = Result(MemoedCore.ProcessText(new JsonObject
+            {
+                ["schemaVersion"] = 1, ["operation"] = "source_original_resolve", ["ownerId"] = Owner,
+                ["expectedGeneration"] = reopened.Generation, ["currentGeneration"] = reopened.Generation,
+                ["source"] = JsonNode.Parse(reopened.Source(Source)!), ["card"] = card.DeepClone()
+            }.ToJsonString()));
+            Check(Status(preflight) == "verification_required", "actual Core requires authenticated original bytes");
+            var systemDll = Path.Combine(Environment.SystemDirectory, "winsqlite3.dll");
+            var fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(systemDll).FileVersion;
+            Console.WriteLine($"WINDOWS_TEXT_ORIGINAL build={Environment.OSVersion.Version} winsqlite3={SQLite.Version} dll={fileVersion} dotnet={Environment.Version}");
+            Check(response["originalAccess"] is JsonObject access && (string?)access["ownerId"] == Owner &&
+                (long?)access["generation"] == reopened.Generation,
+                "WINDOWS_TEXT_ORIGINAL: protected search did not bind owner and generation for original opening");
+        });
+    }
+
     private static void VerifyCurrentRevision(JsonObject fixture)
     {
         InStore(store =>
@@ -482,6 +513,7 @@ internal static class ProjectionSearchChecks
 
     internal static void Run(JsonObject fixture)
     {
+        VerifyTextOriginalAccess(fixture);
         RecoveryRace(fixture);
         VerifyCurrentRevision(fixture);
         VerifyAuthenticatedLayers(fixture);
