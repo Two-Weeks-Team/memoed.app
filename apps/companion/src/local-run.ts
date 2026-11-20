@@ -32,7 +32,10 @@ export type LocalRefusal =
   | 'user_activation' | 'input' | 'no_cloud_guard';
 export type LocalRunResult =
   | { status: 'refused'; reason: LocalRefusal; generationCalls: 0 }
-  | { status: 'ran'; view: Dict; state: Dict; generationCalls: number };
+  | { status: 'ran'; view: Dict; state: Dict; generationCalls: number }
+  /** An outcome could not be made durable, nor UNKNOWN in its place. The
+   * claim is released; the next restore closes it as UNKNOWN once. */
+  | { status: 'failed'; reason: 'outcome_not_durable'; generationCalls: number };
 export interface LocalRunOptions {
   ownerId: string;
   process_bytes: (input: Uint8Array) => Uint8Array;
@@ -85,10 +88,17 @@ async function environmentRefusal(options: LocalRunOptions, locale: string): Pro
   return guarded ? null : 'no_cloud_guard';
 }
 
+const failure = (code: 'OUTCOME_WITHHELD' | 'OUTCOME_NOT_DURABLE') => Object.assign(new Error(code), { code });
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 /** The runtime journal contract over the C1 store: run-state CAS, a claim
  * that rechecks the run revision atomically, outcomes bound to the claim and
- * UNKNOWN for an interrupted SDK claim (A3 journal semantics). */
-function storeJournal(store: CompanionStore, ownerId: string, runId: string) {
+ * UNKNOWN for an interrupted SDK claim (A3 journal semantics).
+ * `consumeResume()` reports a claim attempt that ended without a claim but
+ * left an outcome to apply (an interrupted claim closed as UNKNOWN, or an
+ * outcome recorded meanwhile): the pump should step again. */
+export function companionLocalJournal(store: CompanionStore, ownerId: string, runId: string) {
+  let resume = false;
   const binding = (id: string, kind: string) => sha256Hex(canonicalJson({ ownerId, route: 'companion_local', runId, effectId: id, kind }));
   // One deterministic nonce per effect, so a claim attempt after a restart is
   // the same admission and never a nonce replay.
@@ -108,23 +118,38 @@ function storeJournal(store: CompanionStore, ownerId: string, runId: string) {
     },
     async claim(id: string, expected: number) {
       if (!own(id)) throw new Error('FOREIGN_EFFECT');
+      // Cheap check first: a state that already moved on takes no lock and
+      // opens no write transaction. The admission rechecks it atomically.
       const saved = await store.loadRun(runId);
       const pending = saved?.state?.pending;
       if (saved?.state?.revision !== expected || pending?.id !== id) return false;
-      const key = await binding(id, pending.kind);
-      const admission = await store.admit(id, key, await nonce(id), { runId, revision: expected });
+      const key = await binding(id, pending.kind), admit = async () => store.admit(id, key, await nonce(id), { runId, revision: expected });
+      let admission = await admit();
+      // Contention is transient (another document's interrupted-claim check
+      // holds the lock without a claim): try once more, as the session does.
+      if (admission.state === 'contended') { await pause(25); admission = await admit(); }
       if (admission.state === 'claimed') return true;
-      // A claim left by an ended document is UNKNOWN, recorded once; the
-      // next step applies it. It is never executed again here.
-      if (admission.state === 'interrupted') {
-        if (SDK_KINDS.has(pending.kind)) await store.closeInterrupted(id, key, record(unknownEvent(id, pending.kind)));
-        else store.release(id);
-      }
+      // A claim left by an ended document is never executed again. Its lock
+      // is released here and the next step of this same call closes it as
+      // UNKNOWN once through loadOutcome (closeIfInterrupted).
+      if (admission.state === 'interrupted') { store.release(id); resume = SDK_KINDS.has(pending.kind); }
+      if (admission.state === 'recorded') resume = true;
       return false;
     },
     async recordOutcome(effect: Dict, event: CoreEvent) {
       if (!own(effect?.id) || event?.effectId !== effect.id) throw new Error('FOREIGN_OUTCOME');
-      await store.recordOutcome(effect.id, await binding(effect.id, effect.kind), record(event));
+      const key = await binding(effect.id, effect.kind);
+      try { await store.recordOutcome(effect.id, key, record(event)); return; } catch { /* a definite write failure, below */ }
+      // As in the C1 session (#106): an outcome that cannot be made durable
+      // is never applied. UNKNOWN takes an SDK effect's place, and the claim
+      // ends either way, so the next step or document closes it once.
+      if (SDK_KINDS.has(effect.kind)) {
+        try { await store.recordOutcome(effect.id, key, record(unknownEvent(effect.id, effect.kind))); }
+        catch { store.release(effect.id); throw failure('OUTCOME_NOT_DURABLE'); }
+        throw failure('OUTCOME_WITHHELD');
+      }
+      store.release(effect.id);
+      throw failure('OUTCOME_NOT_DURABLE');
     },
     async loadOutcome(id: string, kind: string) {
       if (!own(id)) throw new Error('FOREIGN_EFFECT');
@@ -137,6 +162,7 @@ function storeJournal(store: CompanionStore, ownerId: string, runId: string) {
       const closed = await store.closeIfInterrupted(id, await binding(id, kind), record(unknownEvent(id, kind)));
       return closed === 'closed' || closed === 'recorded' ? recorded(id, kind) : null;
     },
+    consumeResume() { const value = resume; resume = false; return value; },
   };
 }
 
@@ -162,8 +188,33 @@ function runtimeFor(options: LocalRunOptions, runId: string, locale: () => strin
   const create = createMemoedRuntime as unknown as (o: Dict) => {
     start(spec: Dict, configuration: Dict): Promise<Dict>; restore(runId: string): Promise<Dict>; run(): Promise<Dict>; readonly state: Dict;
   };
-  return create({ core: createMemoedCore({ process_bytes: options.process_bytes }), ports,
-    journal: storeJournal(options.store, options.ownerId, runId), clock, onView: options.onView ?? (() => {}), engine: 'workflow', clockDomain: undefined });
+  const journal = companionLocalJournal(options.store, options.ownerId, runId);
+  const runtime = create({ core: createMemoedCore({ process_bytes: options.process_bytes }), ports,
+    journal, clock, onView: options.onView ?? (() => {}), engine: 'workflow', clockDomain: undefined });
+  return { runtime, journal };
+}
+type Pump = ReturnType<typeof runtimeFor>;
+
+/** Pumps the run to rest. A claim attempt that left an outcome to apply is
+ * stepped again in this call. An outcome withheld for a failed write (UNKNOWN
+ * recorded instead) is applied by a fresh pump, since the old one still
+ * counts that effect as in flight; if not even UNKNOWN was durable, the run
+ * stops with a failure result and the next restore closes the claim. */
+async function drive(first: Pump, rebuild: () => Pump, runId: string, counter: { generation: number }): Promise<LocalRunResult> {
+  let pump = first;
+  for (let rebuilds = 0; ; rebuilds++) {
+    try {
+      let view = await pump.runtime.run();
+      for (let again = 0; again < 4 && pump.journal.consumeResume(); again++) view = await pump.runtime.run();
+      return { status: 'ran', view, state: pump.runtime.state, generationCalls: counter.generation };
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'OUTCOME_NOT_DURABLE' || (code === 'OUTCOME_WITHHELD' && rebuilds >= 3)) return { status: 'failed', reason: 'outcome_not_durable', generationCalls: counter.generation };
+      if (code !== 'OUTCOME_WITHHELD') throw error;
+      pump = rebuild();
+      await pump.runtime.restore(runId);
+    }
+  }
 }
 
 /** Starts a local-only run in this document, or refuses before Core begins. */
@@ -177,14 +228,19 @@ export async function startCompanionLocalRun(options: LocalRunOptions & { spec: 
   const host = { platform: 'chrome', surface: 'firebase_web', sdkVersion: options.sdkVersion, localApi: true, localReady: true, secureContext: true,
     userActivation: true, noCloudGuardVerified: true, cloudApi: false, appCheckReady: false };
   const counter = { generation: 0 };
-  const runtime = runtimeFor(options, spec.runId, () => spec.locale, counter);
-  await runtime.start(structuredClone(spec), { ...structuredClone(configuration), host });
-  const view = await runtime.run();
-  return { status: 'ran', view, state: runtime.state, generationCalls: counter.generation };
+  const pump = runtimeFor(options, spec.runId, () => spec.locale, counter);
+  await pump.runtime.start(structuredClone(spec), { ...structuredClone(configuration), host });
+  return drive(pump, () => runtimeFor(options, spec.runId, () => spec.locale, counter), spec.runId, counter);
 }
 
 /** Resumes a local run in a new document (restart or tab move) from the same
- * store. Recorded outcomes apply as is; nothing is reset or re-run. */
+ * store. Recorded outcomes apply as is; nothing is reset or re-run.
+ *
+ * The document conditions are deliberately not a precondition here: recovery
+ * (applying a recorded outcome, closing an interrupted claim as UNKNOWN, Core
+ * expiry) dispatches nothing, and refusing it would leave the claim open.
+ * Every new local measurement or generation still passes the port's
+ * `localGuard`, which reads the same conditions as the start. */
 export async function restoreCompanionLocalRun(options: LocalRunOptions & { runId: string }): Promise<LocalRunResult> {
   const saved = await options.store.loadRun(options.runId);
   if (!saved) throw new Error('RUN_NOT_FOUND');
@@ -194,8 +250,7 @@ export async function restoreCompanionLocalRun(options: LocalRunOptions & { runI
   if (spec?.scope?.cloudAi !== false) return { status: 'refused', reason: 'not_local_only', generationCalls: 0 };
   if (spec.ownerId !== options.ownerId) return { status: 'refused', reason: 'owner', generationCalls: 0 };
   const counter = { generation: 0 };
-  const runtime = runtimeFor(options, options.runId, () => spec.locale, counter);
-  await runtime.restore(options.runId);
-  const view = await runtime.run();
-  return { status: 'ran', view, state: runtime.state, generationCalls: counter.generation };
+  const pump = runtimeFor(options, options.runId, () => spec.locale, counter);
+  await pump.runtime.restore(options.runId);
+  return drive(pump, () => runtimeFor(options, options.runId, () => spec.locale, counter), options.runId, counter);
 }

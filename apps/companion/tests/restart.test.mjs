@@ -132,7 +132,10 @@ test('local run: an interrupted generation is UNKNOWN once after a restart, neve
  const again=await c.with(()=>restoreCompanionLocalRun({...c.options({store:storeC}),runId:input.spec.runId}));
  assert.equal(again.view.ledger.unknown,1);assert.equal(again.generationCalls,0);assert.equal(c.stub.calls.generateContent,0);
  assert.deepEqual(again.state.spec,started.spec);
- hold.release();assert.ok((await running).error,'document A could not keep its late return');
+ hold.release();
+ // Document A's store closed under it: neither its return nor UNKNOWN is
+ // durable there, so it reports a failure instead of throwing.
+ assert.deepEqual(await running,{status:'failed',reason:'outcome_not_durable',generationCalls:1},'document A could not keep its late return');
  assert.deepEqual(JSON.parse((await storeC.outcome(pending.id)).eventJson),JSON.parse(outcome.eventJson),'the UNKNOWN stays the outcome');
  storeC.close();
 });
@@ -165,8 +168,59 @@ test('local run: a claimant that ends between the liveness check and the claim i
  const result=await b.with(()=>restoreCompanionLocalRun({...b.options({store:storeB}),runId:input.spec.runId}));
  assert.equal(result.generationCalls,0);assert.equal(b.stub.calls.generateContent,0);
  assert.deepEqual(JSON.parse((await storeB.outcome(pending.id)).eventJson),{type:'sdk_failed',effectId:pending.id,error:'unknown',noDispatchVerified:false});
+ // The UNKNOWN is applied in this same call, not left for a later pump.
+ assert.equal(result.view.ledger.unknown,1);assert.notEqual(result.state.pending?.id,pending.id);
+ assert.equal(result.view.status,'failed');assert.equal(result.view.reason,'sdk_unknown');
  hold.release();await running;storeB.close();
 });
+test('local run: a transiently contended claim lock is retried once and the run finishes in the same call',async()=>{
+ const docs=documents(),h=localHarness(),store=await docs.open(),admit=store.admit;let contended=0;
+ // Another document's check holds the first claim lock briefly, with no claim.
+ store.admit=async(id,...rest)=>{
+  if(!contended++){const release=await new Promise(granted=>navigator.locks.request(lockName(docs,id),()=>new Promise(done=>granted(done))));setTimeout(release,5);}
+  return admit(id,...rest);
+ };
+ const result=await h.with(()=>startCompanionLocalRun({...h.options({store}),...localInput()}));
+ assert.ok(contended>1);assert.equal(result.status,'ran');
+ assert.equal(result.view.status,'partial','the run reaches the same end as the uncontended control');assert.equal(result.state.pending,null);
+ assert.ok(result.generationCalls>=1);store.close();
+});
+
+// The record-failure path (#106 class) of a local run.
+async function failingWrites(docs,count){
+ const h=localHarness(),store=await docs.open(),generated=[],options=h.options({store});let left=0;
+ options.port={...options.port,observeResponse:async effect=>{
+  generated.push(effect.id);
+  // Arm right after the first generation: its outcome write fails `count` times.
+  if(generated.length===1){left=count;globalThis.indexedDB.fault=({database,store:name,op})=>database===docs.database&&name==='outcomes'&&op==='add'&&left-->0?new DOMException('quota','QuotaExceededError'):null;}
+  return {};
+ }};
+ try{return {h,store,generated,result:await h.with(()=>startCompanionLocalRun({...options,...localInput()}))};}
+ finally{globalThis.indexedDB.fault=null;}
+}
+test('local run: an outcome that cannot be written is replaced by UNKNOWN and applied in the same call',async()=>{
+ const docs=documents(),{store,generated,result}=await failingWrites(docs,1),first=generated[0];
+ assert.equal(result.status,'ran',JSON.stringify(result));
+ assert.deepEqual(JSON.parse((await store.outcome(first)).eventJson),{type:'sdk_failed',effectId:first,error:'unknown',noDispatchVerified:false});
+ assert.equal(generated.filter(id=>id===first).length,1,'the generation is not repeated');
+ assert.equal(result.view.ledger.unknown,1);assert.notEqual(result.state.pending?.id,first);
+ assert.equal(await lockHeld(lockName(docs,first)),false,'the claim lock ends');
+ store.close();
+});
+test('local run: if not even UNKNOWN can be written the run fails, the lock ends and the next document closes the claim once',async()=>{
+ const docs=documents(),{store,generated,result}=await failingWrites(docs,2),first=generated[0];
+ assert.deepEqual(result,{status:'failed',reason:'outcome_not_durable',generationCalls:1});
+ assert.equal(await store.outcome(first),null);
+ assert.equal(await lockHeld(lockName(docs,first)),false,'no lock is left held');
+ const b=localHarness(),storeB=await docs.open(),again=[];
+ const options=b.options({store:storeB});options.port={...options.port,observeResponse:async effect=>{again.push(effect.id);return {};}};
+ const restored=await b.with(()=>restoreCompanionLocalRun({...options,runId:localInput().spec.runId}));
+ assert.equal(restored.status,'ran');assert.equal(restored.view.ledger.unknown,1);
+ assert.deepEqual(JSON.parse((await storeB.outcome(first)).eventJson),{type:'sdk_failed',effectId:first,error:'unknown',noDispatchVerified:false});
+ assert.equal(again.includes(first),false,'never generated again');
+ store.close();storeB.close();
+});
+
 test('local run: a restore at the original deadline expires without generating',async()=>{
  const docs=documents(),{hold,store,input,running,started}=await interruptedLocalRun(docs);
  store.close();
