@@ -110,6 +110,98 @@ fn windows_sdk_companion_requires_exact_registration_and_stays_text_only() {
 }
 
 #[test]
+fn chrome_document_companion_transport_is_registered_for_both_requesters() {
+    assert_eq!(
+        memoed_core::runtime::CHROME_DOCUMENT_COMPANION_TRANSPORT,
+        "chrome-document-companion-v1"
+    );
+    let companion = |platform: &str, transport: &str| {
+        let mut p = policy();
+        let q = &mut p["policy"];
+        q["host"]["platform"] = json!(platform);
+        q["host"]["companionApi"] = json!(true);
+        q["transportId"] = json!(transport);
+        q["mode"] = json!("only_in_cloud");
+        bind_policy(q);
+        p
+    };
+    for platform in ["chrome", "windows"] {
+        let mut p = companion(platform, "chrome-document-companion-v1");
+        let r = run(&p);
+        assert_eq!(r["result"]["status"], "ready", "{platform}: {r}");
+        assert_eq!(r["result"]["route"], "cloud_only");
+        // A document companion is a secure browser realm; without that report
+        // it is not the registered transport.
+        p["policy"]["host"]["secureContext"] = json!(false);
+        assert_eq!(run(&p)["result"]["reason"], "explicit_companion_required");
+        // Any other delegated transport is unregistered.
+        let r = run(&companion(platform, "web-fetch-single"));
+        assert_eq!(r["result"]["reason"], "explicit_companion_required");
+    }
+    // The historical Node route stays Windows-only.
+    let mut p = companion("chrome", "node-sdk-stdio-v1");
+    p["policy"]["host"]["localApi"] = json!(false);
+    p["policy"]["host"]["localReady"] = json!(false);
+    assert_eq!(run(&p)["result"]["reason"], "explicit_companion_required");
+    p["policy"]["host"]["platform"] = json!("windows");
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["status"], "ready");
+    // In a Chrome document a Windows requester keeps every Web local gate, so
+    // ONLY_ON_DEVICE is possible there and never through Node.
+    let mut p = companion("windows", "chrome-document-companion-v1");
+    p["policy"]["mode"] = json!("only_on_device");
+    p["policy"]["cloudAllowed"] = json!(false);
+    bind_policy(&mut p["policy"]);
+    let r = run(&p);
+    assert_eq!(r["result"]["route"], "local_only", "{r}");
+    p["policy"]["host"]["userActivation"] = json!(false);
+    assert_eq!(run(&p)["result"]["status"], "needs_device_setup");
+    // API-absent PREFER keeps the official SDK hybrid mode, as in Chrome.
+    let mut p = companion("windows", "chrome-document-companion-v1");
+    p["policy"]["host"]["localApi"] = json!(false);
+    p["policy"]["host"]["localReady"] = json!(false);
+    p["policy"]["mode"] = json!("prefer_on_device");
+    bind_policy(&mut p["policy"]);
+    let r = run(&p);
+    assert_eq!(r["result"]["route"], "official_hybrid", "{r}");
+    assert_eq!(r["result"]["mode"], "prefer_on_device");
+    // A direct Chrome document without delegation is unchanged.
+    assert_eq!(run(&policy())["result"]["status"], "ready");
+}
+
+#[test]
+fn companion_transport_ids_never_pass_the_direct_chrome_route() {
+    // Without the companion report a registered transport id is not a direct
+    // document route, for either transport.
+    for transport in ["chrome-document-companion-v1", "node-sdk-stdio-v1"] {
+        let mut p = policy();
+        let q = &mut p["policy"];
+        q["transportId"] = json!(transport);
+        q["mode"] = json!("only_in_cloud");
+        if transport == "node-sdk-stdio-v1" {
+            q["host"]["localApi"] = json!(false);
+            q["host"]["localReady"] = json!(false);
+        }
+        bind_policy(q);
+        assert!(p["policy"]["host"].get("companionApi").is_none());
+        let r = run(&p);
+        assert_eq!(
+            r["result"]["reason"], "explicit_companion_required",
+            "{transport}: {r}"
+        );
+        // The same id with the companion report: only the document route
+        // is registered for a Chrome requester.
+        p["policy"]["host"]["companionApi"] = json!(true);
+        let r = run(&p);
+        if transport == "chrome-document-companion-v1" {
+            assert_eq!(r["result"]["status"], "ready", "{r}");
+        } else {
+            assert_eq!(r["result"]["reason"], "explicit_companion_required", "{r}");
+        }
+    }
+}
+
+#[test]
 fn unready_preferred_local_routes_use_the_verified_cloud_subset_without_local_measurement() {
     for (platform, surface, sdk) in [
         ("chrome", "firebase_web", "13.3.0"),

@@ -297,12 +297,33 @@ fn local_input(p: &PolicyInput) -> bool {
         _ => false,
     }
 }
+/// Historical owned Node stdio route for a Windows requester (D3). Node has no
+/// local provider, so it carries only the Web SDK cloud branch.
+pub const NODE_COMPANION_TRANSPORT: &str = "node-sdk-stdio-v1";
+/// The product companion (D3): a top-level document of a supported branded
+/// Chrome that executes bound `measure_input`/`invoke_sdk` effects for an
+/// extension or Windows requester (`apps/companion`).
+pub const CHROME_DOCUMENT_COMPANION_TRANSPORT: &str = "chrome-document-companion-v1";
 fn node_companion(p: &PolicyInput) -> bool {
     p.host.companion_api
         && !p.host.local_api
         && p.host.surface == Surface::FirebaseWeb
         && p.host.sdk_version == "13.3.0"
-        && p.transport_id == "node-sdk-stdio-v1"
+        && p.transport_id == NODE_COMPANION_TRANSPORT
+}
+/// A browser realm: the companion document reports its own secure context,
+/// and the Web local route keeps every gate it has in Chrome.
+fn chrome_document_companion(p: &PolicyInput) -> bool {
+    p.host.companion_api
+        && p.host.secure_context
+        && p.host.surface == Surface::FirebaseWeb
+        && p.host.sdk_version == "13.3.0"
+        && p.transport_id == CHROME_DOCUMENT_COMPANION_TRANSPORT
+}
+/// A requester that delegates SDK effects names a registered transport. Only
+/// Windows may use the Node route; Chrome uses the document companion.
+fn registered_companion(p: &PolicyInput) -> bool {
+    chrome_document_companion(p) || (p.host.platform == Platform::Windows && node_companion(p))
 }
 /// The pinned Web SDK captures no local adapter if the realm has no API.
 /// Its port must recheck that absence immediately before model construction.
@@ -315,7 +336,7 @@ pub(super) fn sdk_cloud_fallback(p: &PolicyInput) -> bool {
         && p.features.is_empty()
         && local_input(p)
         && ((p.host.platform == Platform::Chrome && p.host.secure_context)
-            || (p.host.platform == Platform::Windows && node_companion(p)))
+            || (p.host.platform == Platform::Windows && registered_companion(p)))
 }
 fn identity(s: &str) -> bool {
     !s.is_empty()
@@ -376,7 +397,17 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     if !task_envelope(p) {
         return PolicyDecision::blocked(TaskEnvelopeExceeded);
     }
-    if p.host.platform == Platform::Windows && !node_companion(p) {
+    // A registered companion transport id is never a direct document route:
+    // it requires the companion report (`companionApi`), and the Node route
+    // is Windows-only.
+    let names_companion = [
+        NODE_COMPANION_TRANSPORT,
+        CHROME_DOCUMENT_COMPANION_TRANSPORT,
+    ]
+    .contains(&p.transport_id.as_str());
+    if (p.host.platform == Platform::Windows || p.host.companion_api || names_companion)
+        && !registered_companion(p)
+    {
         let mut d = PolicyDecision::blocked(ExplicitCompanionRequired);
         if p.cloud_allowed && p.mode != OnlyOnDevice {
             d.status = PolicyStatus::NeedsCompanion;
