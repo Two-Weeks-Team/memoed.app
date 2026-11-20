@@ -6,14 +6,30 @@ const encoder=new TextEncoder();
 function ordered(v){if(Array.isArray(v))return v.map(ordered);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])]));return v;}
 async function digest(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=16384)s+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(s);}
+/** The pinned @firebase/ai 3.1.0 AIError keeps the bare AIErrorCode
+ * (`this.code = code`): 'unsupported', 'api-not-enabled', ... This port's own
+ * errors use the 'ai/' prefix. Both spellings classify the same. */
+const sdkCode=error=>typeof error?.code==='string'?error.code.replace(/^ai\//i,''):undefined;
+const httpStatus=error=>error?.customErrorData?.status??error?.customData?.status;
 function classify(error,signal){
- const status=error?.customErrorData?.status??error?.customData?.status;
+ const status=httpStatus(error),code=sdkCode(error);
  if(signal?.aborted||error?.name==='AbortError')return 'deadline';
+ // HTTP answers first: a cloud 403 SERVICE_DISABLED is api-not-enabled with a status.
  if(status===429)return 'rate_limited';if(status===401||status===403)return 'permission_denied';
- if(error?.code==='ai/unsupported'||/^LOCAL_(MEASUREMENT|MEDIA)/.test(error?.message??''))return 'unsupported';
- if(error?.code==='ai/invalid-schema'||error?.code==='ai/request-error')return 'invalid_response';
+ // unsupported: unsupported feature/route; api-not-enabled without an HTTP
+ // status: ChromeAdapter.isAvailable found the local LanguageModel unavailable.
+ if(code==='unsupported'||(code==='api-not-enabled'&&status===undefined)||/^LOCAL_(MEASUREMENT|MEDIA)/.test(error?.message??''))return 'unsupported';
+ // Request/schema formation errors (Schema builder, on-device part conversion).
+ if(code==='invalid-schema'||code==='request-error')return 'invalid_response';
  return 'unknown';
 }
+/** In ONLY_ON_DEVICE with a ChromeAdapter the pinned SDK has no cloud branch
+ * (callCloudOrDevice) and raises these codes only before a session prompt:
+ * isAvailable throws api-not-enabled for an unavailable model, callCloudOrDevice
+ * throws unsupported when isAvailable is false, createSession throws unsupported
+ * without a provider. Elsewhere 'unsupported' can follow a cloud response
+ * (mapGenerateContentCandidates), so no other route verifies non-dispatch. */
+const refusedBeforeLocalPrompt=error=>httpStatus(error)===undefined&&['unsupported','api-not-enabled'].includes(sdkCode(error));
 /** The Core-bound run locale (`ko|en`) is the only language a local session may
  * expect. Anything else is unconfirmed: no local session, never an English
  * substitute (inference-contract.md, locale). */
@@ -67,7 +83,7 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
   const fail=(error,noDispatchVerified)=>measuring?{type:'input_measurement_failed',effectId:effect.id,error,...(measuringLocal&&error==='unsupported'?{localUnavailable:true}:{})}:{type:'sdk_failed',effectId:effect.id,error,noDispatchVerified};
   const r=effect.request;
   if(!['invoke_sdk','measure_input'].includes(effect.kind)||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
-  let invoked=false,bounded=null;
+  let invoked=false,bounded=null,localAdapter=false,refusedLocally=false;
   try{
    if(!measuring&&effect.inputVerified!==true)return fail('input_rejected',true);
    if(clock()>=r.deadlineMs||signal?.aborted)return fail('deadline',true);
@@ -107,6 +123,8 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
     const createOptions=!localLanguages(r)&&(r.mode==='only_in_cloud'||apiAbsent)?{signal:bounded}:localCreateOptions(r,bounded);
     const ai=await createAi(r);
     if(apiAbsent&&!providerAbsent())throw Object.assign(new Error('LOCAL_MEASUREMENT_UNAVAILABLE'),{code:'ai/unsupported'});
+    // chromeAdapterFactory builds the adapter only when LanguageModel exists.
+    localAdapter=r.mode==='only_on_device'&&!providerAbsent();
     return model=firebaseAi.getGenerativeModel(ai,{
      mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
      onDeviceParams:{createOptions,promptOptions:{responseConstraint:content.schema,signal:bounded}}
@@ -137,7 +155,7 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    const sdk=await sdkModel();
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const startedAtMs=clock();await onDispatch(effect);invoked=true;
-   const result=await sdk.generateContent(parts,{signal:bounded});
+   const result=await sdk.generateContent(parts,{signal:bounded}).catch(error=>{refusedLocally=localAdapter&&refusedBeforeLocalPrompt(error);throw error;});
    const finishedAtMs=clock();const response=result.response;
    const local=response.inferenceSource===firebaseAi.InferenceSource.ON_DEVICE;
    const cloud=response.inferenceSource===firebaseAi.InferenceSource.IN_CLOUD;
@@ -161,7 +179,7 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
      startedAtMs,finishedAtMs,traceId:observed.traceId??effect.id,
      rawSha256:observed.rawSha256??null,outputTokenUpperBound,
      usage:usage?{inputTokens:usage.promptTokenCount??null,outputTokens:usage.candidatesTokenCount??null,thinkingTokens:usage.thoughtsTokenCount??null,cachedTokens:usage.cachedContentTokenCount??null}:null}};
-  }catch(error){return fail(classify(error,bounded??signal),!invoked);}
+  }catch(error){return fail(classify(error,bounded??signal),!invoked||refusedLocally);}
  };
 }
 /** Audit receipt (inference-contract.md, receipt): hashes and metadata only.

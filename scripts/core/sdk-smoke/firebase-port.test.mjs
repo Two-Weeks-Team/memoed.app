@@ -260,3 +260,50 @@ test('an A1 schema identity that disagrees with the hashed payload or lacks a lo
  await run(r=>{for(const k of ['schemaId','locale'])delete r[k];for(const k of ['schemaId','locale','promptVersion','validatorVersion'])delete r.payload.content[k];
   r.payload.sha256=createHash('sha256').update(JSON.stringify(ordered(r.payload.content))).digest('hex');},'unsupported',{local:true});
 });
+
+// Real pinned-SDK errors: @firebase/ai 3.1.0 AIError keeps the bare AIErrorCode.
+const {AIError,AIErrorCode}=firebaseAi;
+const sdkError=(code,status)=>new AIError(code,'synthetic '+code,status===undefined?undefined:{status,statusText:'synthetic'});
+async function failWith(error,{local=false,measuring=false}={}){
+ const e=local?localFlight('en',measuring).result.effect:flight(fixture,measuring).result.effect;
+ const thrower=async()=>{throw error;};
+ const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:thrower,generateContent:thrower})};
+ const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
+  measureLocalInput:async()=>{throw error;}});
+ return execute(e);
+}
+test('real SDK AIError codes and the port\'s own ai/ codes map to the same SdkFailure classes',async()=>{
+ assert.equal(sdkError(AIErrorCode.UNSUPPORTED).code,'unsupported');
+ for(const [error,expected] of [
+  [sdkError(AIErrorCode.UNSUPPORTED),'unsupported'],[Object.assign(new Error('port'),{code:'ai/unsupported'}),'unsupported'],
+  [sdkError(AIErrorCode.API_NOT_ENABLED),'unsupported'],[sdkError(AIErrorCode.API_NOT_ENABLED,403),'permission_denied'],
+  [sdkError(AIErrorCode.INVALID_SCHEMA),'invalid_response'],[Object.assign(new Error('port'),{code:'ai/invalid-schema'}),'invalid_response'],
+  [sdkError(AIErrorCode.REQUEST_ERROR),'invalid_response'],[Object.assign(new Error('port'),{code:'ai/request-error'}),'invalid_response'],
+  [sdkError(AIErrorCode.FETCH_ERROR,429),'rate_limited'],[sdkError(AIErrorCode.FETCH_ERROR,401),'permission_denied'],
+  [sdkError(AIErrorCode.FETCH_ERROR,500),'unknown'],[sdkError(AIErrorCode.ERROR),'unknown'],[sdkError(AIErrorCode.RESPONSE_ERROR),'unknown'],
+  [sdkError(AIErrorCode.PARSE_FAILED),'unknown']]){
+  const event=await failWith(error);
+  assert.equal(event.type,'sdk_failed');assert.equal(event.error,expected,`${error.code} ${error.customErrorData?.status??''}`);
+  // A cloud route cannot verify non-dispatch from a code: 'unsupported' can
+  // also follow a cloud response (mapGenerateContentCandidates).
+  assert.equal(event.noDispatchVerified,false);
+  const measured=await failWith(error,{measuring:true});
+  assert.equal(measured.type,'input_measurement_failed');assert.equal(measured.error,expected);
+ }
+});
+test('a real SDK local refusal is unsupported with no UNKNOWN attempt',async()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel');
+ globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'unavailable'});
+ try{
+  for(const code of [AIErrorCode.UNSUPPORTED,AIErrorCode.API_NOT_ENABLED]){
+   const h=localFlight('en',false);const event=await failWith(sdkError(code),{local:true});
+   assert.equal(event.error,'unsupported');assert.equal(event.noDispatchVerified,true);
+   const e=h.result.effect;transition(h,{...event,effectId:e.id},1200);
+   assert.equal(h.result.state.ledger.unknown,0);
+  }
+  // Same route, but an error class the SDK can raise after a prompt stays UNKNOWN.
+  const h=localFlight('en',false);const event=await failWith(sdkError(AIErrorCode.ERROR),{local:true});
+  assert.equal(event.error,'unknown');assert.equal(event.noDispatchVerified,false);
+  transition(h,{...event,effectId:h.result.effect.id},1200);assert.equal(h.result.state.ledger.unknown,1);
+ }finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+});

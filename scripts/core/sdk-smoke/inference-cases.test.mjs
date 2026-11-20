@@ -202,6 +202,8 @@ async function driveLocal(c,{changeAfterMeasure}={}){
   clock:()=>now,localGuard:async()=>true});
  for(let i=0;i<64;i++){
   const e=r.result.effect;if(!e)break;now+=10;let event;const state=r.result.state;
+  // Like the Rust case driver: a reservation release is the host's, not the port's.
+  if(e.kind==='release_reservation'||e.kind==='cancel_operation')break;
   if(e.kind==='refresh_authority')event={type:'authority_refreshed',effectId:e.id};
   else if(e.kind==='measure_input'){event=await execute(structuredClone(e));events.push({effect:e,event});changeAfterMeasure?.();}
   else if(e.kind==='reserve_attempts')event={type:'reservation_committed',effectId:e.id,receiptId:'local-'+now};
@@ -213,7 +215,7 @@ async function driveLocal(c,{changeAfterMeasure}={}){
   r=core({schemaVersion:1,operation:'runtime_advance',state,expectedRevision:state.revision,nowMs:now,authority:authority(state,now,{cloudAi:false}),event});
   assert.equal(r.ok,true,JSON.stringify(r));
  }
- return {state:r.result.state,calls,events};
+ return {state:r.result.state,effect:r.result.effect,calls,events};
 }
 const textCase=locale=>doc.cases.find(c=>c.id===`text-plan-explain-${locale}-success`);
 for(const locale of ['ko','en'])for(const ko of ['available','unavailable'])for(const en of ['available','unavailable'])
@@ -249,12 +251,15 @@ for(const locale of ['ko','en'])for(const ko of ['available','unavailable'])for(
 test('ko becoming unavailable after measurement fails the ONLY_ON_DEVICE generation closed',async()=>{
  const availability={ko:'available',en:'available'},host=chromeHost(availability);
  try{
-  const {state,calls,events}=await driveLocal(textCase('ko'),{changeAfterMeasure:()=>{availability.ko='unavailable';}});
+  const {state,calls,events,effect}=await driveLocal(textCase('ko'),{changeAfterMeasure:()=>{availability.ko='unavailable';}});
   const invoked=events.filter(x=>x.effect.kind==='invoke_sdk');
-  // The SDK error comes after onDispatch, so the port cannot verify non-dispatch:
-  // Core keeps the attempt UNKNOWN. Still no prompt, no cloud and no network.
-  assert.equal(invoked.length,1);assert.equal(invoked[0].event.type,'sdk_failed');assert.equal(invoked[0].event.error,'unknown');
-  assert.equal(invoked[0].event.noDispatchVerified,false);assert.equal(state.ledger.unknown,1);
+  // The real SDK AIError (bare 'api-not-enabled', raised by ChromeAdapter.isAvailable
+  // before any session) is a verified local refusal: no UNKNOWN attempt.
+  assert.equal(invoked.length,1);assert.equal(invoked[0].event.type,'sdk_failed');assert.equal(invoked[0].event.error,'unsupported');
+  assert.equal(invoked[0].event.noDispatchVerified,true);assert.equal(state.ledger.unknown,0);
+  // The host releases the reservation as verified unused (not UNKNOWN consumption).
+  assert.equal(state.status,'failed');assert.equal(state.reason,'sdk_unsupported');
+  assert.equal(effect.kind,'release_reservation');assert.equal(effect.disposition,'verified_unused');
   assert.equal(calls.generated,0);assert.equal(calls.counted,0);assert.equal(host.fetches.length,0);assert.equal(host.prompts(),0);
   assert.deepEqual(calls.createOptions.map(o=>o.expectedInputs[0].languages),[['ko']]);
   assert.ok(state.traces.every(t=>t.observedCloud===0));
