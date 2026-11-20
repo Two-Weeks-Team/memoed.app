@@ -110,6 +110,21 @@ final class RecoveryTests: XCTestCase {
         guard step == SQLITE_DONE else { throw StoreError.sqlite(step) }
         return tables
     }
+    func testWipeClearsUnreturnedOriginalAndCopiesSharingIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-wipe-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try ProtectedStore(root:root,ownerID:"owner-synthetic",keys:FixtureKeys())
+        defer { try? store.close() }
+        let body = Data((0..<4096).map { UInt8(truncatingIfNeeded:$0 | 1) })
+        try store.putOriginal(sourceID:"source-wipe",handle:"original-wipe",bytes:body)
+        let opened = try XCTUnwrap(store.stagedOriginal(handle:"original-wipe")), validatorCopy = opened
+        XCTAssertEqual(validatorCopy,body)
+        wipe(opened)
+        XCTAssertEqual(opened.count,body.count)
+        XCTAssertTrue(opened.allSatisfy { $0 == 0 })
+        XCTAssertTrue(validatorCopy.allSatisfy { $0 == 0 })
+        XCTAssertEqual(try store.stagedOriginal(handle:"original-wipe"),body)
+    }
     func testMediaPathTypeMismatchDoesNotReplaceExistingFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-path-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
