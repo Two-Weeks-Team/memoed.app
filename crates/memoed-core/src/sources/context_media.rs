@@ -144,7 +144,8 @@ fn unique<'a>(
     let Some((member, target)) = matches.next() else {
         return Ok(OriginalResolution::UnverifiedAnchor);
     };
-    // Collection admission accepts either hex case; hosts compare their lowercase Store digests.
+    // Collection admission accepts either hex case. Resolution returns the lowercase digest that host
+    // Stores record; Web, Windows and Swift still compare the verbatim digest when saving (#82 follow-up).
     let sha256 = member.sha256.to_ascii_lowercase();
     if matches.next().is_some() || !hash_valid(&sha256) || member.bytes == 0 {
         return Err(ErrorCode::OriginalMismatch.into());
