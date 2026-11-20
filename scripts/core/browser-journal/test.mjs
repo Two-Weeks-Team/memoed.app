@@ -58,15 +58,27 @@ document.querySelector('#run').onclick=async()=>{
   check('either run journal resolves the key to the bound run',await goalA.requestRun('synthetic-goal-key')===owner&&await goalB.requestRun('synthetic-goal-key')===owner);
   check('a later commit of the bound run keeps its binding',await (racers[0]?goalA:goalB).commit(1,{...keyed(owner),state:{...keyed(owner).state,revision:2}})===true);
   check('another owner does not see the binding',await (await open({ownerId:'other-owner',runId:'synthetic-goal-c'})).requestRun('synthetic-goal-key')===null);
-  // A3: an SDK effect claimed by an earlier document without an outcome is UNKNOWN, once.
+  // A3: a claimed SDK effect is UNKNOWN only once its claimant's lock is gone.
   const sdk={state:{revision:1,spec:{ownerId:settings.ownerId,runId:'synthetic-sdk'},pending:{id:'synthetic-sdk:1',kind:'invoke_sdk'}},view:{status:'in_flight'},effect:{id:'synthetic-sdk:1',kind:'invoke_sdk'}};
+  check('Web Locks are available for claim liveness',typeof navigator.locks?.request==='function');
   const before=await open({runId:'synthetic-sdk'});await before.commit(0,sdk);
   check('the earlier document claims the SDK effect',await before.claim('synthetic-sdk:1',1)===true);
   check('its own live claim is not reported UNKNOWN',await before.loadOutcome('synthetic-sdk:1','invoke_sdk')===null);
   const after=await open({runId:'synthetic-sdk'});
+  check('another document never closes a live claim as UNKNOWN',await after.loadOutcome('synthetic-sdk:1','invoke_sdk')===null&&(await after.outcomes()).length===0);
+  before.close(); // the claimant ends: its lock is released without an outcome
   const unknown=await after.loadOutcome('synthetic-sdk:1','invoke_sdk');
-  check('a restarted document receives UNKNOWN instead of re-running the claimed call',unknown?.type==='sdk_failed'&&unknown.error==='unknown'&&unknown.noDispatchVerified===false&&await after.claim('synthetic-sdk:1',1)===false);
+  check('a later document receives UNKNOWN instead of re-running the interrupted call',unknown?.type==='sdk_failed'&&unknown.error==='unknown'&&unknown.noDispatchVerified===false&&await after.claim('synthetic-sdk:1',1)===false);
   check('UNKNOWN is recorded durably once',JSON.stringify(await (await open({runId:'synthetic-sdk'})).loadOutcome('synthetic-sdk:1','invoke_sdk'))===JSON.stringify(unknown)&&(await after.outcomes()).length===1);
+  // Concurrent documents close one interrupted claim with one UNKNOWN.
+  const raced={...sdk,state:{...sdk.state,spec:{...sdk.state.spec,runId:'synthetic-race'},pending:{id:'synthetic-race:1',kind:'measure_input'}},effect:{id:'synthetic-race:1',kind:'measure_input'}};
+  const claimant=await open({runId:'synthetic-race'});await claimant.commit(0,raced);
+  check('the race claimant claims the measurement',await claimant.claim('synthetic-race:1',1)===true);claimant.close();
+  const racers2=await Promise.all(Array.from({length:6},()=>open({runId:'synthetic-race'})));
+  const answers=await Promise.all(racers2.map(j=>j.loadOutcome('synthetic-race:1','measure_input')));
+  const rows=(await racers2[0].outcomes()).filter(o=>o.effect.id==='synthetic-race:1');
+  check('concurrent documents record exactly one UNKNOWN',rows.length===1&&rows[0].event.type==='input_measurement_failed'&&rows[0].event.error==='unknown');
+  check('every concurrent answer is that UNKNOWN or still pending',answers.some(Boolean)&&answers.every(a=>a===null||JSON.stringify(a)===JSON.stringify(rows[0].event)));
   check('a non-SDK claimed effect is not given a fabricated outcome',await (await open()).loadOutcome('synthetic-run:3','cancel_operation')===null);
   // Inspect only this test's own database to establish ciphertext/tamper evidence.
   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(database);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -81,7 +93,10 @@ document.querySelector('#run').onclick=async()=>{
   const binding=await read('requests',[settings.ownerId,'synthetic-goal-key']);
   check('the requester binding is ciphertext bound to its key',binding.envelope?.ciphertext instanceof ArrayBuffer);
   await new Promise((resolve,reject)=>{const t=db.transaction('requests','readwrite');t.objectStore('requests').put({...binding,runId:'synthetic-goal-x'},[settings.ownerId,'synthetic-goal-key']);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
-  rejected=false;try{await first.requestRun('synthetic-goal-key');}catch{rejected=true;}check('a rewritten requester binding is rejected',rejected);db.close();
+  rejected=false;try{await first.requestRun('synthetic-goal-key');}catch{rejected=true;}check('a rewritten requester binding is rejected',rejected);
+  // The binding's AAD names its key: the same sealed row under another key fails.
+  await new Promise((resolve,reject)=>{const t=db.transaction('requests','readwrite');t.objectStore('requests').put(binding,[settings.ownerId,'synthetic-goal-moved']);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+  rejected=false;try{await first.requestRun('synthetic-goal-moved');}catch{rejected=true;}check('a requester binding moved to another key is rejected',rejected);db.close();
   report={status:'PASS',checks,providerCalls:0,authority:'not tested; local storage only'};
  }catch(error){report={status:'FAIL',error:String(error),checks};}
  report=await finishProof(report,async()=>{connection?.close();for(const j of journals)j.close();await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('test cleanup blocked'));});});

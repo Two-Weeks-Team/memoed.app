@@ -2,6 +2,8 @@ import {syntheticTokenMeasurement} from '../synthetic_token_measurement.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';import {readFileSync} from 'node:fs';
 import {createMemoedRuntime} from '../../../adapters/web/runtime.mjs';
+import {openMemoedJournal} from '../../../adapters/web/indexeddb-journal.mjs';
+import {randomUUID} from 'node:crypto';
 const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-begin.json',import.meta.url),'utf8'));
 const cli = fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
 const core = request => JSON.parse(execFileSync(cli,{input:JSON.stringify(request),timeout:5000,maxBuffer:4194304}));
@@ -346,4 +348,178 @@ test('a completed export ACK after cancellation remains a durable fact without r
  assert.equal(h.r.view.status,'cancelled');assert.equal(h.r.view.artifact,null);
  assert.equal(h.r.state.hostCompletions.at(-1).receiptId,'late-export-completed');
  assert.equal(h.r.state.pending,null);
+});
+
+/** The IndexedDB subset adapters/web/indexeddb-journal.mjs uses, in process,
+ * so this CI node test runs the journal module itself (no added dependency).
+ * Transactions run one at a time, requests fire asynchronously in order,
+ * an unhandled request error or abort() rolls the transaction back, and
+ * values are structured clones. Web Locks and WebCrypto are Node's own. The
+ * actual-browser proof of the same module is scripts/core/browser-journal. */
+function memoryIndexedDB() {
+ const databases=new Map(),keyOf=key=>JSON.stringify(key);let queue=Promise.resolve();
+ function transaction(data,names,mode){
+  const ops=[];let finished=false,active=false,scheduled=false,release,snapshot;
+  const finish=error=>{
+   if(finished)return;finished=true;
+   if(error&&snapshot)for(const [name,copy] of snapshot)data.stores.set(name,copy);
+   if(error)tx.error=error;
+   setTimeout(()=>{(error?tx.onabort:tx.oncomplete)?.();release?.();},0);
+  };
+  const pump=()=>{if(!scheduled&&active&&!finished){scheduled=true;setTimeout(step,0);}};
+  function step(){
+   scheduled=false;if(finished)return;
+   const op=ops.shift();if(!op){finish(null);return;}
+   try{op.req.result=op.run();op.req.onsuccess?.({target:op.req});}
+   catch(error){
+    op.req.error=error;let prevented=false;
+    op.req.onerror?.({target:op.req,preventDefault(){prevented=true;},stopPropagation(){}});
+    if(!prevented){finish(error);return;}
+   }
+   pump();
+  }
+  const request=run=>{const req={result:undefined,error:null,onsuccess:null,onerror:null};ops.push({req,run});pump();return req;};
+  const write=()=>{if(mode!=='readwrite')throw new DOMException('read-only transaction','ReadOnlyError');};
+  const store=name=>{
+   if(!names.includes(name))throw new DOMException(name,'NotFoundError');
+   const s=()=>data.stores.get(name);
+   const put=(value,key,add)=>{
+    write();const t=s();if(key===undefined)key=t.next++;
+    if(add&&t.rows.has(keyOf(key)))throw new DOMException('key exists','ConstraintError');
+    t.rows.set(keyOf(key),{key,value:structuredClone(value)});return key;
+   };
+   return {get:key=>request(()=>structuredClone(s().rows.get(keyOf(key))?.value)),
+    put:(value,key)=>request(()=>put(value,key,false)),add:(value,key)=>request(()=>put(value,key,true)),
+    index:index=>({getAll:key=>request(()=>{const path=s().indexes.get(index);
+     return [...s().rows.values()].filter(r=>keyOf(path.map(k=>r.value[k]))===keyOf(key)).map(r=>structuredClone(r.value));})})};
+  };
+  const tx={error:null,oncomplete:null,onabort:null,onerror:null,objectStore:store,abort(){finish(new DOMException('aborted','AbortError'));}};
+  queue=queue.then(()=>new Promise(resolve=>{
+   release=resolve;if(finished){resolve();return;}
+   snapshot=new Map(names.map(name=>{const t=data.stores.get(name);return [name,{...t,rows:new Map(t.rows)}];}));
+   active=true;pump();
+  }));
+  return tx;
+ }
+ return {databases,open(name,version){
+  const req={result:null,error:null,onsuccess:null,onerror:null,onupgradeneeded:null,onblocked:null};
+  setTimeout(()=>{
+   if(!databases.has(name))databases.set(name,{version:0,stores:new Map()});
+   const data=databases.get(name),old=data.version;
+   req.result={close(){},onversionchange:null,objectStoreNames:[...data.stores.keys()],
+    createObjectStore(store,{autoIncrement=false}={}){const t={autoIncrement,next:1,rows:new Map(),indexes:new Map()};data.stores.set(store,t);return {createIndex(index,path){t.indexes.set(index,path);}};},
+    transaction:(names,mode)=>transaction(data,[].concat(names),mode)};
+   if(version>old){data.version=version;req.onupgradeneeded?.({oldVersion:old,newVersion:version});}
+   req.onsuccess?.();
+  },0);
+  return req;
+ }};
+}
+globalThis.indexedDB=memoryIndexedDB();
+/** Open documents of one encrypted journal database (real journal module). */
+function documents() {
+ const database='memoed-a3-'+randomUUID();
+ return {database,open:()=>openMemoedJournal({database,ownerId:'synthetic-owner',runId:fixture.spec.runId})};
+}
+const runtimeOn=(h,journal)=>createMemoedRuntime({core,ports:h.ports,journal,clock:()=>h.now});
+const outcomesOf=async(journal,id)=>(await journal.outcomes()).filter(row=>row.effect.id===id);
+/** Document A claims the first SDK call and keeps executing it (never settles
+ * unless `finish` is called). Returns A, its journal and the claimed id. */
+async function claimedByLiveDocument(h,docs){
+ const execute=h.ports.execute;let entered,finish=null;const ready=new Promise(resolve=>{entered=resolve;});
+ h.ports.execute=(effect,context)=>{
+  if(effect.kind==='invoke_sdk'&&!finish){return new Promise(resolve=>{finish=()=>resolve(execute(effect,context));entered();});}
+  return execute(effect,context);
+ };
+ const journal=await docs.open(),a=runtimeOn(h,journal);
+ await a.start(fixture.spec,fixture.configuration);const running=a.run().catch(error=>error.message);await ready;
+ return {a,journal,running,claimed:a.state.pending.id,finish:()=>finish()};
+}
+test('the journal never closes a live claim as UNKNOWN; another document adopts its recorded outcome',async()=>{
+ const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);
+ // A records the outcome, then its document exits before advancing the run.
+ const commit=A.journal.commit;A.journal.commit=async(expected,result)=>{if(result.state.ledger.committed===1)throw new Error('DOCUMENT_A_EXIT');return commit(expected,result);};
+ const journalB=await docs.open(),b=runtimeOn(h,journalB);
+ await b.restore(fixture.spec.runId);await b.run();await b.run();
+ assert.equal(b.view.status,'in_flight');assert.equal(b.state.pending.id,A.claimed);
+ assert.equal(await journalB.loadOutcome(A.claimed,'invoke_sdk'),null,'a live claim is never UNKNOWN');
+ assert.equal((await outcomesOf(journalB,A.claimed)).length,0);assert.equal(h.sdkCalls,0,'B never executes the claimed call');
+ A.finish();assert.equal(await A.running,'DOCUMENT_A_EXIT');assert.equal(h.sdkCalls,1);
+ // Recording the outcome ends the claim: A no longer holds its claim lock.
+ assert(!(await navigator.locks.query()).held.some(lock=>lock.name.includes(JSON.stringify(A.claimed))),'claim lock released with the outcome');
+ await b.run();
+ const rows=await outcomesOf(journalB,A.claimed);
+ assert.deepEqual(rows.map(row=>row.event.type),['sdk_completed']);
+ assert.equal(b.view.status,'completed');assert.equal(h.sdkCalls,2);
+ assert.equal(b.state.ledger.committed,2);assert.equal(b.state.ledger.unknown,0);
+ A.journal.close();journalB.close();
+});
+test('a claim whose document ended is closed as UNKNOWN exactly once, even by concurrent documents',async()=>{
+ const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);
+ A.journal.close(); // the document ends: its claim lock is released, no outcome exists
+ const journals=await Promise.all([docs.open(),docs.open()]),pumps=journals.map(j=>runtimeOn(h,j));
+ await Promise.all(pumps.map(r=>r.restore(fixture.spec.runId)));
+ const settled=await Promise.allSettled(pumps.map(r=>r.run()));
+ for(const s of settled)if(s.status==='rejected')assert.match(s.reason.message,/STATE_CAS_CONFLICT/);
+ const reader=await docs.open(),d=runtimeOn(h,reader);await d.restore(fixture.spec.runId);await d.run();
+ const rows=await outcomesOf(reader,A.claimed);
+ assert.equal(rows.length,1,'one UNKNOWN for one interrupted claim');
+ assert.deepEqual(rows[0].event,{type:'sdk_failed',effectId:A.claimed,error:'unknown',noDispatchVerified:false});
+ assert.equal(h.sdkCalls,0,'the interrupted call is never re-executed');
+ assert.equal(d.view.status,'failed');assert.equal(d.state.reason,'sdk_unknown');assert.equal(d.state.ledger.unknown,1);
+ const again=runtimeOn(h,await docs.open());await again.restore(fixture.spec.runId);await again.run();
+ assert.equal((await outcomesOf(reader,A.claimed)).length,1);
+ for(const j of [...journals,reader])j.close();
+});
+test('without Web Locks a claim is never closed as UNKNOWN and stays pending until its permit expires',async()=>{
+ Object.defineProperty(globalThis.navigator,'locks',{value:undefined,configurable:true});
+ try{
+  const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);A.journal.close();
+  const journal=await docs.open(),b=runtimeOn(h,journal);
+  await b.restore(fixture.spec.runId);await b.run();
+  assert.equal(b.view.status,'in_flight');assert.equal((await outcomesOf(journal,A.claimed)).length,0);
+  h.advanceClock(32000-h.now);await b.run();
+  assert.equal(b.view.status,'expired');assert.equal(b.state.ledger.unknown,1);assert.equal(h.sdkCalls,0);
+  assert.equal((await outcomesOf(journal,A.claimed)).length,0);journal.close();
+ }finally{delete globalThis.navigator.locks;}
+ assert.equal(typeof navigator.locks?.request,'function');
+});
+test('the journal binds one requester key to one run and rejects a binding moved to another key',async()=>{
+ const docs=documents(),spec={...structuredClone(fixture.spec),requestKey:'synthetic-goal-key'};
+ const h=setup(),first=await docs.open();await runtimeOn(h,first).start(spec,fixture.configuration);
+ const second=await openMemoedJournal({database:docs.database,ownerId:'synthetic-owner',runId:'synthetic-goal-2'});
+ await assert.rejects(runtimeOn(h,second).start({...spec,runId:'synthetic-goal-2'},fixture.configuration),/STATE_CAS_CONFLICT/);
+ assert.equal(await second.load('synthetic-goal-2'),null);
+ assert.equal(await second.requestRun(spec.requestKey),spec.runId);
+ assert.equal(await second.requestRun('synthetic-goal-other'),null);
+ // The binding's AAD names its key: the same row under another key is rejected.
+ const requests=globalThis.indexedDB.databases.get(docs.database).stores.get('requests').rows;
+ const row=requests.get(JSON.stringify(['synthetic-owner',spec.requestKey]));
+ requests.set(JSON.stringify(['synthetic-owner','synthetic-goal-moved']),{key:['synthetic-owner','synthetic-goal-moved'],value:row.value});
+ await assert.rejects(second.requestRun('synthetic-goal-moved'));
+ requests.set(JSON.stringify(['synthetic-owner',spec.requestKey]),{...row,value:{...row.value,runId:'synthetic-goal-2'}});
+ await assert.rejects(second.requestRun(spec.requestKey),/INVALID_REQUEST_BINDING/);
+ first.close();second.close();
+});
+test('a document that read no outcome before another closed the claim still records no second UNKNOWN',async()=>{
+ const docs=documents(),id=fixture.spec.runId+':4';
+ const state={revision:1,spec:{ownerId:'synthetic-owner',runId:fixture.spec.runId},pending:{id,kind:'invoke_sdk'}};
+ const claimant=await docs.open();await claimant.commit(0,{state,view:{},effect:state.pending});
+ assert.equal(await claimant.claim(id,1),true);claimant.close();
+ const [b,c]=await Promise.all([docs.open(),docs.open()]);
+ // Both documents read "no outcome"; C may take the lock only after B has
+ // recorded UNKNOWN, so only the in-transaction recheck can stop C.
+ const request=navigator.locks.request;let calls=0,bDone;const firstDone=new Promise(resolve=>{bDone=resolve;});
+ Object.defineProperty(navigator.locks,'request',{configurable:true,value:async(...args)=>{
+  if(String(args[0]).includes(JSON.stringify(id))&&++calls===2)await firstDone;
+  return request.apply(navigator.locks,args);
+ }});
+ try{
+  const first=b.loadOutcome(id,'invoke_sdk').then(event=>{bDone();return event;});
+  const answers=await Promise.all([first,c.loadOutcome(id,'invoke_sdk')]);
+  assert.equal(calls,2,'both documents reached the claim lock');
+  const rows=await outcomesOf(b,id);
+  assert.equal(rows.length,1,'one UNKNOWN for one interrupted claim');
+  assert.deepEqual(answers,[rows[0].event,rows[0].event]);
+ }finally{delete navigator.locks.request;b.close();c.close();}
 });
