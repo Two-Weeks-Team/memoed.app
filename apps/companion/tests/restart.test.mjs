@@ -4,8 +4,8 @@
  * claim held by another document is never closed, and the lease and single
  * deadline are never reset. Synthetic only (see companion-fixture.mjs). */
 import test from 'node:test';import assert from 'node:assert/strict';
-import {advance,ask,bound,companionDocument,companionInput,core,documents,execute,flight,holdOpen,localHarness,localInput,lockHeld,lockName,post,requesterWindow,rows,sdkStub,unknownOf,until} from './companion-fixture.mjs';
-import {restoreCompanionLocalRun,startCompanionLocalRun} from '../src/local-run.ts';
+import {OWNER,advance,ask,bound,companionDocument,companionInput,core,documents,execute,fixture,flight,holdOpen,localHarness,localInput,lockHeld,lockName,post,requesterWindow,rows,sdkStub,unknownOf,until} from './companion-fixture.mjs';
+import {companionLocalJournal,restoreCompanionLocalRun,startCompanionLocalRun} from '../src/local-run.ts';
 
 for(const stage of ['measure','invoke'])test(`${stage}: after a restart or a tab move the completed outcome is returned as is`,async()=>{
  const docs=documents(),requester=requesterWindow(),h=flight(companionInput(),stage),effect=h.result.effect,message=await bound(effect);
@@ -221,6 +221,65 @@ test('local run: if not even UNKNOWN can be written the run fails, the lock ends
  store.close();storeB.close();
 });
 
+// The local journal on its own (the store path the pump uses).
+const runState=(begun,revision,pending)=>({...structuredClone(begun),state:{...structuredClone(begun.state),revision,pending}});
+test('local journal: a claim for a run that moved on takes no lock, and a run that moves on meanwhile is stale',async()=>{
+ const docs=documents(),store=await docs.open(),begun=core(localInput()).result,runId=begun.state.spec.runId,x={id:runId+':5',kind:'measure_input'};
+ let admits=0;const admit=store.admit;store.admit=async(...args)=>{admits++;return admit(...args);};
+ const journal=companionLocalJournal(store,OWNER,runId);
+ assert.equal(await store.commitRun(runId,0,runState(begun,1,x)),true);assert.equal(await store.commitRun(runId,1,runState(begun,2,x)),true);
+ // Revision 1 is gone: no admission is attempted at all.
+ assert.equal(await journal.claim(x.id,1),false);assert.equal(admits,0);
+ // Revision 2 is current when checked, and moves on before the admission.
+ store.admit=async(...args)=>{admits++;await store.commitRun(runId,2,runState(begun,3,x));return admit(...args);};
+ assert.equal(await journal.claim(x.id,2),false);assert.equal(admits,1);
+ assert.equal(rows(docs,'claims').size,0,'no claim follows a newer run state');assert.equal(rows(docs,'nonces').size,0);
+ store.admit=admit;assert.equal(await journal.claim(x.id,3),true);
+ store.close();
+});
+test('local journal: only the pending SDK effect, with its kind, is closed as UNKNOWN',async()=>{
+ const docs=documents(),a=await docs.open(),begun=core(localInput()).result,runId=begun.state.spec.runId,id=runId+':5';
+ assert.equal(await a.commitRun(runId,0,runState(begun,1,{id,kind:'measure_input'})),true);
+ assert.equal(await companionLocalJournal(a,OWNER,runId).claim(id,1),true);
+ a.close(); // the claimant ends
+ const b=await docs.open(),journal=companionLocalJournal(b,OWNER,runId);
+ assert.equal(await b.commitRun(runId,1,runState(begun,2,{id:runId+':6',kind:'measure_input'})),true);
+ assert.equal(await journal.loadOutcome(id,'measure_input'),null,'not the pending effect');
+ assert.equal(await b.commitRun(runId,2,runState(begun,3,{id,kind:'invoke_sdk'})),true);
+ assert.equal(await journal.loadOutcome(id,'measure_input'),null,'not the pending kind');
+ assert.equal(await b.outcome(id),null);
+ assert.equal(await b.commitRun(runId,3,runState(begun,4,{id,kind:'measure_input'})),true);
+ assert.deepEqual(await journal.loadOutcome(id,'measure_input'),{type:'input_measurement_failed',effectId:id,error:'unknown'});
+ b.close();
+});
+test('closeIfInterrupted never closes a claim made under another binding',async()=>{
+ const docs=documents(),a=await docs.open(),id='synthetic-goal-1:5';
+ assert.deepEqual(await a.admit(id,'b'.repeat(64),'synthetic-binding-nonce-01'),{state:'claimed'});a.close();
+ const b=await docs.open(),record={eventJson:JSON.stringify({type:'input_measurement_failed',effectId:id,error:'unknown'}),receipt:null,receiptError:null};
+ assert.equal(await b.closeIfInterrupted(id,'c'.repeat(64),record),'binding_mismatch');assert.equal(await b.outcome(id),null);
+ assert.equal(await b.closeIfInterrupted(id,'b'.repeat(64),record),'closed');b.close();
+});
+
+test('local restore refuses a run that is not this owner\'s CloudAI=false run, before any effect',async()=>{
+ const docs=documents(),store=await docs.open(),h=localHarness();
+ const cloud=core(structuredClone(fixture)).result;assert.equal(cloud.state.spec.scope.cloudAi,true);
+ assert.equal(await store.commitRun(cloud.state.spec.runId,0,cloud),true);
+ assert.deepEqual(await h.with(()=>restoreCompanionLocalRun({...h.options({store}),runId:cloud.state.spec.runId})),{status:'refused',reason:'not_local_only',generationCalls:0});
+ const local=core(localInput(i=>{i.spec.runId='synthetic-goal-2';})).result;
+ assert.equal(await store.commitRun('synthetic-goal-2',0,local),true);
+ assert.deepEqual(await h.with(()=>restoreCompanionLocalRun({...h.options({store}),ownerId:'synthetic-other-owner',runId:'synthetic-goal-2'})),{status:'refused',reason:'owner',generationCalls:0});
+ assert.equal(h.stub.total,0);assert.equal(h.counts.localMeasure,0);assert.equal(rows(docs,'claims').size,0,'no effect was claimed');
+ store.close();
+});
+test('local restore recovers without the document conditions but generates nothing without them',async()=>{
+ const docs=documents(),{hold,store,input,running,pending}=await interruptedLocalRun(docs);
+ store.close();
+ const b=localHarness({activation:null}),storeB=await docs.open();
+ const result=await b.with(()=>restoreCompanionLocalRun({...b.options({store:storeB}),runId:input.spec.runId}));
+ assert.equal(result.status,'ran');assert.equal(result.view.ledger.unknown,1,'the interrupted claim is closed');
+ assert.notEqual(result.state.pending?.id,pending.id);b.assertNoGeneration(result,'no activation');
+ hold.release();await running;storeB.close();
+});
 test('local run: a restore at the original deadline expires without generating',async()=>{
  const docs=documents(),{hold,store,input,running,started}=await interruptedLocalRun(docs);
  store.close();
