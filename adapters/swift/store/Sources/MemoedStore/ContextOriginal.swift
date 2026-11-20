@@ -15,6 +15,9 @@ struct ContextMemberFormat: Sendable {
 
     static let wav = ContextMemberFormat(anchorKind: "audio", targetKind: "context_audio", mimeType: "audio/wav",
                                          byteLimit: maxContextWavBytes)
+    /// Acquired images keep the Store's captured-image limit; ImageIO validation applies the photo raster limits.
+    static let png = ContextMemberFormat(anchorKind: "frame", targetKind: "context_screen", mimeType: "image/png",
+                                         byteLimit: StorePayloadLimit.capturedImage.bytes)
 }
 
 /// The member selected by Core in the first Store snapshot and the identities the final snapshot must still see.
@@ -132,6 +135,21 @@ extension ProtectedStore {
                   samples == (end - start) * 16 else { return nil }
             return target
         }
+    }
+
+    /// Open the acquired PNG that Core selects for a frame anchor, with its capture-coordinate `selection` and the
+    /// whole raster as `pixelRange`. The zlib raster pass and ImageIO sample run outside the Store snapshot.
+    public func resolveContextPngOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                          processOriginal: (Data, Data) throws -> Data) throws -> MediaOriginalResolution {
+        try resolveContextPngOriginal(access: access, card: card, processCore: processCore, processOriginal: processOriginal,
+                                      verify: contextPngTarget)
+    }
+
+    func resolveContextPngOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                   processOriginal: (Data, Data) throws -> Data,
+                                   verify: (Data, Object) throws -> Object?) throws -> MediaOriginalResolution {
+        try resolveContextMemberOriginal(access: access, card: card, processCore: processCore, processOriginal: processOriginal,
+                                         format: .png, verify: verify)
     }
 
     func resolveContextMemberOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
