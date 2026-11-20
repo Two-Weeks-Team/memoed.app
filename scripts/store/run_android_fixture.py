@@ -20,6 +20,8 @@ def main():
     parser.add_argument('--apk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--test', default='co.twoweeks.memoed.store.RecoveryTests')
+    # The full API 26/36 Store suite takes about 150-380 s on a loaded host; 180 s cut off valid runs.
+    parser.add_argument('--instrumentation-timeout', type=int, default=600)
     args = parser.parse_args()
     if not re.fullmatch(r'emulator-\d{4,5}', args.serial):
         raise ValueError('Only an explicitly owned emulator serial is supported')
@@ -61,7 +63,7 @@ def main():
     (args.output / 'audit-boundary.json').write_text(json.dumps(dict(state=audit_before_state, rows=len(baseline), sha256=hashlib.sha256(previous.stdout).hexdigest()), indent=2)+'\n')
     call('install', adb + ['install', '-t', '-r', str(args.apk)])
     raw = call('instrumentation', adb + ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', args.test,
-                                       package + '/android.test.InstrumentationTestRunner'], timeout=180)
+                                       package + '/android.test.InstrumentationTestRunner'], timeout=args.instrumentation_timeout)
     match = re.search(r'\bOK \((\d+) tests?\)', raw)
     failures = re.findall(r'INSTRUMENTATION_STATUS_CODE: (-[12])\b', raw)
     successful = len(re.findall(r'INSTRUMENTATION_STATUS_CODE: 0\b', raw))
