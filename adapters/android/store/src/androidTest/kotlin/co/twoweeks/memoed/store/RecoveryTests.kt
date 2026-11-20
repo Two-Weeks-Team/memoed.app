@@ -154,7 +154,7 @@ class RecoveryTests : InstrumentationTestCase() {
             val timing = obj("rawClockDomain" to domain, "rawTicks" to "2075", "rawUnit" to "ms",
                 "mappingId" to "fixture-wav-map", "mappedClockDomain" to domain, "verified" to true,
                 "lowerMs" to 2075, "upperMs" to 2325)
-            val asset = obj("assetId" to "fixture-wav", "handle" to "protected-wav", "sha256" to hash(wav),
+            val asset = obj("assetId" to "fixture-wav", "handle" to "protected-wav", "sha256" to hash(wav).uppercase(),
                 "bytes" to wav.size, "mimeType" to "audio/wav", "timing" to timing)
             change("advance", obj("type" to "audio_received", "startEffectId" to start, "asset" to asset))
         }
@@ -274,9 +274,25 @@ class RecoveryTests : InstrumentationTestCase() {
             assertNull(store.stagedOriginal("protected-wav"))
             assertNull(store.contextOriginal(id))
             assertNull(journal.loadOutcome(effectId, "store_context"))
+            val member = effect.getJSONObject("manifest").getJSONArray("audio").getJSONObject(0)
+            assertEquals(hash(wav).uppercase(), member.getString("sha256"))
+            store.putOriginal(id, "protected-wav", wav)
+            val stagedFile = File(store.root, "Media/${hash("protected-wav".encodeToByteArray())}.blob")
+            val stagedBytes = stagedFile.readBytes()
+            val stagedMedia = store.stored("media", "protected-wav")!!
+            val corrupt = JSONObject(stagedMedia.toString())
+            val flags = android.util.Base64.NO_WRAP
+            val ciphertext = android.util.Base64.decode(corrupt.getString("ciphertext"), flags)
+            ciphertext[0] = (ciphertext[0].toInt() xor 1).toByte()
+            restoreLayer(store, corrupt.put("ciphertext", android.util.Base64.encodeToString(ciphertext, flags)))
+            expect("PAYLOAD_AUTHENTICATION_FAILED") { publish(wav) }
+            assertNull(store.contextOriginal(id))
+            assertNull(journal.loadOutcome(effectId, "store_context"))
+            restoreLayer(store, stagedMedia)
             val outcome = publish(wav)
+            assertTrue(stagedFile.readBytes().contentEquals(stagedBytes))
             assertEquals(outcome, publish(null))
-            assertEquals(4, loads)
+            assertEquals(5, loads)
             assertEquals(outcome, journal.loadOutcome(effectId, "store_context"))
             assertTrue(store.stagedOriginal("protected-wav")!!.contentEquals(wav))
             effect to outcome

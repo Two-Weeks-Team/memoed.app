@@ -739,7 +739,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val length = asset.getLong("bytes")
             requireStore(asset.opt("mimeType") == "audio/wav", "CONTEXT_MEDIA_UNSUPPORTED")
             requireStore(length in 1..MaxContextWavBytes.toLong(), "CONTEXT_MEMBER_SIZE_UNSUPPORTED")
-            val member = ContextWav(handle, length.toInt(), asset.getString("sha256"))
+            // Match the Store digest without changing the exact Core manifest or claim.
+            val member = ContextWav(handle, length.toInt(), asset.getString("sha256").lowercase())
             val existing = members.putIfAbsent(handle, member)
             requireStore(handle != manifestHandle && (existing == null || existing == member), "CONTEXT_ORIGINAL_CONFLICT")
         }
@@ -767,13 +768,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         } finally { manifestBytes.fill(0) }
     }
 
-    private fun requireContextMembersLocked(contextId: String, generation: Long, members: List<ContextWav>) {
-        for (member in members) {
-            val descriptor = obj("handle" to member.handle, "bytes" to member.bytes, "sha256" to member.sha)
-            val media = originalMediaLocked(contextId, descriptor, generation, MaxContextWavBytes)
-            requireStore(mediaFile(media.handle).isFile, "CONTEXT_MEMBER_MISSING")
-            readOriginalLocked(contextId, media).fill(0)
-        }
+    private fun requireContextWavLocked(contextId: String, generation: Long, member: ContextWav) {
+        val descriptor = obj("handle" to member.handle, "bytes" to member.bytes, "sha256" to member.sha)
+        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextWavBytes)
+        requireStore(mediaFile(media.handle).isFile, "CONTEXT_MEMBER_MISSING")
+        readOriginalLocked(contextId, media).fill(0)
     }
 
     private fun publishContext(publication: ContextPublication, processCore: (String) -> String, checkActive: () -> Unit,
@@ -799,15 +798,20 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         if (published == null) {
             requireStore(sourceMetadataLocked(contextId) == null, "CONTEXT_SOURCE_ALREADY_EXISTS")
             if (files == null && members.isNotEmpty()) return@transaction null
-            for ((memberHandle, bytes) in files.orEmpty()) {
+            for (member in members) {
                 checkActive()
-                stage(contextId, memberHandle, bytes)
+                val staged = stored("media", member.handle)
+                if (staged == null) stage(contextId, member.handle, checkNotNull(files).getValue(member.handle))
+                else {
+                    requireStore(staged.getString("sourceId") == contextId, "ORIGINAL_CONFLICT")
+                    requireContextWavLocked(contextId, generation, member)
+                }
             }
             stage(contextId, handle, manifestBytes)
             put("context_manifest", contextId, contextId, 1, canonical(descriptor).encodeToByteArray())
         } else {
             requireStore(same(published, descriptor), "CONTEXT_ORIGINAL_CONFLICT")
-            requireContextMembersLocked(contextId, generation, members)
+            for (member in members) requireContextWavLocked(contextId, generation, member)
         }
         if (previous == null) put("outcome", id, contextId, 1, canonical(outcome).encodeToByteArray())
         checkActive()
@@ -871,7 +875,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                     val handle = descriptor.getString("handle")
                     requireStore(handle == recordedEvent.opt("receiptId") && descriptor.opt("sha256") == recordedEffect.opt("manifestSha256"),
                         "CONTEXT_OUTCOME_CONFLICT")
-                    requireContextMembersLocked(sourceId, generation, contextWavMembers(recordedEffect.getJSONObject("manifest"), handle))
+                    for (member in contextWavMembers(recordedEffect.getJSONObject("manifest"), handle))
+                        requireContextWavLocked(sourceId, generation, member)
                 }
                 canonical(recordedEvent)
             }
