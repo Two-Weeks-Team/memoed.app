@@ -40,6 +40,7 @@ internal fun same(a: Any?,b: Any?) = canonical(a)==canonical(b)
 internal fun removed(s: JSONObject) = s.optString("status") in listOf("deleted","access_revoked")
 internal val purgeScopes = listOf("original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications")
 private const val MaxContextManifestBytes = 256 * 1024
+private const val MaxContextWavBytes = 1024 * 1024
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -696,9 +697,58 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
-    /** Publish the exact Core manifest and the successful outcome of a currently claimed event-only Collection. */
+    private data class ContextWav(val handle: String, val bytes: Int, val sha: String)
+    private data class ContextPublication(val contextId: String, val generation: Long, val id: String, val effect: JSONObject,
+        val manifestBytes: ByteArray, val descriptor: JSONObject, val members: List<ContextWav>)
+
+    /** Publish a claimed event-only Collection using the existing synchronous Store API. */
     fun storeContext(effectJson: String, contextId: String, generation: Long, processCore: (String) -> String,
-        checkActive: () -> Unit = {}): String {
+        checkActive: () -> Unit = {}): String = withContextPublication(effectJson, contextId, generation) { publication ->
+        requireStore(publication.members.isEmpty(), "CONTEXT_MEDIA_UNSUPPORTED")
+        checkNotNull(publishContext(publication, processCore, checkActive))
+    }
+
+    /** Load admitted WAVs outside the Store transaction, then recheck the claim before publishing. */
+    suspend fun storeContext(effectJson: String, contextId: String, generation: Long, processCore: (String) -> String,
+        checkActive: () -> Unit, loadOriginal: suspend (String) -> ByteArray?): String =
+        withContextPublication(effectJson, contextId, generation) { publication ->
+            publishContext(publication, processCore, checkActive)?.let { return@withContextPublication it }
+            val files = mutableMapOf<String, ByteArray>()
+            try {
+                for (member in publication.members) {
+                    checkActive()
+                    val supplied = loadOriginal(member.handle) ?: throw StoreException("CONTEXT_MEMBER_MISSING")
+                    checkActive()
+                    requireStore(supplied.size == member.bytes, "CONTEXT_MEMBER_MISMATCH")
+                    val owned = supplied.copyOf()
+                    files[member.handle] = owned
+                    requireStore(hash(owned) == member.sha, "CONTEXT_MEMBER_MISMATCH")
+                }
+                checkNotNull(publishContext(publication, processCore, checkActive, files))
+            } finally { files.values.forEach { it.fill(0) } }
+        }
+
+    private fun contextWavMembers(manifest: JSONObject, manifestHandle: String): List<ContextWav> {
+        val audio = manifest.getJSONArray("audio")
+        requireStore(manifest.getJSONArray("images").length() == 0, "CONTEXT_MEDIA_UNSUPPORTED")
+        requireStore(audio.length() <= 12, "CONTEXT_MEDIA_UNSUPPORTED")
+        val members = mutableMapOf<String, ContextWav>()
+        for (i in 0 until audio.length()) {
+            val asset = audio.getJSONObject(i)
+            val handle = opaque(asset.getString("handle"))
+            val length = asset.getLong("bytes")
+            requireStore(asset.opt("mimeType") == "audio/wav", "CONTEXT_MEDIA_UNSUPPORTED")
+            requireStore(length in 1..MaxContextWavBytes.toLong(), "CONTEXT_MEMBER_SIZE_UNSUPPORTED")
+            // Match the Store digest without changing the exact Core manifest or claim.
+            val member = ContextWav(handle, length.toInt(), asset.getString("sha256").lowercase())
+            val existing = members.putIfAbsent(handle, member)
+            requireStore(handle != manifestHandle && (existing == null || existing == member), "CONTEXT_ORIGINAL_CONFLICT")
+        }
+        return members.values.toList()
+    }
+
+    private inline fun <T> withContextPublication(effectJson: String, contextId: String, generation: Long,
+        usePublication: (ContextPublication) -> T): T {
         opaque(contextId)
         requireStore(effectJson.toByteArray().size <= 4 * 1024 * 1024, "INVALID_CONTEXT_EFFECT")
         val effect = JSONObject(effectJson)
@@ -711,40 +761,61 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val digest = hash(manifestBytes)
             requireStore(effect.opt("manifestSha256") == digest && manifest.opt("contextId") == contextId &&
                 manifest.opt("ownerId") == ownerId && same(JSONObject(manifestBytes.decodeToString()), manifest), "CONTEXT_BINDING_FAILED")
-            return transaction {
-                checkActive()
-                checkGeneration(generation)
-                requireCollectionReady()
-                requireStore(!contextRemoved(contextId), "SOURCE_REMOVED")
-                val saved = collectionRow("journal", contextId, contextId, generation)?.optJSONObject("state")
-                val claim = collectionRow("claim", id, contextId, generation)
-                requireStore(matchesCollection(saved, contextId) && claim?.opt("runId") == contextId &&
-                    same(claim.optJSONObject("effect"), effect) && same(saved?.optJSONObject("pending"), effect), "UNCLAIMED_CONTEXT")
-                val validation = processCore(obj("schemaVersion" to 1, "operation" to "collection_withhold_view", "state" to saved).toString())
-                requireStore(JSONObject(validation).opt("ok") == true, "INVALID_CONTEXT_STATE")
-                requireStore(manifest.getJSONArray("audio").length() == 0 && manifest.getJSONArray("images").length() == 0,
-                    "CONTEXT_MEDIA_UNSUPPORTED")
-
-                val handle = "context-$digest"
-                val descriptor = obj("sha256" to digest, "bytes" to manifestBytes.size, "availability" to "local", "handle" to handle)
-                val event = obj("type" to "command_completed", "effectId" to id, "success" to true, "receiptId" to handle)
-                val outcome = obj("effect" to effect, "event" to event)
-                val previous = collectionRow("outcome", id, contextId, generation)
-                val published = contextOriginalLocked(contextId, generation)
-                if (previous != null) {
-                    requireStore(same(previous, outcome) && same(published, descriptor), "CONTEXT_OUTCOME_CONFLICT")
-                    return@transaction canonical(event)
-                }
-                if (published == null) {
-                    requireStore(sourceMetadataLocked(contextId) == null, "CONTEXT_SOURCE_ALREADY_EXISTS")
-                    stage(contextId, handle, manifestBytes)
-                    put("context_manifest", contextId, contextId, 1, canonical(descriptor).encodeToByteArray())
-                } else requireStore(same(published, descriptor), "CONTEXT_ORIGINAL_CONFLICT")
-                put("outcome", id, contextId, 1, canonical(outcome).encodeToByteArray())
-                checkActive()
-                canonical(event)
-            }
+            val handle = "context-$digest"
+            val descriptor = obj("sha256" to digest, "bytes" to manifestBytes.size, "availability" to "local", "handle" to handle)
+            return usePublication(ContextPublication(contextId, generation, id, effect, manifestBytes, descriptor,
+                contextWavMembers(manifest, handle)))
         } finally { manifestBytes.fill(0) }
+    }
+
+    private fun requireContextWavLocked(contextId: String, generation: Long, member: ContextWav) {
+        val descriptor = obj("handle" to member.handle, "bytes" to member.bytes, "sha256" to member.sha)
+        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextWavBytes)
+        requireStore(mediaFile(media.handle).isFile, "CONTEXT_MEMBER_MISSING")
+        readOriginalLocked(contextId, media).fill(0)
+    }
+
+    private fun publishContext(publication: ContextPublication, processCore: (String) -> String, checkActive: () -> Unit,
+        files: Map<String, ByteArray>? = null): String? = transaction {
+        val (contextId, generation, id, effect, manifestBytes, descriptor, members) = publication
+        checkActive()
+        checkGeneration(generation)
+        requireCollectionReady()
+        requireStore(!contextRemoved(contextId), "SOURCE_REMOVED")
+        val saved = collectionRow("journal", contextId, contextId, generation)?.optJSONObject("state")
+        val claim = collectionRow("claim", id, contextId, generation)
+        requireStore(matchesCollection(saved, contextId) && claim?.opt("runId") == contextId &&
+            same(claim.optJSONObject("effect"), effect) && same(saved?.optJSONObject("pending"), effect), "UNCLAIMED_CONTEXT")
+        val validation = processCore(obj("schemaVersion" to 1, "operation" to "collection_withhold_view", "state" to saved).toString())
+        requireStore(JSONObject(validation).opt("ok") == true, "INVALID_CONTEXT_STATE")
+
+        val handle = descriptor.getString("handle")
+        val event = obj("type" to "command_completed", "effectId" to id, "success" to true, "receiptId" to handle)
+        val outcome = obj("effect" to effect, "event" to event)
+        val previous = collectionRow("outcome", id, contextId, generation)
+        val published = contextOriginalLocked(contextId, generation)
+        if (previous != null) requireStore(same(previous, outcome) && same(published, descriptor), "CONTEXT_OUTCOME_CONFLICT")
+        if (published == null) {
+            requireStore(sourceMetadataLocked(contextId) == null, "CONTEXT_SOURCE_ALREADY_EXISTS")
+            if (files == null && members.isNotEmpty()) return@transaction null
+            for (member in members) {
+                checkActive()
+                val staged = stored("media", member.handle)
+                if (staged == null) stage(contextId, member.handle, checkNotNull(files).getValue(member.handle))
+                else {
+                    requireStore(staged.getString("sourceId") == contextId, "ORIGINAL_CONFLICT")
+                    requireContextWavLocked(contextId, generation, member)
+                }
+            }
+            stage(contextId, handle, manifestBytes)
+            put("context_manifest", contextId, contextId, 1, canonical(descriptor).encodeToByteArray())
+        } else {
+            requireStore(same(published, descriptor), "CONTEXT_ORIGINAL_CONFLICT")
+            for (member in members) requireContextWavLocked(contextId, generation, member)
+        }
+        if (previous == null) put("outcome", id, contextId, 1, canonical(outcome).encodeToByteArray())
+        checkActive()
+        canonical(event)
     }
 
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,collection: Boolean): Any? = transaction {
@@ -793,8 +864,21 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             }
             "loadOutcome" -> {
                 val out=scoped("outcome",id) ?: return@transaction null
-                requireStore(saved!=null&&out.getJSONObject("effect").getString("id")==id&&out.getJSONObject("event").getString("effectId")==id,"FOREIGN_OUTCOME")
-                if(out.getJSONObject("effect").getString("kind")==input.getString("kind")) canonical(out.getJSONObject("event")) else null
+                val recordedEffect = out.getJSONObject("effect")
+                val recordedEvent = out.getJSONObject("event")
+                requireStore(saved!=null&&recordedEffect.getString("id")==id&&recordedEvent.getString("effectId")==id,"FOREIGN_OUTCOME")
+                val kind = recordedEffect.getString("kind")
+                if (kind != input.getString("kind")) return@transaction null
+                if (collection && kind == "store_context" && recordedEvent.opt("type") == "command_completed" &&
+                    recordedEvent.opt("success") == true) {
+                    val descriptor = contextOriginalLocked(sourceId, generation) ?: throw StoreException("CONTEXT_ORIGINAL_MISSING")
+                    val handle = descriptor.getString("handle")
+                    requireStore(handle == recordedEvent.opt("receiptId") && descriptor.opt("sha256") == recordedEffect.opt("manifestSha256"),
+                        "CONTEXT_OUTCOME_CONFLICT")
+                    for (member in contextWavMembers(recordedEffect.getJSONObject("manifest"), handle))
+                        requireContextWavLocked(sourceId, generation, member)
+                }
+                canonical(recordedEvent)
             }
             else -> throw StoreException("UNSUPPORTED_JOURNAL_OPERATION")
         }
