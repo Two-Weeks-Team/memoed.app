@@ -384,6 +384,16 @@ class RecoveryTests : InstrumentationTestCase() {
             val plainSelection = findWav(store, ordinary)
             assertWavUnavailable(store.openContextWavOriginal(plainSelection.first, plainSelection.second, ::core, ::originalCore), "unverified_anchor")
 
+            // The Store accepts the WAV only when audio_gate counts exactly 16 samples per millisecond of the interval.
+            for (gate in listOf("""{"schemaVersion":1,"ok":true,"result":{"sampleCount":3999}}""",
+                    """{"schemaVersion":1,"ok":false,"error":{"code":"invalid_audio"}}""")) {
+                var inspected: ByteArray? = null
+                val rejected = store.openContextWavOriginal(access, card, ::core) { request, bytes ->
+                    if (JSONObject(request).getString("operation") == "audio_gate") { inspected = bytes; gate } else originalCore(request, bytes)
+                }
+                assertWavUnavailable(rejected, "unverified_anchor")
+                assertTrue(inspected!!.all { it == 0.toByte() })
+            }
             assertWavUnavailable(store.openContextWavOriginal(JSONObject(access).put("generation", store.generation() + 1).toString(), card, ::core, ::originalCore), "stale")
             assertWavUnavailable(store.openContextWavOriginal(JSONObject(access).put("ownerId", "foreign-owner").toString(), card, ::core, ::originalCore), "denied")
 
@@ -406,7 +416,7 @@ class RecoveryTests : InstrumentationTestCase() {
             assertTrue(store.openContextWavOriginal(corrected.first, corrected.second, ::core, ::originalCore).original!!.contentEquals(wav))
             runMediaSource(store, JSONObject(store.source("context-wav-exact")!!), "delete")
             assertWavUnavailable(store.openContextWavOriginal(corrected.first, corrected.second, ::core, ::originalCore), "denied")
-            println("ANDROID_CONTEXT_WAV_OPEN api=${android.os.Build.VERSION.SDK_INT} exact [$start,$end) 4000 samples; gap/partial/short/ordinary/stale/denied/peer correction/delete PASS")
+            println("ANDROID_CONTEXT_WAV_OPEN api=${android.os.Build.VERSION.SDK_INT} exact [$start,$end) 4000 samples; Core-rejected gap/partial/short intervals, ordinary staging, sample-count mismatch, stale, denied, peer correction and delete PASS")
         }
     }
 

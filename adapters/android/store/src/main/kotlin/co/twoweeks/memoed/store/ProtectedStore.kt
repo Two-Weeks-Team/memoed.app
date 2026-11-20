@@ -791,9 +791,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         processOriginal: (String, ByteArray) -> String): ContextWavResolution {
         val selection = parseOriginalRequest(access, card)
         var selected: SelectedContextWav? = null
-        val first = withCurrentOriginal(selection, processCore, { it }) { current ->
-            selectContextWavLocked(selection, current, processOriginal).also { selected = it.second }.first
-        }
+        val first = try {
+            withCurrentOriginal(selection, processCore, { it }) { current ->
+                selectContextWavLocked(selection, current, processOriginal).also { selected = it.second }.first
+            }
+        } catch (error: Throwable) { selected?.bytes?.fill(0); throw error }
         val chosen = selected ?: return ContextWavResolution(first)
         var returned = false
         try {
