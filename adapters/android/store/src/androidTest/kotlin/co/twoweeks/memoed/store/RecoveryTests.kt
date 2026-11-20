@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import example.memoed.MemoedCore
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -14,6 +16,9 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.util.UUID
 import javax.crypto.SecretKey
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 import java.security.KeyStore as JavaKeyStore
 
 @Suppress("DEPRECATION")
@@ -97,69 +102,86 @@ class RecoveryTests : InstrumentationTestCase() {
     private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
         .bufferedReader().use { it.readText() })
 
-    fun testProtectedCollectionManifestNeedsAnExactClaim() = withCase { context ->
-        val id = "protected-event-context"
-        val domain = "fixture-context-clock"
-        val target = "fixture-window"
+    private fun prepareCollectionStore(store: ProtectedStore, id: String, domain: String, target: String,
+        wav: ByteArray? = null): Pair<Long, JSONObject> {
         val spec = obj("runId" to id, "ownerId" to "owner-synthetic", "clockDomain" to domain,
             "pressedAtMs" to 1000, "stopAtMs" to 10000, "scopeDigest" to "fixture-input-only",
-            "permissionEpoch" to 9, "targets" to JSONArray(listOf(target)), "audioAllowed" to false,
+            "permissionEpoch" to 9, "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null),
             "imagesAllowed" to false, "eventsAllowed" to true)
         fun execute(operation: String, request: JSONObject): JSONObject {
             val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", "collection_$operation").put("clockDomain", domain).toString()))
             assertTrue(response.toString(), response.getBoolean("ok"))
             return response.getJSONObject("result")
         }
-        val (effect, outcome) = fixtureStore(context).use { store ->
-            store.recover(authority())
-            val journal = store.collectionJournal(id, store.generation())
-            var state = execute("begin", obj("spec" to spec))
-            assertTrue(journal.commit(0, state.toString()))
-            fun revision() = state.getJSONObject("state").getLong("revision")
-            var now = 2000
-            fun change(operation: String, event: JSONObject? = null) {
-                val expected = revision()
-                val authority = obj("ownerId" to store.ownerId, "scopeDigest" to "fixture-input-only", "permissionEpoch" to 9,
-                    "targets" to JSONArray(listOf(target)), "audioAllowed" to false, "imagesAllowed" to false, "eventsAllowed" to true,
-                    "observedAtMs" to now, "revoked" to false)
-                val request = obj("state" to state.getJSONObject("state"), "expectedRevision" to expected, "nowMs" to now, "authority" to authority)
-                if (event != null) request.put("event", event)
-                state = execute(operation, request)
-                if (revision() != expected) assertTrue(journal.commit(expected, state.toString()))
-            }
-            fun command(kind: String) {
-                change("prepare_effect")
-                val effect = state.getJSONObject("effect")
-                val effectId = effect.getString("id")
-                assertEquals(kind, effect.getString("kind"))
-                assertTrue(journal.claim(effectId, revision()))
-                val receipt = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to "synthetic-$kind")
-                journal.recordOutcome(effect.toString(), receipt.toString())
-                change("advance", receipt)
-            }
-            change("advance", obj("type" to "tick"))
-            command("start_acquisition")
-            for ((action, at) in listOf("down" to 2150, "up" to 2200)) {
-                now = at
-                change("advance", obj("type" to "input_observed", "input" to obj("eventId" to "fixture-$action",
-                    "gestureId" to "fixture-gesture", "action" to action, "routing" to "pass_through", "targetId" to target,
-                    "x" to -12, "y" to 34, "coordinateSpace" to "fixture-window-px", "timing" to obj(
-                        "rawClockDomain" to domain, "rawTicks" to (at - 1).toString(), "rawUnit" to "ms", "mappingId" to "fixture-map",
-                        "mappedClockDomain" to domain, "verified" to true, "lowerMs" to at - 1, "upperMs" to at - 1))))
-            }
-            now = 3000
-            change("advance", obj("type" to "release"))
-            command("stop_acquisition")
+        val journal = store.collectionJournal(id, store.generation())
+        var state = execute("begin", obj("spec" to spec))
+        assertTrue(journal.commit(0, state.toString()))
+        fun revision() = state.getJSONObject("state").getLong("revision")
+        var now = 2000
+        fun change(operation: String, event: JSONObject? = null) {
+            val expected = revision()
+            val authority = obj("ownerId" to store.ownerId, "scopeDigest" to "fixture-input-only", "permissionEpoch" to 9,
+                "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null), "imagesAllowed" to false, "eventsAllowed" to true,
+                "observedAtMs" to now, "revoked" to false)
+            val request = obj("state" to state.getJSONObject("state"), "expectedRevision" to expected, "nowMs" to now, "authority" to authority)
+            if (event != null) request.put("event", event)
+            state = execute(operation, request)
+            if (revision() != expected) assertTrue(journal.commit(expected, state.toString()))
+        }
+        fun command(kind: String): String {
             change("prepare_effect")
             val effect = state.getJSONObject("effect")
             val effectId = effect.getString("id")
-            assertEquals("store_context", effect.getString("kind"))
+            assertEquals(kind, effect.getString("kind"))
+            assertTrue(journal.claim(effectId, revision()))
+            val receipt = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to "synthetic-$kind")
+            journal.recordOutcome(effect.toString(), receipt.toString())
+            change("advance", receipt)
+            return effectId
+        }
+        change("advance", obj("type" to "tick"))
+        val start = command("start_acquisition")
+        for ((action, at) in listOf("down" to 2150, "up" to 2200)) {
+            now = at
+            change("advance", obj("type" to "input_observed", "input" to obj("eventId" to "fixture-$action",
+                "gestureId" to "fixture-gesture", "action" to action, "routing" to "pass_through", "targetId" to target,
+                "x" to -12, "y" to 34, "coordinateSpace" to "fixture-window-px", "timing" to obj(
+                    "rawClockDomain" to domain, "rawTicks" to (at - 1).toString(), "rawUnit" to "ms", "mappingId" to "fixture-map",
+                    "mappedClockDomain" to domain, "verified" to true, "lowerMs" to at - 1, "upperMs" to at - 1))))
+        }
+        if (wav != null) {
+            now = 2330
+            val timing = obj("rawClockDomain" to domain, "rawTicks" to "2075", "rawUnit" to "ms",
+                "mappingId" to "fixture-wav-map", "mappedClockDomain" to domain, "verified" to true,
+                "lowerMs" to 2075, "upperMs" to 2325)
+            val asset = obj("assetId" to "fixture-wav", "handle" to "protected-wav", "sha256" to hash(wav),
+                "bytes" to wav.size, "mimeType" to "audio/wav", "timing" to timing)
+            change("advance", obj("type" to "audio_received", "startEffectId" to start, "asset" to asset))
+        }
+        now = 3000
+        change("advance", obj("type" to "release"))
+        command("stop_acquisition")
+        change("prepare_effect")
+        val effect = state.getJSONObject("effect")
+        assertEquals("store_context", effect.getString("kind"))
+        return revision() to effect
+    }
+
+    fun testProtectedCollectionManifestNeedsAnExactClaim() = withCase { context ->
+        val id = "protected-event-context"
+        val domain = "fixture-context-clock"
+        val target = "fixture-window"
+        val (effect, outcome) = fixtureStore(context).use { store ->
+            store.recover(authority())
+            val journal = store.collectionJournal(id, store.generation())
+            val (revision, effect) = prepareCollectionStore(store, id, domain, target)
+            val effectId = effect.getString("id")
             val raw = effect.getString("manifestJson").encodeToByteArray()
             val handle = "context-${hash(raw)}"
             store.putOriginal(id, handle, raw)
             assertNull(store.contextOriginal(id))
             expect("UNCLAIMED_CONTEXT") { store.storeContext(effect.toString(), id, store.generation(), ::core) }
-            assertTrue(journal.claim(effectId, revision()))
+            assertTrue(journal.claim(effectId, revision))
             val fake = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to handle)
             expect("CONTEXT_SUCCESS_NOT_ATOMIC") { journal.recordOutcome(effect.toString(), fake.toString()) }
             assertNull(journal.loadOutcome(effectId, "store_context"))
@@ -202,6 +224,74 @@ class RecoveryTests : InstrumentationTestCase() {
             assertNull(store.stagedOriginal(handle))
             assertEquals("denied", JSONObject(store.openContextEventOriginal(access, card, ::core)).getJSONObject("result").getString("status"))
             expect("SOURCE_REMOVED") { journal.loadOutcome(effect.getString("id"), "store_context") }
+        }
+    }
+
+    private fun syntheticCollectionWav(): ByteArray = ByteBuffer.allocate(8_044).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".encodeToByteArray())
+        putInt(8_036)
+        put("WAVEfmt ".encodeToByteArray())
+        putInt(16)
+        putShort(1)
+        putShort(1)
+        putInt(16_000)
+        putInt(32_000)
+        putShort(2)
+        putShort(16)
+        put("data".encodeToByteArray())
+        putInt(8_000)
+        repeat(4_000) { putShort(if (it % 32 < 16) 10_000 else -10_000) }
+    }.array()
+
+    fun testProtectedCollectionWavNeedsExactClaimAndMember() = withCase { context ->
+        val id = "protected-wav-context"
+        val wav = syntheticCollectionWav()
+        val (effect, outcome) = fixtureStore(context).use { store ->
+            store.recover(authority())
+            val generation = store.generation()
+            val journal = store.collectionJournal(id, generation)
+            val (revision, effect) = prepareCollectionStore(store, id, "fixture-context-clock", "fixture-window", wav)
+            val effectId = effect.getString("id")
+            var loads = 0
+            fun publish(supplied: ByteArray?): String {
+                val action: suspend () -> String = {
+                    store.storeContext(effect.toString(), id, generation, ::core, {}) { handle ->
+                        assertEquals("protected-wav", handle)
+                        loads++
+                        supplied
+                    }
+                }
+                var result: Result<String>? = null
+                action.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+                return checkNotNull(result).getOrThrow()
+            }
+            expect("UNCLAIMED_CONTEXT") { publish(wav) }
+            assertEquals(0, loads)
+            assertTrue(journal.claim(effectId, revision))
+            expect("CONTEXT_MEMBER_MISSING") { publish(null) }
+            expect("CONTEXT_MEMBER_MISMATCH") { publish(wav.copyOf(8_043)) }
+            expect("CONTEXT_MEMBER_MISMATCH") { publish(wav.copyOf().apply { this[44] = 0 }) }
+            assertNull(store.stagedOriginal("protected-wav"))
+            assertNull(store.contextOriginal(id))
+            assertNull(journal.loadOutcome(effectId, "store_context"))
+            val outcome = publish(wav)
+            assertEquals(outcome, publish(null))
+            assertEquals(4, loads)
+            assertEquals(outcome, journal.loadOutcome(effectId, "store_context"))
+            assertTrue(store.stagedOriginal("protected-wav")!!.contentEquals(wav))
+            effect to outcome
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val journal = store.collectionJournal(id, store.generation())
+            val effectId = effect.getString("id")
+            assertEquals(outcome, journal.loadOutcome(effectId, "store_context"))
+            val descriptor = JSONObject(store.contextOriginal(id)!!)
+            assertTrue(store.stagedOriginal(descriptor.getString("handle"))!!
+                .contentEquals(effect.getString("manifestJson").encodeToByteArray()))
+            assertTrue(store.stagedOriginal("protected-wav")!!.contentEquals(wav))
+            assertTrue(File(store.root, "Media/${hash("protected-wav".encodeToByteArray())}.blob").delete())
+            expect("CONTEXT_MEMBER_MISSING") { journal.loadOutcome(effectId, "store_context") }
         }
     }
 
