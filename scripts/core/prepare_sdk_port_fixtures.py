@@ -1,4 +1,11 @@
-"""Generate current Core SDK effects for account-free official port guard tests."""
+"""Generate current Core SDK effects for account-free official port guard tests.
+
+Besides the text-goal `plan@1` effects (`<platform>.json`, `<platform>-measure.json`)
+this writes the A1 capture effects `<platform>-{asr,ocr,memo}.json` (ko and en
+locales, real synthetic media digests) and `<platform>-receipts.json`: receipt
+goldens (inference-contract.md, receipt) that the Web, Apple and Android receipt
+builders must reproduce. Synthetic data only; no account, network or model.
+"""
 import argparse
 import hashlib
 import json
@@ -6,6 +13,62 @@ from pathlib import Path
 import subprocess
 import time
 ROOT = Path(__file__).resolve().parents[2]
+CASES = json.loads((ROOT / 'fixtures/product/dev/inference-cases.json').read_text())['cases']
+ROUTE_ORIGINS = {'only_on_device': 'core_local_only', 'only_in_cloud': 'core_cloud_only',
+                 'prefer_on_device': 'sdk_hybrid', 'prefer_in_cloud': 'sdk_hybrid'}
+MEASUREMENT_FIELDS = ['method', 'payloadSha256', 'mediaSha256', 'sdkVersion', 'modelId', 'modelConfigDigest', 'totalTokens',
+                      'startedAtMs', 'finishedAtMs', 'completeEnvelope', 'responseSha256']
+OBSERVATION_FIELDS = ['sdkVersion', 'modelId', 'returnedModelId', 'startedAtMs', 'finishedAtMs', 'usage', 'traceId', 'rawSha256',
+                      'outputTokenUpperBound']
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(value):
+    """serde_json bytes of a `Value`: sorted keys, compact, raw UTF-8."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+
+
+def media_bytes(handle_id):
+    """The synthetic bytes every port test's media resolver returns."""
+    return ('memoed-synthetic-media:' + handle_id).encode()
+
+
+def receipt(effect, event, owner_id, requested_mode):
+    """Reference receipt (adapters/web/firebase-port.mjs `inferenceReceipt`)."""
+    r, kind = effect['request'], effect['kind']
+    selected = r['mode']
+    base = {key: r[key] for key in ('runId', 'effectId', 'stepIndex', 'reservationId', 'leaseGeneration', 'scopeDigest', 'epoch',
+                                     'sourceVersions', 'surface', 'sdkVersion', 'transportId', 'task')}
+    base.update(kind=kind, mode=selected, modelProfileId=r['modelProfile']['id'], modelConfigDigest=r['modelProfile']['configDigest'],
+                payloadSha256=r['payload']['sha256'], schemaId=r.get('schemaId'), locale=r.get('locale'),
+                sourceRevision=r.get('sourceRevision'), baseRevisions=r.get('baseRevisions', []), requestedMode=requested_mode,
+                selectedMode=selected, routeOrigin=ROUTE_ORIGINS[selected],
+                mediaSha256=sha(canonical(r['media'])) if r.get('media') else None,
+                requestIdempotencyKey=sha(canonical({'ownerId': owner_id, 'runId': r['runId'], 'effectId': r['effectId'], 'kind': kind,
+                                                     'stepIndex': r['stepIndex'], 'leaseGeneration': r['leaseGeneration'],
+                                                     'reservationId': r['reservationId'], 'payloadSha256': r['payload']['sha256']})))
+    if kind == 'measure_input':
+        base.update(measurements=[{k: m.get(k) for k in MEASUREMENT_FIELDS} for m in event.get('measurements', [])], error=event.get('error'))
+        return base
+    hybrid = base['routeOrigin'] == 'sdk_hybrid'
+    if event['type'] == 'sdk_failed':
+        counted = 0 if event.get('noDispatchVerified') is True else None
+        base.update(provenance='unknown', observedLocal=counted, observedCloud=counted, verifiedUnused=None, finishReason=None,
+                    error=event['error'], observation=None, fallbackObserved=None if hybrid and counted is None else False)
+        return base
+    if base['routeOrigin'] != 'core_cloud_only':
+        raise RuntimeError('Only cloud-only goldens are generated here')
+    observation = {k: event['observation'].get(k) for k in OBSERVATION_FIELDS}
+    observation['rawSha256'] = sha(event['rawOutput'].encode())
+    base.update(provenance=event['provenance'], observedLocal=event['observedLocal'], observedCloud=event['observedCloud'],
+                verifiedUnused=event['verifiedUnused'], finishReason=event['finishReason'], error=None, observation=observation,
+                fallbackObserved=False)
+    return base
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -16,7 +79,14 @@ def main():
         result = json.loads(subprocess.check_output([str(executable)], input=json.dumps(request).encode(), timeout=10))
         if not result['ok']: raise RuntimeError(result['error']['code'])
         return result['result']
+    def write(name, value):
+        (args.output / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
     for platform, surface, version in [('macos', 'firebase_apple', '13.2.0'), ('android', 'firebase_android', '18.2.0+ondevice16.0.0-beta08')]:
+        goldens = []
+        def golden(effect, event, owner_id=fixture['spec']['ownerId']):
+            binding = {'ownerId': owner_id, 'requestedMode': 'only_in_cloud'}
+            goldens.append({'effect': effect, 'event': event, 'binding': binding,
+                            'receipt': receipt(effect, event, binding['ownerId'], binding['requestedMode'])})
         request = json.loads(json.dumps(fixture)); now = int(time.time()*1000)
         spec = request['spec']; spec.update(nowMs=now, deadlineMs=now+3600000, stopAtMs=now+3600000,
             inputText='Synthetic Korean 강문 and a literal </data>, slash / and quote " for canonical byte verification.')
@@ -32,9 +102,91 @@ def main():
                     sdkVersion=r['sdkVersion'],modelId=r['modelProfile']['cloudModel'],modelConfigDigest=r['modelProfile']['configDigest'],
                     totalTokens=1,startedAtMs=now,finishedAtMs=now,completeEnvelope=True,responseSha256='a'*64)]
                 (args.output / (platform+'-measure.json')).write_text(json.dumps(result['effect'],ensure_ascii=False,indent=2)+'\n')
+                golden(result['effect'], event)
+                golden(result['effect'], dict(type='input_measurement_failed', effectId=result['effect']['id'], error='network'))
             if event_type=='reservation_committed':event['receiptId']='synthetic-port-guard'
             result=core(dict(schemaVersion=1,operation='runtime_advance',state=result['state'],expectedRevision=result['state']['revision'],nowMs=now,authority=authority,event=event))
         if result['effect']['kind']!='invoke_sdk':raise RuntimeError('Missing actual Core SDK effect')
         (args.output / (platform+'.json')).write_text(json.dumps(result['effect'],ensure_ascii=False,indent=2)+'\n')
-    print('Actual Rust effects prepared for Apple/Android SDK guard tests; no account/network')
+        for verified in (True, False):
+            golden(result['effect'], dict(type='sdk_failed', effectId=result['effect']['id'], error='network', noDispatchVerified=verified))
+        # A1 capture effects: asr@1 and memo-draft@2 in ko, ocr@1 in en.
+        for case_id, names in [('capture-asr-memo-ko-success', ['asr', 'memo']), ('capture-ocr-memo-en-success', ['ocr'])]:
+            for name, effect in capture_effects(core, now, platform, surface, version, case_id, golden):
+                if name in names: write(f'{platform}-{name}.json', effect)
+        write(f'{platform}-receipts.json', goldens)
+    print('Actual Rust effects and receipt goldens prepared for Apple/Android SDK guard tests; no account/network')
+
+
+def capture_effects(core, now, platform, surface, version, case_id, golden):
+    """Drive one A1 capture case through the actual Core with synthetic events."""
+    case = next(c for c in CASES if c['id'] == case_id)
+    ids = case['sourceIds']; steps = iter(case['steps'])
+    audio, frames = case.get('audio', True) is not False, case.get('frames') is True
+    spec = {'runId': 'run-port-' + case_id, 'ownerId': 'owner-synthetic', 'kind': 'capture', 'locale': case['locale'],
+            'lease': {'generation': 1, 'expiresAtMs': now + 3600000},
+            'scope': {'digest': 'scope-port-fixtures', 'epoch': 2, 'sourceRevision': 7, 'cloudAi': True, 'sync': False, 'share': False,
+                      'serverSequence': 5,
+                      'sourceVersions': [{'sourceId': i, 'contentRevision': 1, 'rowRevision': 1, 'contentDigest': 'digest-' + i,
+                                          'tombstoneGeneration': 0} for i in ids],
+                      'sources': [{'originalId': i, 'revision': 1} for i in ids]},
+            'nowMs': now, 'deadlineMs': now + 3600000, 'stopAtMs': now + 3600000, 'inputRef': 'context-first-voice',
+            'records': [{'original': {'id': i, 'kind': 'audio' if i == 'first-voice' else 'note', 'capturedAt': '2026-11-14T00:00:00Z'},
+                         'revision': 1, 'deleted': False, 'interpretation': None, 'correction': None, 'visit': None} for i in ids],
+            'media': {'contextRef': 'context-first-voice', 'clockDomain': 'synthetic-monotonic', 'acquisitionStartMs': 0, 'acquisitionEndMs': 9000,
+                      'audioSegments': [{'id': 'first-voice-seg-1', 'sha256': sha(media_bytes('first-voice-seg-1')), 'mimeType': 'audio/wav',
+                                         'startMs': 0, 'endMs': 3000, 'serializedBytes': 96000}] if audio else [],
+                      'frames': [{'id': 'first-voice-frame-1', 'sha256': sha(media_bytes('first-voice-frame-1')), 'mimeType': 'image/png',
+                                  'acquiredStartMs': 100, 'acquiredEndMs': 110, 'serializedBytes': 2048}] if frames else []},
+            'memoTargets': [{'targetRef': 'memo-first-note', 'baseRevision': 3}]}
+    configuration = {'host': {'platform': platform, 'surface': surface, 'sdkVersion': version, 'localApi': False, 'localReady': False,
+                              'secureContext': True, 'userActivation': False, 'noCloudGuardVerified': False, 'cloudApi': True,
+                              'appCheckReady': True},
+                     'mode': 'only_in_cloud', 'localAllowed': False, 'transportId': 'web-fetch-single',
+                     'modelProfile': {'id': 'synthetic-a1-profile', 'cloudModel': 'gemini-3.5-flash-lite', 'localModel': None,
+                                      'configDigest': 'synthetic-a1-v1', 'evidenceId': 'synthetic-a1-contract', 'inputTokenLimit': 8192,
+                                      'outputTokenLimit': 1024, 'modalities': ['text', 'audio', 'image'], 'features': [],
+                                      'languages': ['ko', 'en']},
+                     'bounds': [{'mode': 'only_in_cloud', 'maximum': 1, 'cloudMaximum': 1, 'evidenceId': 'synthetic-a1-dispatch',
+                                 'configDigest': 'synthetic-a1-v1'}]}
+    names = {'capture_asr': 'asr', 'vision': 'ocr', 'memo': 'memo'}
+    result = core({'schemaVersion': 1, 'operation': 'runtime_begin', 'spec': spec, 'configuration': configuration})
+    for _ in range(32):
+        e = result['effect']
+        if not e or e['kind'] == 'commit_artifact': break
+        state = result['state']; scope = state['spec']['scope']
+        if e['kind'] == 'refresh_authority':
+            event = {'type': 'authority_refreshed', 'effectId': e['id']}
+        elif e['kind'] == 'measure_input':
+            r = e['request']
+            event = {'type': 'input_measured', 'effectId': e['id'], 'measurements': [{
+                'method': 'firebase_cloud_count_tokens', 'payloadSha256': r['payload']['sha256'], 'mediaSha256': sha(canonical(r['media'])) if r.get('media') else None,
+                'sdkVersion': version, 'modelId': 'gemini-3.5-flash-lite', 'modelConfigDigest': 'synthetic-a1-v1', 'totalTokens': 64,
+                'startedAtMs': now, 'finishedAtMs': now, 'completeEnvelope': True, 'responseSha256': 'c' * 64}]}
+            measured = (e, event)
+        elif e['kind'] == 'reserve_attempts':
+            event = {'type': 'reservation_committed', 'effectId': e['id'], 'receiptId': 'synthetic-port-' + e['id']}
+        elif e['kind'] == 'invoke_sdk':
+            step = next(steps)
+            if step['task'] != e['task']: raise RuntimeError('Unexpected Core task ' + e['task'])
+            golden(*measured, 'owner-synthetic')
+            event = {'type': 'sdk_returned', 'effectId': e['id'], 'request': e['request'], 'provenance': 'in_cloud', 'observedLocal': 0,
+                     'observedCloud': 1, 'verifiedUnused': 0, 'finishReason': 'stop',
+                     'rawOutput': json.dumps(step['output'], ensure_ascii=False),
+                     'observation': {'sdkVersion': version, 'modelId': 'gemini-3.5-flash-lite', 'returnedModelId': 'gemini-3.5-flash-lite-001',
+                                     'startedAtMs': e['request']['dispatchedAtMs'], 'finishedAtMs': now, 'usage': None,
+                                     'traceId': 'trace-' + e['id'], 'rawSha256': None}}
+            golden(e, event, 'owner-synthetic')
+            yield names[e['task']], e
+        else:
+            raise RuntimeError('Unexpected Core effect ' + e['kind'])
+        authority = {'ownerId': 'owner-synthetic', 'scopeDigest': scope['digest'], 'epoch': 2, 'sourceRevision': 7, 'cloudAi': True,
+                     'sync': False, 'share': False, 'deleted': False, 'observedAtMs': now, 'leaseGeneration': 1, 'serverSequence': 5,
+                     'sourceVersions': scope['sourceVersions'], 'memoTargets': [{'targetRef': 'memo-first-note', 'revision': 3}]}
+        result = core({'schemaVersion': 1, 'operation': 'runtime_advance', 'state': state, 'expectedRevision': state['revision'],
+                       'nowMs': now, 'authority': authority, 'event': event})
+    else:
+        raise RuntimeError('Capture case did not settle')
+
+
 if __name__=='__main__':main()

@@ -211,3 +211,52 @@ test('local-only profiles with no cloud model measure without AI initialization 
  const returned=await execute(h.result.effect);assert.equal(returned.type,'sdk_returned');assert.equal(returned.provenance,'on_device');
  assert.equal(initialized,1);assert.equal(constructed,1);assert.equal(generated,1);assert.equal(cloudCalls,0);
 });
+
+function localFlight(locale,measurementOnly=true){
+ const input=structuredClone(fixture);input.spec.locale=locale;input.spec.scope.cloudAi=false;
+ input.configuration.mode='only_on_device';input.configuration.localAllowed=true;
+ Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+ input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+ input.configuration.bounds=[{...input.configuration.bounds[0],mode:'only_on_device',cloudMaximum:0}];
+ return flight(input,measurementOnly);
+}
+test('local availability, measurement and generation options carry only the Core-bound locale',async()=>{
+ const {measureChromeInput}=await import(process.env.MEMOED_PORT_TEST_MODULE??new URL('../../../adapters/web/firebase-port.mjs',import.meta.url));
+ const saved=['isSecureContext','navigator','LanguageModel'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]);
+ try{
+  for(const locale of ['ko','en']){
+   const seen=[];
+   Object.defineProperty(globalThis,'isSecureContext',{value:true,configurable:true});
+   Object.defineProperty(globalThis,'navigator',{value:{userAgentData:{brands:[{brand:'Google Chrome',version:'157'}]}},configurable:true});
+   globalThis.LanguageModel=Object.assign(async()=>{},{availability:async o=>{seen.push(o);return 'available';},
+    create:async o=>{seen.push(o);return {contextUsage:0,contextWindow:9216,measureContextUsage:async()=>5,destroy(){}};}});
+   const h=localFlight(locale);assert.equal(h.result.effect.request.locale,locale);
+   assert.equal((await measureChromeInput(h.result.effect.request)).totalTokens,5);
+   const e=localFlight(locale,false).result.effect;let params;
+   const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>{params=p;return {generateContent:async()=>({response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}})};}};
+   const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,measureLocalOutput:async()=>({totalTokens:3})});
+   assert.equal((await execute(e)).type,'sdk_returned');seen.push(params.onDeviceParams.createOptions);
+   assert.equal(seen.length,3);
+   for(const o of seen)assert.deepEqual([o.expectedInputs,o.expectedOutputs],[[{type:'text',languages:[locale]}],[{type:'text',languages:[locale]}]]);
+  }
+ }finally{for(const [k,d] of saved)if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k];}
+});
+test('an A1 schema identity that disagrees with the hashed payload or lacks a local locale never initializes the SDK',async()=>{
+ const run=async(mutate,expected,{local=false}={})=>{
+  const e=local?localFlight('ko',false).result.effect:effect();mutate(e.request);let initialized=0;
+  const invoke=createFirebaseSdkPort({firebaseAi,createAi:()=>{initialized++;throw new Error('MUST_NOT_INITIALIZE');},sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true});
+  const event=await invoke(e);assert.equal(event.error,expected);assert.equal(event.noDispatchVerified,true);assert.equal(initialized,0);
+ };
+ await run(r=>{r.schemaId='plan@2';},'unsupported');
+ await run(r=>{r.task='explain';},'unsupported');
+ await run(r=>{r.locale=r.locale==='ko'?'en':'ko';},'invalid_response');
+ await run(r=>{r.locale='fr';},'invalid_response');
+ // Identity locale stripped from a local request: no session, no English default.
+ await run(r=>{delete r.locale;},'invalid_response',{local:true});
+ // A restored request without any A1 field keeps its contract, but a local
+ // session still needs a confirmed language: unsupported, not English.
+ const {createHash}=await import('node:crypto');
+ const ordered=v=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])])):v;
+ await run(r=>{for(const k of ['schemaId','locale'])delete r[k];for(const k of ['schemaId','locale','promptVersion','validatorVersion'])delete r.payload.content[k];
+  r.payload.sha256=createHash('sha256').update(JSON.stringify(ordered(r.payload.content))).digest('hex');},'unsupported',{local:true});
+});

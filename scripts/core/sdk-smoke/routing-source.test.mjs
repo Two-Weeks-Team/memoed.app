@@ -46,3 +46,25 @@ test('ONLY_ON_DEVICE without Chrome adapter reaches cloud before checking mode; 
 test('unrelated errors do not silently fail over from cloud to local',async()=>{
  assert.deepEqual(await observe({mode:modes.PREFER_IN_CLOUD,cloudError:'safety'}),{trace:['cloud'],error:'safety'});
 });
+// The browser build's ChromeAdapter: the caller's createOptions (the Core
+// locale, adapters/web/firebase-port.mjs) are what availability is asked for.
+const browserPath = require.resolve('@firebase/ai').replace(/index\.node\.cjs\.js$/, 'esm/index.esm.js');
+const browserSource = readFileSync(browserPath, 'utf8');
+const adapterStart = browserSource.indexOf('class ChromeAdapterImpl {');
+const adapterEnd = browserSource.indexOf('\n}\n', adapterStart) + 2;
+assert.ok(adapterStart > 0 && adapterEnd > adapterStart, 'Pinned ChromeAdapter boundary missing; audit new SDK before adopting');
+const ChromeAdapter = vm.runInNewContext(`(${browserSource.substring(adapterStart, adapterEnd)})`, {
+ AIError, AIErrorCode:{API_NOT_ENABLED:'api-not-enabled',ERROR:'error'}, InferenceMode:modes,
+ Availability:{UNAVAILABLE:'unavailable',DOWNLOADABLE:'downloadable',DOWNLOADING:'downloading',AVAILABLE:'available'},
+ logger:{debug(){}}, defaultExpectedInputs:[{type:'text',languages:['en']}], defaultExpectedOutputs:[{type:'text',languages:['en']}]
+});
+test('ONLY_ON_DEVICE asks availability for exactly the caller locale and refuses an unavailable one before any session',async()=>{
+ for (const locale of ['ko','en']) {
+  const asked=[];let created=0;
+  const createOptions={expectedInputs:[{type:'text',languages:[locale]}],expectedOutputs:[{type:'text',languages:[locale]}]};
+  const provider={availability:async o=>{asked.push(o);return 'unavailable';},create:async()=>{created++;}};
+  const adapter=new ChromeAdapter(provider,modes.ONLY_ON_DEVICE,{createOptions});
+  await assert.rejects(adapter.isAvailable({}),e=>e.code==='api-not-enabled');
+  assert.deepEqual(asked,[createOptions]);assert.equal(created,0);
+ }
+});
