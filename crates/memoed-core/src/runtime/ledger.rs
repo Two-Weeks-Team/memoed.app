@@ -237,20 +237,7 @@ impl RunState {
         if records.iter().any(|o| o.event_sha256 == sha256) {
             return Ok(Redelivery::Unchanged);
         }
-        let charged_unknown = match records.as_slice() {
-            [] => {
-                trace.observation.is_none()
-                    && trace.error == Some(SdkFailure::Unknown)
-                    && trace.verified_unused == 0
-            }
-            [applied] => {
-                applied.applied
-                    && applied.error == Some(SdkFailure::Unknown)
-                    && !applied.no_dispatch_verified
-            }
-            _ => false,
-        };
-        if !charged_unknown {
+        if !charged_unknown(trace, &records) {
             return Err(ErrorCode::InvalidState.into());
         }
         // Recording now would bump the revision under a live outbox id. The
@@ -262,22 +249,35 @@ impl RunState {
             Redelivery::Late
         })
     }
-    /// Effects whose late outcome Core still records (`RecoveryKind::InvokeSdk`).
-    pub(super) fn late_sdk_effects(&self) -> Vec<String> {
+    /// Effects whose late outcome Core still records (`RecoveryKind::InvokeSdk`)
+    /// and the event types a host may apply for each. A call interrupted by
+    /// cancellation or expiry takes any outcome. A call closed by an applied
+    /// UNKNOWN takes only a returned result: the UNKNOWN failure the host
+    /// journaled itself is never offered again, so a recovery pump cannot loop
+    /// on an outcome Core already holds.
+    pub(super) fn late_sdk_effects(&self) -> Vec<(String, &'static [&'static str])> {
         if self.pending.is_some() {
             return vec![];
         }
-        let mut out = Vec::<String>::new();
+        let mut out = Vec::<(String, &'static [&'static str])>::new();
         for t in &self.traces {
             let id = &t.request.effect_id;
-            if t.observation.is_none()
-                && t.error == Some(SdkFailure::Unknown)
-                && t.verified_unused == 0
-                && !self.sdk_outcomes.iter().any(|o| o.effect_id == *id)
-                && !out.contains(id)
-            {
-                out.push(id.clone());
+            let records = self
+                .sdk_outcomes
+                .iter()
+                .filter(|o| o.effect_id == *id)
+                .collect::<Vec<_>>();
+            if out.iter().any(|(o, _)| o == id) || !charged_unknown(t, &records) {
+                continue;
             }
+            out.push((
+                id.clone(),
+                if records.is_empty() {
+                    &["sdk_returned", "sdk_completed", "sdk_failed"]
+                } else {
+                    &["sdk_returned", "sdk_completed"]
+                },
+            ));
         }
         out
     }
@@ -352,3 +352,21 @@ impl RunState {
 }
 /// Fourteen dispatches, each with one applied and one late outcome.
 const MAX_SDK_OUTCOMES: usize = 28;
+/// Whether a dispatched call can still gain its one late outcome: it was
+/// charged UNKNOWN, either interrupted with no outcome (`[]`) or closed by an
+/// applied UNKNOWN failure that did not verify non-dispatch (`[applied]`).
+fn charged_unknown(trace: &InferenceTrace, records: &[&SdkOutcomeRecord]) -> bool {
+    match records {
+        [] => {
+            trace.observation.is_none()
+                && trace.error == Some(SdkFailure::Unknown)
+                && trace.verified_unused == 0
+        }
+        [applied] => {
+            applied.applied
+                && applied.error == Some(SdkFailure::Unknown)
+                && !applied.no_dispatch_verified
+        }
+        _ => false,
+    }
+}

@@ -4921,10 +4921,23 @@ fn a3_a_rerequest_or_recovery_cannot_reset_the_goal_budget_deadline_or_lease() {
     let s = &plan["result"]["state"];
     assert_eq!(s["ledger"]["limit"], 2);
     assert_eq!(s["ledger"]["committed"], 1);
-    // A readiness flag may differ between deliveries; the run keeps its spec.
-    let mut again = redelivery();
-    again["policies"][0]["host"]["userActivation"] = json!(true);
-    let resumed = redeliver(s, &again, 1400);
+    // Host readiness and the derived remaining counters may differ between
+    // deliveries; the run keeps its stored spec and ledger either way.
+    for (path, value) in [
+        ("/policies/0/host/localReady", json!(false)),
+        ("/policies/1/host/userActivation", json!(false)),
+        ("/policies/0/remainingGoalAttempts", json!(1)),
+        ("/policies/1/remainingStageAttempts", json!(2)),
+    ] {
+        let mut tolerated = redelivery();
+        assert_ne!(tolerated.pointer(path), Some(&value), "{path} must differ");
+        *tolerated.pointer_mut(path).unwrap() = value;
+        let v = redeliver(s, &tolerated, 1400);
+        assert_eq!(v["ok"], true, "{path}: {v}");
+        assert_eq!(v["result"]["state"]["spec"], s["spec"], "{path}");
+        assert_eq!(v["result"]["state"]["ledger"], s["ledger"], "{path}");
+    }
+    let resumed = redeliver(s, &redelivery(), 1400);
     assert_eq!(resumed["ok"], true, "{resumed}");
     let t = &resumed["result"]["state"];
     assert_eq!(resumed["result"]["view"]["runId"], "run-1");
@@ -5239,4 +5252,172 @@ fn a3_redelivery_restart_and_duplicate_outcomes_never_execute_or_apply_twice() {
     assert_ne!(restarted["result"]["effect"]["id"], invoke["id"]);
     assert_eq!(restarted["result"]["effect"]["kind"], "refresh_authority");
     assert_eq!(restarted["result"]["state"]["ledger"]["logicalCalls"], 1);
+}
+#[test]
+fn a3_redelivered_records_bind_the_original_not_only_its_id_and_revision() {
+    let mut keyed = scoped_spec();
+    keyed["spec"]["requestKey"] = json!("goal-1");
+    let r = run(&keyed);
+    let s = &r["result"]["state"];
+    let mut same = keyed["spec"].clone();
+    same["runId"] = json!("run-2");
+    assert_eq!(redeliver(s, &same, 1100)["ok"], true);
+    for (path, value) in [
+        (
+            "/records/0/original/capturedAt",
+            json!("2026-11-15T00:00:00Z"),
+        ),
+        ("/records/1/original/kind", json!("audio")),
+    ] {
+        let mut changed = same.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let v = redeliver(s, &changed, 1100);
+        assert_eq!(v["error"]["code"], "invalid_state", "{path}: {v}");
+    }
+}
+#[test]
+fn a3_an_applied_unknown_offers_only_one_returned_late_result() {
+    let r = keyed_in_flight();
+    let id = r["result"]["effect"]["id"].clone();
+    let failed = advance(
+        &r["result"]["state"],
+        json!({"type":"sdk_failed","effectId":id,"error":"unknown","noDispatchVerified":false}),
+        1300,
+    );
+    let f = &failed["result"]["state"];
+    assert_eq!(f["status"], "failed");
+    assert_eq!(f["ledger"]["unknown"], 1);
+    assert!(f["pending"].is_null());
+    // Only a returned result is offered: the journaled UNKNOWN is not.
+    assert_eq!(
+        failed["result"]["recoveryEffects"],
+        json!([{"effectId":id,"kind":"invoke_sdk","acceptedEventTypes":["sdk_returned","sdk_completed"]}])
+    );
+    let late = success_event(&r, json!({"type":"plan","steps":[]}));
+    let kept = advance(f, late.clone(), 1400);
+    let k = &kept["result"]["state"];
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert_eq!(k["ledger"], f["ledger"], "UNKNOWN is never refunded");
+    assert_eq!(k["status"], "failed");
+    assert_eq!(
+        k["sdkOutcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["applied"].clone())
+            .collect::<Vec<_>>(),
+        [json!(true), json!(false)]
+    );
+    assert!(kept["result"]["recoveryEffects"].is_null());
+    assert_eq!(advance(k, late.clone(), 1500)["result"]["state"], *k);
+    // A third, different arrival after [applied UNKNOWN, late] is rejected.
+    let mut third = late.clone();
+    third["observation"]["traceId"] = json!("sdk-trace-3");
+    for event in [
+        third,
+        json!({"type":"sdk_failed","effectId":id,"error":"network","noDispatchVerified":false}),
+    ] {
+        assert_eq!(advance(k, event, 1500)["error"]["code"], "invalid_state");
+    }
+}
+#[test]
+fn a3_a_verified_no_dispatch_failure_gains_no_late_outcome() {
+    let r = keyed_in_flight();
+    let id = r["result"]["effect"]["id"].clone();
+    let failed = advance(
+        &r["result"]["state"],
+        json!({"type":"sdk_failed","effectId":id,"error":"unknown","noDispatchVerified":true}),
+        1300,
+    );
+    let released = advance(
+        &failed["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":failed["result"]["effect"]["id"],"success":true}),
+        1310,
+    );
+    let s = &released["result"]["state"];
+    assert_eq!(s["status"], "failed", "{released}");
+    assert_eq!(s["sdkOutcomes"][0]["noDispatchVerified"], true);
+    // A checkpoint written before sdkOutcomes keeps only the trace.
+    let mut pre_a3 = s.clone();
+    pre_a3.as_object_mut().unwrap().remove("sdkOutcomes");
+    let late = success_event(&r, json!({"type":"plan","steps":[]}));
+    for state in [s, &pre_a3] {
+        assert!(released["result"]["recoveryEffects"].is_null());
+        assert!(
+            core_op(state, "runtime_restore", 1400, None)["result"]["recoveryEffects"].is_null()
+        );
+        let v = advance(state, late.clone(), 1400);
+        assert_eq!(v["error"]["code"], "invalid_state", "{v}");
+    }
+}
+#[test]
+fn a3_a_tampered_outcome_record_or_recovery_kind_is_rejected_at_restore() {
+    let r = keyed_in_flight();
+    let applied = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    let a = &applied["result"]["state"];
+    let record = a["sdkOutcomes"][0].clone();
+    let mut second_applied = record.clone();
+    second_applied["eventSha256"] = json!("b".repeat(64));
+    let mut foreign = record.clone();
+    foreign["effectId"] = json!("run-1:99");
+    let mut short = record.clone();
+    short["eventSha256"] = json!("abc");
+    let mut future = record.clone();
+    future["observedAtMs"] = json!(a["lastNowMs"].as_u64().unwrap() + 1);
+    let mut same_late = record.clone();
+    same_late["applied"] = json!(false);
+    for (name, rows) in [
+        ("two applied outcomes", json!([record, second_applied])),
+        ("foreign effect", json!([foreign])),
+        ("malformed hash", json!([short])),
+        ("future observation", json!([future])),
+        ("one event applied and late", json!([record, same_late])),
+    ] {
+        let mut bad = a.clone();
+        bad["sdkOutcomes"] = rows;
+        let v = core_op(&bad, "runtime_restore", 1400, None);
+        assert_eq!(v["error"]["code"], "invalid_state", "{name}: {v}");
+    }
+    // An InvokeSdk is never a host-effect recovery kind.
+    let c = cancel_in_flight(&keyed_in_flight(), 1300);
+    let mut bad = c["result"]["state"].clone();
+    bad["interruptedHostEffectId"] = r["result"]["effect"]["id"].clone();
+    bad["interruptedHostEffectKind"] = json!("invoke_sdk");
+    let v = core_op(&bad, "runtime_restore", 1400, None);
+    assert_eq!(v["error"]["code"], "invalid_state", "{v}");
+}
+#[test]
+fn a3_fourteen_dispatches_each_keep_an_applied_and_a_late_outcome() {
+    let c = cancel_in_flight(&keyed_in_flight(), 1300);
+    let mut s = c["result"]["state"].clone();
+    let trace = s["traces"][0].clone();
+    let (mut traces, mut rows) = (vec![], vec![]);
+    for n in 0..14 {
+        let id = format!("run-1:{}", 100 + n);
+        let mut t = trace.clone();
+        t["request"]["effectId"] = json!(id);
+        traces.push(t);
+        for (applied, fill) in [(true, "c"), (false, "d")] {
+            rows.push(
+                json!({"effectId":id,"eventSha256":fill.repeat(64),"applied":applied,
+                "observedAtMs":1300,"provenance":"unknown","observedLocal":0,"observedCloud":0,
+                "verifiedUnused":0,"error":"network"}),
+            );
+        }
+    }
+    s["traces"] = json!(traces);
+    s["sdkOutcomes"] = json!(rows);
+    let v = core_op(&s, "runtime_restore", 1400, None);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        v["result"]["state"]["sdkOutcomes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        28
+    );
 }

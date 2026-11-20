@@ -511,11 +511,12 @@ impl RunState {
             }
             s
         };
-        // Reads replace a record with its current copy at the same revision.
+        // Reads replace a record with its current copy of the same original
+        // at the same revision; the original itself never changes.
         let records = |s: &RunSpec| {
             s.records
                 .iter()
-                .map(|r| (r.original.id.clone(), r.revision))
+                .map(|r| (r.original.clone(), r.revision))
                 .collect::<Vec<_>>()
         };
         self.spec.request_key.is_some()
@@ -748,15 +749,11 @@ impl RunState {
                 }
             }
         }
-        for effect_id in self.late_sdk_effects() {
+        for (effect_id, accepted) in self.late_sdk_effects() {
             out.push(RecoveryEffect {
                 effect_id,
                 kind: RecoveryKind::InvokeSdk,
-                accepted_event_types: vec![
-                    "sdk_returned".into(),
-                    "sdk_completed".into(),
-                    "sdk_failed".into(),
-                ],
+                accepted_event_types: accepted.iter().map(|t| (*t).into()).collect(),
             });
         }
         if !self.cleanup_pending()
