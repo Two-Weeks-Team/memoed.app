@@ -26,6 +26,11 @@ extension ProtectedStore {
         try resolveContextEventOriginal(access: access, card: card, processCore: MemoedNative.process,
                                         processOriginal: MemoedNative.processOriginal)
     }
+
+    public func openContextWavOriginal(access: Data, card: Data) throws -> MediaOriginalResolution {
+        try resolveContextWavOriginal(access: access, card: card, processCore: MemoedNative.process,
+                                      processOriginal: MemoedNative.processOriginal)
+    }
 }
 
 /// Local Source I/O port. Core decides admission, retries and recovery; this

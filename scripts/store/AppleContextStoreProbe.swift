@@ -618,16 +618,216 @@ private func blocking<T: Sendable>(_ operation: @escaping @Sendable () async thr
                 "startMs":target["startMs"] as Any,"endMs":target["endMs"] as Any,"manifestSha256":hash(captured.raw)]
     }
 
+    private struct CapturedWav {
+        let descriptor: Object
+        let raw: Data
+        let first: Data
+        let last: Data
+    }
+
+    /// Saves two acquired WAV chunks, [75,325) and [575,825), through the real Collection Core.
+    private static func captureWav(_ store: ProtectedStore, _ id: String) async throws -> CapturedWav {
+        let clock = Clock(), first = wav(32), last = wav(64), generation = try store.generation()
+        let acquisition = Acquisition(clock), originals = Originals(first,last,fails:0)
+        let ports = MemoedCollectionStorePorts(store:store,contextID:id,generation:generation,acquisition:acquisition,
+                                              original:{ await originals.load($0) })
+        let runtime = MemoedRuntime(core:MemoedNative.process,ports:ports,journal:try store.collectionJournal(contextID:id,generation:generation),
+                                    engine:.collection,clockDomain:clockDomain,clock:clock.now)
+        _ = try await runtime.start(spec:bytes(spec(id)))
+        clock.at(2000); _ = try await runtime.send(event:bytes(["type":"tick"])); _ = try await runtime.run()
+        let started = try needed(await acquisition.start,"WAV start claim")
+        for (name,raw,start,end) in [("chunk-first",first,2075,2325),("chunk-last",last,2575,2825)] {
+            clock.at(UInt64(end + 1))
+            let timing: Object = ["rawClockDomain":"fixture-pcm","rawTicks":String(start * 1_000_000),"rawUnit":"ns",
+                                  "mappingId":"fixture-mapping","mappedClockDomain":clockDomain,"verified":true,"lowerMs":start,"upperMs":end]
+            _ = try await runtime.send(event:bytes(["type":"audio_received","startEffectId":started,"asset":[
+                "assetId":name,"handle":id + "-" + name,"sha256":hash(raw),"bytes":raw.count,"mimeType":"audio/wav","timing":timing]]))
+        }
+        clock.at(3000); _ = try await runtime.send(event:bytes(["type":"release"]))
+        let view = try object(needed(await runtime.run(),"WAV Collection view"))
+        try require(view["saved"] as? Bool == true,"WAV Collection saved \(view["phase"] ?? "missing")")
+        let descriptor = try object(needed(store.contextOriginal(contextID:id),"WAV manifest marker"))
+        let raw = try needed(store.stagedOriginal(handle:needed(descriptor["handle"] as? String,"manifest handle")),"protected WAV manifest")
+        return CapturedWav(descriptor:descriptor,raw:raw,first:first,last:last)
+    }
+
+    private static func audioSource(_ template: Object, _ id: String, original: Object, startMs: Int, endMs: Int) throws -> Object {
+        var source = template, content = try needed(template["content"] as? Object,"Source content")
+        source["id"] = id; source["kind"] = "capture"; source["origin"] = "own_capture"; source["original"] = original
+        content["purpose"] = "own_record"; content["method"] = "asr"; content["methodVersion"] = "fixture-asr-v1"
+        content["body"] = "숙소 주차에 관한 합성 발언"; content["originalSha256"] = original["sha256"]
+        content["anchor"] = ["kind":"audio","startMs":startMs,"endMs":endMs]
+        source["content"] = content
+        return source
+    }
+
+    private static func ingestWav(_ store: ProtectedStore, _ template: Object, _ id: String,
+                                  startMs: Int = 75, endMs: Int = 325) async throws -> CapturedWav {
+        let captured = try await captureWav(store,id)
+        let view = try await mutate(store,audioSource(template,id,original:captured.descriptor,startMs:startMs,endMs:endMs),"ingest")
+        try require(view["saved"] as? Bool == true && view["indexed"] as? Bool == true,"index acquired speech \(id)")
+        return captured
+    }
+
+    private static func wavResult(_ opened: MediaOriginalResolution) throws -> Object {
+        let envelope = try object(opened.response)
+        try require(envelope["ok"] as? Bool == true,"WAV open returned an access state")
+        return try needed(envelope["result"] as? Object,"WAV open result")
+    }
+
+    private static func wavWithheld(_ opened: MediaOriginalResolution, _ status: String) throws {
+        let result = try wavResult(opened)
+        try require(result["status"] as? String == status && result["target"] == nil && opened.original == nil,
+                    "WAV open expected \(status), received \(result["status"] ?? "missing") and \(opened.original?.count ?? 0) bytes")
+    }
+
+    private static func wavTarget(_ opened: MediaOriginalResolution, asset: String, wav: Data, startMs: Int, endMs: Int) throws {
+        let result = try wavResult(opened)
+        let target = try needed(result["target"] as? Object,"WAV target")
+        try require(result["status"] as? String == "local" && target["kind"] as? String == "context_audio" &&
+                    target["assetId"] as? String == asset && target["clockDomain"] as? String == clockDomain &&
+                    target["startMs"] as? Int == startMs && target["endMs"] as? Int == endMs && target.count == 5 &&
+                    opened.original == wav,"exact acquired [\(startMs),\(endMs)) WAV")
+    }
+
+    private static func openWav(_ store: ProtectedStore, _ hit: Hit) throws -> MediaOriginalResolution {
+        try store.openContextWavOriginal(access:bytes(hit.access),card:bytes(hit.card))
+    }
+
+    /// Opens with the real Core and a validator hook that sees the exact bytes passed to `audio_gate`.
+    private static func openWav(_ store: ProtectedStore, _ hit: Hit, gate: @escaping (Data, Data) throws -> Data) throws -> MediaOriginalResolution {
+        try store.resolveContextWavOriginal(access:bytes(hit.access),card:bytes(hit.card),processCore:MemoedNative.process) { request, raw in
+            guard try object(request)["operation"] as? String == "audio_gate" else { return try MemoedNative.processOriginal(request,raw) }
+            return try gate(request,raw)
+        }
+    }
+
+    private static func exerciseWav(_ vectors: URL) async throws -> Object {
+        let template = try needed(object(Data(contentsOf:vectors))["source"] as? Object,"Source fixture")
+        let id = "fixture-wav-exact", root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-wav-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = Keys()
+        let captured: CapturedWav
+        do {
+            let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+            defer { try? writer.close() }
+            try recover(writer)
+            captured = try await ingestWav(writer,template,id)
+        }
+        let store = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? store.close() }
+        try recover(store)
+        let hit = try find(store,id,"주차")
+        try wavTarget(openWav(store,hit),asset:"chunk-first",wav:captured.first,startMs:75,endMs:325)
+        let later = "fixture-wav-last"
+        let laterCapture = try await ingestWav(store,template,later,startMs:575,endMs:825)
+        try wavTarget(openWav(store,find(store,later,"주차")),asset:"chunk-last",wav:laterCapture.last,startMs:575,endMs:825)
+        var checks = ["reopened Store returns the Core-selected chunk-first WAV for [75,325) and chunk-last for [575,825)"]
+
+        try wavWithheld(openWav(store,hit.with(access:["generation":try store.generation() + 1])),"stale")
+        try wavWithheld(openWav(store,hit.with(access:["ownerId":"foreign-owner"])),"denied")
+        let partial = "fixture-wav-partial"
+        _ = try await ingestWav(store,template,partial,startMs:76,endMs:325)
+        try wavWithheld(openWav(store,find(store,partial,"주차")),"unverified_anchor")
+        checks.append("stale generation, foreign owner and a partially overlapping interval return no bytes")
+
+        let ordinary = "ordinary-context-import", ordinaryWav = "ordinary-import-wav", ordinaryManifest = ordinary + "-manifest"
+        var imported = try object(captured.raw)
+        var audio = try needed(imported["audio"] as? [Object],"manifest audio")
+        audio[0]["handle"] = ordinaryWav
+        imported["contextId"] = ordinary; imported["audio"] = audio
+        let importedRaw = try bytes(imported)
+        try store.putOriginal(sourceID:ordinary,handle:ordinaryWav,bytes:captured.first)
+        try store.putOriginal(sourceID:ordinary,handle:ordinaryManifest,bytes:importedRaw)
+        let importedOriginal: Object = ["sha256":hash(importedRaw),"bytes":importedRaw.count,"availability":"local","handle":ordinaryManifest]
+        _ = try await mutate(store,audioSource(template,ordinary,original:importedOriginal,startMs:75,endMs:325),"ingest")
+        try require(store.contextOriginal(contextID:ordinary) == nil,"ordinary staging acquired ContextSet provenance")
+        let ordinaryHit = try find(store,ordinary,"주차")
+        try wavWithheld(openWav(store,ordinaryHit),"unverified_anchor")
+        try wavWithheld(store.resolveContextWavOriginal(access:bytes(ordinaryHit.access),card:bytes(ordinaryHit.card),
+                                                        processCore:MemoedNative.process) { _, _ in
+            throw ProbeError.expected("ordinary staging reached the manifest or audio_gate")
+        },"unverified_anchor")
+        checks.append("ordinary staging of the same WAV and manifest bytes returns unverified_anchor before any original reaches Core")
+
+        var gated = Data(), gatedSha = ""
+        try wavWithheld(openWav(store,hit) { request, raw in
+            gated = raw; gatedSha = hash(raw)
+            var response = try object(MemoedNative.processOriginal(request,raw))
+            var result = try needed(response["result"] as? Object,"audio_gate result")
+            try require(result["sampleCount"] as? Int == 4000,"actual audio_gate counted the selected WAV")
+            result["sampleCount"] = 3999; response["result"] = result
+            return try bytes(response)
+        },"unverified_anchor")
+        try require(gatedSha == hash(captured.first) && gated.count == captured.first.count && gated.allSatisfy { $0 == 0 },
+                    "audio_gate mismatch released the selected WAV")
+        checks.append("an audio_gate sample count that differs from (endMs-startMs)*16 returns unverified_anchor and zeroes the WAV")
+
+        let blob = store.mediaURL(id + "-chunk-first"), parked = blob.appendingPathExtension("parked")
+        try FileManager.default.moveItem(at:blob,to:parked)
+        try wavWithheld(openWav(store,hit),"missing")
+        try FileManager.default.moveItem(at:parked,to:blob)
+        checks.append("a removed protected member file returns missing")
+
+        let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? writer.close() }
+        try recover(writer)
+        func during(_ hit: Hit, _ removed: String, _ action: String) throws -> (MediaOriginalResolution, Data) {
+            var seen = Data()
+            let opened = try openWav(store,hit) { request, raw in
+                let response = try MemoedNative.processOriginal(request,raw)
+                seen = raw
+                try require(hash(raw) == hash(captured.first),"validator received the selected WAV")
+                let durable = try blocking {
+                    let source = try object(needed(writer.source(removed),"current WAV Source"))
+                    let view = try await mutate(writer,source,action,changes:action == "correct_text" ? ["body":"정정한 합성 주차 발언"] : [:])
+                    return view[action == "correct_text" ? "indexed" : "purged"] as? Bool == true
+                }
+                try require(durable,"durable peer \(action)")
+                return response
+            }
+            return (opened,seen)
+        }
+        let (raced,racedBytes) = try during(hit,id,"correct_text")
+        try wavWithheld(raced,"stale")
+        try require(racedBytes.count == captured.first.count && racedBytes.allSatisfy { $0 == 0 },"stale WAV was not zeroed")
+        let corrected = try find(store,id,"정정한")
+        try require(corrected.card["matchOrigin"] as? String == "user_correction","search uses the current correction")
+        try wavTarget(openWav(store,corrected),asset:"chunk-first",wav:captured.first,startMs:75,endMs:325)
+        checks.append("a peer correction during audio_gate returns stale with zeroed bytes; the corrected card opens the same WAV")
+
+        let (deleted,deletedBytes) = try during(corrected,id,"delete")
+        try wavWithheld(deleted,"denied")
+        try require(deletedBytes.allSatisfy { $0 == 0 } && store.contextOriginal(contextID:id) == nil &&
+                    store.stagedOriginal(handle:id + "-chunk-first") == nil,"deletion during audio_gate purged and zeroed")
+        let laterHit = try find(store,later,"주차")
+        let revoked = try await mutate(writer,object(needed(writer.source(later),"current revoked Source")),"revoke")
+        try require(revoked["purged"] as? Bool == true,"durable WAV revoke")
+        try wavWithheld(openWav(store,laterHit),"denied")
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        try wavWithheld(openWav(reopened,corrected),"denied")
+        try wavWithheld(openWav(reopened,laterHit),"denied")
+        try require(reopened.contextOriginal(contextID:later) == nil && reopened.stagedOriginal(handle:later + "-chunk-last") == nil,
+                    "revoke purged the ContextSet")
+        checks.append("deletion during audio_gate and revocation return denied with zeroed bytes, also after reopening")
+        return ["status":"passed","checks":checks,"wavSha256":hash(captured.first),"samples":4000,"startMs":75,"endMs":325,
+                "manifestSha256":hash(captured.raw)]
+    }
+
     private static func run(_ vectors: URL, only: String? = nil) async throws -> Object {
         let host: Object = ["os":ProcessInfo.processInfo.operatingSystemVersionString,"sqlite":String(cString:sqlite3_libversion())]
         if only == "context-event" { return try await exerciseEvent(vectors).merging(host) { $1 } }
+        if only == "context-wav" { return try await exerciseWav(vectors).merging(host) { $1 } }
         if only == "same-runtime" { return try await exercise(vectors,beforeOutcome:true,sameRuntime:"same-run") }
         if only == "mixed" { return try await mixed() }
         let outcomes = try await [exercise(vectors,beforeOutcome:true),exercise(vectors,beforeOutcome:false)]
         let same = try await [exercise(vectors,beforeOutcome:true,sameRuntime:"same-run"),
                               exercise(vectors,beforeOutcome:true,sameRuntime:"same-refresh")]
         return ["status":"passed","outcomes":outcomes,"sameRuntime":same,"mixed":try await mixed(),
-                "contextEvent":try await exerciseEvent(vectors),"os":ProcessInfo.processInfo.operatingSystemVersionString,
+                "contextEvent":try await exerciseEvent(vectors),"contextWav":try await exerciseWav(vectors),"os":ProcessInfo.processInfo.operatingSystemVersionString,
                 "sqlite":String(cString:sqlite3_libversion())]
     }
 

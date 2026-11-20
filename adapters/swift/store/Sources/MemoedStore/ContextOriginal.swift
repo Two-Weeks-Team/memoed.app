@@ -2,6 +2,29 @@ import Foundation
 
 /// The protected manifest saved by `storeCollectionContext` is at most 4 MiB.
 private let maxContextManifestBytes = 4 * 1024 * 1024
+/// The Core `audio_gate` transport limit for one complete RIFF/PCM member.
+let maxContextWavBytes = 1024 * 1024
+private let inspectWav = Data(#"{"schemaVersion":1,"operation":"audio_gate","wav":[]}"#.utf8)
+
+/// The anchor, Core target, MIME type and byte limit of an acquired ContextSet member.
+struct ContextMemberFormat: Sendable {
+    let anchorKind: String
+    let targetKind: String
+    let mimeType: String
+    let byteLimit: Int
+
+    static let wav = ContextMemberFormat(anchorKind: "audio", targetKind: "context_audio", mimeType: "audio/wav",
+                                         byteLimit: maxContextWavBytes)
+}
+
+/// The member selected by Core in the first Store snapshot and the identities the final snapshot must still see.
+struct SelectedContextMember {
+    let manifest: ContextOriginalIdentity
+    let member: ContextOriginalIdentity
+    let descriptor: Object
+    let target: Object
+    let bytes: Data
+}
 
 /// Overwrites the storage of an unreturned original, including copies that share it.
 func wipe(_ data: Data) {
@@ -93,5 +116,87 @@ extension ProtectedStore {
             }
             return response
         }
+    }
+
+    /// Open the acquired WAV that Core selects from the current protected manifest and its half-open ContextSet
+    /// interval. `audio_gate` checks the PCM sample count outside the Store snapshot; a second snapshot must
+    /// still see the same Source revision, manifest and member before the bytes are returned.
+    public func resolveContextWavOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                          processOriginal: (Data, Data) throws -> Data) throws -> MediaOriginalResolution {
+        try resolveContextMemberOriginal(access: access, card: card, processCore: processCore, processOriginal: processOriginal,
+                                         format: .wav) { raw, target in
+            let audio = try json(processOriginal(inspectWav, raw))
+            let start = try integer(target["startMs"], zero: true), end = try integer(target["endMs"], zero: true)
+            guard audio["ok"] as? Bool == true, let result = audio["result"] as? Object,
+                  let samples = try? integer(result["sampleCount"], zero: true), end > start,
+                  samples == (end - start) * 16 else { return nil }
+            return target
+        }
+    }
+
+    func resolveContextMemberOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                      processOriginal: (Data, Data) throws -> Data, format: ContextMemberFormat,
+                                      verify: (Data, Object) throws -> Object?) throws -> MediaOriginalResolution {
+        var pending: Data?
+        let first: (MediaOriginalResolution, SelectedContextMember?)
+        do {
+            first = try withCurrentOriginal(access: access, card: card, processCore: processCore,
+                                            unavailable: { (MediaOriginalResolution(response: $0, original: nil), nil) }) { current in
+                let chosen = try selectContextMemberLocked(current, format: format, processOriginal: processOriginal)
+                pending = chosen.1?.bytes
+                return chosen
+            }
+        } catch {
+            if let pending { wipe(pending) }
+            throw error
+        }
+        guard let selected = first.1 else { return first.0 }
+
+        var returned = false
+        defer { if !returned { wipe(selected.bytes) } }
+        // A peer can commit while the media is validated without the Store writer lock.
+        let target = try verify(selected.bytes, selected.target)
+        let opened = try withCurrentOriginal(access: access, card: card, processCore: processCore,
+                                             unavailable: { MediaOriginalResolution(response: $0, original: nil) }) { current in
+            guard let root = try contextManifestLocked(current, anchorKind: format.anchorKind) else {
+                return try originalStatus("unverified_anchor")
+            }
+            let manifest = try contextMediaLocked(current.sourceID, root, generation: current.generation)
+            let member = try contextMediaLocked(current.sourceID, selected.descriptor, generation: current.generation)
+            guard manifest == selected.manifest, member == selected.member else { return try originalStatus("stale") }
+            guard contextMediaExists(manifest), contextMediaExists(member) else { return try originalStatus("missing") }
+            guard let target else { return try originalStatus("unverified_anchor") }
+            let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target]])
+            return MediaOriginalResolution(response: response, original: selected.bytes)
+        }
+        returned = opened.original != nil
+        return opened
+    }
+
+    /// Core selects one member of the authenticated manifest; the Store opens only that member's own bytes.
+    private func selectContextMemberLocked(_ current: CurrentOriginal, format: ContextMemberFormat,
+                                           processOriginal: (Data, Data) throws -> Data) throws
+        -> (MediaOriginalResolution, SelectedContextMember?) {
+        guard let root = try contextManifestLocked(current, anchorKind: format.anchorKind) else {
+            return (try originalStatus("unverified_anchor"), nil)
+        }
+        let manifest = try contextMediaLocked(current.sourceID, root, generation: current.generation)
+        guard contextMediaExists(manifest) else { return (try originalStatus("missing"), nil) }
+        let response = try resolveContextManifestLocked(current, manifest, processOriginal: processOriginal)
+        let envelope = try json(response)
+        guard envelope["ok"] as? Bool == true else { return (MediaOriginalResolution(response: response, original: nil), nil) }
+        guard let result = envelope["result"] as? Object, result["status"] as? String == "context_member_required",
+              result["mimeType"] as? String == format.mimeType, let target = result["pendingTarget"] as? Object,
+              target["kind"] as? String == format.targetKind, let count = try? integer(result["bytes"]), count <= format.byteLimit,
+              let handle = result["handle"] as? String, let digest = result["sha256"] as? String else {
+            return (try originalStatus("unverified_anchor"), nil)
+        }
+        // Core returns the lowercase digest that Store Media records.
+        let descriptor: Object = ["handle": handle, "bytes": count, "sha256": digest.lowercased()]
+        let member = try contextMediaLocked(current.sourceID, descriptor, generation: current.generation)
+        guard contextMediaExists(member) else { return (try originalStatus("missing"), nil) }
+        let raw = try contextBytesLocked(member, limit: format.byteLimit)
+        let selected = SelectedContextMember(manifest: manifest, member: member, descriptor: descriptor, target: target, bytes: raw)
+        return (MediaOriginalResolution(response: current.preflight, original: nil), selected)
     }
 }
