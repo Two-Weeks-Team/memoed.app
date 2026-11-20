@@ -987,6 +987,13 @@ class RecoveryTests : InstrumentationTestCase() {
         val store = fixtureStore(context)
         bodies.forEachIndexed { index, body -> store.putOriginal("source-chunk-$index", "original-chunk-$index", body) }
         store.close()
+        // New envelopes stay org.json-compatible with the ciphertext member last; a legacy rewrite
+        // with escaped slashes still reopens through the byte-level envelope reader.
+        val legacy = File(store.root, "Media/${hash("original-chunk-3".toByteArray())}.blob")
+        val parsed = JSONObject(legacy.readText())
+        assertEquals("ciphertext", parsed.keys().asSequence().last())
+        legacy.writeText(parsed.toString())
+        assertTrue(legacy.readText().contains("\\/"))
         val reopened = fixtureStore(context)
         bodies.forEachIndexed { index, body -> assertTrue("original ${sizes[index]}", reopened.stagedOriginal("original-chunk-$index")!!.contentEquals(body)) }
         reopened.close()
