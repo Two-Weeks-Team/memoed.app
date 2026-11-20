@@ -574,3 +574,31 @@ test('#109(5) dispose() removes the session listeners from a shared store',async
  for(const session of sessions){session.dispose();session.dispose();}
  assert.equal(active,0,'no listener accumulates on the shared store');store.close();
 });
+
+test('a v1 store written by C1 upgrades to v2 and keeps its key, claims, nonces, outcomes and tombstones',async()=>{
+ const database='memoed-companion-test-'+randomUUID(),id='synthetic-goal-1:4',other='synthetic-goal-1:7',nonce='synthetic-v1-nonce-000001';
+ // The C1 schema (version 1) and rows in the C1 format.
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(database,1);
+  r.onupgradeneeded=()=>{for(const name of ['keys','claims','nonces','outcomes','cancellations'])r.result.createObjectStore(name);};
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const aes=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),encoder=new TextEncoder();
+ const record={eventJson:JSON.stringify({type:'sdk_failed',effectId:id,error:'unknown',noDispatchVerified:false}),receipt:null,receiptError:null};
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(JSON.stringify([1,'companion-outcome',OWNER,id]))},aes,encoder.encode(JSON.stringify(record)));
+ await new Promise((resolve,reject)=>{const tx=db.transaction(['keys','claims','nonces','outcomes','cancellations'],'readwrite');
+  tx.objectStore('keys').put(aes,OWNER);tx.objectStore('claims').put({bindingSha256:'b'.repeat(64)},[OWNER,id]);
+  tx.objectStore('nonces').put({effectId:id},[OWNER,nonce]);tx.objectStore('outcomes').put({sealed:{iv,ciphertext},late:false},[OWNER,id]);
+  tx.objectStore('cancellations').put({atMs:1},[OWNER,other]);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+ db.close();
+ const store=await openCompanionStore({database,ownerId:OWNER});
+ assert.equal(globalThis.indexedDB.databases.get(database).version,STORE_VERSION);
+ assert.deepEqual(await store.outcome(id),{...record,late:false});
+ assert.deepEqual(await store.outcome(id,'b'.repeat(64)),{...record,late:false});
+ assert.deepEqual(await store.admit(id,'b'.repeat(64),nonce),{state:'recorded',outcome:record},'claim and nonce kept');
+ // A C1 tombstone has no requester: it still stops every requester.
+ assert.equal(await store.cancelled(other),true);assert.equal(await store.cancelled(other,'a'.repeat(64)),true);
+ assert.deepEqual(await store.admit(other,'b'.repeat(64),'synthetic-v1-nonce-000002',undefined,'a'.repeat(64)),{state:'cancelled'});
+ assert.equal(await store.loadRun('synthetic-goal-1'),null,'the v2 runs store exists');
+ store.close();
+});
+

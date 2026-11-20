@@ -5,6 +5,9 @@
  * and values are structured clones. A closed connection refuses transactions;
  * opening a higher version first sends `versionchange` to open connections,
  * reports `blocked` while any stays open and upgrades once all have closed.
+ * As in IndexedDB, createObjectStore on an existing name throws
+ * ConstraintError, and an exception in `upgradeneeded` aborts the upgrade:
+ * the version and stores roll back and the open request fails.
  * `fault({database,store,op})` may return an error to fail one write. Web
  * Locks and WebCrypto are Node's own. This is not a real browser: the
  * actual-browser proof of the journal is scripts/core/browser-journal. */
@@ -70,10 +73,16 @@ export function memoryIndexedDB() {
    const old=data.version;let closed=false;
    const connection={onversionchange:null,objectStoreNames:[...data.stores.keys()],
     close(){if(closed)return;closed=true;data.connections.delete(connection);data.closed?.();},
-    createObjectStore(store,{autoIncrement=false}={}){const t={autoIncrement,next:1,rows:new Map(),indexes:new Map()};data.stores.set(store,t);return {createIndex(index,path){t.indexes.set(index,path);}};},
+    createObjectStore(store,{autoIncrement=false}={}){
+     if(data.stores.has(store))throw new DOMException('object store '+store+' exists','ConstraintError');
+     const t={autoIncrement,next:1,rows:new Map(),indexes:new Map()};data.stores.set(store,t);return {createIndex(index,path){t.indexes.set(index,path);}};},
     transaction:(names,mode)=>{if(closed)throw new DOMException('connection is closed','InvalidStateError');return transaction(data,[].concat(names),mode);}};
    data.connections.add(connection);req.result=connection;
-   if(version>old){data.version=version;req.onupgradeneeded?.({oldVersion:old,newVersion:version});}
+   if(version>old){
+    const stores=new Map(data.stores);data.version=version;
+    try{req.onupgradeneeded?.({oldVersion:old,newVersion:version});}
+    catch(error){data.version=old;data.stores=stores;connection.close();req.result=null;req.error=error;req.onerror?.({target:req});return;}
+   }
    req.onsuccess?.();
   },0);
   return req;
