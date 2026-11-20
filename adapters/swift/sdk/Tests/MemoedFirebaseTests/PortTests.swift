@@ -66,7 +66,13 @@ private actor Counter { var count=0; func increment() { count += 1 } }
         }
     }
     func testA1SchemaIdentityMismatchCannotInitializeFirebase() async throws {
-        for (mutate, expected) in [({ (r: inout [String: Any]) in r["schemaId"]="asr@2" }, "unsupported"),
+        // Re-hashed payloads: only the A1 identity check can refuse them.
+        for name in ["asr-content-schema-id", "asr-output-type"] {
+            let calls=Counter(), result=try await invokeWithMedia(try a1Effect(name),calls:calls), count=await calls.count
+            XCTAssertEqual(count,0,name);XCTAssertEqual(result["error"] as? String,"invalid_response",name)
+        }
+        for (mutate, expected) in [({ (r: inout [String: Any]) in r["schemaId"]=nil }, "invalid_response"),
+                                   ({ (r: inout [String: Any]) in r["sourceRevision"]=nil }, "invalid_response"),({ (r: inout [String: Any]) in r["schemaId"]="asr@2" }, "unsupported"),
                                    ({ (r: inout [String: Any]) in r["locale"]="en" }, "invalid_response"),
                                    ({ (r: inout [String: Any]) in r["task"]="vision" }, "unsupported")] {
             var e=try a1Effect("asr"), request=e["request"] as! [String: Any]; mutate(&request); e["request"]=request
@@ -74,16 +80,37 @@ private actor Counter { var count=0; func increment() { count += 1 } }
             XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,expected)
         }
     }
+    /// Type-aware JSON equality: NSDictionary/NSNumber would equate false with 0.
+    private func same(_ a: Any, _ b: Any) -> Bool {
+        switch (a, b) {
+        case let (x as [String: Any], y as [String: Any]):
+            return x.count == y.count && x.allSatisfy { key, value in y[key].map { same(value, $0) } ?? false }
+        case let (x as [Any], y as [Any]): return x.count == y.count && zip(x, y).allSatisfy { same($0, $1) }
+        case let (x as NSNumber, y as NSNumber):
+            return (CFGetTypeID(x) == CFBooleanGetTypeID()) == (CFGetTypeID(y) == CFBooleanGetTypeID()) && x == y
+        case let (x as String, y as String): return x == y
+        case (is NSNull, is NSNull): return true
+        default: return false
+        }
+    }
+    func testTypeAwareComparisonSeparatesFalseFromZero() {
+        XCTAssertTrue((["v": false] as NSDictionary).isEqual(["v": 0] as NSDictionary))
+        XCTAssertFalse(same(["v": false], ["v": 0])); XCTAssertTrue(same(["v": [NSNull(), true]], ["v": [NSNull(), true]]))
+    }
     func testReceiptsReproduceTheSharedGoldens() throws {
         let goldens = try JSONSerialization.jsonObject(with: Data(contentsOf: sibling("receipts"))) as! [[String: Any]]
-        XCTAssertGreaterThanOrEqual(goldens.count, 8)
+        XCTAssertGreaterThanOrEqual(goldens.count, 30)
         for golden in goldens {
             let binding = golden["binding"] as! [String: Any]
-            let built = try MemoedAppleSdkPort.receipt(effect: JSONSerialization.data(withJSONObject: golden["effect"]!),
+            let build = { try MemoedAppleSdkPort.receipt(effect: JSONSerialization.data(withJSONObject: golden["effect"]!),
                 event: JSONSerialization.data(withJSONObject: golden["event"]!),
-                ownerId: binding["ownerId"] as! String, requestedMode: binding["requestedMode"] as! String)
-            let receipt = try JSONSerialization.jsonObject(with: built) as! NSDictionary
-            XCTAssertEqual(receipt, golden["receipt"] as! NSDictionary)
+                ownerId: binding["ownerId"] as! String, requestedMode: binding["requestedMode"] as! String) }
+            if let code = golden["error"] as? String {
+                XCTAssertThrowsError(try build()) { XCTAssertEqual(($0 as? MemoedReceiptError)?.code, code) }
+                continue
+            }
+            let built = try build()
+            XCTAssertTrue(same(try JSONSerialization.jsonObject(with: built), golden["receipt"]!), String(decoding: built, as: UTF8.self))
             XCTAssertFalse(String(decoding: built, as: UTF8.self).contains(((golden["effect"] as! [String: Any])["request"] as! [String: Any])["payload"]
                 .flatMap { ($0 as? [String: Any])?["content"] as? [String: Any] }?["prompt"] as! String))
         }

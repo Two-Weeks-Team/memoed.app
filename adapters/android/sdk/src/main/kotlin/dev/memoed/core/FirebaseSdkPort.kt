@@ -165,20 +165,31 @@ class MemoedFirebaseSdkPort(
 }
 
 /** A1 versioned task schemas (inference-contract.md). The identity copy must equal
- * the hashed payload copy and the output discriminator; an unknown id fails closed.
- * Requests restored from before schema ids carry neither field. */
+ * the hashed payload copy, prompt/validator versions and the output discriminator;
+ * an unknown id fails closed. Like Core `request_contract_matches`, a pre-A1
+ * request is legacy only if every A1 field is absent (Core also checks
+ * spec.memoTargets, which no effect carries). Android's on-device config has no
+ * language parameter: the local locale relies on Core ModelProfile.languages and
+ * the injected localGuard. */
 val TASK_SCHEMA_IDS = mapOf("plan" to "plan@1", "ptt_asr" to "asr@1", "capture_asr" to "asr@1", "vision" to "ocr@1",
     "explain" to "explain@1", "prepare" to "explain@1", "memo" to "memo-draft@2", "extract" to "extract@1")
 private val SCHEMA_OUTPUT_TYPES = mapOf("plan@1" to "plan", "asr@1" to "transcript", "ocr@1" to "vision", "explain@1" to "explain",
     "memo-draft@2" to "memo", "extract@1" to "extract")
 internal fun schemaIdentityError(r: JSONObject, content: JSONObject): String? {
-    if (listOf(r, content).none { it.has("schemaId") || it.has("locale") }) return null
+    fun absent(o: JSONObject, key: String) = !o.has(key) || o.isNull(key) || o.opt(key) == ""
+    if (absent(r, "schemaId")) {
+        val legacy = listOf("schemaId", "locale", "promptVersion", "validatorVersion").all { absent(content, it) } &&
+            absent(r, "locale") && absent(r, "sourceRevision") && (r.optJSONArray("baseRevisions")?.length() ?: 0) == 0
+        return if (legacy) null else "invalid_response"
+    }
     val id = TASK_SCHEMA_IDS[r.optString("task")]
     if (id == null || r.optString("schemaId") != id) return "unsupported"
     val locale = r.optString("locale")
     val type = content.optJSONObject("schema")?.optJSONObject("properties")?.optJSONObject("type")?.optJSONArray("enum")
     val typeOk = type != null && type.length() == 1 && type.opt(0) == SCHEMA_OUTPUT_TYPES[id]
-    return if (content.optString("schemaId") != id || locale !in setOf("ko", "en") || content.optString("locale") != locale || !typeOk) "invalid_response" else null
+    return if (content.optString("schemaId") != id || locale !in setOf("ko", "en") || content.optString("locale") != locale ||
+        r.opt("sourceRevision") !is Number || content.optString("promptVersion") != "$id:$locale:prompt@1" ||
+        content.optString("validatorVersion") != "$id:$locale:validator@1" || !typeOk) "invalid_response" else null
 }
 
 class MemoedReceiptException(val code: String) : Exception(code)

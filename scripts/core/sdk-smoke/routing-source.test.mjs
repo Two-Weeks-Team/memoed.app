@@ -68,3 +68,18 @@ test('ONLY_ON_DEVICE asks availability for exactly the caller locale and refuses
   assert.deepEqual(asked,[createOptions]);assert.equal(created,0);
  }
 });
+test('downloadable passes ONLY_ON_DEVICE isAvailable (the port must re-check) but not PREFER isAvailable',async()=>{
+ for (const state of ['downloadable','downloading']) {
+  let created=0;const provider={availability:async()=>state,create:async()=>{created++;}};
+  assert.equal(await new ChromeAdapter(provider,modes.ONLY_ON_DEVICE,{createOptions:{}}).isAvailable({contents:[]}),true);
+  for (const mode of [modes.PREFER_ON_DEVICE,modes.PREFER_IN_CLOUD])
+   assert.equal(await new ChromeAdapter(provider,mode,{createOptions:{}}).isAvailable({contents:[]}),false);
+  assert.equal(created,0);
+ }
+});
+test('the pinned GenerativeModel keeps the ChromeAdapter getGenerativeModel built, if any',()=>{
+ assert.match(browserSource,/this\.chromeAdapter = chromeAdapter;/);
+ assert.match(browserSource,/const chromeAdapter = ai\.chromeAdapterFactory\?\.\(hybridParams\.mode,/);
+ // The node build registers no factory, so it never builds an adapter.
+ assert.equal(/chromeAdapterFactory\(mode, window, params\)/.test(source),false);
+});

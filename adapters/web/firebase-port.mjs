@@ -40,17 +40,22 @@ const localCreateOptions=(request,signal)=>{
  return {expectedInputs:[{type:'text',languages}],expectedOutputs:[{type:'text',languages}],signal};
 };
 /** A1 versioned task schemas (inference-contract.md, schema ids). The identity
- * copy must equal the hashed payload copy; an unknown id fails closed. Requests
- * restored from before schema ids carry neither and keep their stored contract. */
+ * copy must equal the hashed payload copy; an unknown id fails closed. Like
+ * Core `request_contract_matches`, a request restored from before schema ids is
+ * legacy only if every A1 field is absent (Core also checks spec.memoTargets,
+ * which no effect carries); a partial A1 binding is rejected. */
 export const TASK_SCHEMA_IDS=Object.freeze({plan:'plan@1',ptt_asr:'asr@1',capture_asr:'asr@1',vision:'ocr@1',explain:'explain@1',prepare:'explain@1',memo:'memo-draft@2',extract:'extract@1'});
 const SCHEMA_OUTPUT_TYPES={'plan@1':'plan','asr@1':'transcript','ocr@1':'vision','explain@1':'explain','memo-draft@2':'memo','extract@1':'extract'};
+const absent=value=>value===undefined||value===null||value==='';
 export function schemaIdentityError(request){
- const content=request?.payload?.content;
- if(request?.schemaId===undefined&&content?.schemaId===undefined&&request?.locale===undefined&&content?.locale===undefined)return null;
+ const content=request?.payload?.content??{};
+ if(absent(request?.schemaId))return [content.schemaId,content.locale,content.promptVersion,content.validatorVersion,request?.locale,request?.sourceRevision]
+  .every(absent)&&!request?.baseRevisions?.length?null:'invalid_response';
  const id=TASK_SCHEMA_IDS[request.task];
  if(!id||request.schemaId!==id)return 'unsupported';
- const type=content?.schema?.properties?.type?.enum;
- if(content.schemaId!==id||!['ko','en'].includes(request.locale)||content.locale!==request.locale
+ const locale=request.locale,type=content.schema?.properties?.type?.enum;
+ if(content.schemaId!==id||!['ko','en'].includes(locale)||content.locale!==locale||!Number.isSafeInteger(request.sourceRevision)
+  ||content.promptVersion!==`${id}:${locale}:prompt@1`||content.validatorVersion!==`${id}:${locale}:validator@1`
   ||!Array.isArray(type)||type.length!==1||type[0]!==SCHEMA_OUTPUT_TYPES[id])return 'invalid_response';
  return null;
 }
@@ -113,7 +118,7 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    // requires an inCloudParams model for ONLY_ON_DEVICE construction; use an
    // intentionally non-routable identifier if this local-only profile has none.
    // No cloud measurement or cloud mode can use that placeholder.
-   let model;
+   let model,localOptions;
    const sdkModel=async()=>{
     if(model)return model;
     // Availability, measurement and generation share one locale-bound option
@@ -121,10 +126,9 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
     // can serve (cloud-only, or an absent provider rechecked below) may lack a
     // Core locale, e.g. a restored pre-A1 request.
     const createOptions=!localLanguages(r)&&(r.mode==='only_in_cloud'||apiAbsent)?{signal:bounded}:localCreateOptions(r,bounded);
+    localOptions=createOptions;
     const ai=await createAi(r);
     if(apiAbsent&&!providerAbsent())throw Object.assign(new Error('LOCAL_MEASUREMENT_UNAVAILABLE'),{code:'ai/unsupported'});
-    // chromeAdapterFactory builds the adapter only when LanguageModel exists.
-    localAdapter=r.mode==='only_on_device'&&!providerAbsent();
     return model=firebaseAi.getGenerativeModel(ai,{
      mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
      onDeviceParams:{createOptions,promptOptions:{responseConstraint:content.schema,signal:bounded}}
@@ -153,6 +157,18 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const sdk=await sdkModel();
+   if(r.mode==='only_on_device'){
+    // TOCTOU: the pinned ChromeAdapter.isAvailable lets ONLY_ON_DEVICE through
+    // for "downloadable"/"downloading" and then LanguageModel.create can start
+    // a download. Re-ask availability with the same locale-bound options right
+    // before generation; anything but "available" is a verified non-dispatch.
+    // (PREFER needs no re-check: isAvailable itself requires "available" there.)
+    const provider=(typeof window==='undefined'?globalThis:window).LanguageModel;
+    if(typeof provider?.availability!=='function'||await provider.availability(localOptions)!=='available')return fail('unsupported',true);
+    // Non-dispatch is provable only through the adapter the SDK really built
+    // (GenerativeModel.chromeAdapter); without it the SDK goes to cloud.
+    localAdapter=sdk.chromeAdapter?.mode===firebaseAi.InferenceMode.ONLY_ON_DEVICE;
+   }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const startedAtMs=clock();await onDispatch(effect);invoked=true;
    const result=await sdk.generateContent(parts,{signal:bounded}).catch(error=>{refusedLocally=localAdapter&&refusedBeforeLocalPrompt(error);throw error;});

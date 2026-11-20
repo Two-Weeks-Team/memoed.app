@@ -159,13 +159,15 @@ for(const c of webCases)test(`inference case ${c.id} through the Web port`,async
 
 // --- locale: Chrome LanguageModel availability by expected language -------
 function chromeHost(availability){
- const seen=[],fetches=[];let prompts=0;
+ const seen=[],fetches=[];let prompts=0,creates=0,downloads=0;
  const saved={secure:Object.getOwnPropertyDescriptor(globalThis,'isSecureContext'),navigator:Object.getOwnPropertyDescriptor(globalThis,'navigator'),
   model:Object.getOwnPropertyDescriptor(globalThis,'LanguageModel'),fetch:Object.getOwnPropertyDescriptor(globalThis,'fetch')};
  const lang=options=>{const i=options.expectedInputs?.[0]?.languages,o=options.expectedOutputs?.[0]?.languages;seen.push([i,o]);return i?.length===1&&o?.length===1&&i[0]===o[0]?i[0]:null;};
  const LanguageModel=async()=>{};
  LanguageModel.availability=async options=>availability[lang(options)]??'unavailable';
- LanguageModel.create=async options=>{assert.equal(availability[lang(options)],'available');
+ // Chrome may start a model download when create() meets a downloadable model.
+ LanguageModel.create=async options=>{creates++;const state=availability[lang(options)]??'unavailable';
+  if(state==='downloadable'||state==='downloading')downloads++;else assert.equal(state,'available');
   return {contextUsage:0,contextWindow:9216,measureContextUsage:async()=>12,destroy(){},prompt:async()=>{prompts++;return '';}};};
  Object.defineProperty(globalThis,'isSecureContext',{value:true,configurable:true});
  Object.defineProperty(globalThis,'navigator',{value:{userAgentData:{brands:[{brand:'Google Chrome',version:'157'}]}},configurable:true});
@@ -173,19 +175,22 @@ function chromeHost(availability){
  Object.defineProperty(globalThis,'fetch',{value:async(...args)=>{fetches.push(args);throw new Error('NETWORK_FORBIDDEN');},configurable:true,writable:true});
  const restore=()=>{for(const [name,key] of [['isSecureContext','secure'],['navigator','navigator'],['LanguageModel','model'],['fetch','fetch']]){
   if(saved[key])Object.defineProperty(globalThis,name,saved[key]);else delete globalThis[name];}};
- return {seen,fetches,prompts:()=>prompts,restore};
+ return {seen,fetches,prompts:()=>prompts,creates:()=>creates,downloads:()=>downloads,restore};
 }
-/** The pinned SDK's ONLY_ON_DEVICE ChromeAdapter.isAvailable asks
- * LanguageModel.availability(onDeviceParams.createOptions) and, for
- * "unavailable", throws AIError api-not-enabled before any session or cloud
- * call (routing-source.test.mjs pins the source). This stand-in keeps exactly that. */
+/** The pinned SDK's ONLY_ON_DEVICE path (routing-source.test.mjs pins the
+ * source): GenerativeModel.chromeAdapter is set; isAvailable asks
+ * LanguageModel.availability(onDeviceParams.createOptions), throws AIError
+ * api-not-enabled for "unavailable", and lets "downloadable"/"downloading"
+ * through; createSession then calls LanguageModel.create and the session prompts. */
 function localSdk(next,calls){
  return {...firebaseAi,getGenerativeModel:(_ai,params)=>{
   calls.constructed++;calls.createOptions.push(params.onDeviceParams.createOptions);
-  return {countTokens:async()=>{calls.counted++;throw new Error('MUST_NOT_COUNT_CLOUD');},
+  return {chromeAdapter:{mode:params.mode},countTokens:async()=>{calls.counted++;throw new Error('MUST_NOT_COUNT_CLOUD');},
    generateContent:async()=>{
-    if(await globalThis.LanguageModel.availability(params.onDeviceParams.createOptions)==='unavailable')
+    const options=params.onDeviceParams.createOptions;
+    if(await globalThis.LanguageModel.availability(options)==='unavailable')
      throw new firebaseAi.AIError(firebaseAi.AIErrorCode.API_NOT_ENABLED,'Local LanguageModel API not available in this environment.');
+    const session=await globalThis.LanguageModel.create(options);await session.prompt([],params.onDeviceParams.promptOptions);
     calls.generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>JSON.stringify(next().output)}};}};
  }};
 }
@@ -268,6 +273,19 @@ test('ko becoming unavailable after measurement fails the ONLY_ON_DEVICE generat
  }finally{host.restore();}
 });
 
+for(const late of ['downloadable','downloading'])test(`ONLY_ON_DEVICE re-checks availability: available at measure, ${late} at invoke`,async()=>{
+ const availability={ko:'available',en:'available'},host=chromeHost(availability);let measuredCreates=0;
+ try{
+  const {state,calls,events,effect}=await driveLocal(textCase('ko'),{changeAfterMeasure:()=>{availability.ko=late;measuredCreates=host.creates();}});
+  const invoked=events.filter(x=>x.effect.kind==='invoke_sdk');
+  assert.equal(invoked.length,1);assert.equal(invoked[0].event.error,'unsupported');assert.equal(invoked[0].event.noDispatchVerified,true);
+  // No session, no prompt and no download after the measurement; no cloud.
+  assert.equal(host.creates(),measuredCreates);assert.equal(host.downloads(),0);assert.equal(host.prompts(),0);
+  assert.equal(calls.generated,0);assert.equal(calls.counted,0);assert.equal(host.fetches.length,0);
+  assert.equal(state.ledger.unknown,0);assert.equal(effect.kind,'release_reservation');assert.equal(effect.disposition,'verified_unused');
+ }finally{host.restore();}
+});
+
 // --- routeOrigin / requestedMode / selectedMode / fallbackObserved per mode --
 function begin(mode,{cloudAi=true,localApi=true,localReady=true,boundMode=mode}={}){
  const input=structuredClone(fixture);input.spec.locale='ko';input.spec.scope.cloudAi=cloudAi;
@@ -289,6 +307,14 @@ function hybridSdk(source){
   generateContent:async()=>({response:{inferenceSource:source,candidates:[{finishReason:'STOP'}],text:()=>plan}})})};
 }
 async function flightReceipts(h,requestedMode,source){
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel');
+ // A ready Chrome provider, except for the absent-API route that has none.
+ if(h.result.effect.request.localApiUnavailable===true)delete globalThis.LanguageModel;
+ else globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'available'});
+ try{return await flightReceiptsWithProvider(h,requestedMode,source);}
+ finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+}
+async function flightReceiptsWithProvider(h,requestedMode,source){
  const execute=createFirebaseSdkPort({firebaseAi:hybridSdk(source),createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
   measureLocalInput:async()=>({totalTokens:12}),measureLocalOutput:async()=>({totalTokens:8})});
  const measureEffect=h.result.effect;assert.equal(measureEffect.kind,'measure_input');
@@ -373,8 +399,17 @@ test('the Web receipt builder reproduces the receipts the Apple/Android port fix
   assert.deepEqual(files,['android-receipts.json','macos-receipts.json']);
   for(const file of files){
    const goldens=JSON.parse(readFileSync(join(dir,file),'utf8'));
-   assert.ok(goldens.length>=8,file);
-   for(const g of goldens)assert.deepEqual(await inferenceReceipt(g.effect,g.event,g.binding),g.receipt,`${file}: ${g.effect.kind}/${g.event.type}/${g.effect.request.schemaId}`);
+   assert.ok(goldens.length>=30,file);
+   // Every route origin, fallbackObserved true/false/null and every refusal is covered.
+   assert.deepEqual(new Set(goldens.flatMap(g=>g.receipt?[g.receipt.routeOrigin]:[])),new Set(['core_cloud_only','core_local_only','sdk_hybrid']));
+   assert.deepEqual(new Set(goldens.flatMap(g=>g.receipt&&'fallbackObserved' in g.receipt&&g.receipt.routeOrigin==='sdk_hybrid'?[g.receipt.fallbackObserved]:[])),new Set([true,false,null]));
+   assert.deepEqual(new Set(goldens.flatMap(g=>g.error?[g.error]:[])),new Set(['privacy_violation','receipt_route_violation','receipt_binding_invalid','receipt_raw_hash_mismatch']));
+   assert.ok(goldens.some(g=>g.receipt&&g.receipt.requestedMode!==g.receipt.selectedMode));
+   for(const g of goldens){
+    const label=`${file}: ${g.effect.kind}/${g.event.type}/${g.effect.request.mode}/${g.binding.requestedMode}`;
+    if(g.error)await assert.rejects(inferenceReceipt(g.effect,g.event,g.binding),{code:g.error},label);
+    else assert.deepEqual(await inferenceReceipt(g.effect,g.event,g.binding),g.receipt,label);
+   }
   }
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

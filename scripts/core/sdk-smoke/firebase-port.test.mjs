@@ -11,6 +11,13 @@ function flight(input=fixture,measurementOnly=false){const started=core(input);c
  transition(h,syntheticTokenMeasurement(h.result.effect,1100));transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'r-1'});return h;}
 
 function effect(){return flight().result.effect;}
+/** A Chrome LanguageModel stand-in: the port re-asks availability right before
+ * ONLY_ON_DEVICE generation. Returns the observed availability options. */
+async function withLanguageModel(availability,run){
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel'),asked=[];
+ globalThis.LanguageModel=Object.assign(async()=>{},{availability:async o=>{asked.push(o);return typeof availability==='function'?availability(o):availability;}});
+ try{return await run(asked);}finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+}
 test('bad payload hash never initializes AI or dispatches the actual official SDK',async()=>{
  const e=effect();e.request.payload.content.prompt+=' tampered';let initialized=0;
  const invoke=createFirebaseSdkPort({firebaseAi,createAi:()=>{initialized++;throw new Error('MUST_NOT_INITIALIZE');},sdkVersion:'13.3.0',clock:()=>1200});
@@ -174,7 +181,7 @@ test('an SDK invocation without the Rust input-verified effect flag cannot initi
  const invoke=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>{initialized++;return {};},sdkVersion:'13.3.0',clock:()=>1200});
  const event=await invoke(e);assert.equal(event.error,'input_rejected');assert.equal(generated,0);assert.equal(initialized,0);
 });
-test('local output uses an independently bound tokenizer observation and retains unmeasured responses',async()=>{
+test('local output uses an independently bound tokenizer observation and retains unmeasured responses',async()=>{await withLanguageModel('available',async()=>{
  for(const available of [true,false]){
   const input=structuredClone(fixture);input.spec.scope.cloudAi=false;
   input.configuration.mode='only_on_device';input.configuration.localAllowed=true;
@@ -191,8 +198,9 @@ test('local output uses an independently bound tokenizer observation and retains
   else{assert.equal(h.result.state.reason,'local_output_tokens_unverified');assert.equal(event.observation.outputTokenUpperBound,null);}
  }
 });
+});
 
-test('local-only profiles with no cloud model measure without AI initialization and generate with a local-only SDK placeholder',async()=>{
+test('local-only profiles with no cloud model measure without AI initialization and generate with a local-only SDK placeholder',async()=>{await withLanguageModel('available',async()=>{
  const input=structuredClone(fixture);input.configuration.mode='only_on_device';input.spec.scope.cloudAi=false;
  input.configuration.localAllowed=true;Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
  input.configuration.modelProfile.cloudModel=null;input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
@@ -210,6 +218,7 @@ test('local-only profiles with no cloud model measure without AI initialization 
  transition(h,measured,1200);transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'local-only'},1200);
  const returned=await execute(h.result.effect);assert.equal(returned.type,'sdk_returned');assert.equal(returned.provenance,'on_device');
  assert.equal(initialized,1);assert.equal(constructed,1);assert.equal(generated,1);assert.equal(cloudCalls,0);
+});
 });
 
 function localFlight(locale,measurementOnly=true){
@@ -236,7 +245,7 @@ test('local availability, measurement and generation options carry only the Core
    const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>{params=p;return {generateContent:async()=>({response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}})};}};
    const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,measureLocalOutput:async()=>({totalTokens:3})});
    assert.equal((await execute(e)).type,'sdk_returned');seen.push(params.onDeviceParams.createOptions);
-   assert.equal(seen.length,3);
+   assert.equal(seen.length,4);// measure availability+create, invoke re-check, SDK createOptions
    for(const o of seen)assert.deepEqual([o.expectedInputs,o.expectedOutputs],[[{type:'text',languages:[locale]}],[{type:'text',languages:[locale]}]]);
   }
  }finally{for(const [k,d] of saved)if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k];}
@@ -257,8 +266,17 @@ test('an A1 schema identity that disagrees with the hashed payload or lacks a lo
  // session still needs a confirmed language: unsupported, not English.
  const {createHash}=await import('node:crypto');
  const ordered=v=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])])):v;
- await run(r=>{for(const k of ['schemaId','locale'])delete r[k];for(const k of ['schemaId','locale','promptVersion','validatorVersion'])delete r.payload.content[k];
-  r.payload.sha256=createHash('sha256').update(JSON.stringify(ordered(r.payload.content))).digest('hex');},'unsupported',{local:true});
+ const rehash=r=>{r.payload.sha256=createHash('sha256').update(JSON.stringify(ordered(r.payload.content))).digest('hex');};
+ const legacy=r=>{for(const k of ['schemaId','locale','sourceRevision'])delete r[k];for(const k of ['schemaId','locale','promptVersion','validatorVersion'])delete r.payload.content[k];rehash(r);};
+ await run(legacy,'unsupported',{local:true});
+ // Counter-examples whose payload hash is recomputed, so only the A1 check can refuse them.
+ await run(r=>{r.payload.content.schemaId='explain@1';rehash(r);},'invalid_response');
+ await run(r=>{r.payload.content.schema.properties.type.enum=['explain'];rehash(r);},'invalid_response');
+ await run(r=>{r.payload.content.promptVersion='plan@1:ko:prompt@1';rehash(r);},'invalid_response');
+ await run(r=>{delete r.sourceRevision;},'invalid_response');
+ // Like Core request_contract_matches: legacy means every A1 field is absent.
+ await run(r=>{legacy(r);r.sourceRevision=1;},'invalid_response');
+ await run(r=>{legacy(r);r.payload.content.validatorVersion='plan@1:en:validator@1';rehash(r);},'invalid_response');
 });
 
 // Real pinned-SDK errors: @firebase/ai 3.1.0 AIError keeps the bare AIErrorCode.
@@ -267,7 +285,9 @@ const sdkError=(code,status)=>new AIError(code,'synthetic '+code,status===undefi
 async function failWith(error,{local=false,measuring=false}={}){
  const e=local?localFlight('en',measuring).result.effect:flight(fixture,measuring).result.effect;
  const thrower=async()=>{throw error;};
- const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:thrower,generateContent:thrower})};
+ // A local model carries the ChromeAdapter the pinned SDK builds for ONLY_ON_DEVICE.
+ const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>({countTokens:thrower,generateContent:thrower,
+  ...(local?{chromeAdapter:{mode:p.mode}}:{})})};
  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
   measureLocalInput:async()=>{throw error;}});
  return execute(e);
@@ -293,7 +313,8 @@ test('real SDK AIError codes and the port\'s own ai/ codes map to the same SdkFa
 });
 test('a real SDK local refusal is unsupported with no UNKNOWN attempt',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel');
- globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'unavailable'});
+ // Available at the port's re-check; the SDK itself then refuses.
+ globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'available'});
  try{
   for(const code of [AIErrorCode.UNSUPPORTED,AIErrorCode.API_NOT_ENABLED]){
    const h=localFlight('en',false);const event=await failWith(sdkError(code),{local:true});
@@ -301,9 +322,41 @@ test('a real SDK local refusal is unsupported with no UNKNOWN attempt',async()=>
    const e=h.result.effect;transition(h,{...event,effectId:e.id},1200);
    assert.equal(h.result.state.ledger.unknown,0);
   }
+  // An HTTP status means a request reached a server: never a verified local refusal.
+  for(const [code,status,expected] of [[AIErrorCode.UNSUPPORTED,400,'unsupported'],[AIErrorCode.API_NOT_ENABLED,403,'permission_denied']]){
+   const event=await failWith(sdkError(code,status),{local:true});
+   assert.equal(event.error,expected);assert.equal(event.noDispatchVerified,false,`${code} ${status}`);
+  }
   // Same route, but an error class the SDK can raise after a prompt stays UNKNOWN.
   const h=localFlight('en',false);const event=await failWith(sdkError(AIErrorCode.ERROR),{local:true});
   assert.equal(event.error,'unknown');assert.equal(event.noDispatchVerified,false);
   transition(h,{...event,effectId:h.result.effect.id},1200);assert.equal(h.result.state.ledger.unknown,1);
  }finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+});
+// Review reproduction with the real pinned node-build SDK (no chromeAdapterFactory,
+// so no ChromeAdapter): ONLY_ON_DEVICE reaches cloud fetch and the SDK throws
+// 'unsupported' while mapping a videoMetadata response. That is after a dispatch.
+test('non-dispatch comes from the adapter the SDK built, not from globals',async()=>{
+ const {initializeApp,deleteApp}=await import('firebase/app');
+ const app=initializeApp({apiKey:'synthetic-key',projectId:'synthetic-project',appId:'1:1:web:synthetic'},'memoed-node-build-'+Date.now());
+ const fetchDescriptor=Object.getOwnPropertyDescriptor(globalThis,'fetch');let fetches=0,built;
+ globalThis.fetch=async()=>{fetches++;return new Response(JSON.stringify({candidates:[{index:0,finishReason:'STOP',
+  content:{role:'model',parts:[{text:'{}',videoMetadata:{startOffset:'0s',endOffset:'1s'}}]}}]}),{status:200,headers:{'content-type':'application/json'}});};
+ const sdk={...firebaseAi,getGenerativeModel:(...args)=>built=firebaseAi.getGenerativeModel(...args)};
+ const run=()=>createFirebaseSdkPort({firebaseAi:sdk,sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
+  createAi:()=>firebaseAi.getAI(app,{backend:new firebaseAi.GoogleAIBackend()})})(localFlight('en',false).result.effect);
+ try{
+  // A provider global that availability says is ready, but the SDK built no adapter.
+  globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'available'});
+  const event=await run();
+  assert.equal(built.chromeAdapter,undefined);assert.ok(fetches>=1);
+  assert.equal(event.type,'sdk_failed');assert.equal(event.error,'unsupported');assert.equal(event.noDispatchVerified,false);
+  // A null provider never reaches the SDK: the pre-generation re-check refuses.
+  globalThis.LanguageModel=null;fetches=0;
+  const refused=await run();assert.equal(refused.error,'unsupported');assert.equal(refused.noDispatchVerified,true);assert.equal(fetches,0);
+ }finally{
+  delete globalThis.LanguageModel;
+  if(fetchDescriptor)Object.defineProperty(globalThis,'fetch',fetchDescriptor);else delete globalThis.fetch;
+  await deleteApp(app);
+ }
 });

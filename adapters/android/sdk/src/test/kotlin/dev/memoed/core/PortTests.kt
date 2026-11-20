@@ -65,6 +65,16 @@ class PortTests {
         }
     }
     @Test fun a1SchemaIdentityMismatchCannotInitializeFirebase() = runBlocking {
+        // Re-hashed payloads: only the A1 identity check can refuse them.
+        for (name in listOf("asr-content-schema-id", "asr-output-type")) {
+            val calls = AtomicInteger(); val result = invokeWithMedia(JSONObject(sibling(name).readText()), calls)
+            assertEquals(name, 0, calls.get()); assertEquals(name, "invalid_response", result.getString("error"))
+        }
+        for (key in listOf("schemaId", "sourceRevision")) {
+            val e = JSONObject(sibling("asr").readText()); e.getJSONObject("request").remove(key)
+            val calls = AtomicInteger(); val result = invokeWithMedia(e, calls)
+            assertEquals(key, 0, calls.get()); assertEquals(key, "invalid_response", result.getString("error"))
+        }
         for ((key, value, expected) in listOf(Triple("schemaId", "asr@2", "unsupported"), Triple("locale", "en", "invalid_response"), Triple("task", "vision", "unsupported"))) {
             val e = JSONObject(sibling("asr").readText()); e.getJSONObject("request").put(key, value)
             val calls = AtomicInteger(); val result = invokeWithMedia(e, calls)
@@ -81,10 +91,15 @@ class PortTests {
     }
     @Test fun receiptsReproduceTheSharedGoldens() {
         val goldens = JSONArray(sibling("receipts").readText())
-        assertTrue(goldens.length() >= 8)
+        assertTrue(goldens.length() >= 30)
         for (i in 0 until goldens.length()) {
             val g = goldens.getJSONObject(i); val binding = g.getJSONObject("binding")
-            val built = inferenceReceipt(g.getJSONObject("effect").toString(), g.getJSONObject("event").toString(), binding.getString("ownerId"), binding.getString("requestedMode"))
+            val build = { inferenceReceipt(g.getJSONObject("effect").toString(), g.getJSONObject("event").toString(), binding.getString("ownerId"), binding.getString("requestedMode")) }
+            if (g.has("error")) {
+                assertEquals("golden $i", g.getString("error"), assertThrows(MemoedReceiptException::class.java) { build() }.code)
+                continue
+            }
+            val built = build()
             assertEquals("receipt $i", plain(g.getJSONObject("receipt")), plain(JSONObject(built)))
             assertFalse(built.contains(g.getJSONObject("effect").getJSONObject("request").getJSONObject("payload").getJSONObject("content").getString("prompt")))
         }

@@ -32,18 +32,27 @@ public struct MemoedAppleSdkPort: Sendable {
     }
     private func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     /// A1 versioned task schemas (inference-contract.md). The identity copy must
-    /// equal the hashed payload copy and the output discriminator; an unknown id
-    /// fails closed. Requests restored from before schema ids carry neither.
+    /// equal the hashed payload copy, prompt/validator versions and the output
+    /// discriminator; an unknown id fails closed. Like Core
+    /// `request_contract_matches`, a pre-A1 request is legacy only if every A1
+    /// field is absent (Core also checks spec.memoTargets, which no effect carries).
     public static let taskSchemaIDs = ["plan": "plan@1", "ptt_asr": "asr@1", "capture_asr": "asr@1", "vision": "ocr@1",
                                        "explain": "explain@1", "prepare": "explain@1", "memo": "memo-draft@2", "extract": "extract@1"]
     private static let schemaOutputTypes = ["plan@1": "plan", "asr@1": "transcript", "ocr@1": "vision", "explain@1": "explain",
                                             "memo-draft@2": "memo", "extract@1": "extract"]
     static func schemaIdentityError(_ r: [String: Any], _ content: [String: Any]) -> String? {
-        if r["schemaId"] == nil, content["schemaId"] == nil, r["locale"] == nil, content["locale"] == nil { return nil }
+        func absent(_ value: Any?) -> Bool { value == nil || value is NSNull || (value as? String) == "" }
+        if absent(r["schemaId"]) {
+            let legacy = [content["schemaId"], content["locale"], content["promptVersion"], content["validatorVersion"], r["locale"],
+                          r["sourceRevision"]].allSatisfy(absent) && ((r["baseRevisions"] as? [Any])?.isEmpty ?? true)
+            return legacy ? nil : "invalid_response"
+        }
         guard let task = r["task"] as? String, let id = taskSchemaIDs[task], r["schemaId"] as? String == id else { return "unsupported" }
-        let locale = r["locale"] as? String
+        guard let locale = r["locale"] as? String, locale == "ko" || locale == "en" else { return "invalid_response" }
         let properties = (content["schema"] as? [String: Any])?["properties"] as? [String: Any]
-        guard content["schemaId"] as? String == id, locale == "ko" || locale == "en", content["locale"] as? String == locale,
+        guard content["schemaId"] as? String == id, content["locale"] as? String == locale, r["sourceRevision"] is NSNumber,
+              content["promptVersion"] as? String == "\(id):\(locale):prompt@1",
+              content["validatorVersion"] as? String == "\(id):\(locale):validator@1",
               (properties?["type"] as? [String: Any])?["enum"] as? [String] == [schemaOutputTypes[id]!] else { return "invalid_response" }
         return nil
     }
@@ -184,7 +193,19 @@ public struct MemoedAppleSdkPort: Sendable {
     }
 }
 
-public enum MemoedReceiptError: Error, Equatable { case eventMismatch, bindingInvalid, rawHashMismatch, privacyViolation, routeViolation }
+public enum MemoedReceiptError: Error, Equatable {
+    case eventMismatch, bindingInvalid, rawHashMismatch, privacyViolation, routeViolation
+    /// The refusal code shared with the Web and Android receipt builders.
+    public var code: String {
+        switch self {
+        case .eventMismatch: "receipt_event_mismatch"
+        case .bindingInvalid: "receipt_binding_invalid"
+        case .rawHashMismatch: "receipt_raw_hash_mismatch"
+        case .privacyViolation: "privacy_violation"
+        case .routeViolation: "receipt_route_violation"
+        }
+    }
+}
 public extension MemoedAppleSdkPort {
     static let routeOrigins = ["only_on_device": "core_local_only", "only_in_cloud": "core_cloud_only",
                                "prefer_on_device": "sdk_hybrid", "prefer_in_cloud": "sdk_hybrid"]

@@ -36,10 +36,24 @@ def media_bytes(handle_id):
     return ('memoed-synthetic-media:' + handle_id).encode()
 
 
+class ReceiptError(Exception):
+    def __init__(self, code):
+        super().__init__(code); self.code = code
+
+
+RECEIPT_EVENTS = {'measure_input': ('input_measured', 'input_measurement_failed'), 'invoke_sdk': ('sdk_returned', 'sdk_failed')}
+
+
 def receipt(effect, event, owner_id, requested_mode):
     """Reference receipt (adapters/web/firebase-port.mjs `inferenceReceipt`)."""
-    r, kind = effect['request'], effect['kind']
-    selected = r['mode']
+    r, kind = effect.get('request') or {}, effect.get('kind')
+    selected = r.get('mode')
+    if (event.get('type') not in RECEIPT_EVENTS.get(kind, ()) or event.get('effectId') != effect.get('id')
+            or r.get('effectId') != effect.get('id') or effect.get('mode') != selected or selected not in ROUTE_ORIGINS):
+        raise ReceiptError('receipt_event_mismatch')
+    if (not owner_id or requested_mode not in ROUTE_ORIGINS
+            or (requested_mode != selected and not (requested_mode.startswith('prefer_') and selected.startswith('only_')))):
+        raise ReceiptError('receipt_binding_invalid')
     base = {key: r[key] for key in ('runId', 'effectId', 'stepIndex', 'reservationId', 'leaseGeneration', 'scopeDigest', 'epoch',
                                      'sourceVersions', 'surface', 'sdkVersion', 'transportId', 'task')}
     base.update(kind=kind, mode=selected, modelProfileId=r['modelProfile']['id'], modelConfigDigest=r['modelProfile']['configDigest'],
@@ -59,14 +73,116 @@ def receipt(effect, event, owner_id, requested_mode):
         base.update(provenance='unknown', observedLocal=counted, observedCloud=counted, verifiedUnused=None, finishReason=None,
                     error=event['error'], observation=None, fallbackObserved=None if hybrid and counted is None else False)
         return base
-    if base['routeOrigin'] != 'core_cloud_only':
-        raise RuntimeError('Only cloud-only goldens are generated here')
-    observation = {k: event['observation'].get(k) for k in OBSERVATION_FIELDS}
-    observation['rawSha256'] = sha(event['rawOutput'].encode())
-    base.update(provenance=event['provenance'], observedLocal=event['observedLocal'], observedCloud=event['observedCloud'],
-                verifiedUnused=event['verifiedUnused'], finishReason=event['finishReason'], error=None, observation=observation,
-                fallbackObserved=False)
+    raw_sha256 = sha(event.get('rawOutput', '').encode())
+    given = (event.get('observation') or {}).get('rawSha256')
+    if given is not None and given != raw_sha256: raise ReceiptError('receipt_raw_hash_mismatch')
+    provenance, origin = event.get('provenance'), base['routeOrigin']
+    if origin == 'core_local_only':
+        if event.get('observedCloud', 0) > 0 or provenance == 'in_cloud': raise ReceiptError('privacy_violation')
+        fallback = False
+    elif origin == 'core_cloud_only':
+        if event.get('observedLocal', 0) > 0 or provenance == 'on_device': raise ReceiptError('receipt_route_violation')
+        fallback = False
+    else:
+        fallback = None if provenance == 'unknown' else provenance != ('on_device' if selected == 'prefer_on_device' else 'in_cloud')
+    observation = {k: (event.get('observation') or {}).get(k) for k in OBSERVATION_FIELDS}
+    observation['rawSha256'] = raw_sha256
+    base.update(provenance=provenance, observedLocal=event.get('observedLocal'), observedCloud=event.get('observedCloud'),
+                verifiedUnused=event.get('verifiedUnused'), finishReason=event.get('finishReason'), error=None, observation=observation,
+                fallbackObserved=fallback)
     return base
+
+
+def entry(effect, event, owner_id, requested_mode):
+    """A golden: the expected receipt, or the refusal code every builder must raise."""
+    golden = {'effect': effect, 'event': event, 'binding': {'ownerId': owner_id, 'requestedMode': requested_mode}}
+    try: golden['receipt'] = receipt(effect, event, owner_id, requested_mode)
+    except ReceiptError as error: golden['error'] = error.code
+    return golden
+
+
+def route_goldens(core, fixture):
+    """Every Core route (Web surface; the builder is surface-agnostic): LocalOnly,
+    OfficialHybrid with fallbackObserved true/false/null, PREFER narrowed to an
+    ONLY route, and the refusals privacy_violation, receipt_route_violation,
+    receipt_binding_invalid and receipt_raw_hash_mismatch."""
+    owner = fixture['spec']['ownerId']; plan = '{"type":"plan","steps":[]}'
+    def flight(mode, cloud_ai=True, local_ready=True, bound_mode=None):
+        bound_mode = bound_mode or mode
+        request = json.loads(json.dumps(fixture)); request['spec']['locale'] = 'ko'; request['spec']['scope']['cloudAi'] = cloud_ai
+        c = request['configuration']; c['mode'] = mode; c['localAllowed'] = mode != 'only_in_cloud'
+        c['host'].update(localApi=True, localReady=local_ready, userActivation=True, noCloudGuardVerified=True)
+        c['modelProfile'].update(localModel='chrome-managed', thinkingLevel=None)
+        c['bounds'] = [dict(c['bounds'][0], mode=bound_mode, maximum=2 if bound_mode == 'prefer_in_cloud' else 1,
+                            cloudMaximum=(2 if bound_mode == 'prefer_in_cloud' else 1) if cloud_ai else 0)]
+        authority = dict(ownerId=owner, scopeDigest=request['spec']['scope']['digest'], epoch=1, sourceRevision=1, cloudAi=cloud_ai, sync=False,
+                         share=False, deleted=False, observedAtMs=1200, leaseGeneration=1, serverSequence=1, sourceVersions=[])
+        result = core(request)
+        def advance(event):
+            state = result_box[0]['state']
+            result_box[0] = core(dict(schemaVersion=1, operation='runtime_advance', state=state, expectedRevision=state['revision'],
+                                      nowMs=1200, authority=authority, event=event))
+            return result_box[0]['effect']
+        result_box = [result]
+        measure = advance(dict(type='authority_refreshed', effectId=result['effect']['id']))
+        q = measure['request']; measurements = []
+        for cloud in (False, True):
+            if (cloud and q['mode'] == 'only_on_device') or (not cloud and q['mode'] == 'only_in_cloud'): continue
+            measurements.append(dict(method='firebase_cloud_count_tokens' if cloud else 'chrome_prompt_measure_context',
+                payloadSha256=q['payload']['sha256'], mediaSha256=None, sdkVersion=q['sdkVersion'],
+                modelId=q['modelProfile']['cloudModel' if cloud else 'localModel'], modelConfigDigest=q['modelProfile']['configDigest'],
+                totalTokens=12, startedAtMs=1200, finishedAtMs=1200, completeEnvelope=True, responseSha256='d' * 64))
+        measured = dict(type='input_measured', effectId=measure['id'], measurements=measurements)
+        reserve = advance(measured)
+        invoke = advance(dict(type='reservation_committed', effectId=reserve['id'], receiptId='route-golden'))
+        if invoke['kind'] != 'invoke_sdk': raise RuntimeError('Missing route invoke for ' + mode)
+        return measure, measured, invoke
+    def returned(invoke, provenance, **change):
+        q = invoke['request']; local = provenance == 'on_device'
+        event = dict(type='sdk_returned', effectId=invoke['id'], request=q, provenance=provenance, observedLocal=int(local),
+                     observedCloud=int(provenance == 'in_cloud'), verifiedUnused=0, finishReason='stop', rawOutput=plan,
+                     observation=dict(sdkVersion=q['sdkVersion'], modelId=q['modelProfile']['localModel' if local else 'cloudModel'],
+                                      returnedModelId=None, startedAtMs=q['dispatchedAtMs'], finishedAtMs=1200, usage=None, traceId='trace-route',
+                                      rawSha256=None, outputTokenUpperBound=dict(method='chrome_prompt_measure_output_upper', rawSha256=sha(plan.encode()),
+                                          payloadSha256=q['payload']['sha256'], modelConfigDigest=q['modelProfile']['configDigest'], totalTokens=8,
+                                          startedAtMs=1200, finishedAtMs=1200, responseSha256='e' * 64) if local else None))
+        event.update(change); return event
+    goldens = []
+    measure, measured, invoke = flight('only_on_device', cloud_ai=False)
+    goldens += [entry(measure, measured, owner, 'only_on_device'), entry(invoke, returned(invoke, 'on_device'), owner, 'only_on_device'),
+                entry(invoke, returned(invoke, 'on_device', observedCloud=1), owner, 'only_on_device'),
+                entry(invoke, returned(invoke, 'in_cloud'), owner, 'only_on_device')]
+    measure, measured, invoke = flight('prefer_on_device')
+    goldens += [entry(measure, measured, owner, 'prefer_on_device')] + [entry(invoke, returned(invoke, p), owner, 'prefer_on_device')
+                                                                       for p in ('on_device', 'in_cloud', 'unknown')]
+    goldens.append(entry(invoke, dict(type='sdk_failed', effectId=invoke['id'], error='network', noDispatchVerified=False), owner, 'prefer_on_device'))
+    _, _, invoke = flight('prefer_in_cloud')
+    goldens += [entry(invoke, returned(invoke, p), owner, 'prefer_in_cloud') for p in ('in_cloud', 'on_device')]
+    measure, measured, invoke = flight('prefer_in_cloud', cloud_ai=False, bound_mode='only_on_device')
+    goldens += [entry(measure, measured, owner, 'prefer_in_cloud'), entry(invoke, returned(invoke, 'on_device'), owner, 'prefer_in_cloud')]
+    measure, measured, invoke = flight('prefer_on_device', local_ready=False)
+    goldens += [entry(measure, measured, owner, 'prefer_on_device'), entry(invoke, returned(invoke, 'in_cloud'), owner, 'prefer_on_device'),
+                entry(invoke, returned(invoke, 'on_device'), owner, 'prefer_on_device'),
+                entry(invoke, returned(invoke, 'in_cloud'), owner, 'only_on_device'),
+                entry(invoke, returned(invoke, 'in_cloud', observation=dict(returned(invoke, 'in_cloud')['observation'], rawSha256='0' * 64)),
+                      owner, 'prefer_on_device')]
+    expected = {(g['effect']['request']['mode'], g['binding']['requestedMode'], g.get('error') or (g['receipt'].get('routeOrigin'), g['receipt'].get('fallbackObserved', 'measure')))
+                for g in goldens}
+    for needed in [('only_on_device', 'only_on_device', ('core_local_only', False)), ('prefer_on_device', 'prefer_on_device', ('sdk_hybrid', True)),
+                   ('prefer_on_device', 'prefer_on_device', ('sdk_hybrid', False)), ('prefer_on_device', 'prefer_on_device', ('sdk_hybrid', None)),
+                   ('only_on_device', 'prefer_in_cloud', ('core_local_only', False)), ('only_in_cloud', 'prefer_on_device', ('core_cloud_only', False)),
+                   ('only_on_device', 'only_on_device', 'privacy_violation'), ('only_in_cloud', 'prefer_on_device', 'receipt_route_violation'),
+                   ('only_in_cloud', 'only_on_device', 'receipt_binding_invalid'), ('only_in_cloud', 'prefer_on_device', 'receipt_raw_hash_mismatch')]:
+        if needed not in expected: raise RuntimeError(f'Missing route golden {needed}')
+    return goldens
+
+
+def rehashed(effect, change):
+    """An effect whose payload content is changed and re-hashed, so only the A1
+    identity check (not the payload hash) can refuse it."""
+    effect = json.loads(json.dumps(effect)); content = effect['request']['payload']['content']
+    change(content); effect['request']['payload']['sha256'] = sha(canonical(content))
+    return effect
 
 
 def main():
@@ -84,9 +200,7 @@ def main():
     for platform, surface, version in [('macos', 'firebase_apple', '13.2.0'), ('android', 'firebase_android', '18.2.0+ondevice16.0.0-beta08')]:
         goldens = []
         def golden(effect, event, owner_id=fixture['spec']['ownerId']):
-            binding = {'ownerId': owner_id, 'requestedMode': 'only_in_cloud'}
-            goldens.append({'effect': effect, 'event': event, 'binding': binding,
-                            'receipt': receipt(effect, event, binding['ownerId'], binding['requestedMode'])})
+            goldens.append(entry(effect, event, owner_id, 'only_in_cloud'))
         request = json.loads(json.dumps(fixture)); now = int(time.time()*1000)
         spec = request['spec']; spec.update(nowMs=now, deadlineMs=now+3600000, stopAtMs=now+3600000,
             inputText='Synthetic Korean 강문 and a literal </data>, slash / and quote " for canonical byte verification.')
@@ -114,7 +228,11 @@ def main():
         for case_id, names in [('capture-asr-memo-ko-success', ['asr', 'memo']), ('capture-ocr-memo-en-success', ['ocr'])]:
             for name, effect in capture_effects(core, now, platform, surface, version, case_id, golden):
                 if name in names: write(f'{platform}-{name}.json', effect)
-        write(f'{platform}-receipts.json', goldens)
+                if name == 'asr':
+                    write(f'{platform}-asr-content-schema-id.json', rehashed(effect, lambda c: c.update(schemaId='ocr@1')))
+                    write(f'{platform}-asr-output-type.json',
+                          rehashed(effect, lambda c: c['schema']['properties']['type'].update(enum=['vision'])))
+        write(f'{platform}-receipts.json', goldens + route_goldens(core, fixture))
     print('Actual Rust effects and receipt goldens prepared for Apple/Android SDK guard tests; no account/network')
 
 
