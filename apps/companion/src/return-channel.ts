@@ -23,7 +23,7 @@
  * deadline must still be open, and the durable cancellation tombstone is read
  * again right before the reply. A redelivery of the same effect gets the
  * recorded envelope from the store; nothing is executed again. */
-import { REQUESTER_CONTEXTS } from './sdk-session.ts';
+import { REQUESTER_CONTEXTS, requesterKey } from './sdk-session.ts';
 import type { CancelResult, CompanionSession, CompanionStore, ExecuteResult, Sender } from './sdk-session.ts';
 
 export const CHANNEL_ID = 'memoed-companion-return-v1';
@@ -93,14 +93,14 @@ export function createReturnChannel({ session, store, target, requesters, expect
     try { source.postMessage(message, { targetOrigin: origin }); } catch { onDrop('post_failed'); }
   }
   /** Return-time binding of an executed or recorded envelope. */
-  async function returnable(message: Dict, result: ExecuteResult): Promise<ReturnResult> {
+  async function returnable(message: Dict, result: ExecuteResult, sender: Sender): Promise<ReturnResult> {
     if (result.status !== 'executed' && result.status !== 'recorded' && result.status !== 'withheld') return result;
     const effect = message.effect, capability = message.capability;
     if (result.envelope?.effectId !== effect.id || (result.receipt !== null && result.receipt?.effectId !== effect.id)) return { status: 'rejected', reason: 'effect_mismatch' };
     const now = clock();
     if (now >= capability.expiresAtMs || now >= effect.request.deadlineMs) return { status: 'rejected', reason: 'expired' };
     let cancelled: boolean;
-    try { cancelled = await store.cancelled(effect.id); } catch { return { status: 'failed', reason: 'cancel_state_unreadable' }; }
+    try { cancelled = await store.cancelled(effect.id, await requesterKey(sender)); } catch { return { status: 'failed', reason: 'cancel_state_unreadable' }; }
     return cancelled ? { status: 'rejected', reason: 'cancelled' } : result;
   }
   async function handle(event: ChannelEvent) {
@@ -123,7 +123,7 @@ export function createReturnChannel({ session, store, target, requesters, expect
       const result = await session.execute(data.message, sender);
       // A verified request names its effect; a rejected one is not echoed.
       const bound = result.status !== 'rejected';
-      answer(await returnable(data.message, result), bound ? data.message.effect.id : null, bound ? data.message.capability.nonce : null);
+      answer(await returnable(data.message, result, sender), bound ? data.message.effect.id : null, bound ? data.message.capability.nonce : null);
     } catch {
       answer({ status: 'failed', reason: 'channel_error' });
     }

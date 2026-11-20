@@ -3,7 +3,8 @@
  * capability and requester, idempotent redelivery and no return after
  * cancellation or expiry. Synthetic only (see companion-fixture.mjs). */
 import test from 'node:test';import assert from 'node:assert/strict';
-import {CHANNEL_ID,NOW,REQUESTER,WINDOWS,ask,bound,cancel,companionDocument,documents,execute,flight,companionInput,holdOpen,otherKey,post,requesterWindow,rows,sdkStub,until} from './companion-fixture.mjs';
+import {CHANNEL_ID,NOW,OWNER,REQUESTER,WINDOWS,ask,bound,cancel,companion,companionDocument,documents,environment,execute,flight,companionInput,holdOpen,key,otherKey,post,requesterWindow,rows,sdkStub,sender,until} from './companion-fixture.mjs';
+import {createCompanionSession,createLocalCapabilityVerifier,createOriginHmacAuthenticator} from '../src/sdk-session.ts';
 import {createReturnChannel} from '../src/return-channel.ts';
 
 const settle=()=>new Promise(resolve=>setTimeout(resolve,30));
@@ -188,4 +189,43 @@ test('only serialized origins with a known requester context can be provisioned'
  for(const requesters of [{'*':'chrome_extension'},{'null':'chrome_extension'},{[REQUESTER+'/path']:'chrome_extension'},{[REQUESTER]:'web_page'}])
   assert.throws(()=>createReturnChannel({session:doc.session,store:doc.store,target:doc.win,requesters,expectedSource:()=>null}),/INVALID_RETURN_CHANNEL/,JSON.stringify(requesters));
  doc.end();
+});
+
+const WINDOWS_SENDER=Object.freeze({origin:WINDOWS,context:'windows_runtime'});
+test('only the requester holding the claim can cancel it; a cancel before any claim stops only its own requester',async()=>{
+ const docs=documents(),hold=holdOpen(),a=await companion(docs,sdkStub({gate:hold.gate}));
+ const effect=flight(companionInput(),'invoke').result.effect,mine=await bound(effect);
+ const theirs=await bound(effect,{origin:WINDOWS,context:'windows_runtime'});
+ const running=a.session.execute(mine,sender);await a.stub.started;
+ assert.deepEqual(await a.session.cancel({effectId:effect.id,capability:theirs.capability},WINDOWS_SENDER),{status:'rejected',reason:'not_claimant'});
+ assert.equal(a.stub.calls.signals[0].aborted,false);assert.equal(rows(docs,'cancellations').size,0);
+ hold.release();assert.equal((await running).status,'executed');
+ // No claim yet: the cancel is recorded for its own requester only. Another
+ // requester cannot use it to block the effect; it stops its own claim.
+ const next=flight(companionInput({runId:'synthetic-goal-2'})).result.effect;
+ const early=await bound(next,{origin:WINDOWS,context:'windows_runtime'});
+ assert.deepEqual(await a.session.cancel({effectId:next.id,capability:early.capability},WINDOWS_SENDER),{status:'cancelled',inFlight:false});
+ assert.deepEqual(await a.session.execute(early,WINDOWS_SENDER),{status:'rejected',reason:'cancelled'});
+ assert.equal((await a.session.execute(await bound(next),sender)).status,'executed');
+ // The claimant's own cancel still lands, and its return is withheld.
+ assert.deepEqual(await a.session.cancel({effectId:next.id,capability:(await bound(next)).capability},sender),{status:'cancelled',inFlight:false});
+ assert.deepEqual(await a.session.execute(await bound(next),sender),{status:'rejected',reason:'cancelled'});
+ a.store.close();
+});
+test('per-origin capability keys: a requester cannot sign a capability for another origin',async()=>{
+ const windowsKey=await crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+ const docs=documents(),store=await docs.open(),stub=sdkStub();
+ const session=await createCompanionSession({ownerId:OWNER,firebaseAi:stub.firebaseAi,createAi:stub.createAi,sdkVersion:'13.3.0',store,clock:()=>NOW,environment,
+  verifier:createLocalCapabilityVerifier({ownerId:OWNER,allowedOrigins:[REQUESTER,WINDOWS],authenticate:createOriginHmacAuthenticator({[REQUESTER]:key,[WINDOWS]:windowsKey})})});
+ const effect=flight().result.effect,other=flight(companionInput({runId:'synthetic-goal-2'})).result.effect;
+ // The Windows runtime holds only its key: it cannot speak for the extension,
+ assert.deepEqual(await session.execute(await bound(effect,{},windowsKey),sender),{status:'rejected',reason:'capability_forged'});
+ // and the extension's key does not sign for the Windows runtime.
+ assert.deepEqual(await session.execute(await bound(other,{origin:WINDOWS,context:'windows_runtime'},key),WINDOWS_SENDER),{status:'rejected',reason:'capability_forged'});
+ assert.equal(rows(docs,'claims').size,0);assert.equal(stub.total,0);
+ // Each key signs for its own origin.
+ assert.equal((await session.execute(await bound(effect),sender)).status,'executed');
+ assert.equal((await session.execute(await bound(other,{origin:WINDOWS,context:'windows_runtime'},windowsKey),WINDOWS_SENDER)).status,'executed');
+ assert.throws(()=>createOriginHmacAuthenticator({[REQUESTER]:'not-a-key'}),/INVALID_CAPABILITY_KEY/);
+ store.close();
 });

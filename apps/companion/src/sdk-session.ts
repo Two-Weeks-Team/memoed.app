@@ -155,7 +155,7 @@ function fromBase64url(text: string): Uint8Array<ArrayBuffer> | null {
 }
 /** HMAC-SHA256 over the canonical signed fields, base64url without padding.
  * The key must be a non-extractable HMAC verify key. */
-export function createHmacCapabilityAuthenticator(key: CryptoKey): Authenticate {
+function hmacVerifier(key: CryptoKey): Authenticate {
   const algorithm = key?.algorithm as HmacKeyAlgorithm | undefined;
   if (algorithm?.name !== 'HMAC' || algorithm.hash?.name !== 'SHA-256' || key.extractable || !key.usages.includes('verify')) throw new TypeError('INVALID_CAPABILITY_KEY');
   return async capability => {
@@ -163,6 +163,15 @@ export function createHmacCapabilityAuthenticator(key: CryptoKey): Authenticate 
     const mac = fromBase64url(signature);
     return !!mac && crypto.subtle.verify('HMAC', key, mac, encoder.encode(canonicalJson(fields)));
   };
+}
+export function createHmacCapabilityAuthenticator(key: CryptoKey): Authenticate { return hmacVerifier(key); }
+/** One HMAC key per requester origin: a capability verifies only under the
+ * key provisioned for the origin it names (which must also be the attested
+ * sender origin), so a requester cannot sign for another origin (C2). */
+export function createOriginHmacAuthenticator(keys: Readonly<Record<string, CryptoKey>>): Authenticate {
+  if (!isRecord(keys)) throw new TypeError('INVALID_CAPABILITY_KEY');
+  const byOrigin = new Map(Object.entries(keys).map(([origin, key]) => [origin, hmacVerifier(key)]));
+  return capability => { const verify = byOrigin.get(capability?.origin); return verify ? verify(capability) : false; };
 }
 /** The signature a requester holding the same local key attaches. */
 export async function signCapability(key: CryptoKey, fields: Omit<Capability, 'signature'>): Promise<Capability> {
@@ -185,7 +194,7 @@ export interface CompanionStore {
    * `claimed`/`interrupted` leave this document holding the claim lock. With
    * `run`, the stored run must still be at that revision in the same
    * transaction (`stale` otherwise), so a claim cannot follow a newer state. */
-  admit(effectId: string, bindingSha256: string, nonce: string, run?: RunGuard): Promise<Admission>;
+  admit(effectId: string, bindingSha256: string, nonce: string, run?: RunGuard, requester?: string): Promise<Admission>;
   /** Durable outcome for a claim this document holds; throws if not committed.
    * Resolves to the stored `late` flag: true when a cancellation (from any
    * document) was durable before this outcome. */
@@ -199,10 +208,13 @@ export interface CompanionStore {
   /** The recorded outcome; with a binding, only one recorded under that claim. */
   outcome(effectId: string, bindingSha256?: string): Promise<(OutcomeRecord & { late: boolean }) | null>;
   /** Durable cancellation tombstone, then a best-effort notice to the other
-   * documents of this origin (BroadcastChannel). */
-  cancel(effectId: string, atMs: number): Promise<void>;
-  /** Whether a durable cancellation tombstone exists for the effect. */
-  cancelled(effectId: string): Promise<boolean>;
+   * documents of this origin (BroadcastChannel). With `requester` (a
+   * requesterKey) the tombstone is that requester's: refused with
+   * `not_claimant` when another requester holds the claim, and it stops only
+   * that requester's claim. Without it the tombstone applies to every claim. */
+  cancel(effectId: string, atMs: number, requester?: string): Promise<'cancelled' | 'not_claimant'>;
+  /** Whether a tombstone for every claim, or for this requester, exists. */
+  cancelled(effectId: string, requester?: string): Promise<boolean>;
   /** Cancellation notices from other documents; returns an unsubscribe. A
    * notice is not authenticated: a listener re-reads the tombstone. */
   onCancel(listener: (effectId: string) => void): () => void;
@@ -314,21 +326,25 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
       });
     }
     type Seen = { cancelled: boolean; nonce: Dict | undefined; claim: Dict | undefined; outcome: Dict | undefined; run: Dict | undefined };
-    function inspect(tx: IDBTransaction, id: string, nonce: string, next: (seen: Seen) => void, runId?: string) {
-      const seen: Partial<Seen> = {}; let waiting = runId ? 5 : 4;
+    /** A tombstone for every claim (C1 rows) or one of this requester (C2). */
+    const scopedKey = (id: string, requester: string): IDBValidKey => [ownerId, id, requester];
+    function inspect(tx: IDBTransaction, id: string, nonce: string, next: (seen: Seen) => void, runId?: string, requester?: string) {
+      const seen: Partial<Seen> = {}; let waiting = 4 + (runId ? 1 : 0) + (requester ? 1 : 0);
       const take = (field: keyof Seen, store: string, key: IDBValidKey, map: (value: any) => any) => {
         const r = tx.objectStore(store).get(key);
-        r.onsuccess = () => { (seen as Dict)[field] = map(r.result); if (--waiting === 0) next(seen as Seen); };
+        r.onsuccess = () => { const value = map(r.result); if (field !== 'cancelled' || !seen.cancelled) (seen as Dict)[field] = value; if (--waiting === 0) next(seen as Seen); };
       };
       take('cancelled', 'cancellations', rowKey(id), v => v !== undefined);
+      if (requester) take('cancelled', 'cancellations', scopedKey(id, requester), v => v !== undefined);
       take('nonce', 'nonces', [ownerId, nonce], v => v);
       take('claim', 'claims', rowKey(id), v => v);
       take('outcome', 'outcomes', rowKey(id), v => v);
       if (runId) take('run', 'runs', rowKey(runId), v => v);
     }
     return {
-      async admit(id, bindingSha256, nonce, run) {
-        if (!IDENTITY.test(id) || !NONCE.test(nonce) || (run && (!IDENTITY.test(run.runId) || !Number.isSafeInteger(run.revision)))) throw new TypeError('INVALID_ADMISSION');
+      async admit(id, bindingSha256, nonce, run, requester) {
+        if (!IDENTITY.test(id) || !NONCE.test(nonce) || (run && (!IDENTITY.test(run.runId) || !Number.isSafeInteger(run.revision)))
+          || (requester !== undefined && !/^[0-9a-f]{64}$/.test(requester))) throw new TypeError('INVALID_ADMISSION');
         // The liveness lock is taken before a claim can exist, so no other
         // document can observe this claim without its holder.
         const lock = await tryLock(id);
@@ -350,8 +366,8 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
               return;
             }
             if (!holding && lock !== 'unsupported') { done({ state: 'contended' }); return; }
-            consume(); tx.objectStore('claims').add({ bindingSha256 }, rowKey(id)); done({ state: 'claimed' });
-          }, run?.runId));
+            consume(); tx.objectStore('claims').add({ bindingSha256, requester: requester ?? null }, rowKey(id)); done({ state: 'claimed' });
+          }, run?.runId, requester));
         } catch (error) { if (holding) lock(); throw error; }
         if (admission.state === 'claimed' || admission.state === 'interrupted') { if (holding) held.set(id, lock); return admission; }
         if (holding) lock();
@@ -364,10 +380,10 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
           const claim = tx.objectStore('claims').get(rowKey(id)), cancel = tx.objectStore('cancellations').get(rowKey(id));
           claim.onsuccess = () => {
             if (claim.result?.bindingSha256 !== bindingSha256) { tx.abort(); return; }
-            cancel.onsuccess = () => {
-              const late = cancel.result !== undefined;
-              tx.objectStore('outcomes').add({ sealed, late }, rowKey(id)); done(late);
-            };
+            // The claimant requester's own tombstone counts as well as a C1 one.
+            const own = claim.result.requester ? tx.objectStore('cancellations').get(scopedKey(id, claim.result.requester)) : null;
+            const write = () => { const late = cancel.result !== undefined || own?.result !== undefined; tx.objectStore('outcomes').add({ sealed, late }, rowKey(id)); done(late); };
+            if (own) own.onsuccess = write; else cancel.onsuccess = write;
           };
         });
         release(id); // the claim ends only once its outcome is durable
@@ -433,15 +449,27 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
         if (result?.state?.revision !== row.revision || result.state.spec?.runId !== runId || result.state.spec?.ownerId !== ownerId) throw new Error('INVALID_RUN_STATE');
         return result;
       },
-      async cancel(id, atMs) {
-        await transaction(['cancellations'], 'readwrite', tx => {
-          const store = tx.objectStore('cancellations'), current = store.get(rowKey(id));
-          current.onsuccess = () => { if (current.result === undefined) store.add({ atMs }, rowKey(id)); };
+      async cancel(id, atMs, requester) {
+        if (requester !== undefined && !/^[0-9a-f]{64}$/.test(requester)) throw new TypeError('INVALID_CANCELLATION');
+        const key = requester ? scopedKey(id, requester) : rowKey(id);
+        const outcome = await transaction<'cancelled' | 'not_claimant'>(['claims', 'cancellations'], 'readwrite', (tx, done) => {
+          const claim = tx.objectStore('claims').get(rowKey(id)), store = tx.objectStore('cancellations'), current = store.get(key);
+          current.onsuccess = () => {
+            // Only the requester holding the claim may cancel it. A tombstone
+            // without a requester is the companion's own (it stops any claim).
+            if (requester && claim.result?.requester && claim.result.requester !== requester) { done('not_claimant'); return; }
+            if (current.result === undefined) store.add({ atMs }, key);
+            done('cancelled');
+          };
         });
-        channel?.postMessage({ effectId: id });
+        if (outcome === 'cancelled') channel?.postMessage({ effectId: id });
+        return outcome;
       },
-      async cancelled(id) {
-        return await read('cancellations', rowKey(id)) !== undefined;
+      async cancelled(id, requester) {
+        return await transaction<boolean>(['cancellations'], 'readonly', (tx, done) => {
+          const store = tx.objectStore('cancellations'), all = store.get(rowKey(id)), own = requester ? store.get(scopedKey(id, requester)) : null;
+          (own ?? all).onsuccess = () => done(all.result !== undefined || own?.result !== undefined);
+        });
       },
       onCancel(listener) { if (!closed) listeners.add(listener); return () => { listeners.delete(listener); }; },
       onClose(listener) { if (!closed) closeListeners.add(listener); return () => { closeListeners.delete(listener); }; },
@@ -520,6 +548,8 @@ export interface CompanionSession {
   dispose(): void;
 }
 export type CancelResult = { status: 'cancelled'; inFlight: boolean } | { status: 'rejected' | 'failed'; reason: string };
+/** The requester identity a claim and a tombstone are bound to. */
+export const requesterKey = (sender: Sender): Promise<string> => sha256Hex(canonicalJson({ origin: sender.origin, context: sender.context }));
 const unknownEvent = (effect: BoundEffect): CoreEvent => effect.kind === 'measure_input'
   ? { type: 'input_measurement_failed', effectId: effect.id, error: 'unknown' }
   : { type: 'sdk_failed', effectId: effect.id, error: 'unknown', noDispatchVerified: false };
@@ -533,7 +563,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   const report = await describeSession({ sdkVersion, firebaseAi, environment: env });
   const createPort = firebasePort.createFirebaseSdkPort as unknown as (options: Dict) => PortExecute;
   const measureLocal = (port.measureLocalInput ?? firebasePort.measureChromeInput) as NonNullable<PortHooks['measureLocalInput']>;
-  type Entry = { controller: AbortController; cancelled: boolean };
+  type Entry = { controller: AbortController; cancelled: boolean; requester: string };
   const inFlight = new Map<string, Entry>();
   // A cancel notice from another document is not authenticated (any script
   // of this origin can post one): abort only once the durable tombstone is
@@ -543,7 +573,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     store.onCancel(id => {
       const entry = inFlight.get(id);
       if (!entry) return;
-      store.cancelled(id).then(cancelled => { if (cancelled && inFlight.get(id) === entry) { entry.cancelled = true; entry.controller.abort(); } }, () => {});
+      store.cancelled(id, entry.requester).then(cancelled => { if (cancelled && inFlight.get(id) === entry) { entry.cancelled = true; entry.controller.abort(); } }, () => {});
     }),
     // A closed store (close() or a versionchange) can keep no result: stop
     // the SDK calls in flight instead of letting them run on (#109).
@@ -555,7 +585,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   function portFor(effect: BoundEffect, entry: Entry): PortExecute {
     const gate = async () => {
       let cancelled: boolean;
-      try { cancelled = entry.cancelled || await store.cancelled(effect.id); }
+      try { cancelled = entry.cancelled || await store.cancelled(effect.id, entry.requester); }
       // Fail closed without calling it a cancellation: no dispatch, and the
       // port records its own non-deadline failure (#109).
       catch { throw new Error('CANCEL_STATE_UNREADABLE'); }
@@ -594,11 +624,11 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     status, envelope: JSON.parse(record.eventJson), receipt: record.receipt, ...(record.receiptError ? { receiptError: record.receiptError } : {}),
   });
   async function run(effect: BoundEffect, capability: Capability, binding: string, entry: Entry): Promise<ExecuteResult> {
-    let admission = await store.admit(effect.id, binding, capability.nonce);
+    let admission = await store.admit(effect.id, binding, capability.nonce, undefined, entry.requester);
     // Contention is transient (another document's interrupted-claim check
     // holds the lock without a claim): try once more, then report it apart
     // from a claim owned elsewhere.
-    if (admission.state === 'contended') { await new Promise(resolve => setTimeout(resolve, 25)); admission = await store.admit(effect.id, binding, capability.nonce); }
+    if (admission.state === 'contended') { await new Promise(resolve => setTimeout(resolve, 25)); admission = await store.admit(effect.id, binding, capability.nonce, undefined, entry.requester); }
     switch (admission.state) {
       // Cancellation is checked first in the same transaction as the outcome.
       case 'recorded': return envelopeOf('recorded', admission.outcome);
@@ -631,7 +661,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       // this document will not return the unrecorded result (issue #106).
       // Whether it was cancelled is read from the tombstone (#109).
       let cancelled: boolean;
-      try { cancelled = await store.cancelled(effect.id); } catch { store.release(effect.id); return { status: 'failed', reason: 'outcome_not_durable' }; }
+      try { cancelled = await store.cancelled(effect.id, entry.requester); } catch { store.release(effect.id); return { status: 'failed', reason: 'outcome_not_durable' }; }
       if (cancelled) { store.release(effect.id); return reject('cancelled'); }
       const substitute = await receiptFor(effect, capability, unknownEvent(effect));
       try { return await store.recordOutcome(effect.id, binding, substitute) ? reject('cancelled') : envelopeOf('withheld', substitute); }
@@ -654,7 +684,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       // The claim belongs to the requester that made it: a redelivery from
       // another requester is a binding mismatch, never its envelope (C2).
       const binding = await sha256Hex(canonicalJson({ ownerId, requestedMode: capability.requestedMode, requester: { origin: sender.origin, context: sender.context }, effect }));
-      const entry = { controller: new AbortController(), cancelled: false };
+      const entry = { controller: new AbortController(), cancelled: false, requester: await requesterKey(sender) };
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
       inFlight.set(effect.id, entry);
       try { return await run(effect, capability, binding, entry); }
@@ -665,11 +695,17 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       if (!exactKeys(message, ['capability', 'effectId'])) return { status: 'rejected', reason: 'message_shape' };
       const reason = await verifier.verifyCancel(message, sender, clock());
       if (reason) return { status: 'rejected', reason };
-      const entry = inFlight.get(message.effectId);
-      if (entry) { entry.cancelled = true; entry.controller.abort(); }
-      try { await store.cancel(message.effectId, clock()); }
+      // The tombstone is the requester's; another requester's claim refuses
+      // it. Only once it is durable is a call of that requester aborted.
+      const requester = await requesterKey(sender);
+      let outcome: 'cancelled' | 'not_claimant';
+      try { outcome = await store.cancel(message.effectId, clock(), requester); }
       catch { return { status: 'failed', reason: 'cancel_not_durable' }; }
-      return { status: 'cancelled', inFlight: !!entry };
+      if (outcome === 'not_claimant') return { status: 'rejected', reason: 'not_claimant' };
+      const entry = inFlight.get(message.effectId);
+      const own = !!entry && entry.requester === requester;
+      if (own) { entry.cancelled = true; entry.controller.abort(); }
+      return { status: 'cancelled', inFlight: own };
     },
     dispose() { for (const off of unsubscribe.splice(0)) off(); },
   };
