@@ -2,7 +2,7 @@ import CryptoKit
 import CSQLite
 import Foundation
 import ImageIO
-import MemoedStore
+@testable import MemoedStore
 import zlib
 
 private typealias Object = [String: Any]
@@ -139,6 +139,60 @@ private actor ObservedPorts: MemoedPorts {
         }
         return try await delegate.execute(effect:effect,context:context)
     }
+}
+
+/// Event-only acquisition: Core receives observed input and no media commands.
+private actor InputAcquisition: MemoedPorts {
+    let clock: Clock
+    private(set) var commands = 0
+    init(_ clock: Clock) { self.clock = clock }
+    func authority() throws -> Data {
+        try bytes(["ownerId":owner,"scopeDigest":"fixture-input-only","permissionEpoch":9,"targets":[eventTarget],
+                   "audioAllowed":false,"imagesAllowed":false,"eventsAllowed":true,"observedAtMs":clock.now(),"revoked":false])
+    }
+    func execute(effect: Data, context: MemoedExecutionContext) throws -> Data {
+        let command = try object(effect)
+        let kind = try needed(command["kind"] as? String,"input command kind")
+        try require(kind == "start_acquisition" || kind == "stop_acquisition","event-only Collection requested \(kind)")
+        commands += 1
+        return try bytes(["type":"command_completed","effectId":needed(command["id"] as? String,"input command ID"),
+                          "success":true,"receiptId":"fixture-" + kind])
+    }
+}
+
+private let eventClock = "fixture-context-clock", rawEventClock = "fixture-input-clock"
+private let eventTarget = "fixture-window", eventCoordinates = "fixture-window-px"
+
+/// Search selection and Store access generation from one protected snapshot.
+private struct Hit {
+    let access: Object
+    let card: Object
+    func with(access changes: Object = [:], card cardChanges: Object = [:]) -> Hit {
+        Hit(access: access.merging(changes) { $1 }, card: card.merging(cardChanges) { $1 })
+    }
+}
+
+private func search(_ store: ProtectedStore, _ id: String, _ query: String) throws -> Object {
+    try object(store.searchSources(spec:bytes(["ownerId":owner,"sourceIds":[id],"query":query,"limit":8,"includeSamples":true])))
+}
+
+private func find(_ store: ProtectedStore, _ id: String, _ query: String) throws -> Hit {
+    let found = try search(store,id,query)
+    let cards = try needed((found["result"] as? Object)?["cards"] as? [Object],"search cards for \(id)")
+    try require(cards.count == 1 && cards[0]["sourceId"] as? String == id,"exact protected search hit \(id)")
+    return Hit(access:try needed(found["originalAccess"] as? Object,"original access snapshot"),card:cards[0])
+}
+
+/// A synchronous validator can wait for a peer connection's asynchronous Source runtime.
+private final class BlockingResult<T>: @unchecked Sendable { var value: Result<T, Error>? }
+private func blocking<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
+    let box = BlockingResult<T>(), done = DispatchSemaphore(value:0)
+    Task.detached {
+        do { box.value = .success(try await operation()) } catch { box.value = .failure(error) }
+        done.signal()
+    }
+    guard done.wait(timeout:.now() + 30) == .success, let value = box.value else { throw ProbeError.expected("peer mutation timed out") }
+    return try value.get()
 }
 
 @main struct AppleContextStoreProbe {
@@ -348,13 +402,232 @@ private actor ObservedPorts: MemoedPorts {
         return ["imageBytes":readImage.count,"imageSha256":imageHash,"wavBytes":readAudio.count,"wavSha256":audioHash,"samples":4000]
     }
 
+    private static func mutate(_ store: ProtectedStore, _ source: Object, _ kind: String,
+                               changes: Object = [:]) async throws -> Object {
+        let clock = Clock(); clock.at(3000)
+        let id = try needed(source["id"] as? String,"source ID")
+        let epoch = try needed(source["sourceEpoch"] as? UInt64,"source epoch")
+        let run = "fixture-\(kind)-\(id)-\(UUID().uuidString.prefix(8))", generation = try store.generation()
+        let ports = MemoedSourceStorePorts(store:store,sourceID:id,generation:generation,missingSourceEpoch:epoch,clock:clock.now,
+                                          original:{ try store.stagedOriginal(handle:$0) })
+        let runtime = MemoedRuntime(core:MemoedNative.process,ports:ports,journal:try store.journal(runID:run,sourceID:id,generation:generation),
+                                    engine:.source,clockDomain:clockDomain,clock:clock.now)
+        var mutation = changes
+        mutation["type"] = kind
+        mutation["source"] = source
+        if kind != "ingest" { mutation["recordedAtMs"] = 1794691000125 }
+        _ = try await runtime.start(spec:bytes(["runId":run,"clockDomain":clockDomain,"startedAtMs":3000,"stopAtMs":5000,"mutation":mutation]))
+        return try object(needed(await runtime.run(),"Source view"))
+    }
+
+    private struct CapturedEvent {
+        let descriptor: Object
+        let raw: Data
+        let manifest: Object
+    }
+
+    /// Saves an event-only ContextSet through the real Collection Core and the claimed Store effect.
+    private static func captureEvent(_ store: ProtectedStore, _ id: String) async throws -> CapturedEvent {
+        let clock = Clock(), acquisition = InputAcquisition(clock), generation = try store.generation()
+        let ports = MemoedCollectionStorePorts(store:store,contextID:id,generation:generation,acquisition:acquisition) { _ in
+            throw ProbeError.expected("event-only Collection requested media bytes")
+        }
+        let runtime = MemoedRuntime(core:MemoedNative.process,ports:ports,journal:try store.collectionJournal(contextID:id,generation:generation),
+                                    engine:.collection,clockDomain:eventClock,clock:clock.now)
+        _ = try await runtime.start(spec:bytes(["runId":id,"ownerId":owner,"clockDomain":eventClock,"pressedAtMs":1000,"stopAtMs":10000,
+                                                "scopeDigest":"fixture-input-only","permissionEpoch":9,"targets":[eventTarget],
+                                                "audioAllowed":false,"imagesAllowed":false,"eventsAllowed":true]))
+        clock.at(2000); _ = try await runtime.send(event:bytes(["type":"tick"])); _ = try await runtime.run()
+        for (action,observed,lower,upper,x,y,ticks) in [("down",2150,2144,2149,-12,34,"9890000123"),("move",2180,2170,2179,-11,35,"9920000123"),
+                                                         ("up",2200,2196,2199,-10,35,"9940000123")] {
+            clock.at(UInt64(observed))
+            let timing: Object = ["rawClockDomain":rawEventClock,"rawTicks":ticks,"rawUnit":"ns","mappingId":"fixture-input-map",
+                                  "mappedClockDomain":eventClock,"verified":true,"lowerMs":lower,"upperMs":upper]
+            _ = try await runtime.send(event:bytes(["type":"input_observed","input":["eventId":"fixture-" + action,"gestureId":"fixture-gesture",
+                "action":action,"routing":"pass_through","targetId":eventTarget,"x":x,"y":y,"coordinateSpace":eventCoordinates,"timing":timing]]))
+        }
+        clock.at(3000); _ = try await runtime.send(event:bytes(["type":"release"]))
+        let view = try object(needed(await runtime.run(),"event Collection view"))
+        let commands = await acquisition.commands
+        try require(view["saved"] as? Bool == true && commands == 2,"event-only Collection saved \(view["phase"] ?? "missing")")
+        let descriptor = try object(needed(store.contextOriginal(contextID:id),"event manifest marker"))
+        let raw = try needed(store.stagedOriginal(handle:needed(descriptor["handle"] as? String,"manifest handle")),"protected manifest")
+        let manifest = try object(raw)
+        let admissions = try needed(manifest["admissions"] as? Object,"manifest admissions")
+        try require((manifest["events"] as? [Object])?.count == 2 && admissions["event:fixture-move"] == nil &&
+                    (manifest["audio"] as? [Object])?.isEmpty == true && (manifest["images"] as? [Object])?.isEmpty == true &&
+                    descriptor["sha256"] as? String == hash(raw),"event-only protected manifest")
+        return CapturedEvent(descriptor:descriptor,raw:raw,manifest:manifest)
+    }
+
+    private static func eventSelection(_ changes: Object = [:]) -> Object {
+        ["eventId":"fixture-down","targetId":eventTarget,"coordinateSpace":eventCoordinates,"rawClockDomain":rawEventClock,
+         "clockDomain":eventClock,"startMs":144,"endMs":149].merging(changes) { $1 }
+    }
+
+    private static func eventSource(_ template: Object, _ id: String, original: Object, selection: Object) throws -> Object {
+        var source = template, content = try needed(template["content"] as? Object,"Source content")
+        source["id"] = id; source["kind"] = "capture"; source["origin"] = "own_capture"; source["original"] = original
+        content["method"] = "observed_input"; content["methodVersion"] = "fixture-input-v1"
+        content["body"] = "입력 이벤트"; content["originalSha256"] = original["sha256"]
+        content["anchor"] = ["kind":"context_event","selection":selection]
+        source["content"] = content
+        return source
+    }
+
+    private static func ingestEvent(_ store: ProtectedStore, _ template: Object, _ id: String,
+                                    selection: Object = eventSelection()) async throws -> CapturedEvent {
+        let captured = try await captureEvent(store,id)
+        let view = try await mutate(store,eventSource(template,id,original:captured.descriptor,selection:selection),"ingest")
+        try require(view["saved"] as? Bool == true && view["indexed"] as? Bool == true,"index observed input \(id)")
+        return captured
+    }
+
+    private static func openEvent(_ store: ProtectedStore, _ hit: Hit) throws -> Object {
+        let envelope = try object(store.openContextEventOriginal(access:bytes(hit.access),card:bytes(hit.card)))
+        try require(envelope["ok"] as? Bool == true,"event open returned an access state")
+        return try needed(envelope["result"] as? Object,"event open result")
+    }
+
+    private static func eventWithheld(_ store: ProtectedStore, _ hit: Hit, _ status: String) throws {
+        let result = try openEvent(store,hit)
+        try require(result["status"] as? String == status && result["target"] == nil && result["bytes"] == nil,
+                    "event open expected \(status), received \(result["status"] ?? "missing")")
+    }
+
+    private static func openedEvent(_ store: ProtectedStore, _ hit: Hit, _ id: String, _ captured: CapturedEvent) throws -> Object {
+        let result = try openEvent(store,hit)
+        let target = try needed(result["target"] as? Object,"event target")
+        let admissions = try needed(captured.manifest["admissions"] as? Object,"manifest admissions")
+        let observed = try needed((captured.manifest["events"] as? [Object])?.first { $0["eventId"] as? String == "fixture-down" },"observed down")
+        let expected: Object = ["eventId":"fixture-down","gestureId":"fixture-gesture","action":"down","routing":"pass_through",
+                                "targetId":eventTarget,"x":-12,"y":34,"coordinateSpace":eventCoordinates,
+                                "timing":["rawClockDomain":rawEventClock,"rawTicks":"9890000123","rawUnit":"ns","mappingId":"fixture-input-map",
+                                          "mappedClockDomain":eventClock,"verified":true,"lowerMs":2144,"upperMs":2149]]
+        let event = try needed(target["event"] as? Object,"returned observed input")
+        try require(result["status"] as? String == "local" && result["bytes"] == nil && result.count == 2 &&
+                    target["kind"] as? String == "context_event" && target["contextId"] as? String == id &&
+                    target["admissionRevision"] as? Int == 4 && admissions["event:fixture-down"] as? Int == 4 &&
+                    target["startMs"] as? Int == 144 && target["endMs"] as? Int == 149 &&
+                    bytes(event) == bytes(observed) && bytes(event) == bytes(expected),"admitted event, relative timing or provenance")
+        return target
+    }
+
+    private static func exerciseEvent(_ vectors: URL) async throws -> Object {
+        let template = try needed(object(Data(contentsOf:vectors))["source"] as? Object,"Source fixture")
+        let id = "fixture-event-exact", root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-event-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = Keys()
+        let captured: CapturedEvent
+        do {
+            let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+            defer { try? writer.close() }
+            try recover(writer)
+            captured = try await ingestEvent(writer,template,id)
+        }
+        let store = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? store.close() }
+        try recover(store)
+        let hit = try find(store,id,"이벤트")
+        let target = try openedEvent(store,hit,id,captured)
+        try require(hit.card["matchOrigin"] as? String == "extraction" &&
+                    (try search(store,id,"예약")["result"] as? Object)?["status"] as? String == "no_matches","observed input has no unrelated claim")
+        var checks = ["reopened Store returns the Core-admitted down event, admission revision 4 and [144,149) without manifest bytes"]
+
+        try eventWithheld(store,hit.with(access:["ownerId":"foreign-owner"]),"denied")
+        try eventWithheld(store,hit.with(access:["generation":try store.generation() + 1]),"stale")
+        try eventWithheld(store,hit.with(card:["sourceId":"unknown-event-source"]),"denied")
+        checks.append("foreign owner, stale generation and unknown Source are withheld")
+
+        let ordinary = root.appendingPathExtension("ordinary")
+        defer { try? FileManager.default.removeItem(at:ordinary) }
+        do {
+            let imported = try ProtectedStore(root:ordinary,ownerID:owner,keys:keys)
+            defer { try? imported.close() }
+            try recover(imported)
+            try imported.putOriginal(sourceID:id,handle:needed(captured.descriptor["handle"] as? String,"manifest handle"),bytes:captured.raw)
+            let view = try await mutate(imported,eventSource(template,id,original:captured.descriptor,selection:eventSelection()),"ingest")
+            try require(view["indexed"] as? Bool == true && imported.contextOriginal(contextID:id) == nil &&
+                        imported.original(sourceID:id) == captured.raw,"ordinary staging keeps the same bytes without provenance")
+            try eventWithheld(imported,find(imported,id,"이벤트"),"unverified_anchor")
+        }
+        checks.append("ordinary staging of the same manifest bytes has no ContextSet provenance and returns unverified_anchor")
+
+        for (name,changes) in [("move",["eventId":"fixture-move","startMs":170,"endMs":179] as Object),("range",["startMs":145] as Object),
+                               ("target",["targetId":"other-window"] as Object)] {
+            let other = "fixture-event-" + name
+            _ = try await ingestEvent(store,template,other,selection:eventSelection(changes))
+            try eventWithheld(store,find(store,other,"이벤트"),"unverified_anchor")
+        }
+        checks.append("move, shifted range and another target are not admitted events")
+
+        let bound = "fixture-event-binding"
+        let boundCapture = try await captureEvent(store,bound)
+        let foreign = Data("합성 일반 원본".utf8), foreignHandle = bound + "-ordinary"
+        try store.putOriginal(sourceID:bound,handle:foreignHandle,bytes:foreign)
+        let foreignOriginal: Object = ["sha256":hash(foreign),"bytes":foreign.count,"availability":"local","handle":foreignHandle]
+        _ = try await mutate(store,eventSource(template,bound,original:foreignOriginal,selection:eventSelection()),"ingest")
+        try require(store.contextOriginal(contextID:bound) != nil && boundCapture.descriptor["handle"] as? String != foreignHandle,"marker differs from Source original")
+        do {
+            _ = try openEvent(store,find(store,bound,"이벤트"))
+            throw ProbeError.expected("a ContextSet marker opened for another Source original")
+        } catch StoreError.authentication { }
+        checks.append("a context_manifest marker that differs from the current Source original fails closed")
+
+        let absent = "fixture-event-missing"
+        let absentCapture = try await ingestEvent(store,template,absent)
+        let blob = store.mediaURL(try needed(absentCapture.descriptor["handle"] as? String,"missing manifest handle"))
+        let parked = blob.appendingPathExtension("parked")
+        try FileManager.default.moveItem(at:blob,to:parked)
+        try eventWithheld(store,find(store,absent,"이벤트"),"missing")
+        try FileManager.default.moveItem(at:parked,to:blob)
+        _ = try openedEvent(store,find(store,absent,"이벤트"),absent,absentCapture)
+        checks.append("a removed protected manifest file returns missing and the restored file opens again")
+
+        let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? writer.close() }
+        try recover(writer)
+        let corrected = try await mutate(writer,object(needed(writer.source(id),"current event Source")),"correct_text",
+                                         changes:["body":"정정한 예약 완료 메모"])
+        try require(corrected["indexed"] as? Bool == true,"peer correction indexed")
+        try eventWithheld(store,hit,"stale")
+        let current = try find(store,id,"예약")
+        try require(current.card["matchOrigin"] as? String == "user_correction","corrected claim is attributed separately")
+        _ = try openedEvent(store,current,id,captured)
+        checks.append("a peer correction stales the old card while the corrected card opens the same admitted event")
+
+        let revoked = "fixture-event-revoked"
+        let revokedCapture = try await ingestEvent(store,template,revoked)
+        let revokedHit = try find(store,revoked,"이벤트")
+        _ = try openedEvent(store,revokedHit,revoked,revokedCapture)
+        for (removed,action,snapshot,descriptor) in [(id,"delete",current,captured.descriptor),(revoked,"revoke",revokedHit,revokedCapture.descriptor)] {
+            let view = try await mutate(writer,object(needed(writer.source(removed),"current removal Source")),action)
+            try require(view["purged"] as? Bool == true,"durable event \(action)")
+            try eventWithheld(store,snapshot,"denied")
+            try require(store.contextOriginal(contextID:removed) == nil &&
+                        store.stagedOriginal(handle:needed(descriptor["handle"] as? String,"removed handle")) == nil,"\(action) purged the manifest")
+        }
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        try eventWithheld(reopened,current,"denied")
+        try eventWithheld(reopened,revokedHit,"denied")
+        checks.append("delete and revoke return denied across connections and after reopening")
+        return ["status":"passed","checks":checks,"contextId":id,"admissionRevision":target["admissionRevision"] as Any,
+                "startMs":target["startMs"] as Any,"endMs":target["endMs"] as Any,"manifestSha256":hash(captured.raw)]
+    }
+
     private static func run(_ vectors: URL, only: String? = nil) async throws -> Object {
+        let host: Object = ["os":ProcessInfo.processInfo.operatingSystemVersionString,"sqlite":String(cString:sqlite3_libversion())]
+        if only == "context-event" { return try await exerciseEvent(vectors).merging(host) { $1 } }
         if only == "same-runtime" { return try await exercise(vectors,beforeOutcome:true,sameRuntime:"same-run") }
         if only == "mixed" { return try await mixed() }
         let outcomes = try await [exercise(vectors,beforeOutcome:true),exercise(vectors,beforeOutcome:false)]
         let same = try await [exercise(vectors,beforeOutcome:true,sameRuntime:"same-run"),
                               exercise(vectors,beforeOutcome:true,sameRuntime:"same-refresh")]
-        return ["status":"passed","outcomes":outcomes,"sameRuntime":same,"mixed":try await mixed(),"os":ProcessInfo.processInfo.operatingSystemVersionString,
+        return ["status":"passed","outcomes":outcomes,"sameRuntime":same,"mixed":try await mixed(),
+                "contextEvent":try await exerciseEvent(vectors),"os":ProcessInfo.processInfo.operatingSystemVersionString,
                 "sqlite":String(cString:sqlite3_libversion())]
     }
 
@@ -362,7 +635,7 @@ private actor ObservedPorts: MemoedPorts {
         #if os(iOS)
         let vectors = try needed(Bundle.main.url(forResource:"store-vectors",withExtension:"json"),"bundled vectors")
         let result: Object
-        do { result = try await run(vectors) }
+        do { result = try await run(vectors,only:CommandLine.arguments.dropFirst().first) }
         catch { result = ["status":"failed","error":String(describing:error)] }
         try bytes(result).write(to:URL.documentsDirectory.appendingPathComponent("result.json"),options:.atomic)
         #else

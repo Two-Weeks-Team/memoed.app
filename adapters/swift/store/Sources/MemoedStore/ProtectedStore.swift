@@ -745,34 +745,61 @@ public final class ProtectedStore: @unchecked Sendable {
         case video
     }
 
-    private func originalStatus(_ value: String) throws -> MediaOriginalResolution {
+    func originalStatus(_ value: String) throws -> MediaOriginalResolution {
         MediaOriginalResolution(response: try bytes(["schemaVersion": 1, "ok": true, "result": ["status": value]]), original: nil)
     }
 
-    private func resolveOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
-                                 mode: OriginalMode) throws -> MediaOriginalResolution {
+    /// The Store snapshot and Core preflight shared by every original opener.
+    struct CurrentOriginal {
+        let sourceID: String
+        let request: Data
+        let preflight: Data
+        let source: Object
+        let result: Object
+        let decision: String
+        let generation: Int64
+    }
+
+    /// Runs `choose` inside one Store snapshot after the owner, tombstone, generation and Core
+    /// preflight checks. Every withheld status is passed to `unavailable` as an exact response.
+    func withCurrentOriginal<T>(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                unavailable: (Data) throws -> T, choose: (CurrentOriginal) throws -> T) throws -> T {
         guard access.count <= 65_536, card.count <= 4 * 1024 * 1024 else { throw StoreError.invalidInput }
         let access = try json(access), card = try json(card)
         let owner = try text(access["ownerId"]), expected = try integer(access["generation"])
         let sourceID = try text(card["sourceId"])
         try opaque(owner); try opaque(sourceID)
-        guard owner == ownerID else { return try originalStatus("denied") }
+        guard owner == ownerID else { return try unavailable(originalStatus("denied").response) }
         return try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
-            guard try tombstoneLocked(sourceID) == nil else { return try originalStatus("denied") }
+            guard try tombstoneLocked(sourceID) == nil else { return try unavailable(originalStatus("denied").response) }
             let current = try generationLocked()
-            guard current == expected else { return try originalStatus("stale") }
-            guard let source = try searchableSourceLocked(sourceID) else { return try originalStatus("denied") }
+            guard current == expected else { return try unavailable(originalStatus("stale").response) }
+            guard let source = try searchableSourceLocked(sourceID) else { return try unavailable(originalStatus("denied").response) }
             let request = try bytes(["schemaVersion": 1, "operation": "source_original_resolve", "ownerId": owner,
                                      "expectedGeneration": expected, "currentGeneration": current, "source": source, "card": card])
             let preflight = try processCore(request), envelope = try json(preflight)
-            guard envelope["ok"] as? Bool == true else { return MediaOriginalResolution(response: preflight, original: nil) }
+            guard envelope["ok"] as? Bool == true else { return try unavailable(preflight) }
             guard let result = envelope["result"] as? Object, let decision = result["status"] as? String else {
                 throw StoreError.invalidInput
             }
-            switch (decision, mode) {
-            case ("denied", _), ("stale", _), ("other_device", _), ("missing", _), ("unverified_anchor", _):
-                return MediaOriginalResolution(response: preflight, original: nil)
+            switch decision {
+            case "denied", "stale", "other_device", "missing", "unverified_anchor":
+                return try unavailable(preflight)
+            default:
+                return try choose(CurrentOriginal(sourceID: sourceID, request: request, preflight: preflight, source: source,
+                                                  result: result, decision: decision, generation: current))
+            }
+        }
+    }
+
+    private func resolveOriginal(access: Data, card: Data, processCore: (Data) throws -> Data,
+                                 mode: OriginalMode) throws -> MediaOriginalResolution {
+        try withCurrentOriginal(access: access, card: card, processCore: processCore,
+                                unavailable: { MediaOriginalResolution(response: $0, original: nil) }) { selected in
+            let sourceID = selected.sourceID, source = selected.source, request = selected.request
+            let preflight = selected.preflight, result = selected.result, current = selected.generation
+            switch (selected.decision, mode) {
             case ("verification_required", .text(let processOriginal)):
                 guard let content = source["content"] as? Object, let anchor = content["anchor"] as? Object,
                       anchor["kind"] as? String == "text" else { return try originalStatus("unverified_anchor") }
