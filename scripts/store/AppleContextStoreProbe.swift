@@ -141,6 +141,30 @@ private actor ObservedPorts: MemoedPorts {
     }
 }
 
+private let screenTarget = "fixture-screen"
+
+/// Region-selected screen acquisition: Core receives the selection gesture and one captured frame.
+private actor ScreenAcquisition: MemoedPorts {
+    let clock: Clock
+    let frame: Data
+    private(set) var frames = 0
+    init(_ clock: Clock, frame: Data) { self.clock = clock; self.frame = frame }
+    func authority() throws -> Data {
+        try bytes(["ownerId":owner,"scopeDigest":"fixture-screen-scope","permissionEpoch":5,"targets":[screenTarget],
+                   "audioAllowed":false,"imagesAllowed":true,"eventsAllowed":true,"observedAtMs":clock.now(),"revoked":false])
+    }
+    func execute(effect: Data, context: MemoedExecutionContext) throws -> Data {
+        let command = try object(effect)
+        let kind = try needed(command["kind"] as? String,"screen command kind"), id = try needed(command["id"] as? String,"screen command ID")
+        if kind == "capture_frame" {
+            frames += 1
+            return try bytes(["type":"frame_received","effectId":id,"asset":object(frame)])
+        }
+        try require(kind == "start_acquisition" || kind == "stop_acquisition","unexpected screen command \(kind)")
+        return try bytes(["type":"command_completed","effectId":id,"success":true,"receiptId":"fixture-" + kind])
+    }
+}
+
 /// Event-only acquisition: Core receives observed input and no media commands.
 private actor InputAcquisition: MemoedPorts {
     let clock: Clock
@@ -817,17 +841,233 @@ private func blocking<T: Sendable>(_ operation: @escaping @Sendable () async thr
                 "manifestSha256":hash(captured.raw)]
     }
 
+    private static let screenPNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nGPkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZjssB8AAAAASUVORK5CYII=")!
+
+    /// Complete PNG containers with valid chunk CRCs that ImageIO still decodes as 4×3: a damaged deflate stream
+    /// and a valid zlib stream holding a 4-byte raster.
+    private static let damagedDeflatePNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nAnkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZk8ragAAAAASUVORK5CYII=")!
+    private static let shortRasterPNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC")!
+
+    private struct CapturedScreen {
+        let descriptor: Object
+        let raw: Data
+        let handle: String
+    }
+
+    /// Saves a region-selected screen frame acquired at [2300,2302] through the real Collection Core.
+    private static func captureScreen(_ store: ProtectedStore, _ id: String, png: Data) async throws -> CapturedScreen {
+        let clock = Clock(), generation = try store.generation(), handle = id + "-frame"
+        let frame = try bytes(["assetId":"synthetic-frame","handle":handle,"sha256":hash(png),"bytes":png.count,"mimeType":"image/png",
+                               "timing":["rawClockDomain":"fixture-os-frames","rawTicks":"2300000000","rawUnit":"ns",
+                                         "mappingId":"fixture-frame-map","mappedClockDomain":clockDomain,"verified":true,
+                                         "lowerMs":2300,"upperMs":2302]])
+        let acquisition = ScreenAcquisition(clock,frame:frame)
+        let ports = MemoedCollectionStorePorts(store:store,contextID:id,generation:generation,acquisition:acquisition) { requested in
+            requested == handle ? png : nil
+        }
+        let runtime = MemoedRuntime(core:MemoedNative.process,ports:ports,journal:try store.collectionJournal(contextID:id,generation:generation),
+                                    engine:.collection,clockDomain:clockDomain,clock:clock.now)
+        _ = try await runtime.start(spec:bytes(["runId":id,"ownerId":owner,"clockDomain":clockDomain,"pressedAtMs":1000,"stopAtMs":10000,
+                                                "scopeDigest":"fixture-screen-scope","permissionEpoch":5,"targets":[screenTarget],
+                                                "audioAllowed":false,"imagesAllowed":true,"eventsAllowed":true]))
+        clock.at(2000); _ = try await runtime.send(event:bytes(["type":"tick"])); _ = try await runtime.run()
+        clock.at(2150); _ = try await runtime.send(event:bytes(["type":"set_region_mode","enabled":true]))
+        for (at,action,x,y) in [(2200,"down",21,33),(2250,"up",25,36)] {
+            clock.at(UInt64(at))
+            let timing: Object = ["rawClockDomain":clockDomain,"rawTicks":String(at),"rawUnit":"ms","mappingId":"fixture-screen-map",
+                                  "mappedClockDomain":clockDomain,"verified":true,"lowerMs":at,"upperMs":at]
+            _ = try await runtime.send(event:bytes(["type":"input_observed","input":["eventId":"region-" + action,"gestureId":"synthetic-region",
+                "action":action,"routing":"region_selection","targetId":screenTarget,"x":x,"y":y,"coordinateSpace":"fixture-screen-px",
+                "timing":timing]]))
+        }
+        clock.at(2310); _ = try await runtime.run()
+        clock.at(2500); _ = try await runtime.send(event:bytes(["type":"release"]))
+        let view = try object(needed(await runtime.run(),"screen Collection view"))
+        let frames = await acquisition.frames
+        try require(view["saved"] as? Bool == true && frames == 1,"screen Collection saved \(view["phase"] ?? "missing") with \(frames) frames")
+        let descriptor = try object(needed(store.contextOriginal(contextID:id),"screen manifest marker"))
+        let raw = try needed(store.stagedOriginal(handle:needed(descriptor["handle"] as? String,"manifest handle")),"protected screen manifest")
+        return CapturedScreen(descriptor:descriptor,raw:raw,handle:handle)
+    }
+
+    private static func screenSource(_ template: Object, _ id: String, original: Object, png: Data, atMs: Int = 300,
+                                     frameSha256: String? = nil) throws -> Object {
+        var source = template, content = try needed(template["content"] as? Object,"Source content")
+        source["id"] = id; source["kind"] = "capture"; source["origin"] = "own_capture"; source["original"] = original
+        content["purpose"] = "own_record"; content["method"] = "ocr"; content["methodVersion"] = "fixture-ocr-v1"
+        content["body"] = "합성 화면 영역에 있는 기록"; content["originalSha256"] = original["sha256"]
+        content["anchor"] = ["kind":"frame","atMs":atMs,"frameSha256":frameSha256 ?? hash(png)]
+        source["content"] = content
+        return source
+    }
+
+    private static func ingestScreen(_ store: ProtectedStore, _ template: Object, _ id: String, png: Data = screenPNG,
+                                     atMs: Int = 300, frameSha256: String? = nil) async throws -> CapturedScreen {
+        let captured = try await captureScreen(store,id,png:png)
+        let source = try screenSource(template,id,original:captured.descriptor,png:png,atMs:atMs,frameSha256:frameSha256)
+        let view = try await mutate(store,source,"ingest")
+        try require(view["saved"] as? Bool == true && view["indexed"] as? Bool == true,"index acquired screen \(id)")
+        return captured
+    }
+
+    private static func openPng(_ store: ProtectedStore, _ hit: Hit) throws -> MediaOriginalResolution {
+        try store.openContextPngOriginal(access:bytes(hit.access),card:bytes(hit.card))
+    }
+
+    private static func openPng(_ store: ProtectedStore, _ hit: Hit,
+                                verify: (Data, [String: Any]) throws -> [String: Any]?) throws -> MediaOriginalResolution {
+        try store.resolveContextPngOriginal(access:bytes(hit.access),card:bytes(hit.card),processCore:MemoedNative.process,
+                                            processOriginal:MemoedNative.processOriginal,verify:verify)
+    }
+
+    private static func pngTarget(_ opened: MediaOriginalResolution, png: Data = screenPNG) throws {
+        let result = try wavResult(opened)
+        let target = try needed(result["target"] as? Object,"screen target")
+        let selection = try needed(target["selection"] as? Object,"capture selection")
+        let pixels = try needed(target["pixelRange"] as? Object,"raster pixel range")
+        let expectedSelection: Object = ["x":21,"y":33,"width":4,"height":3,"coordinateSpace":"fixture-screen-px"]
+        let expectedPixels: Object = ["x":0,"y":0,"width":4,"height":3]
+        try require(result["status"] as? String == "local" && target["kind"] as? String == "context_screen" &&
+                    target["assetId"] as? String == "synthetic-frame" && target["targetId"] as? String == screenTarget &&
+                    target["clockDomain"] as? String == clockDomain && target["acquiredStartMs"] as? Int == 300 &&
+                    target["acquiredEndMs"] as? Int == 302 && bytes(selection) == bytes(expectedSelection) &&
+                    bytes(pixels) == bytes(expectedPixels) && opened.original == png,
+                    "exact selected screen PNG, capture selection and raster rectangle")
+    }
+
+    private static func pngWithheld(_ opened: MediaOriginalResolution, _ status: String) throws {
+        let result = try wavResult(opened)
+        try require(result["status"] as? String == status && result["target"] == nil && opened.original == nil,
+                    "PNG open expected \(status), received \(result["status"] ?? "missing") and \(opened.original?.count ?? 0) bytes")
+    }
+
+    private static func exercisePng(_ vectors: URL) async throws -> Object {
+        let template = try needed(object(Data(contentsOf:vectors))["source"] as? Object,"Source fixture")
+        let id = "fixture-png-exact", root = URL.temporaryDirectory.appendingPathComponent("memoed-apple-png-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let keys = Keys()
+        do {
+            let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+            defer { try? writer.close() }
+            try recover(writer)
+            _ = try await ingestScreen(writer,template,id)
+        }
+        let store = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? store.close() }
+        try recover(store)
+        let hit = try find(store,id,"화면")
+        let opened = try openPng(store,hit)
+        try pngTarget(opened)
+        let decoded = try needed(CGImageSourceCreateWithData(needed(opened.original,"returned PNG") as CFData,nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0,0,nil) },"returned PNG decodes")
+        try require(decoded.width == 4 && decoded.height == 3,"ImageIO decodes the 4×3 acquired raster")
+        try wavWithheld(store.openContextWavOriginal(access:bytes(hit.access),card:bytes(hit.card)),"unverified_anchor")
+        let eventResult = try object(store.openContextEventOriginal(access:bytes(hit.access),card:bytes(hit.card)))["result"] as? Object
+        try require(eventResult?["status"] as? String == "unverified_anchor","the event opener does not open a frame member")
+        var checks = ["reopened Store returns the exact 4×3 PNG with selection (21,33,4,3) and raster pixelRange (0,0,4,3) at [300,302]",
+                      "WAV and event openers return unverified_anchor for the frame card"]
+
+        for (name,png) in [("damaged-deflate",damagedDeflatePNG),("short-raster",shortRasterPNG)] {
+            let decoded = try needed(CGImageSourceCreateWithData(png as CFData,nil).flatMap {
+                CGImageSourceCreateThumbnailAtIndex($0,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                                          kCGImageSourceThumbnailMaxPixelSize:4] as CFDictionary)
+            },"ImageIO tolerates the \(name) fixture")
+            try require(decoded.width == 4 && decoded.height == 3,"ImageIO decodes the \(name) fixture as 4×3")
+        }
+        for (name,png,atMs) in [("shifted",screenPNG,301),("truncated",screenPNG.prefix(45),300),("missing-end",screenPNG.dropLast(12),300),
+                                ("damaged-deflate",damagedDeflatePNG,300),("short-raster",shortRasterPNG,300)] {
+            let other = "fixture-png-" + name
+            _ = try await ingestScreen(store,template,other,png:Data(png),atMs:atMs)
+            try pngWithheld(openPng(store,find(store,other,"화면")),"unverified_anchor")
+        }
+        let foreignHash = "fixture-png-frame-hash"
+        _ = try await ingestScreen(store,template,foreignHash,frameSha256:String(repeating:"f",count:64))
+        try pngWithheld(openPng(store,find(store,foreignHash,"화면")),"unverified_anchor")
+        checks.append("a selection shifted to 301 ms, another frame hash, a truncated PNG and a PNG without IEND return unverified_anchor")
+        checks.append("complete PNG containers with a damaged deflate stream or a short raster, which ImageIO decodes as 4×3, return unverified_anchor")
+
+        try pngWithheld(openPng(store,hit.with(access:["generation":try store.generation() + 1])),"stale")
+        try pngWithheld(openPng(store,hit.with(access:["ownerId":"foreign-owner"])),"denied")
+        checks.append("stale generation and foreign owner return no bytes")
+
+        let ordinary = "ordinary-screen-import"
+        try store.putOriginal(sourceID:ordinary,handle:ordinary,bytes:screenPNG)
+        let ordinaryOriginal: Object = ["sha256":hash(screenPNG),"bytes":screenPNG.count,"availability":"local","handle":ordinary]
+        _ = try await mutate(store,screenSource(template,ordinary,original:ordinaryOriginal,png:screenPNG),"ingest")
+        try require(store.contextOriginal(contextID:ordinary) == nil,"ordinary staging acquired screen provenance")
+        let ordinaryHit = try find(store,ordinary,"화면")
+        try pngWithheld(openPng(store,ordinaryHit),"unverified_anchor")
+        try pngWithheld(openPng(store,ordinaryHit) { _, _ in throw ProbeError.expected("ordinary PNG reached original validation") },
+                        "unverified_anchor")
+        checks.append("ordinary staging of the same PNG bytes returns unverified_anchor before decoding")
+
+        let writer = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? writer.close() }
+        try recover(writer)
+        func during(_ hit: Hit, _ removed: String, _ action: String) throws -> (MediaOriginalResolution, Data) {
+            var seen = Data()
+            let opened = try openPng(store,hit) { raw, target in
+                let decoded = contextPngTarget(raw,target)
+                try require(decoded != nil && raw == screenPNG,"ImageIO validated the selected PNG")
+                seen = raw
+                let durable = try blocking {
+                    let source = try object(needed(writer.source(removed),"current screen Source"))
+                    let view = try await mutate(writer,source,action,changes:action == "correct_text" ? ["body":"합성 화면 내용을 정정했습니다."] : [:])
+                    return view[action == "correct_text" ? "indexed" : "purged"] as? Bool == true
+                }
+                try require(durable,"durable peer \(action)")
+                return decoded
+            }
+            return (opened,seen)
+        }
+        let (raced,racedBytes) = try during(hit,id,"correct_text")
+        try pngWithheld(raced,"stale")
+        try require(racedBytes.count == screenPNG.count && racedBytes.allSatisfy { $0 == 0 },"stale PNG was not zeroed")
+        let corrected = try find(store,id,"정정했습니다")
+        try require(corrected.card["matchOrigin"] as? String == "user_correction","screen search uses the current correction")
+        try pngTarget(openPng(store,corrected))
+        checks.append("a peer correction after ImageIO validation returns stale with zeroed bytes; the corrected card opens the same PNG")
+
+        let revokedID = "fixture-png-revoked"
+        _ = try await ingestScreen(store,template,revokedID)
+        let revokedHit = try find(store,revokedID,"화면")
+        try pngTarget(openPng(store,revokedHit))
+        let (deleted,deletedBytes) = try during(corrected,id,"delete")
+        try pngWithheld(deleted,"denied")
+        try require(deletedBytes.allSatisfy { $0 == 0 } && store.contextOriginal(contextID:id) == nil &&
+                    store.stagedOriginal(handle:id + "-frame") == nil,"deletion during validation purged and zeroed")
+        let revoked = try await mutate(writer,object(needed(writer.source(revokedID),"current revoked screen")),"revoke")
+        try require(revoked["purged"] as? Bool == true,"durable PNG revoke")
+        try pngWithheld(openPng(store,revokedHit),"denied")
+        try store.close()
+        let reopened = try ProtectedStore(root:root,ownerID:owner,keys:keys)
+        defer { try? reopened.close() }
+        try recover(reopened)
+        try pngWithheld(openPng(reopened,corrected),"denied")
+        try pngWithheld(openPng(reopened,revokedHit),"denied")
+        try require(reopened.contextOriginal(contextID:revokedID) == nil && reopened.stagedOriginal(handle:revokedID + "-frame") == nil,
+                    "revoke purged the screen ContextSet")
+        checks.append("deletion during validation and revocation return denied with zeroed bytes, also after reopening")
+        return ["status":"passed","checks":checks,"pngSha256":hash(screenPNG),"raster":[4,3],"selection":[21,33,4,3],
+                "acquiredMs":[300,302]]
+    }
+
     private static func run(_ vectors: URL, only: String? = nil) async throws -> Object {
         let host: Object = ["os":ProcessInfo.processInfo.operatingSystemVersionString,"sqlite":String(cString:sqlite3_libversion())]
         if only == "context-event" { return try await exerciseEvent(vectors).merging(host) { $1 } }
         if only == "context-wav" { return try await exerciseWav(vectors).merging(host) { $1 } }
+        if only == "context-png" { return try await exercisePng(vectors).merging(host) { $1 } }
         if only == "same-runtime" { return try await exercise(vectors,beforeOutcome:true,sameRuntime:"same-run") }
         if only == "mixed" { return try await mixed() }
         let outcomes = try await [exercise(vectors,beforeOutcome:true),exercise(vectors,beforeOutcome:false)]
         let same = try await [exercise(vectors,beforeOutcome:true,sameRuntime:"same-run"),
                               exercise(vectors,beforeOutcome:true,sameRuntime:"same-refresh")]
         return ["status":"passed","outcomes":outcomes,"sameRuntime":same,"mixed":try await mixed(),
-                "contextEvent":try await exerciseEvent(vectors),"contextWav":try await exerciseWav(vectors),"os":ProcessInfo.processInfo.operatingSystemVersionString,
+                "contextEvent":try await exerciseEvent(vectors),"contextWav":try await exerciseWav(vectors),
+                "contextPng":try await exercisePng(vectors),"os":ProcessInfo.processInfo.operatingSystemVersionString,
                 "sqlite":String(cString:sqlite3_libversion())]
     }
 

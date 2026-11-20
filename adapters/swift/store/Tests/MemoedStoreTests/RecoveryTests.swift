@@ -2,6 +2,8 @@ import XCTest
 import Foundation
 import CryptoKit
 import CSQLite
+import ImageIO
+import UniformTypeIdentifiers
 @testable import MemoedStore
 
 // Synthetic key isolation for SQLite/CryptoKit tests. It does not establish
@@ -124,6 +126,44 @@ final class RecoveryTests: XCTestCase {
         XCTAssertTrue(opened.allSatisfy { $0 == 0 })
         XCTAssertTrue(validatorCopy.allSatisfy { $0 == 0 })
         XCTAssertEqual(try store.stagedOriginal(handle:"original-wipe"),body)
+    }
+    private func encodedPNG(width: Int, height: Int, gray: Bool, bits: Int, interlaced: Bool) throws -> Data {
+        let channels = gray ? 1 : 4, bytesPerRow = width * channels * bits / 8
+        let pixels = Data((0..<(bytesPerRow * height)).map { UInt8(truncatingIfNeeded:($0 * 7919) ^ ($0 >> 5)) })
+        let order = bits == 16 ? CGBitmapInfo.byteOrder16Big.rawValue : 0
+        let info = gray ? CGBitmapInfo() : CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue | order)
+        let image = try XCTUnwrap(CGImage(width:width,height:height,bitsPerComponent:bits,bitsPerPixel:bits * channels,
+            bytesPerRow:bytesPerRow,space:gray ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB(),bitmapInfo:info,
+            provider:XCTUnwrap(CGDataProvider(data:pixels as CFData)),decode:nil,shouldInterpolate:false,intent:.defaultIntent))
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output,UTType.png.identifier as CFString,1,nil))
+        CGImageDestinationAddImage(destination,image,[kCGImagePropertyPNGDictionary:[kCGImagePropertyPNGInterlaceType:interlaced ? 1 : 0]] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+    func testContextPngTargetRequiresTheWholeRasterThatImageIOTolerates() throws {
+        let selection: [String: Any] = ["kind":"context_screen","selection":["x":1,"y":2,"width":3,"height":4]]
+        for (width,height,gray,bits,interlaced) in [(4,3,false,8,false),(1000,700,false,8,false),(999,701,false,8,true),
+                                                   (333,77,true,8,true),(640,480,false,16,false),(1,1,true,8,true),(7,1,false,8,true)] {
+            let png = try encodedPNG(width:width,height:height,gray:gray,bits:bits,interlaced:interlaced)
+            let target = try XCTUnwrap(contextPngTarget(png,selection),"\(width)x\(height) interlaced \(interlaced)")
+            XCTAssertEqual(try bytes(XCTUnwrap(target["pixelRange"])),try bytes(["x":0,"y":0,"width":width,"height":height]))
+            XCTAssertEqual(try bytes(XCTUnwrap(target["selection"])),try bytes(selection["selection"]!))
+        }
+        // Complete containers with valid chunk CRCs: a damaged deflate stream and a valid stream with a 4-byte raster.
+        for encoded in ["iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nAnkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZk8ragAAAAASUVORK5CYII=",
+                        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC"] {
+            let png = try XCTUnwrap(Data(base64Encoded:encoded))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData,nil))
+            let sample = try XCTUnwrap(CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceThumbnailMaxPixelSize:4] as CFDictionary))
+            XCTAssertEqual([sample.width,sample.height],[4,3])
+            XCTAssertNil(contextPngTarget(png,selection))
+        }
+        let exact = try encodedPNG(width:16,height:9,gray:false,bits:8,interlaced:false)
+        XCTAssertNil(contextPngTarget(exact.dropLast(12),selection))
+        XCTAssertNil(contextPngTarget(exact.prefix(exact.count / 2),selection))
+        XCTAssertNil(contextPngTarget(try encodedPNG(width:8_193,height:1,gray:true,bits:8,interlaced:false),selection))
     }
     func testMediaPathTypeMismatchDoesNotReplaceExistingFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-swift-path-" + UUID().uuidString)
