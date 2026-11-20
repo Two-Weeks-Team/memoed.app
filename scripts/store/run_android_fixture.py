@@ -12,6 +12,13 @@ import subprocess
 import sys
 
 
+def instrumentation_seconds(value):
+    seconds = int(value)
+    if not 1 <= seconds <= 86_400:
+        raise argparse.ArgumentTypeError('instrumentation timeout must be 1..86400 seconds')
+    return seconds
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--adb', required=True)
@@ -21,7 +28,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--test', default='co.twoweeks.memoed.store.RecoveryTests')
     # The full API 26/36 Store suite takes about 150-380 s on a loaded host; 180 s cut off valid runs.
-    parser.add_argument('--instrumentation-timeout', type=int, default=600)
+    parser.add_argument('--instrumentation-timeout', type=instrumentation_seconds, default=600)
     args = parser.parse_args()
     if not re.fullmatch(r'emulator-\d{4,5}', args.serial):
         raise ValueError('Only an explicitly owned emulator serial is supported')
@@ -62,16 +69,26 @@ def main():
     baseline_ids = {json.loads(line)['caseId'] for line in baseline}
     (args.output / 'audit-boundary.json').write_text(json.dumps(dict(state=audit_before_state, rows=len(baseline), sha256=hashlib.sha256(previous.stdout).hexdigest()), indent=2)+'\n')
     call('install', adb + ['install', '-t', '-r', str(args.apk)])
-    raw = call('instrumentation', adb + ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', args.test,
-                                       package + '/android.test.InstrumentationTestRunner'], timeout=args.instrumentation_timeout)
+    timed_out = False
+    try:
+        raw = call('instrumentation', adb + ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', args.test,
+                                           package + '/android.test.InstrumentationTestRunner'], timeout=args.instrumentation_timeout)
+    except subprocess.TimeoutExpired as error:
+        # Keep the partial output and still record a failed result and the cleanup audit.
+        timed_out = True
+        partial = (error.stdout or b'') + (error.stderr or b'')
+        (args.output / 'instrumentation.log').write_bytes(partial)
+        raw = partial.decode('utf-8', errors='replace')
     match = re.search(r'\bOK \((\d+) tests?\)', raw)
     failures = re.findall(r'INSTRUMENTATION_STATUS_CODE: (-[12])\b', raw)
     successful = len(re.findall(r'INSTRUMENTATION_STATUS_CODE: 0\b', raw))
-    instrumentation_passed = bool(match and int(match[1]) > 0 and int(match[1]) == successful
+    instrumentation_passed = bool(not timed_out and match and int(match[1]) > 0 and int(match[1]) == successful
                                   and not failures and 'FAILURES!!!' not in raw)
     # Leave a failed result if cleanup audit retrieval or validation raises.
     result = dict(passed=False, tests=int(match[1]) if match else None, successfulStatuses=successful,
-                  failureStatuses=len(failures), apkSha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(),
+                  failureStatuses=len(failures), instrumentationTimedOut=timed_out,
+                  instrumentationTimeoutSeconds=args.instrumentation_timeout,
+                  apkSha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(),
                   scope='Actual owned Android emulator/Keystore/SQLite; no physical device, provider or backup acceptance')
     (args.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     audit = subprocess.run(adb + ['shell', 'run-as', package, 'cat', 'no_backup/m101-fixture-cleanup.jsonl'], capture_output=True)
