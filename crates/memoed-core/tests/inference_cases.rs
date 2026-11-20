@@ -39,8 +39,25 @@ fn record(case: &Value, id: &str) -> Value {
     } else {
         json!({"placeId":place,"sdk":"synthetic-sdk","model":"synthetic-model","observedAt":"2026-11-14T00:00:00Z"})
     };
-    json!({"original":{"id":id,"kind":if id == "first-voice" {"audio"} else {"note"},"capturedAt":"2026-11-14T00:00:00Z"},
-        "revision":1,"deleted":false,"interpretation":interpretation,"correction":null,"visit":null})
+    let mut record = json!({"original":{"id":id,"kind":if id == "first-voice" {"audio"} else {"note"},"capturedAt":"2026-11-14T00:00:00Z"},
+        "revision":1,"deleted":false,"interpretation":interpretation,"correction":null,"visit":null});
+    if let Some((content, _)) = typed_body(case, id) {
+        record["content"] = content;
+    }
+    record
+}
+/// `recordBodies`: a typed note body as authentic record content, with the
+/// content digest computed by Core so the scope version binds it.
+fn typed_body(case: &Value, id: &str) -> Option<(Value, Value)> {
+    let body = case["recordBodies"][id].as_str()?;
+    let content = json!({"purpose":"own_record","schemaVersion":1,"contentRevision":1,
+        "originalSha256":sha256(body.as_bytes()),"body":body,"method":"original_text","methodVersion":"utf8-v1",
+        "anchor":{"kind":"text","startByte":0,"endByte":body.len()}});
+    let manifest = core(
+        &json!({"schemaVersion":1,"operation":"content_manifest","sourceKind":"note","content":content}),
+    );
+    assert_eq!(manifest["ok"], true, "{manifest}");
+    Some((content, manifest["result"]["contentDigest"].clone()))
 }
 fn spec(case: &Value) -> Value {
     let ids = sources(case);
@@ -50,7 +67,8 @@ fn spec(case: &Value) -> Value {
         "scope":{"digest":"scope-inference-cases","epoch":2,"sourceRevision":SOURCE_REVISION,"cloudAi":true,"sync":false,
             "share":false,"serverSequence":5,
             "sourceVersions":ids.iter().map(|id| json!({"sourceId":id,"contentRevision":1,"rowRevision":1,
-                "contentDigest":format!("digest-{id}"),"tombstoneGeneration":0})).collect::<Vec<_>>(),
+                "contentDigest":typed_body(case, id).map_or_else(|| json!(format!("digest-{id}")), |(_, d)| d),
+                "tombstoneGeneration":0})).collect::<Vec<_>>(),
             "sources":ids.iter().map(|id| json!({"originalId":id,"revision":1})).collect::<Vec<_>>()},
         "nowMs":START_MS,"deadlineMs":DEADLINE_MS,"stopAtMs":200_000,"inputRef":CONTEXT,
         "records":ids.iter().map(|id| record(case, id)).collect::<Vec<_>>()});
@@ -111,6 +129,13 @@ struct Outcome {
     result: Value,
     kinds: Vec<String>,
     invokes: Vec<Value>,
+    commits: Vec<Value>,
+}
+/// A Store change is durable: once observed it stays in every later authority.
+fn hold(held: &mut serde_json::Map<String, Value>, change: &Value) {
+    if let Some(change) = change.as_object() {
+        held.extend(change.clone());
+    }
 }
 fn drive(case: &Value) -> Outcome {
     let id = case["id"].as_str().unwrap();
@@ -119,8 +144,11 @@ fn drive(case: &Value) -> Outcome {
         "configuration":configuration(case)}),
     );
     assert_eq!(r["ok"], true, "{id}: {r}");
-    let mut steps = case["steps"].as_array().unwrap().iter();
-    let (mut kinds, mut invokes) = (vec![], vec![]);
+    let steps = case["steps"].as_array().unwrap();
+    let mut next_step = 0;
+    let (mut kinds, mut invokes, mut commits) = (vec![], vec![], vec![]);
+    let mut held = serde_json::Map::new();
+    let mut prepared = false;
     let mut now = START_MS;
     for _ in 0..64 {
         let e = r["result"]["effect"].clone();
@@ -132,9 +160,14 @@ fn drive(case: &Value) -> Outcome {
             break;
         }
         now += 10;
-        let mut change = Value::Null;
         let event = match kind {
-            "refresh_authority" => json!({"type":"authority_refreshed","effectId":e["id"]}),
+            "refresh_authority" => {
+                // `editBeforeCall`: the user edits before this step's SDK call.
+                if let Some(step) = steps.get(next_step) {
+                    hold(&mut held, &step["editBeforeCall"]);
+                }
+                json!({"type":"authority_refreshed","effectId":e["id"]})
+            }
             "measure_input" => {
                 let q = &e["request"];
                 let media = if q["media"].is_null() {
@@ -153,10 +186,11 @@ fn drive(case: &Value) -> Outcome {
             "invoke_sdk" => {
                 invokes.push(e.clone());
                 let step = steps
-                    .next()
+                    .get(next_step)
                     .unwrap_or_else(|| panic!("{id}: unexpected SDK call {e}"));
+                next_step += 1;
                 assert_eq!(step["task"], e["task"], "{id}");
-                change = step["authority"].clone();
+                hold(&mut held, &step["authority"]);
                 if step["afterDeadline"] == true {
                     now = r["result"]["state"]["spec"]["deadlineMs"].as_u64().unwrap() + 1;
                 }
@@ -192,6 +226,22 @@ fn drive(case: &Value) -> Outcome {
                 json!({"type":"host_completed","effectId":e["id"],"success":true,"receiptId":format!("read-{now}"),"records":records})
             }
             "commit_artifact" => {
+                commits.push(e["artifact"].clone());
+                // `commitAuthority`: an edit lands after memo validation and
+                // before the commit; `prepareBeforeCommit` re-checks the
+                // outbox (prepare/Tick path) before the host executes it.
+                hold(&mut held, &case["commitAuthority"]);
+                if case["prepareBeforeCommit"] == true && !prepared {
+                    prepared = true;
+                    let state = r["result"]["state"].clone();
+                    r = core(
+                        &json!({"schemaVersion":1,"operation":"runtime_prepare_effect","state":state,
+                        "expectedRevision":state["revision"],"nowMs":now,
+                        "authority":authority(&state, now, &Value::Object(held.clone()))}),
+                    );
+                    assert_eq!(r["ok"], true, "{id}: {r}");
+                    continue;
+                }
                 json!({"type":"host_completed","effectId":e["id"],"success":true,"receiptId":format!("commit-{now}"),"records":[]})
             }
             other => panic!("{id}: effect {other} is outside the inference case driver"),
@@ -199,18 +249,20 @@ fn drive(case: &Value) -> Outcome {
         let state = r["result"]["state"].clone();
         r = core(
             &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,
-            "expectedRevision":state["revision"],"nowMs":now,"authority":authority(&state, now, &change),"event":event}),
+            "expectedRevision":state["revision"],"nowMs":now,"authority":authority(&state, now, &Value::Object(held.clone())),"event":event}),
         );
         assert_eq!(r["ok"], true, "{id}: {r}");
     }
-    assert!(
-        steps.next().is_none(),
+    assert_eq!(
+        next_step,
+        steps.len(),
         "{id}: an SDK step was never reached"
     );
     Outcome {
         result: r,
         kinds,
         invokes,
+        commits,
     }
 }
 fn schema_id(task: &str) -> &'static str {
@@ -314,7 +366,10 @@ fn check_case(case: &Value, manifest: &Value) {
         );
     }
     for step in case["steps"].as_array().unwrap() {
-        if step["output"]["type"] == "transcript" && step["injected"] != true {
+        if step["output"]["type"] == "transcript"
+            && step["injected"] != true
+            && step["textVariant"] != true
+        {
             let voice = originals
                 .iter()
                 .find(|(s, _)| *s == "first-voice")
@@ -408,13 +463,21 @@ fn check_case(case: &Value, manifest: &Value) {
                 .unwrap()
                 > BASE_REVISION
         );
-        assert_eq!(view["artifact"]["memoProposal"], *proposal, "{id}");
+        if expected["published"] == true {
+            assert_eq!(view["artifact"]["memoProposal"], *proposal, "{id}");
+        }
     }
     assert_eq!(
         !view["artifact"].is_null(),
         expected["published"] == true,
         "{id}: {view}"
     );
+    if expected["commitProposal"] == true {
+        // The artifact the host finally commits carries the proposal only.
+        let last = o.commits.last().unwrap();
+        assert!(!last["memoProposal"].is_null(), "{id}: {last}");
+        assert_eq!(last["drafts"], json!([]), "{id}");
+    }
     if !expected["proposedPlaceId"].is_null() {
         assert_eq!(
             artifact["proposedPlaceId"], expected["proposedPlaceId"],
@@ -432,10 +495,17 @@ fn every_inference_case_matches_the_real_core() {
     let doc: Value = serde_json::from_str(CASES).unwrap();
     let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     let cases = doc["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 38);
-    for case in cases {
-        check_case(case, &manifest);
-    }
+    assert_eq!(cases.len(), 58);
+    // Every case runs; a failure names all failing case ids, not only the first.
+    let failed = cases
+        .iter()
+        .filter(|case| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_case(case, &manifest)))
+                .is_err()
+        })
+        .map(|case| case["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(failed.is_empty(), "failing cases: {failed:?}");
 }
 
 #[test]
@@ -484,14 +554,30 @@ fn cases_cover_every_task_schema_error_class_and_locale() {
         }
     }
     for c in cases {
-        assert!(c["kind"] == "success" || c["kind"] == "counter_example");
+        // A known limitation is recorded as accepted, never as a success or
+        // a rejected counter-example (inference-contract.md, limits).
+        let limitation = c["kind"] == "known_limitation";
+        assert!(limitation || c["kind"] == "success" || c["kind"] == "counter_example");
         assert_eq!(
-            c["kind"] == "success",
-            c["errorClass"].is_null(),
+            c["kind"] == "counter_example",
+            !c["errorClass"].is_null(),
+            "{}",
+            c["id"]
+        );
+        assert_eq!(
+            limitation,
+            c["expected"]["outcome"] == "accepted_known_limitation",
             "{}",
             c["id"]
         );
     }
+    assert!(
+        cases
+            .iter()
+            .filter(|c| c["kind"] == "known_limitation")
+            .count()
+            >= 4
+    );
     let tasks = cases
         .iter()
         .flat_map(|c| c["steps"].as_array().unwrap())

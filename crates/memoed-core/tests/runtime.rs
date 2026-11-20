@@ -4672,3 +4672,182 @@ fn a1_requests_stored_without_schema_ids_still_complete_unchanged() {
     let trace = &next["result"]["state"]["traces"][0]["request"];
     assert!(trace.get("schemaId").is_none() && trace.get("locale").is_none());
 }
+
+// ---- I1: checkpoints written by the pre-A1 Core (12428f7) ----
+fn legacy_pending() -> Value {
+    serde_json::from_str(include_str!("data/legacy-12428f7-pending.json")).unwrap()
+}
+/// Drives a restored checkpoint with synthetic host events. `outputs` are the
+/// raw SDK outputs in dispatch order; returns the final result and its effects.
+fn drive_checkpoint(state: &Value, outputs: &[Value]) -> (Value, Vec<String>, Vec<Value>) {
+    let mut r = auth_op(state, "runtime_restore", 1200, None, false);
+    assert_eq!(r["ok"], true, "{r}");
+    let (mut kinds, mut requests) = (vec![], vec![]);
+    let mut outputs = outputs.iter();
+    let mut now = 1200;
+    for _ in 0..24 {
+        let e = r["result"]["effect"].clone();
+        let Some(kind) = e["kind"].as_str() else {
+            break;
+        };
+        kinds.push(kind.to_owned());
+        now += 10;
+        let event = match kind {
+            "refresh_authority" => json!({"type":"authority_refreshed","effectId":e["id"]}),
+            "measure_input" => {
+                let q = &e["request"];
+                json!({"type":"input_measured","effectId":e["id"],"measurements":[{"method":"firebase_cloud_count_tokens",
+                    "payloadSha256":q["payload"]["sha256"],"mediaSha256":media_sha(&q["media"]),
+                    "sdkVersion":q["sdkVersion"],"modelId":q["modelProfile"]["cloudModel"],"modelConfigDigest":q["modelProfile"]["configDigest"],
+                    "totalTokens":64,"startedAtMs":now,"finishedAtMs":now,"completeEnvelope":true,"responseSha256":"c".repeat(64)}]})
+            }
+            "reserve_attempts" => {
+                json!({"type":"reservation_committed","effectId":e["id"],"receiptId":format!("receipt-{now}")})
+            }
+            "invoke_sdk" => {
+                requests.push(e["request"].clone());
+                let output = outputs
+                    .next()
+                    .unwrap_or_else(|| panic!("unexpected SDK call {e}"));
+                json!({"type":"sdk_returned","effectId":e["id"],"request":e["request"],"provenance":"in_cloud",
+                    "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","rawOutput":output.to_string(),
+                    "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":e["request"]["dispatchedAtMs"],
+                        "finishedAtMs":now,"usage":null,"traceId":format!("t-{now}")}})
+            }
+            "commit_artifact" => {
+                json!({"type":"host_completed","effectId":e["id"],"success":true,"receiptId":format!("commit-{now}"),"records":[]})
+            }
+            other => panic!("unexpected effect {other}: {r}"),
+        };
+        r = auth_op(
+            &r["result"]["state"],
+            "runtime_advance",
+            now,
+            Some(event),
+            false,
+        );
+        assert_eq!(r["ok"], true, "{kind}: {r}");
+    }
+    assert!(
+        outputs.next().is_none(),
+        "an SDK output was never requested"
+    );
+    (r, kinds, requests)
+}
+fn media_sha(media: &Value) -> Value {
+    use sha2::{Digest, Sha256};
+    if media.is_null() {
+        return Value::Null;
+    }
+    json!(
+        Sha256::digest(serde_json::to_vec(media).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+/// The pending pre-A1 request is completed exactly as stored: same payload
+/// hash as the Store reservation intent, no schema id. Later steps run A1.
+fn assert_legacy_request_completed(state: &Value, requests: &[Value]) {
+    let first = &requests[0];
+    assert!(first.get("schemaId").is_none(), "{first}");
+    assert!(first["payload"]["content"].get("schemaId").is_none());
+    if let Some(intent) = state["reservations"][0]["intent"].as_object() {
+        assert_eq!(first["payload"]["sha256"], intent["payloadSha256"]);
+    }
+}
+#[test]
+fn i1_a_pre_a1_pending_reservation_completes_its_stored_request() {
+    let doc = legacy_pending();
+    let state = &doc["textReserveAttempts"];
+    assert_eq!(state["pending"]["kind"], "reserve_attempts");
+    assert!(state["inputRequest"].get("schemaId").is_none());
+    let (r, kinds, requests) = drive_checkpoint(state, &[json!({"type":"plan","steps":[]})]);
+    assert_legacy_request_completed(state, &requests);
+    assert_eq!(
+        kinds,
+        [
+            "reserve_attempts",
+            "invoke_sdk",
+            "refresh_authority",
+            "commit_artifact"
+        ]
+    );
+    let s = &r["result"]["state"];
+    // Published, with the omitted Explain step recorded (`partial`).
+    assert_eq!(s["status"], "partial", "{s}");
+    assert!(!r["result"]["view"]["artifact"].is_null());
+    assert_eq!(s["ledger"]["logicalCalls"], 1);
+    assert_eq!(s["ledger"]["committed"], 1);
+    // The profile registered before A1 lists no verified language: the next
+    // Explain step uses the deterministic template instead of a model call.
+    assert_eq!(
+        s["artifact"]["omissions"][0]["reason"],
+        "explain_unsupported_language"
+    );
+}
+#[test]
+fn i1_a_pre_a1_pending_measurement_completes_its_stored_request() {
+    let doc = legacy_pending();
+    let state = &doc["textMeasureInput"];
+    assert_eq!(state["pending"]["kind"], "measure_input");
+    assert!(state["pending"]["request"].get("schemaId").is_none());
+    let (r, kinds, requests) = drive_checkpoint(state, &[json!({"type":"plan","steps":[]})]);
+    assert_legacy_request_completed(&r["result"]["state"], &requests);
+    assert_eq!(
+        kinds,
+        [
+            "measure_input",
+            "reserve_attempts",
+            "invoke_sdk",
+            "refresh_authority",
+            "commit_artifact"
+        ]
+    );
+    assert_eq!(r["result"]["state"]["status"], "partial");
+    assert_eq!(r["result"]["state"]["ledger"]["committed"], 1);
+}
+#[test]
+fn i1_a_pre_a1_capture_reservation_accepts_its_previous_transcript_shape() {
+    let doc = legacy_pending();
+    let state = &doc["captureReserveAttempts"];
+    let previous =
+        json!({"type":"transcript","inputRef":"synthetic-seg-1","text":"Saved reference."});
+    let (r, kinds, requests) = drive_checkpoint(state, &[previous]);
+    assert_legacy_request_completed(state, &requests);
+    assert_eq!(
+        kinds,
+        ["reserve_attempts", "invoke_sdk", "refresh_authority"]
+    );
+    let s = &r["result"]["state"];
+    let transcript = &s["artifact"]["transcripts"][0];
+    assert_eq!(transcript["text"], "Saved reference.");
+    assert_eq!(transcript["anchor"]["id"], "synthetic-seg-1");
+    assert!(transcript.get("uncertainty").is_none());
+    // The memo step is new A1 work; its unverified profile language defers.
+    assert_eq!(s["reason"], "unsupported_language");
+    // An A1-shaped output is not accepted for the stored pre-A1 request.
+    let a1 = json!({"type":"transcript","inputRef":"synthetic-seg-1","text":"Saved reference.","uncertainty":"low","method":"speech_transcription"});
+    let mut r = auth_op(
+        state,
+        "runtime_advance",
+        1210,
+        Some(
+            json!({"type":"reservation_committed","effectId":state["pending"]["id"],"receiptId":"receipt-x"}),
+        ),
+        false,
+    );
+    let e = r["result"]["effect"].clone();
+    r = auth_op(
+        &r["result"]["state"],
+        "runtime_advance",
+        1220,
+        Some(
+            json!({"type":"sdk_returned","effectId":e["id"],"request":e["request"],
+        "provenance":"in_cloud","observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","rawOutput":a1.to_string(),
+        "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":e["request"]["dispatchedAtMs"],"finishedAtMs":1220,"usage":null,"traceId":"t-a1"}}),
+        ),
+        false,
+    );
+    assert_eq!(r["result"]["state"]["reason"], "invalid_task_output", "{r}");
+}

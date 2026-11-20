@@ -349,7 +349,12 @@ impl RunState {
             let (Some(t), None) = (current.next(), current.next()) else {
                 return TargetState::Invalid;
             };
-            if t.deleted || !valid_number(t.revision) || t.revision < base.base_revision {
+            let floor = self
+                .memo_target_observed
+                .iter()
+                .find(|o| o.target_ref == base.target_ref)
+                .map_or(base.base_revision, |o| o.revision.max(base.base_revision));
+            if t.deleted || !valid_number(t.revision) || t.revision < floor {
                 return TargetState::Invalid;
             }
             edited |= t.revision > base.base_revision;
@@ -359,6 +364,41 @@ impl RunState {
         } else {
             TargetState::Unchanged
         }
+    }
+    /// D5: moves checked memo drafts into a separate proposal so a user edit
+    /// observed in `a` is never overwritten. Returns whether anything moved.
+    fn propose_memo(&mut self, a: &Authority) -> bool {
+        if self.spec.memo_targets.is_empty() || self.artifact.drafts.is_empty() {
+            return false;
+        }
+        let drafts = std::mem::take(&mut self.artifact.drafts)
+            .into_iter()
+            .filter_map(|d| match d {
+                super::MemoDraft::Draft(item) => Some(item),
+                super::MemoDraft::Legacy(_) => None,
+            })
+            .collect::<Vec<_>>();
+        if drafts.is_empty() {
+            return false;
+        }
+        self.artifact.memo_proposal = Some(super::MemoProposal {
+            reason: "memo_target_edited".into(),
+            base_revisions: self.spec.memo_targets.clone(),
+            observed_revisions: self
+                .spec
+                .memo_targets
+                .iter()
+                .filter_map(|base| {
+                    a.memo_targets
+                        .iter()
+                        .find(|t| t.target_ref == base.target_ref)
+                        .cloned()
+                })
+                .collect(),
+            drafts,
+        });
+        self.classify(InferenceErrorClass::StaleRevision);
+        true
     }
     /// Core-bound request fields beside the hashed payload: schema id,
     /// locale, source revision and the memo target base revisions (D5).
@@ -847,6 +887,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         input_request: None,
         input_measurements: vec![],
         local_input_unavailable: false,
+        memo_target_observed: vec![],
         inference_error: None,
     };
     if now >= state.deadline() {
@@ -901,6 +942,15 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
         || s.artifact.drafts.iter().any(|d| match d {
             super::MemoDraft::Draft(item) => !draft_bound(item),
             super::MemoDraft::Legacy(_) => false,
+        })
+        || s.memo_target_observed.len() > s.spec.memo_targets.len()
+        || s.memo_target_observed.iter().enumerate().any(|(i, o)| {
+            s.memo_target_observed[..i]
+                .iter()
+                .any(|p| p.target_ref == o.target_ref)
+                || !s.spec.memo_targets.iter().any(|t| {
+                    t.target_ref == o.target_ref && t.base_revision <= o.revision && !o.deleted
+                })
         })
         || s.artifact.memo_proposal.as_ref().is_some_and(|proposal| {
             s.spec.kind != WorkflowKind::Capture
@@ -1517,6 +1567,38 @@ pub fn advance_run(
         }
     } else {
         s.last_server_sequence = authority.server_sequence;
+        if !s.spec.memo_targets.is_empty() {
+            s.memo_target_observed = s
+                .spec
+                .memo_targets
+                .iter()
+                .filter_map(|base| {
+                    authority
+                        .memo_targets
+                        .iter()
+                        .find(|t| t.target_ref == base.target_ref)
+                        .cloned()
+                })
+                .collect();
+        }
+        // D5 race: an edit observed after memo validation but before the
+        // commit ACK still turns the checked drafts into a proposal. A commit
+        // not yet executed is reissued with that artifact.
+        if target_state == TargetState::Edited
+            && let Some(Effect::CommitArtifact { id, input_ref, .. }) = s.pending.clone()
+        {
+            let acknowledged = matches!(&event,
+                RuntimeEvent::HostCompleted { effect_id, success: true, .. } if *effect_id == id);
+            if s.propose_memo(authority) && !acknowledged {
+                s.pending = Some(Effect::CommitArtifact {
+                    id: s.id(),
+                    input_ref,
+                    artifact: Box::new(s.artifact.publishable()),
+                });
+                s.status = RunStatus::AwaitingHost;
+                return Ok(s.finish());
+            }
+        }
     }
     match event {
         RuntimeEvent::SdkCompleted {
@@ -1539,6 +1621,8 @@ pub fn advance_run(
                 _ => return Err(ErrorCode::InvalidState.into()),
             };
             let media = request.media.clone();
+            // A request stored before schema ids is completed under its own contract.
+            let pre_a1 = request.schema_id.is_empty();
             let observed_identity_valid =
                 observation_matches(&request, &observation, provenance, now);
             let output_admission = if request.surface == super::Surface::FirebaseWeb
@@ -1632,8 +1716,8 @@ pub fn advance_run(
                 s.spec.scope.sources.clone()
             };
             let parsed = match output {
-                serde_json::Value::String(raw) => serde_json::from_str::<super::TaskOutput>(&raw),
-                other => serde_json::from_value::<super::TaskOutput>(other),
+                serde_json::Value::String(raw) => serde_json::from_str::<serde_json::Value>(&raw),
+                other => Ok(other),
             }
             .map_err(|_| InferenceError::of(InferenceErrorClass::SchemaViolation));
             let targets = super::request::memo_target_refs(&s.spec);
@@ -1645,37 +1729,21 @@ pub fn advance_run(
                 source_revision: Some(s.spec.scope.source_revision),
                 targets: &targets,
             };
-            match parsed
-                .and_then(|output| validate_task_output(task, output, &context, &mut s.artifact))
-            {
+            match parsed.and_then(|raw| {
+                if pre_a1 {
+                    super::validate_pre_a1_output(task, raw, &context, &mut s.artifact)
+                } else {
+                    serde_json::from_value(raw)
+                        .map_err(|_| InferenceError::of(InferenceErrorClass::SchemaViolation))
+                        .and_then(|output| {
+                            validate_task_output(task, output, &context, &mut s.artifact)
+                        })
+                }
+            }) {
                 Ok(reads) => {
                     if task == Task::Memo && target_state == TargetState::Edited {
                         // D5: never overwrite the user's edit with this result.
-                        let drafts = std::mem::take(&mut s.artifact.drafts)
-                            .into_iter()
-                            .filter_map(|d| match d {
-                                super::MemoDraft::Draft(item) => Some(item),
-                                super::MemoDraft::Legacy(_) => None,
-                            })
-                            .collect();
-                        s.artifact.memo_proposal = Some(super::MemoProposal {
-                            reason: "memo_target_edited".into(),
-                            base_revisions: s.spec.memo_targets.clone(),
-                            observed_revisions: s
-                                .spec
-                                .memo_targets
-                                .iter()
-                                .filter_map(|base| {
-                                    authority
-                                        .memo_targets
-                                        .iter()
-                                        .find(|t| t.target_ref == base.target_ref)
-                                        .cloned()
-                                })
-                                .collect(),
-                            drafts,
-                        });
-                        s.classify(InferenceErrorClass::StaleRevision);
+                        s.propose_memo(authority);
                     }
                     s.read_queue = reads;
                     if matches!(task, Task::PttAsr | Task::CaptureAsr)
@@ -2298,7 +2366,22 @@ pub fn advance_run(
                 .iter()
                 .find(|p| p.task == task)
                 .ok_or(ErrorCode::InvalidState)?;
-            let (schema_id, locale, source_revision, base_revisions) = s.bound_request_fields(task);
+            // A reservation measured for a pre-A1 request (no schema id) commits
+            // that same request: rebuild its exact bytes, never an A1 payload.
+            let pre_a1 = s
+                .input_request
+                .as_ref()
+                .is_some_and(|q| q.schema_id.is_empty());
+            let (schema_id, locale, source_revision, base_revisions) = if pre_a1 {
+                (String::new(), None, None, vec![])
+            } else {
+                s.bound_request_fields(task)
+            };
+            let build = if pre_a1 {
+                super::request::build_pre_a1_payload
+            } else {
+                super::request::build_payload
+            };
             let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
                 effect_id: s.id(),
@@ -2320,7 +2403,7 @@ pub fn advance_run(
                 deadline_ms: s.deadline(),
                 media: super::media::step_media(&s.spec, task, s.step_index),
                 reservation_id,
-                payload: super::request::build_payload(
+                payload: build(
                     &s.spec,
                     &s.artifact,
                     task,

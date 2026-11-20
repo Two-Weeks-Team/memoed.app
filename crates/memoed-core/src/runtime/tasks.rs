@@ -447,12 +447,31 @@ const EN_DATE_TERMS: &[&str] = &[
     "november",
     "december",
 ];
-/// English number words are literals the digit check cannot see.
-const EN_NUMBER_TERMS: &[&str] = &[
-    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-    "twenty", "thirty", "forty", "fifty", "hundred", "thousand", "million", "dozen",
+/// English number words with their values; digits and words are each
+/// other's evidence (`two` ↔ `2`). "one" is too ambiguous in prose to count.
+const EN_NUMBER_TERMS: &[(&str, u64)] = &[
+    ("two", 2),
+    ("three", 3),
+    ("four", 4),
+    ("five", 5),
+    ("six", 6),
+    ("seven", 7),
+    ("eight", 8),
+    ("nine", 9),
+    ("ten", 10),
+    ("eleven", 11),
+    ("twelve", 12),
+    ("dozen", 12),
+    ("twenty", 20),
+    ("thirty", 30),
+    ("forty", 40),
+    ("fifty", 50),
+    ("hundred", 100),
+    ("thousand", 1000),
+    ("million", 1_000_000),
 ];
-/// Korean date words match as substrings, since particles attach directly.
+/// Korean date words. They match on word boundaries: the last word may carry
+/// only a listed particle, so `그제야` and `오늘날` are not date words.
 const KO_DATE_TERMS: &[&str] = &[
     "오늘",
     "내일",
@@ -483,6 +502,70 @@ const KO_DATE_TERMS: &[&str] = &[
     "토요일",
     "일요일",
 ];
+const KO_PARTICLES: &[&str] = &[
+    "", "은", "는", "이", "가", "을", "를", "에", "에는", "에도", "엔", "도", "만", "까지", "부터",
+    "의", "로", "으로", "과", "와", "처럼", "보다", "이나", "나", "쯤", "에서", "씩",
+];
+/// Korean counters; a numeral directly before one is a quantity or time.
+const KO_COUNTERS: &[&str] = &[
+    "시간",
+    "시",
+    "분",
+    "초",
+    "권",
+    "개월",
+    "개",
+    "번째",
+    "번",
+    "명",
+    "장",
+    "살",
+    "주일",
+    "주",
+    "달",
+    "년",
+    "잔",
+    "병",
+    "곳",
+    "마리",
+    "대",
+    "층",
+    "쪽",
+    "페이지",
+    "가지",
+    "박",
+    "일",
+    "원",
+];
+const KO_NATIVE_TENS: &[(&str, u64)] = &[
+    ("스물", 20),
+    ("스무", 20),
+    ("서른", 30),
+    ("마흔", 40),
+    ("예순", 60),
+    ("일흔", 70),
+    ("여든", 80),
+    ("아흔", 90),
+    ("열", 10),
+    ("쉰", 50),
+];
+const KO_NATIVE_UNITS: &[(&str, u64)] = &[
+    ("하나", 1),
+    ("다섯", 5),
+    ("여섯", 6),
+    ("일곱", 7),
+    ("여덟", 8),
+    ("아홉", 9),
+    ("한", 1),
+    ("둘", 2),
+    ("두", 2),
+    ("셋", 3),
+    ("세", 3),
+    ("넷", 4),
+    ("네", 4),
+];
+/// Native forms that are also ordinary words; they count only before a counter.
+const KO_AMBIGUOUS: &[&str] = &["하나", "한", "두", "세", "네", "열", "스무"];
 fn word_at(hay: &str, term: &str) -> bool {
     hay.match_indices(term).any(|(at, _)| {
         !hay[..at]
@@ -495,25 +578,128 @@ fn word_at(hay: &str, term: &str) -> bool {
                 .is_some_and(|c| c.is_alphanumeric())
     })
 }
-/// Locale-specific date/number words in `body` that `corpus` does not contain.
-fn ungrounded_terms(locale: super::Locale, body: &str, corpus: &str) -> (bool, bool) {
-    let body = body.to_lowercase();
-    match locale {
-        super::Locale::En => (
-            EN_NUMBER_TERMS
-                .iter()
-                .any(|t| word_at(&body, t) && !word_at(corpus, t)),
-            EN_DATE_TERMS
-                .iter()
-                .any(|t| word_at(&body, t) && !word_at(corpus, t)),
-        ),
-        super::Locale::Ko => (
-            false,
-            KO_DATE_TERMS
-                .iter()
-                .any(|t| body.contains(t) && !corpus.contains(t)),
-        ),
+fn ko_tokens(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+fn strip_prefix<'a>(t: &'a str, words: &[(&str, u64)]) -> Option<(u64, &'a str)> {
+    words
+        .iter()
+        .find_map(|(w, v)| t.strip_prefix(w).map(|rest| (*v, rest)))
+}
+/// Native numeral prefix (`열다섯`, `스물두`, `세`) with its value.
+fn ko_native(t: &str) -> Option<(u64, &str, bool)> {
+    let (tens, rest) = strip_prefix(t, KO_NATIVE_TENS).unwrap_or((0, t));
+    let (unit, rest) = strip_prefix(rest, KO_NATIVE_UNITS).unwrap_or((0, rest));
+    let word = &t[..t.len() - rest.len()];
+    (tens + unit > 0).then(|| (tens + unit, rest, KO_AMBIGUOUS.contains(&word)))
+}
+/// Sino-Korean numeral with at least one place unit (`십`, `삼십`, `이백오십`).
+fn ko_sino(t: &str) -> Option<(u64, &str)> {
+    let digit = |c: char| {
+        "일이삼사오육칠팔구"
+            .chars()
+            .position(|d| d == c)
+            .map(|i| i as u64 + 1)
+    };
+    let unit = |c: char| match c {
+        '십' => Some(10),
+        '백' => Some(100),
+        '천' => Some(1000),
+        _ => None,
+    };
+    let (mut total, mut pending, mut used, mut units) = (0u64, None::<u64>, 0, 0);
+    for c in t.chars() {
+        if let Some(d) = digit(c).filter(|_| pending.is_none()) {
+            pending = Some(d);
+        } else if let Some(u) = unit(c) {
+            total += pending.take().unwrap_or(1) * u;
+            units += 1;
+        } else {
+            break;
+        }
+        used += c.len_utf8();
     }
+    if let Some(d) = pending {
+        // A trailing digit after a unit (`이백오`) belongs to the number;
+        // a lone digit (`이`, `삼`) is not a numeral here.
+        if units == 0 {
+            used -= c_len(t, used);
+        } else {
+            total += d;
+        }
+    }
+    (units > 0).then(|| (total, &t[used..]))
+}
+fn c_len(t: &str, end: usize) -> usize {
+    t[..end].chars().next_back().map_or(0, char::len_utf8)
+}
+fn ko_counter(rest: &str) -> bool {
+    KO_COUNTERS.iter().any(|c| rest.starts_with(c))
+}
+/// Values of Korean number expressions: a native or Sino-Korean numeral with
+/// an attached or following counter (`세 시`, `다섯 권`, `삼십 분`), or an
+/// unambiguous native numeral word (`다섯`, `스물두`). Like English "one",
+/// the value 1 (`한번`, `하나도`) is idiomatic and not counted.
+fn ko_number_values(text: &str) -> Vec<u64> {
+    let tokens = ko_tokens(text);
+    let mut values = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        let next_counter = tokens.get(i + 1).is_some_and(|n| ko_counter(n));
+        if let Some((v, rest, ambiguous)) = ko_native(t)
+            && (ko_counter(rest)
+                || (rest.is_empty() && next_counter)
+                || (!ambiguous && KO_PARTICLES.contains(&rest)))
+        {
+            values.push(v);
+        } else if let Some((v, rest)) = ko_sino(t)
+            && *t != "만"
+            && (ko_counter(rest) || (rest.is_empty() && next_counter))
+        {
+            values.push(v);
+        }
+    }
+    values.retain(|v| *v != 1);
+    values
+}
+/// Digit integers, English number words and Korean number expressions.
+fn number_values(text: &str) -> Vec<u64> {
+    let lower = text.to_lowercase();
+    let mut values = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|d| !d.is_empty() && d.len() <= 15)
+        .filter_map(|d| d.parse::<u64>().ok())
+        .collect::<Vec<_>>();
+    values.extend(
+        EN_NUMBER_TERMS
+            .iter()
+            .filter(|(w, _)| word_at(&lower, w))
+            .map(|(_, v)| *v),
+    );
+    values.extend(ko_number_values(text));
+    values
+}
+fn ko_term_at(text: &str, term: &str) -> bool {
+    let tokens = ko_tokens(text);
+    let words = term.split(' ').collect::<Vec<_>>();
+    let (last, head) = words.split_last().expect("non-empty term");
+    tokens.windows(words.len()).any(|w| {
+        w[..head.len()] == *head
+            && w[head.len()]
+                .strip_prefix(last)
+                .is_some_and(|rest| KO_PARTICLES.contains(&rest))
+    })
+}
+/// Whether `body` uses a date word of either language that `corpus` lacks.
+fn ungrounded_date(body: &str, corpus: &str) -> bool {
+    let body = body.to_lowercase();
+    EN_DATE_TERMS
+        .iter()
+        .any(|t| word_at(&body, t) && !word_at(corpus, t))
+        || KO_DATE_TERMS
+            .iter()
+            .any(|t| ko_term_at(&body, t) && !ko_term_at(corpus, t))
 }
 fn record_places(record: &Record) -> impl Iterator<Item = &str> {
     record
@@ -661,24 +847,19 @@ pub fn validate_task_output(
                 items,
             },
         ) => {
-            // Bounded literal/sentence/word checks, not a proof of semantic
-            // fidelity, Korean number words, geography or paraphrase accuracy.
-            let corpus = artifact
-                .transcripts
+            // Bounded literal/word checks, not a proof of semantic fidelity,
+            // geography or paraphrase accuracy (see the contract's limits).
+            // Timestamps are literal evidence only; prose also supplies values.
+            let stamps = c
+                .records
                 .iter()
-                .map(|t| t.text.as_str())
-                .chain(c.records.iter().map(|r| r.original.captured_at.as_str()))
+                .map(|r| r.original.captured_at.as_str())
                 .chain(
                     c.records
                         .iter()
                         .filter_map(|r| r.visit.as_ref().map(|v| v.period.as_str())),
                 )
                 .collect::<Vec<_>>();
-            let allowed_numbers = corpus
-                .iter()
-                .flat_map(|s| numeric_literals(s))
-                .collect::<std::collections::BTreeSet<_>>();
-            let lower_corpus = corpus.join("\n").to_lowercase();
             let transcript_text = artifact
                 .transcripts
                 .iter()
@@ -714,16 +895,43 @@ pub fn validate_task_output(
                 if link_or_markup(&item.body) || super::explain::link_code_or_action(&item.body) {
                     return Err(InferenceError::of(OutOfScopeInstruction));
                 }
-                let (number_word, date_word) =
-                    ungrounded_terms(c.locale, &item.body, &lower_corpus);
-                if number_word
-                    || numeric_literals(&item.body)
-                        .iter()
-                        .any(|n| !allowed_numbers.contains(n))
+                // Grounding corpus: this ContextSet's transcripts and the
+                // bodies of the records this item cites.
+                let prose = artifact
+                    .transcripts
+                    .iter()
+                    .map(|t| t.text.as_str())
+                    .chain(
+                        c.records
+                            .iter()
+                            .filter(|r| {
+                                item.evidence_refs
+                                    .iter()
+                                    .any(|e| e.original_id == r.original.id)
+                            })
+                            .filter_map(|r| r.content.as_ref().map(|b| b.body.as_str())),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let literals = stamps
+                    .iter()
+                    .copied()
+                    .chain([prose.as_str()])
+                    .flat_map(numeric_literals)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let values = number_values(&prose);
+                if numeric_literals(&item.body).iter().any(|n| {
+                    !literals.contains(n)
+                        && !(n.bytes().all(|b| b.is_ascii_digit())
+                            && n.parse::<u64>().is_ok_and(|v| values.contains(&v)))
+                }) || number_values(&item.body)
+                    .iter()
+                    .any(|v| !values.contains(v))
                 {
                     return Err(InferenceError::grounding(Number));
                 }
-                if date_word {
+                let date_corpus = format!("{}\n{}", prose, stamps.join("\n")).to_lowercase();
+                if ungrounded_date(&item.body, &date_corpus) {
                     return Err(InferenceError::grounding(Date));
                 }
                 // A known place may be named only from a cited record or the
@@ -780,4 +988,157 @@ pub fn validate_task_output(
         _ => return Err(schema()),
     }
     Ok(vec![])
+}
+/// Output shapes of a request stored before schema ids existed (12428f7).
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum PreA1Output {
+    Transcript {
+        input_ref: String,
+        text: String,
+    },
+    Vision {
+        input_ref: String,
+        text: String,
+        sources: Vec<SourceRef>,
+    },
+    Memo {
+        context_ref: String,
+        items: Vec<LegacyMemoDraft>,
+    },
+}
+/// Validates the output of a pending pre-A1 request (no schema id) under the
+/// contract it was dispatched with, so a restored checkpoint completes as
+/// written. Plan/Explain/Extract shapes are unchanged; ASR/OCR/memo use the
+/// previous shapes and checks, and memo drafts are stored in the previous form.
+pub fn validate_pre_a1_output(
+    task: Task,
+    raw: serde_json::Value,
+    c: &OutputContext,
+    artifact: &mut RuntimeArtifact,
+) -> Result<Vec<ReadCommand>, InferenceError> {
+    use InferenceErrorClass::*;
+    let schema = || InferenceError::of(SchemaViolation);
+    let affiliation = || InferenceError::grounding(GroundingKind::Affiliation);
+    if !matches!(
+        task,
+        Task::PttAsr | Task::CaptureAsr | Task::Vision | Task::Memo
+    ) {
+        let output = serde_json::from_value(raw).map_err(|_| schema())?;
+        return validate_task_output(task, output, c, artifact);
+    }
+    let output: PreA1Output = serde_json::from_value(raw).map_err(|_| schema())?;
+    match (task, output) {
+        (
+            Task::PttAsr | Task::CaptureAsr,
+            PreA1Output::Transcript {
+                input_ref: target,
+                text,
+            },
+        ) => {
+            if target != c.input_ref {
+                return Err(affiliation());
+            }
+            if !candidate_text(&text, 8192) || artifact.transcripts.len() >= 12 {
+                return Err(schema());
+            }
+            artifact.transcripts.push(TranscriptCandidate {
+                input_ref: target,
+                text,
+                anchor: None,
+                method: Some(task),
+                frame_refs: vec![],
+                uncertainty: None,
+                candidate_method: None,
+                source_revision: c.source_revision,
+            });
+            Ok(vec![])
+        }
+        (
+            Task::Vision,
+            PreA1Output::Vision {
+                input_ref: target,
+                text,
+                sources,
+            },
+        ) => {
+            if target != c.input_ref || !refs(&sources, c.allowed) {
+                return Err(affiliation());
+            }
+            if !candidate_text(&text, 8192) {
+                return Err(schema());
+            }
+            if !sources.is_empty() {
+                validate_dependencies(c.records, &sources).map_err(|_| affiliation())?;
+            }
+            artifact.transcripts.push(TranscriptCandidate {
+                input_ref: target,
+                text,
+                anchor: None,
+                method: Some(task),
+                frame_refs: vec![],
+                uncertainty: None,
+                candidate_method: None,
+                source_revision: c.source_revision,
+            });
+            Ok(vec![])
+        }
+        (Task::Memo, PreA1Output::Memo { context_ref, items }) => {
+            let corpus = artifact
+                .transcripts
+                .iter()
+                .map(|t| t.text.as_str())
+                .chain(c.records.iter().map(|r| r.original.captured_at.as_str()))
+                .chain(
+                    c.records
+                        .iter()
+                        .filter_map(|r| r.visit.as_ref().map(|v| v.period.as_str())),
+                )
+                .collect::<Vec<_>>();
+            let allowed_numbers = corpus
+                .iter()
+                .flat_map(|s| numeric_literals(s))
+                .collect::<std::collections::BTreeSet<_>>();
+            if context_ref != c.input_ref || items.iter().any(|i| i.target_ref != c.input_ref) {
+                return Err(affiliation());
+            }
+            if items.is_empty()
+                || items.len() > 3
+                || items.iter().any(|i| {
+                    !candidate_text(&i.body, 2048)
+                        || i.sources.is_empty()
+                        || sentence_count(&i.body) > 2
+                })
+            {
+                return Err(schema());
+            }
+            if items.iter().any(|i| !refs(&i.sources, c.allowed)) {
+                return Err(affiliation());
+            }
+            if items.iter().any(|i| link_or_markup(&i.body)) {
+                return Err(InferenceError::of(OutOfScopeInstruction));
+            }
+            if items.iter().any(|i| {
+                numeric_literals(&i.body)
+                    .iter()
+                    .any(|n| !allowed_numbers.contains(n))
+            }) {
+                return Err(InferenceError::grounding(GroundingKind::Number));
+            }
+            let mut drafts = Vec::with_capacity(items.len());
+            for mut item in items {
+                validate_dependencies(c.records, &item.sources).map_err(|_| affiliation())?;
+                item.needs_review = true;
+                drafts.push(MemoDraft::Legacy(item));
+            }
+            artifact.drafts = drafts;
+            Ok(vec![])
+        }
+        _ => Err(schema()),
+    }
 }

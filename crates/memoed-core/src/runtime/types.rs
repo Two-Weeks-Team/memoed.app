@@ -392,6 +392,10 @@ pub struct RunState {
     /// never supplies a fabricated local token count or authorizes generation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_input_unavailable: bool,
+    /// Latest memo target revisions Core accepted (D5). A later authority
+    /// below this value is a regression, not a new edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memo_target_observed: Vec<super::TargetRevision>,
     /// Contract class of the latest classified inference failure or veto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_error: Option<super::InferenceError>,
