@@ -925,3 +925,72 @@ fn store_effect_provides_exact_utf8_bytes_independent_of_host_json_key_order() {
         "Forged exact bytes must not pass State validation: {rejected}"
     );
 }
+#[test]
+fn an_admitted_uppercase_member_digest_still_resolves_to_its_lowercase_member() {
+    let a = active();
+    let start = a["state"]["outbox"][0]["effect"]["id"].clone();
+    let closed = send(&a, 12000, json!({"type":"release"}));
+    let mut wav = asset("audio-a", 2001, 11999);
+    wav["mimeType"] = json!("audio/wav");
+    wav["sha256"] = json!("AB".repeat(32));
+    let accepted = send(
+        &closed,
+        13000,
+        json!({"type":"audio_received","startEffectId":start,"asset":wav}),
+    );
+    assert_eq!(accepted["state"]["audio"].as_array().unwrap().len(), 1);
+    let stopped = send(
+        &accepted,
+        13001,
+        json!({"type":"command_completed","effectId":accepted["effects"][0]["id"],"success":true,"receiptId":"os-drained"}),
+    );
+    let store = &stopped["effects"][0];
+    assert_eq!(store["kind"], "store_context", "{stopped}");
+    let manifest = store["manifestJson"].as_str().unwrap();
+    assert_eq!(store["manifest"]["audio"][0]["sha256"], "AB".repeat(32));
+    let timing = &store["manifest"]["audio"][0]["timing"];
+    let active_at = store["manifest"]["activeAtMs"].as_u64().unwrap();
+    let (start_ms, end_ms) = (
+        timing["lowerMs"].as_u64().unwrap() - active_at,
+        timing["upperMs"].as_u64().unwrap() - active_at,
+    );
+
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(manifest.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let mut source: Value =
+        serde_json::from_str::<Value>(include_str!("../../../fixtures/core/source-flow.json"))
+            .unwrap()["source"]
+            .clone();
+    source["id"] = json!("collect-1");
+    source["ownerId"] = json!("synthetic-owner");
+    source["kind"] = json!("capture");
+    source["origin"] = json!("own_capture");
+    source["original"] = json!({"sha256":digest,"bytes":manifest.len(),"availability":"local","handle":format!("context-{digest}")});
+    source["content"]["purpose"] = json!("own_record");
+    source["content"]["method"] = json!("asr");
+    source["content"]["methodVersion"] = json!("fixture-asr-v1");
+    source["content"]["originalSha256"] = json!(digest);
+    source["content"]["body"] = json!("합성 주차 발언");
+    source["content"]["anchor"] = json!({"kind":"audio","startMs":start_ms,"endMs":end_ms});
+    let search = call(json!({"schemaVersion":1,"operation":"source_search",
+        "spec":{"ownerId":"synthetic-owner","sourceIds":["collect-1"],"query":"주차","limit":1,"includeSamples":true},
+        "sources":[source]}));
+    assert_eq!(search["result"]["status"], "matches", "{search}");
+    let request = json!({"schemaVersion":1,"operation":"source_original_resolve","ownerId":"synthetic-owner",
+        "expectedGeneration":3,"currentGeneration":3,"source":source,"card":search["result"]["cards"][0]});
+    let resolved: Value = serde_json::from_slice(&memoed_core::process_original_bytes(
+        request.to_string().as_bytes(),
+        manifest.as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(
+        resolved["result"]["status"], "context_member_required",
+        "{resolved}"
+    );
+    assert_eq!(resolved["result"]["sha256"], "ab".repeat(32));
+    assert_eq!(resolved["result"]["handle"], "protected-audio-a");
+    assert_eq!(resolved["result"]["pendingTarget"]["kind"], "context_audio");
+}

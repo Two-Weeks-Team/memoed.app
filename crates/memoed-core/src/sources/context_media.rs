@@ -45,7 +45,7 @@ pub(super) fn select(
             let (start, end) = asset_interval(&manifest, a)?;
             let selection = image.selection.as_ref()?;
             if start != *at_ms
-                || &a.sha256 != frame_sha256
+                || !a.sha256.eq_ignore_ascii_case(frame_sha256)
                 || a.timing.lower_ms < image.requested_at_ms
                 || !matches!(
                     a.mime_type.as_str(),
@@ -144,7 +144,9 @@ fn unique<'a>(
     let Some((member, target)) = matches.next() else {
         return Ok(OriginalResolution::UnverifiedAnchor);
     };
-    if matches.next().is_some() || !hash_valid(&member.sha256) || member.bytes == 0 {
+    // Collection admission accepts either hex case; hosts compare their lowercase Store digests.
+    let sha256 = member.sha256.to_ascii_lowercase();
+    if matches.next().is_some() || !hash_valid(&sha256) || member.bytes == 0 {
         return Err(ErrorCode::OriginalMismatch.into());
     }
     opaque_id(&member.asset_id)?;
@@ -152,7 +154,7 @@ fn unique<'a>(
     Ok(OriginalResolution::ContextMemberRequired {
         handle: member.handle.clone(),
         bytes: member.bytes,
-        sha256: member.sha256.clone(),
+        sha256,
         mime_type: member.mime_type.clone(),
         pending_target: target,
     })
