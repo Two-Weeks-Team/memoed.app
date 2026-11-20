@@ -987,8 +987,30 @@ class RecoveryTests : InstrumentationTestCase() {
         val store = fixtureStore(context)
         bodies.forEachIndexed { index, body -> store.putOriginal("source-chunk-$index", "original-chunk-$index", body) }
         store.close()
+        // New envelopes stay org.json-compatible with the ciphertext member last; a legacy rewrite
+        // with escaped slashes still reopens through the byte-level envelope reader.
+        val legacy = File(store.root, "Media/${hash("original-chunk-3".toByteArray())}.blob")
+        val parsed = JSONObject(legacy.readText())
+        assertEquals("ciphertext", parsed.keys().asSequence().last())
+        legacy.writeText(parsed.toString())
+        assertTrue(legacy.readText().contains("\\/"))
         val reopened = fixtureStore(context)
         bodies.forEachIndexed { index, body -> assertTrue("original ${sizes[index]}", reopened.stagedOriginal("original-chunk-$index")!!.contentEquals(body)) }
+        // The byte-level reader accepts only the canonical layout: ciphertext last, after a comma, then EOF.
+        val small = File(store.root, "Media/${hash("original-chunk-0".toByteArray())}.blob")
+        val sealed = small.readText()
+        val cut = sealed.indexOf(",\"ciphertext\":\"")
+        val value = sealed.substring(cut + 15, sealed.length - 2)
+        val variants = listOf(
+            "ORIGINAL_INTEGRITY_FAILED" to sealed + " ",
+            "ORIGINAL_INTEGRITY_FAILED" to sealed.substring(0, cut) + ",'ciphertext':\"\"/* \"ciphertext\":\"" + value + "\" */}",
+            "ORIGINAL_INTEGRITY_FAILED" to "{\"ciphertext\":\"" + value + "\"," + sealed.substring(1, cut) + "}",
+            "PAYLOAD_AUTHENTICATION_FAILED" to sealed.substring(0, cut) + ",\"ciphertext\":\"" + value.replaceRange(0, 1, "!") + "\"}",
+            "PAYLOAD_AUTHENTICATION_FAILED" to sealed.substring(0, cut) + ",\"ciphertext\":\"" + value.replaceRange(0, 1, if (value[0] == 'A') "B" else "A") + "\"}")
+        try {
+            for ((code, text) in variants) { small.writeText(text); expect(code) { reopened.stagedOriginal("original-chunk-0") } }
+        } finally { small.writeText(sealed) }
+        assertTrue(reopened.stagedOriginal("original-chunk-0")!!.contentEquals(bodies[0]))
         reopened.close()
     }
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {

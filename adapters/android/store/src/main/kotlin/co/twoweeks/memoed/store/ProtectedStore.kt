@@ -8,7 +8,6 @@ import android.system.Os
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.File
@@ -43,6 +42,7 @@ internal val purgeScopes = listOf("original","derived_text","evidence","index","
 private const val MaxContextManifestBytes = 256 * 1024
 private const val MaxContextWavBytes = 1024 * 1024
 private const val GcmChunkBytes = 32 * 1024
+private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -179,8 +179,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         try { requireStore(allowDeleting||meta("deleting")!="1","ERASE_PENDING");val result=action();db.setTransactionSuccessful();result } finally { db.endTransaction() }
     }
     override fun close() = lock.withLock { if(!closed) { ready=false;if(db.isOpen)db.close();if(cache.isOpen)cache.close();if(nonces.isOpen)nonces.close();lease?.close();closed=true } }
-    private fun identity(row: JSONObject) = JSONObject(row.toString()).apply { remove("nonce");remove("ciphertext") }
-    private fun seal(kind: String,id: String,source: String,revision: Long,payload: ByteArray): JSONObject {
+    // Copy only the small members; re-serializing a sealed original would duplicate its ciphertext.
+    private fun identity(row: JSONObject) = JSONObject().also { copy -> for (key in row.keys()) if (key != "nonce" && key != "ciphertext") copy.put(key, row.get(key)) }
+    private fun seal(kind: String,id: String,source: String,revision: Long,payload: ByteArray): JSONObject =
+        encrypt(kind,id,source,revision,payload).let { (row,ciphertext) -> row.put("ciphertext",Base64.encodeToString(ciphertext,Base64.NO_WRAP)) }
+    private fun encrypt(kind: String,id: String,source: String,revision: Long,payload: ByteArray): Pair<JSONObject,ByteArray> {
         opaque(id);opaque(source);requireStore(revision>0&&payload.size<=64*1024*1024,"INVALID_PAYLOAD")
         val keyVersion=activeKey();val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE,keyStore.key(keyVersion,false)) }
         requireStore(cipher.iv.size==12,"INVALID_GCM_NONCE")
@@ -188,16 +191,22 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         nonces.execSQL("INSERT INTO nonces VALUES(?,?)",arrayOf(keyVersion,cipher.iv))
         val row=obj("format" to 1,"keyVersion" to keyVersion,"ownerId" to ownerId,"kind" to kind,"id" to id,"sourceId" to source,"rowRevision" to revision,"generation" to generationLocked())
         cipher.updateAAD(canonical(row).toByteArray())
-        row.put("nonce",Base64.encodeToString(cipher.iv,Base64.NO_WRAP));row.put("ciphertext",Base64.encodeToString(gcm(cipher,payload),Base64.NO_WRAP));return row
+        row.put("nonce",Base64.encodeToString(cipher.iv,Base64.NO_WRAP));return row to gcm(cipher,payload)
     }
     // Android 8.0 Keystore truncates one-shot AES-GCM decryption above 64 KiB and
     // mis-tags large one-shot encryption. Bounded updates produce the same GCM stream.
     private fun gcm(cipher: Cipher,input: ByteArray): ByteArray {
-        val output=ByteArrayOutputStream(input.size+16);var offset=0
-        while(offset<input.size) { val n=minOf(GcmChunkBytes,input.size-offset);cipher.update(input,offset,n)?.let(output::write);offset+=n }
-        output.write(cipher.doFinal());return output.toByteArray()
+        val parts=ArrayList<ByteArray>();var offset=0
+        while(offset<input.size) { val n=minOf(GcmChunkBytes,input.size-offset);cipher.update(input,offset,n)?.takeIf { it.isNotEmpty() }?.let(parts::add);offset+=n }
+        val last=cipher.doFinal()
+        // Keystore decryption withholds plaintext until doFinal; avoid copying it again.
+        if(parts.isEmpty()) return last
+        val output=ByteArray(parts.sumOf { it.size }+last.size);var at=0
+        for(part in parts+listOf(last)) { part.copyInto(output,at);at+=part.size }
+        return output
     }
-    private fun unseal(row: JSONObject): ByteArray {
+    private fun unseal(row: JSONObject): ByteArray = unseal(row) { Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP) }
+    private fun unseal(row: JSONObject,ciphertext: () -> ByteArray): ByteArray {
         requireStore(row.getInt("format")==1&&row.getString("ownerId")==ownerId,"FOREIGN_RECORD")
         val nonce=Base64.decode(row.getString("nonce"),Base64.NO_WRAP)
         requireStore(nonce.size==12,"INVALID_GCM_NONCE")
@@ -210,7 +219,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,keyStore.key(keyVersion,false),GCMParameterSpec(128,nonce))
         cipher.updateAAD(canonical(identity(row)).toByteArray())
-        try { return gcm(cipher,Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP)) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
+        try { return gcm(cipher,ciphertext()) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
     }
     private fun save(row: JSONObject,connection: SQLiteDatabase=db) {
         val values=ContentValues().apply { put("kind",row.getString("kind"));put("id",row.getString("id"));put("source",row.getString("sourceId"));put("revision",row.getLong("rowRevision"));put("generation",row.getLong("generation"));put("key_version",row.getInt("keyVersion"));put("payload",row.toString().toByteArray()) }
@@ -261,18 +270,61 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         canonical(obj("ownerId" to ownerId,"sourceId" to sourceId,"rowRevision" to (marker?.getLong("rowRevision") ?: source?.getLong("rowRevision") ?: 0),"contentRevision" to (marker?.getLong("contentRevision") ?: source?.getLong("contentRevision") ?: 0),"sourceEpoch" to (marker?.getLong("sourceEpoch") ?: source?.getLong("sourceEpoch") ?: missingEpoch),"deleted" to (marker!=null||(source?.let(::removed) ?: false)),"observedAtMs" to nowMs))
     }
     private fun mediaFile(handle: String) = File(media,hash(handle.toByteArray())+".blob")
+    private class SealedEnvelope(val row: JSONObject,private val bytes: ByteArray,private val offset: Int,private val length: Int,private val valid: Boolean) {
+        /** Decoded only after the caller checked the identity members. */
+        fun ciphertext(): ByteArray {
+            requireStore(valid,"PAYLOAD_AUTHENTICATION_FAILED")
+            return try { Base64.decode(bytes,offset,length,Base64.NO_WRAP) } catch(_: IllegalArgumentException) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
+        }
+    }
+    /** Original files are org.json envelopes whose last member is the Base64 ciphertext, with
+     * optional escaped slashes. That member is unescaped in place and decoded from bytes, so a
+     * large original never becomes a JSON string, and the remaining small members still parse as
+     * JSON. The member must directly follow a comma and end the file. Opaque IDs cannot contain
+     * quotes, so the key occurs only once. */
+    private fun envelope(bytes: ByteArray): SealedEnvelope {
+        val start=indexOf(bytes,CiphertextMember,0)
+        requireStore(start>0&&bytes[start-1].toInt()==','.code&&indexOf(bytes,CiphertextMember,start+1)<0,"ORIGINAL_INTEGRITY_FAILED")
+        val valueStart=start+CiphertextMember.size;var length=0;var i=valueStart;var valid=true
+        while(true) {
+            requireStore(i<bytes.size,"ORIGINAL_INTEGRITY_FAILED")
+            val b=bytes[i].toInt()
+            if(b=='"'.code) break
+            // The write index never passes the read index, so unescaping in place is safe.
+            if(b=='\\'.code&&i+1<bytes.size&&bytes[i+1].toInt()=='/'.code) { bytes[valueStart+length++]='/'.code.toByte();i+=2;continue }
+            valid=valid&&(b in 'A'.code..'Z'.code||b in 'a'.code..'z'.code||b in '0'.code..'9'.code||b=='+'.code||b=='/'.code||b=='='.code)
+            bytes[valueStart+length++]=b.toByte();i++
+        }
+        requireStore(i==bytes.size-2&&bytes[i+1].toInt()=='}'.code,"ORIGINAL_INTEGRITY_FAILED")
+        val members=ByteArray(valueStart+2);bytes.copyInto(members,0,0,valueStart);members[valueStart]='"'.code.toByte();members[valueStart+1]='}'.code.toByte()
+        val row=try { JSONObject(members.decodeToString(throwOnInvalidSequence=true)) } catch(_: Exception) { throw StoreException("ORIGINAL_INTEGRITY_FAILED") }
+        requireStore(row.opt("ciphertext")=="","ORIGINAL_INTEGRITY_FAILED")
+        return SealedEnvelope(row,bytes,valueStart,length,valid)
+    }
+    private fun indexOf(bytes: ByteArray,needle: ByteArray,from: Int): Int {
+        outer@ for(i in from..bytes.size-needle.size) { for(j in needle.indices) if(bytes[i+j]!=needle[j]) continue@outer;return i }
+        return -1
+    }
+    /** Writes the same envelope layout as `row.toString()` with the ciphertext member last. */
+    private fun envelopeBytes(row: JSONObject,ciphertext: ByteArray): ByteArray {
+        val head=row.toString().toByteArray();requireStore(head.size>2&&head.last()=='}'.code.toByte(),"INVALID_JSON")
+        val encoded=Base64.encode(ciphertext,Base64.NO_WRAP);val output=ByteArray(head.size+CiphertextMember.size+encoded.size+2)
+        head.copyInto(output,0,0,head.size-1);output[head.size-1]=','.code.toByte()
+        CiphertextMember.copyInto(output,head.size);encoded.copyInto(output,head.size+CiphertextMember.size)
+        output[output.size-2]='"'.code.toByte();output[output.size-1]='}'.code.toByte();return output
+    }
     private fun originalLocked(handle: String): ByteArray? {
         val descriptor=stored("media",handle) ?: return null
-        val row=JSONObject(mediaFile(handle).readText())
-        requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row)
+        val sealed=envelope(mediaFile(handle).readBytes());val row=sealed.row
+        requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row,sealed::ciphertext)
     }
     private fun stage(sourceId: String,handle: String,bytes: ByteArray) {
         opaque(sourceId);opaque(handle);requireStore(bytes.isNotEmpty(),"INVALID_ORIGINAL")
         requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED")
         sourceLocked(sourceId)?.let { requireStore(!removed(it),"SOURCE_REMOVED") }
         stored("media",handle)?.let { requireStore(it.getString("sourceId")==sourceId&&originalLocked(handle)!!.contentEquals(bytes),"ORIGINAL_CONFLICT");return }
-        val sealed=seal("original",handle,sourceId,1,bytes);val temporary=File(privateRoot,UUID.randomUUID().toString()+".tmp")
-        FileOutputStream(temporary).use { protect(temporary);it.write(sealed.toString().toByteArray());it.fd.sync() }
+        val (row,ciphertext)=encrypt("original",handle,sourceId,1,bytes);val temporary=File(privateRoot,UUID.randomUUID().toString()+".tmp")
+        FileOutputStream(temporary).use { protect(temporary);it.write(envelopeBytes(row,ciphertext));it.fd.sync() }
         Files.move(temporary.toPath(),mediaFile(handle).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);protect(mediaFile(handle))
         // Android's private parent directories remain on one data filesystem.
         val directory=android.system.Os.open(media.path,android.system.OsConstants.O_RDONLY,0)
@@ -623,10 +675,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             input.readFully(sealed)
             requireStore(input.read() == -1, "ORIGINAL_INTEGRITY_FAILED")
         }
-        val row = JSONObject(sealed.decodeToString())
+        val opened = envelope(sealed)
+        val row = opened.row
         requireStore(row.getString("kind") == "original" && row.getString("id") == media.handle && row.getString("sourceId") == sourceId &&
             row.getLong("generation") == media.generation && row.getLong("rowRevision") == media.revision, "FOREIGN_ORIGINAL")
-        val raw = unseal(row)
+        val raw = unseal(row, opened::ciphertext)
         if (raw.size != media.bytes || hash(raw) != media.sha) {
             raw.fill(0)
             throw StoreException("ORIGINAL_INTEGRITY_FAILED")
