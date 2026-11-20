@@ -10,7 +10,7 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {memoryIndexedDB} from '../../../scripts/core/sdk-smoke/memory-indexeddb.mjs';
 import {syntheticTokenMeasurement} from '../../../scripts/core/synthetic_token_measurement.mjs';
 import {createFirebaseSdkPort,inferenceReceipt} from '../../../adapters/web/firebase-port.mjs';
-import {CAPABILITY_FIELDS,TRANSPORT_ID,createCompanionSession,createHmacCapabilityAuthenticator,createLocalCapabilityVerifier,describeSession,openCompanionStore} from '../src/sdk-session.ts';
+import {CAPABILITY_FIELDS,STORE_VERSION,TRANSPORT_ID,createCompanionSession,createHmacCapabilityAuthenticator,createLocalCapabilityVerifier,describeSession,openCompanionStore} from '../src/sdk-session.ts';
 
 globalThis.indexedDB=memoryIndexedDB();
 const cli=fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
@@ -89,8 +89,8 @@ const rows=(docs,store)=>globalThis.indexedDB.databases.get(docs.database)?.stor
 const rowKey=id=>JSON.stringify([OWNER,id]);
 const lockName=(docs,id)=>'memoed-companion-claim:'+JSON.stringify([docs.database,OWNER,id]);
 const lockHeld=async name=>(await navigator.locks.query()).held.some(lock=>lock.name===name);
-async function companion(docs,stub=sdkStub(),{now=()=>NOW,env=environment,port={},sdkVersion='13.3.0'}={}){
- const store=await docs.open();
+async function companion(docs,stub=sdkStub(),{now=()=>NOW,env=environment,port={},sdkVersion='13.3.0',store}={}){
+ store??=await docs.open();
  const session=await createCompanionSession({ownerId:OWNER,firebaseAi:stub.firebaseAi,createAi:stub.createAi,sdkVersion,store,clock:now,environment:env,port,
   verifier:createLocalCapabilityVerifier({ownerId:OWNER,allowedOrigins:[REQUESTER],authenticate:createHmacCapabilityAuthenticator(key)})});
  return {store,session,stub};
@@ -323,7 +323,7 @@ test('a schema upgrade elsewhere closes the store through close(), ending held c
  const a=await companion(docs,sdkStub({gate:hold.gate}));
  const running=a.session.execute(message,sender);await a.stub.started;
  assert.equal(await lockHeld(lockName(docs,effect.id)),true);
- const upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,2);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
+ const upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,STORE_VERSION+1);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
  assert.equal(await lockHeld(lockName(docs,effect.id)),false,'versionchange released the claim lock');
  hold.release();assert.deepEqual(await running,{status:'failed',reason:'outcome_not_durable'});
  assert.deepEqual(await a.session.execute(await bound(flight().result.effect),sender),{status:'failed',reason:'store_unavailable'});
@@ -483,3 +483,131 @@ for(const stage of ['measure','invoke'])test(`${stage}: the envelope is the port
 test('the capability field list is the signed field list',()=>{
  assert.deepEqual([...CAPABILITY_FIELDS],Object.keys(capabilityFields(flight().result.effect)).sort());
 });
+
+// ------------------------------------------------- issue #109 (PR-C2 fixes)
+
+test('#109(1) an unauthenticated cancel notice without a tombstone aborts nothing',async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const store=await docs.open(),heard=[],listen=store.onCancel;
+ store.onCancel=listener=>listen(id=>{heard.push(id);listener(id);});
+ const a=await companion(docs,sdkStub({gate:hold.gate}),{store});
+ const running=a.session.execute(message,sender);await a.stub.started;
+ // Any script of the companion origin can post this notice.
+ const forger=new BroadcastChannel('memoed-companion-cancel:'+JSON.stringify([docs.database,OWNER]));
+ forger.postMessage({effectId:effect.id});forger.close();
+ await until(()=>heard.length===1,'the notice reached the session');await new Promise(resolve=>setTimeout(resolve,30));
+ assert.equal(a.stub.calls.signals[0].aborted,false,'no tombstone, no abort');
+ hold.release();const done=await running;
+ assert.equal(done.status,'executed');assert.equal(done.envelope.type,'sdk_returned');
+ assert.equal((await store.outcome(effect.id)).late,false);
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(done.envelope));
+ store.close();
+});
+for(const stage of ['measure','invoke'])test(`#109(1) ${stage}: an unreadable tombstone fails closed as its own non-deadline failure`,async()=>{
+ const docs=documents(),h=flight(companionInput(),stage),effect=h.result.effect,message=await bound(effect);
+ const store=await docs.open();store.cancelled=async()=>{throw new DOMException('synthetic read failure','UnknownError');};
+ const a=await companion(docs,sdkStub(),{store});
+ const result=await a.session.execute(message,sender);
+ assert.equal(a.stub.calls.countTokens+a.stub.calls.generateContent,0,'no dispatch without a readable tombstone');
+ assert.deepEqual(result.envelope,stage==='measure'?{type:'input_measurement_failed',effectId:effect.id,error:'unknown'}
+  :{type:'sdk_failed',effectId:effect.id,error:'unknown',noDispatchVerified:true});
+ // The answer and the stored record agree: no cancellation was recorded.
+ assert.equal(result.status,'executed');assert.equal((await store.outcome(effect.id)).late,false);
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(result.envelope));
+ if(stage==='invoke'){
+  // Actual Core treats the verified non-dispatch as unused: no UNKNOWN, and
+  // the reservation is released back to the Goal budget.
+  assert.equal(advance(h,result.envelope).ok,true);
+  assert.equal(h.result.view.ledger.unknown,0);assert.equal(h.result.state.traces.at(-1).verifiedUnused,1);
+  assert.equal(h.result.effect.kind,'release_reservation');
+  assert.equal(advance(h,{type:'cleanup_finished',effectId:h.result.effect.id,success:true}).ok,true);
+  assert.equal(h.result.view.ledger.reserved,0);assert.equal(h.result.view.remainingAttempts,h.result.view.ledger.limit);
+ }
+ store.close();
+});
+test('#109(1) the return follows the stored late flag: a cancel that is not durable is not answered as cancelled',async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const a=await companion(docs,sdkStub({gate:hold.gate}));
+ const running=a.session.execute(message,sender);await a.stub.started;
+ globalThis.indexedDB.fault=({store})=>store==='cancellations'?new DOMException('quota','QuotaExceededError'):null;
+ try{assert.deepEqual(await a.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'failed',reason:'cancel_not_durable'});}
+ finally{globalThis.indexedDB.fault=null;}
+ const done=await running,stored=await a.store.outcome(effect.id);
+ assert.equal(stored.late,false);
+ assert.deepEqual(done,{status:'executed',envelope:JSON.parse(stored.eventJson),receipt:stored.receipt});
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(done.envelope));
+ a.store.close();
+});
+test('#109(2) close() and a versionchange abort the SDK call in flight',async()=>{
+ for(const end of ['close','versionchange']){
+  const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+  const a=await companion(docs,sdkStub({gate:hold.gate}));
+  const running=a.session.execute(message,sender);await a.stub.started;
+  let upgraded=null;
+  if(end==='close')a.store.close();
+  else upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,STORE_VERSION+1);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
+  assert.equal(a.stub.calls.signals[0].aborted,true,end);
+  assert.deepEqual(await running,{status:'failed',reason:'outcome_not_durable'});
+  assert.equal(a.stub.calls.generateContent,1);assert.equal(rows(docs,'outcomes').size,0);
+  hold.release();upgraded?.close();
+ }
+});
+test('#109(3) an inherited property name is not a mode: no claim is made',async()=>{
+ const docs=documents(),c=await companion(docs);
+ for(const mode of ['constructor','toString','__proto__']){
+  const effect=structuredClone(flight().result.effect);effect.request.mode=mode;effect.mode=mode;
+  const message=await bound(effect,{effectSha256:sha(canonical(effect)),requestedMode:mode});
+  assert.deepEqual(await c.session.execute(message,sender),{status:'rejected',reason:'requested_mode'},mode);
+ }
+ assert.equal(rows(docs,'claims').size,0);assert.equal(rows(docs,'nonces').size,0);assert.equal(c.stub.total,0);c.store.close();
+});
+test('#109(5) a failed store open closes its cancel channel',async()=>{
+ const docs=documents(),opened=[],closed=[],Native=globalThis.BroadcastChannel;
+ globalThis.BroadcastChannel=class extends Native{constructor(name){super(name);opened.push(this);}close(){closed.push(this);super.close();}};
+ try{
+  const first=await docs.open();first.close();
+  // An invalid owner key row makes the next open fail after the channel exists.
+  globalThis.indexedDB.databases.get(docs.database).stores.get('keys').rows.set(JSON.stringify(OWNER),{key:OWNER,value:'not-a-key'});
+  await assert.rejects(docs.open(),/INVALID_STORE_KEY/);
+  assert.equal(opened.length,2);assert.deepEqual(closed,opened,'every channel is closed');
+ }finally{globalThis.BroadcastChannel=Native;}
+});
+test('#109(5) dispose() removes the session listeners from a shared store',async()=>{
+ const docs=documents(),store=await docs.open();let active=0;
+ for(const name of ['onCancel','onClose']){const original=store[name];store[name]=listener=>{active++;const off=original(listener);return ()=>{active--;off();};};}
+ const sessions=[];for(let i=0;i<3;i++)sessions.push((await companion(docs,sdkStub(),{store})).session);
+ assert.equal(active,6);
+ for(const session of sessions){session.dispose();session.dispose();}
+ assert.equal(active,0,'no listener accumulates on the shared store');store.close();
+});
+
+test('a v1 store written by C1 upgrades to v2 and keeps its key, claims, nonces, outcomes and tombstones',async()=>{
+ const database='memoed-companion-test-'+randomUUID(),id='synthetic-goal-1:4',other='synthetic-goal-1:7',nonce='synthetic-v1-nonce-000001';
+ // The C1 schema (version 1) and rows in the C1 format.
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(database,1);
+  r.onupgradeneeded=()=>{for(const name of ['keys','claims','nonces','outcomes','cancellations'])r.result.createObjectStore(name);};
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const aes=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),encoder=new TextEncoder();
+ const record={eventJson:JSON.stringify({type:'sdk_failed',effectId:id,error:'unknown',noDispatchVerified:false}),receipt:null,receiptError:null};
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(JSON.stringify([1,'companion-outcome',OWNER,id]))},aes,encoder.encode(JSON.stringify(record)));
+ await new Promise((resolve,reject)=>{const tx=db.transaction(['keys','claims','nonces','outcomes','cancellations'],'readwrite');
+  tx.objectStore('keys').put(aes,OWNER);tx.objectStore('claims').put({bindingSha256:'b'.repeat(64)},[OWNER,id]);
+  tx.objectStore('nonces').put({effectId:id},[OWNER,nonce]);tx.objectStore('outcomes').put({sealed:{iv,ciphertext},late:false},[OWNER,id]);
+  tx.objectStore('cancellations').put({atMs:1},[OWNER,other]);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+ db.close();
+ const store=await openCompanionStore({database,ownerId:OWNER});
+ assert.equal(globalThis.indexedDB.databases.get(database).version,STORE_VERSION);
+ assert.deepEqual(await store.outcome(id),{...record,late:false});
+ assert.deepEqual(await store.outcome(id,'b'.repeat(64)),{...record,late:false});
+ assert.deepEqual(await store.admit(id,'b'.repeat(64),nonce),{state:'recorded',outcome:record},'claim and nonce kept');
+ // A C1 tombstone has no requester: it still stops every requester.
+ assert.equal(await store.cancelled(other),true);assert.equal(await store.cancelled(other,'a'.repeat(64)),true);
+ assert.deepEqual(await store.admit(other,'b'.repeat(64),'synthetic-v1-nonce-000002',undefined,'a'.repeat(64)),{state:'cancelled'});
+ assert.equal(await store.loadRun('synthetic-goal-1'),null,'the v2 runs store exists');
+ store.close();
+});
+
