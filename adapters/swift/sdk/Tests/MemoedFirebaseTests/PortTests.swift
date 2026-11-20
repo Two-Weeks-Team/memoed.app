@@ -41,4 +41,63 @@ private actor Counter { var count=0; func increment() { count += 1 } }
         let calls=Counter(),result=try await invoke(e,calls:calls),count=await calls.count
         XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,"input_rejected")
     }
+    // A1 effects written next to the env fixture by prepare_sdk_port_fixtures.py.
+    private func sibling(_ name: String) throws -> URL {
+        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["MEMOED_APPLE_EFFECT_FIXTURE"])
+        return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("macos-\(name).json")
+    }
+    private func a1Effect(_ name: String) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: sibling(name))) as! [String: Any]
+    }
+    private func invokeWithMedia(_ effect: [String: Any], calls: Counter) async throws -> [String: Any] {
+        let port=MemoedAppleSdkPort(app: { await calls.increment(); throw ExpectedNoApp.unavailable }, media: { handle in
+            let id = try XCTUnwrap((try JSONSerialization.jsonObject(with: handle) as? [String: Any])?["id"] as? String)
+            return Data("memoed-synthetic-media:\(id)".utf8)
+        })
+        return try JSONSerialization.jsonObject(with: try await port.invoke(effect: JSONSerialization.data(withJSONObject: effect))) as! [String: Any]
+    }
+    func testA1AsrOcrMemoSchemasAndLocalesReachOnlyTheAppPort() async throws {
+        for (name, schemaID, locale) in [("asr", "asr@1", "ko"), ("ocr", "ocr@1", "en"), ("memo", "memo-draft@2", "ko")] {
+            let e = try a1Effect(name), request = e["request"] as! [String: Any]
+            XCTAssertEqual(request["schemaId"] as? String, schemaID); XCTAssertEqual(request["locale"] as? String, locale)
+            let calls=Counter(), result=try await invokeWithMedia(e,calls:calls), count=await calls.count
+            XCTAssertEqual(count,1,name);XCTAssertEqual(result["error"] as? String,"unknown",name)
+            XCTAssertEqual(result["noDispatchVerified"] as? Bool,true,name)
+        }
+    }
+    func testA1SchemaIdentityMismatchCannotInitializeFirebase() async throws {
+        for (mutate, expected) in [({ (r: inout [String: Any]) in r["schemaId"]="asr@2" }, "unsupported"),
+                                   ({ (r: inout [String: Any]) in r["locale"]="en" }, "invalid_response"),
+                                   ({ (r: inout [String: Any]) in r["task"]="vision" }, "unsupported")] {
+            var e=try a1Effect("asr"), request=e["request"] as! [String: Any]; mutate(&request); e["request"]=request
+            let calls=Counter(), result=try await invokeWithMedia(e,calls:calls), count=await calls.count
+            XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,expected)
+        }
+    }
+    func testReceiptsReproduceTheSharedGoldens() throws {
+        let goldens = try JSONSerialization.jsonObject(with: Data(contentsOf: sibling("receipts"))) as! [[String: Any]]
+        XCTAssertGreaterThanOrEqual(goldens.count, 8)
+        for golden in goldens {
+            let binding = golden["binding"] as! [String: Any]
+            let built = try MemoedAppleSdkPort.receipt(effect: JSONSerialization.data(withJSONObject: golden["effect"]!),
+                event: JSONSerialization.data(withJSONObject: golden["event"]!),
+                ownerId: binding["ownerId"] as! String, requestedMode: binding["requestedMode"] as! String)
+            let receipt = try JSONSerialization.jsonObject(with: built) as! NSDictionary
+            XCTAssertEqual(receipt, golden["receipt"] as! NSDictionary)
+            XCTAssertFalse(String(decoding: built, as: UTF8.self).contains(((golden["effect"] as! [String: Any])["request"] as! [String: Any])["payload"]
+                .flatMap { ($0 as? [String: Any])?["content"] as? [String: Any] }?["prompt"] as! String))
+        }
+    }
+    func testReceiptRefusesAnImpossibleBindingOrRawHash() throws {
+        let golden = (try JSONSerialization.jsonObject(with: Data(contentsOf: sibling("receipts"))) as! [[String: Any]])
+            .first { ($0["event"] as! [String: Any])["type"] as? String == "sdk_returned" }!
+        let effect = try JSONSerialization.data(withJSONObject: golden["effect"]!)
+        var event = golden["event"] as! [String: Any]
+        XCTAssertThrowsError(try MemoedAppleSdkPort.receipt(effect: effect, event: JSONSerialization.data(withJSONObject: event),
+            ownerId: "owner-synthetic", requestedMode: "only_on_device")) { XCTAssertEqual($0 as? MemoedReceiptError, .bindingInvalid) }
+        var observation = event["observation"] as! [String: Any]; observation["rawSha256"] = String(repeating: "0", count: 64)
+        event["observation"] = observation
+        XCTAssertThrowsError(try MemoedAppleSdkPort.receipt(effect: effect, event: JSONSerialization.data(withJSONObject: event),
+            ownerId: "owner-synthetic", requestedMode: "only_in_cloud")) { XCTAssertEqual($0 as? MemoedReceiptError, .rawHashMismatch) }
+    }
 }

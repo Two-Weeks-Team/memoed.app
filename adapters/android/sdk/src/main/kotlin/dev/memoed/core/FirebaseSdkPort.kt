@@ -11,6 +11,34 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val HEX = "0123456789abcdef"
+private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+/** serde_json string encoding (the Rust payload hash): escape only quote,
+ * backslash and C0 controls (short \b \t \n \f \r, otherwise \u00xx); every
+ * other Unicode scalar (U+2028, U+0085, DEL, emoji, combining marks) stays raw.
+ * org.json's quote() additionally escapes some of these on JVM/Android. */
+private fun quote(s: String): String = buildString(s.length + 2) {
+    append('"')
+    for (c in s) when (c) {
+        '"' -> append("\\\""); '\\' -> append("\\\\")
+        '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t")
+        '\b' -> append("\\b"); '\u000c' -> append("\\f")
+        else -> if (c < ' ') append("\\u00").append(HEX[c.code shr 4]).append(HEX[c.code and 15]) else append(c)
+    }
+    append('"')
+}
+/** Core payloads carry objects, arrays, strings, integers, booleans and null
+ * only; integral numbers render the same as serde_json. */
+private fun canonical(value: Any?): String = when (value) {
+    null, JSONObject.NULL -> "null"
+    is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { quote(it) + ":" + canonical(value.get(it)) }
+    is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
+    is String -> quote(value)
+    is Number -> JSONObject.numberToString(value)
+    is Boolean -> value.toString()
+    else -> error("UNSUPPORTED_JSON")
+}
+
 /** Stateless official SDK18.2 + ondevicebeta08 bridge. No task selection,
  * prompt construction, result parsing, fallback loop or paid retry lives here. */
 @OptIn(PublicPreviewAPI::class)
@@ -25,33 +53,9 @@ class MemoedFirebaseSdkPort(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private class DeadlineClosed : Exception()
-    private companion object { const val HEX = "0123456789abcdef" }
-    private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-    /** serde_json string encoding (the Rust payload hash): escape only quote,
-     * backslash and C0 controls (short \b \t \n \f \r, otherwise \u00xx); every
-     * other Unicode scalar (U+2028, U+0085, DEL, emoji, combining marks) stays raw.
-     * org.json's quote() additionally escapes some of these on JVM/Android. */
-    private fun quote(s: String): String = buildString(s.length + 2) {
-        append('"')
-        for (c in s) when (c) {
-            '"' -> append("\\\""); '\\' -> append("\\\\")
-            '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t")
-            '\b' -> append("\\b"); '\u000c' -> append("\\f")
-            else -> if (c < ' ') append("\\u00").append(HEX[c.code shr 4]).append(HEX[c.code and 15]) else append(c)
-        }
-        append('"')
-    }
-    /** Core payloads carry objects, arrays, strings, integers, booleans and null
-     * only; integral numbers render the same as serde_json. */
-    private fun canonical(value: Any?): String = when (value) {
-        null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") { quote(it) + ":" + canonical(value.get(it)) }
-        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
-        is String -> quote(value)
-        is Number -> JSONObject.numberToString(value)
-        is Boolean -> value.toString()
-        else -> error("UNSUPPORTED_JSON")
-    }
+    /** Mechanical conversion of the A1 schemas (plan@1, asr@1, ocr@1, explain@1,
+     * memo-draft@2, extract@1). Integer enum (`revision`), minLength and
+     * additionalProperties are dropped; Rust revalidates all of them. */
     private fun schema(v: JSONObject): Schema {
         val types = v.optJSONArray("type")
         val nullable = types?.let { a -> (0 until a.length()).any { a.getString(it) == "null" } } ?: false
@@ -88,6 +92,7 @@ class MemoedFirebaseSdkPort(
             fun left(): Long = (deadline - clock()).also { if (it <= 0) throw DeadlineClosed() }
             left(); currentCoroutineContext().ensureActive()
             if (sha(canonical(content).toByteArray(Charsets.UTF_8)) != payload.getString("sha256")) return fail("invalid_response")
+            schemaIdentityError(r, content)?.let { return fail(it) }
             val selected = r.getString("mode")
             if (selected == "only_on_device" && !localGuard(r.toString())) return fail("unsupported")
             val mode = when (selected) {
@@ -157,4 +162,82 @@ class MemoedFirebaseSdkPort(
         catch (_: UnsupportedOperationException) { return fail("unsupported") }
         catch (_: Exception) { return fail("unknown") }
     }
+}
+
+/** A1 versioned task schemas (inference-contract.md). The identity copy must equal
+ * the hashed payload copy and the output discriminator; an unknown id fails closed.
+ * Requests restored from before schema ids carry neither field. */
+val TASK_SCHEMA_IDS = mapOf("plan" to "plan@1", "ptt_asr" to "asr@1", "capture_asr" to "asr@1", "vision" to "ocr@1",
+    "explain" to "explain@1", "prepare" to "explain@1", "memo" to "memo-draft@2", "extract" to "extract@1")
+private val SCHEMA_OUTPUT_TYPES = mapOf("plan@1" to "plan", "asr@1" to "transcript", "ocr@1" to "vision", "explain@1" to "explain",
+    "memo-draft@2" to "memo", "extract@1" to "extract")
+internal fun schemaIdentityError(r: JSONObject, content: JSONObject): String? {
+    if (listOf(r, content).none { it.has("schemaId") || it.has("locale") }) return null
+    val id = TASK_SCHEMA_IDS[r.optString("task")]
+    if (id == null || r.optString("schemaId") != id) return "unsupported"
+    val locale = r.optString("locale")
+    val type = content.optJSONObject("schema")?.optJSONObject("properties")?.optJSONObject("type")?.optJSONArray("enum")
+    val typeOk = type != null && type.length() == 1 && type.opt(0) == SCHEMA_OUTPUT_TYPES[id]
+    return if (content.optString("schemaId") != id || locale !in setOf("ko", "en") || content.optString("locale") != locale || !typeOk) "invalid_response" else null
+}
+
+class MemoedReceiptException(val code: String) : Exception(code)
+private val ROUTE_ORIGINS = mapOf("only_on_device" to "core_local_only", "only_in_cloud" to "core_cloud_only",
+    "prefer_on_device" to "sdk_hybrid", "prefer_in_cloud" to "sdk_hybrid")
+private val RECEIPT_EVENTS = mapOf("measure_input" to setOf("input_measured", "input_measurement_failed"), "invoke_sdk" to setOf("sdk_returned", "sdk_failed"))
+private val MEASUREMENT_FIELDS = listOf("method", "payloadSha256", "mediaSha256", "sdkVersion", "modelId", "modelConfigDigest", "totalTokens",
+    "startedAtMs", "finishedAtMs", "completeEnvelope", "responseSha256")
+private val OBSERVATION_FIELDS = listOf("sdkVersion", "modelId", "returnedModelId", "startedAtMs", "finishedAtMs", "usage", "traceId", "rawSha256",
+    "outputTokenUpperBound")
+private val IDENTITY_FIELDS = listOf("runId", "effectId", "stepIndex", "reservationId", "leaseGeneration", "scopeDigest", "epoch", "sourceVersions",
+    "surface", "sdkVersion", "transportId", "task")
+
+/** Audit receipt (inference-contract.md, receipt; same definition as
+ * adapters/web/firebase-port.mjs `inferenceReceipt`): hashes and metadata only,
+ * never prompt, raw output or media bytes. `ownerId`/`requestedMode` come from
+ * the requester's RunState; the Core event is forwarded unchanged. */
+fun inferenceReceipt(effect: String, event: String, ownerId: String, requestedMode: String): String {
+    val e = JSONObject(effect); val ev = JSONObject(event); val nil = JSONObject.NULL
+    fun pick(source: JSONObject?, keys: List<String>) = JSONObject().apply { keys.forEach { put(it, source?.opt(it) ?: nil) } }
+    val kind = e.optString("kind"); val id = e.optString("id"); val r = e.optJSONObject("request")
+    val selected = r?.optString("mode") ?: ""; val origin = ROUTE_ORIGINS[selected]; val type = ev.optString("type")
+    if (r == null || origin == null || RECEIPT_EVENTS[kind]?.contains(type) != true || ev.optString("effectId") != id ||
+        r.optString("effectId") != id || e.optString("mode") != selected) throw MemoedReceiptException("receipt_event_mismatch")
+    // Core narrows PREFER to an ONLY route but never widens or swaps it.
+    if (ownerId.isEmpty() || requestedMode !in ROUTE_ORIGINS ||
+        (requestedMode != selected && !(requestedMode.startsWith("prefer_") && selected.startsWith("only_")))) throw MemoedReceiptException("receipt_binding_invalid")
+    val profile = r.getJSONObject("modelProfile"); val payload = r.getJSONObject("payload")
+    val out = pick(r, IDENTITY_FIELDS).put("kind", kind).put("mode", selected).put("modelProfileId", profile.opt("id") ?: nil)
+        .put("modelConfigDigest", profile.opt("configDigest") ?: nil).put("payloadSha256", payload.opt("sha256") ?: nil)
+        .put("schemaId", r.opt("schemaId") ?: nil).put("locale", r.opt("locale") ?: nil).put("sourceRevision", r.opt("sourceRevision") ?: nil)
+        .put("baseRevisions", r.optJSONArray("baseRevisions") ?: JSONArray()).put("requestedMode", requestedMode).put("selectedMode", selected)
+        .put("routeOrigin", origin).put("mediaSha256", r.optJSONObject("media")?.let { sha(canonical(it).toByteArray(Charsets.UTF_8)) } ?: nil)
+        .put("requestIdempotencyKey", sha(canonical(JSONObject().put("ownerId", ownerId).put("runId", r.opt("runId") ?: nil).put("effectId", id)
+            .put("kind", kind).put("stepIndex", r.opt("stepIndex") ?: nil).put("leaseGeneration", r.opt("leaseGeneration") ?: nil)
+            .put("reservationId", r.opt("reservationId") ?: nil).put("payloadSha256", payload.opt("sha256") ?: nil)).toByteArray(Charsets.UTF_8)))
+    if (kind == "measure_input") {
+        val measurements = ev.optJSONArray("measurements") ?: JSONArray()
+        return out.put("measurements", JSONArray((0 until measurements.length()).map { pick(measurements.getJSONObject(it), MEASUREMENT_FIELDS) }))
+            .put("error", ev.opt("error") ?: nil).let(::canonical)
+    }
+    if (type == "sdk_failed") {
+        // No observation: counts are known zero only for a verified non-dispatch.
+        val counted: Any = if (ev.optBoolean("noDispatchVerified", false)) 0 else nil
+        return out.put("provenance", "unknown").put("observedLocal", counted).put("observedCloud", counted).put("verifiedUnused", nil)
+            .put("finishReason", nil).put("error", ev.opt("error") ?: nil).put("observation", nil)
+            .put("fallbackObserved", if (origin == "sdk_hybrid" && counted == nil) nil else false).let(::canonical)
+    }
+    val rawSha256 = sha(ev.optString("rawOutput", "").toByteArray(Charsets.UTF_8))
+    val observation = ev.optJSONObject("observation")
+    val given = observation?.opt("rawSha256")
+    if (given != null && given != nil && given != rawSha256) throw MemoedReceiptException("receipt_raw_hash_mismatch")
+    val provenance = ev.optString("provenance", "unknown")
+    val fallback: Any = when (origin) {
+        "core_local_only" -> if (ev.optInt("observedCloud") > 0 || provenance == "in_cloud") throw MemoedReceiptException("privacy_violation") else false
+        "core_cloud_only" -> if (ev.optInt("observedLocal") > 0 || provenance == "on_device") throw MemoedReceiptException("receipt_route_violation") else false
+        else -> if (provenance == "unknown") nil else provenance != (if (selected == "prefer_on_device") "on_device" else "in_cloud")
+    }
+    return out.put("provenance", provenance).put("observedLocal", ev.opt("observedLocal") ?: nil).put("observedCloud", ev.opt("observedCloud") ?: nil)
+        .put("verifiedUnused", ev.opt("verifiedUnused") ?: nil).put("finishReason", ev.opt("finishReason") ?: nil).put("error", nil)
+        .put("observation", pick(observation, OBSERVATION_FIELDS).put("rawSha256", rawSha256)).put("fallbackObserved", fallback).let(::canonical)
 }

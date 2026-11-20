@@ -31,8 +31,26 @@ public struct MemoedAppleSdkPort: Sendable {
         try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
     }
     private func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    /// Mechanical schema conversion. Firebase's public Schema lacks integer enum,
-    /// minLength and additionalProperties. Rust revalidates all those constraints.
+    /// A1 versioned task schemas (inference-contract.md). The identity copy must
+    /// equal the hashed payload copy and the output discriminator; an unknown id
+    /// fails closed. Requests restored from before schema ids carry neither.
+    public static let taskSchemaIDs = ["plan": "plan@1", "ptt_asr": "asr@1", "capture_asr": "asr@1", "vision": "ocr@1",
+                                       "explain": "explain@1", "prepare": "explain@1", "memo": "memo-draft@2", "extract": "extract@1"]
+    private static let schemaOutputTypes = ["plan@1": "plan", "asr@1": "transcript", "ocr@1": "vision", "explain@1": "explain",
+                                            "memo-draft@2": "memo", "extract@1": "extract"]
+    static func schemaIdentityError(_ r: [String: Any], _ content: [String: Any]) -> String? {
+        if r["schemaId"] == nil, content["schemaId"] == nil, r["locale"] == nil, content["locale"] == nil { return nil }
+        guard let task = r["task"] as? String, let id = taskSchemaIDs[task], r["schemaId"] as? String == id else { return "unsupported" }
+        let locale = r["locale"] as? String
+        let properties = (content["schema"] as? [String: Any])?["properties"] as? [String: Any]
+        guard content["schemaId"] as? String == id, locale == "ko" || locale == "en", content["locale"] as? String == locale,
+              (properties?["type"] as? [String: Any])?["enum"] as? [String] == [schemaOutputTypes[id]!] else { return "invalid_response" }
+        return nil
+    }
+    /// Mechanical schema conversion of the A1 schemas (plan@1, asr@1, ocr@1,
+    /// explain@1, memo-draft@2, extract@1). Firebase's public Schema lacks integer
+    /// enum (evidence/source `revision`), minLength and additionalProperties: they
+    /// are dropped here and Rust revalidates all those constraints.
     private func schema(_ value: [String: Any]) throws -> Schema {
         let types = value["type"] as? [String] ?? [value["type"] as? String ?? ""]
         let nullable = types.contains("null")
@@ -76,6 +94,7 @@ public struct MemoedAppleSdkPort: Sendable {
                   let deadline = r["deadlineMs"] as? UInt64, let envelope = r["envelope"] as? [String: Any],
                   let envelopeBytes = envelope["serializedBytes"] as? Int,
                   let maxTokens = content["maxOutputTokens"] as? Int else { return try failure("invalid_response") }
+            if let error = Self.schemaIdentityError(r, content) { return try failure(error) }
             func remaining() throws -> UInt64 {
                 let now = UInt64(Date().timeIntervalSince1970 * 1000)
                 guard deadline > now, !Task.isCancelled else { throw MemoedApplePortError.deadline }
@@ -162,5 +181,85 @@ public struct MemoedAppleSdkPort: Sendable {
             return try failure(error.code == .cancelled || error.code == .timedOut ? "deadline" : "network")
         }
         catch { return try failure("unknown") }
+    }
+}
+
+public enum MemoedReceiptError: Error, Equatable { case eventMismatch, bindingInvalid, rawHashMismatch, privacyViolation, routeViolation }
+public extension MemoedAppleSdkPort {
+    static let routeOrigins = ["only_on_device": "core_local_only", "only_in_cloud": "core_cloud_only",
+                               "prefer_on_device": "sdk_hybrid", "prefer_in_cloud": "sdk_hybrid"]
+    /// Audit receipt (inference-contract.md, receipt; same definition as
+    /// adapters/web/firebase-port.mjs `inferenceReceipt`): hashes and metadata
+    /// only, never prompt, raw output or media bytes. `ownerId`/`requestedMode`
+    /// come from the requester's RunState; the Core event is forwarded unchanged.
+    static func receipt(effect: Data, event: Data, ownerId: String, requestedMode: String) throws -> Data {
+        func object(_ data: Data) throws -> [String: Any] {
+            guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MemoedReceiptError.eventMismatch }
+            return value
+        }
+        func canonical(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]) }
+        func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let null = NSNull(), e = try object(effect), ev = try object(event)
+        func value(_ x: Any?) -> Any { x ?? null }
+        let events = ["measure_input": ["input_measured", "input_measurement_failed"], "invoke_sdk": ["sdk_returned", "sdk_failed"]]
+        guard let kind = e["kind"] as? String, let id = e["id"] as? String, let r = e["request"] as? [String: Any],
+              let selected = r["mode"] as? String, let origin = routeOrigins[selected], let type = ev["type"] as? String,
+              events[kind]?.contains(type) == true, ev["effectId"] as? String == id, r["effectId"] as? String == id,
+              e["mode"] as? String == selected, let profile = r["modelProfile"] as? [String: Any],
+              let payload = r["payload"] as? [String: Any] else { throw MemoedReceiptError.eventMismatch }
+        // Core narrows PREFER to an ONLY route but never widens or swaps it.
+        guard !ownerId.isEmpty, routeOrigins[requestedMode] != nil,
+              requestedMode == selected || (requestedMode.hasPrefix("prefer_") && selected.hasPrefix("only_")) else {
+            throw MemoedReceiptError.bindingInvalid
+        }
+        var out: [String: Any] = ["kind": kind, "mode": selected, "modelProfileId": value(profile["id"]),
+            "modelConfigDigest": value(profile["configDigest"]), "payloadSha256": value(payload["sha256"]),
+            "schemaId": value(r["schemaId"]), "locale": value(r["locale"]), "sourceRevision": value(r["sourceRevision"]),
+            "baseRevisions": r["baseRevisions"] ?? [Any](), "requestedMode": requestedMode, "selectedMode": selected, "routeOrigin": origin,
+            "mediaSha256": try (r["media"] as? [String: Any]).map { sha(try canonical($0)) } ?? null]
+        for key in ["runId", "effectId", "stepIndex", "reservationId", "leaseGeneration", "scopeDigest", "epoch", "sourceVersions",
+                    "surface", "sdkVersion", "transportId", "task"] { out[key] = value(r[key]) }
+        out["requestIdempotencyKey"] = sha(try canonical(["ownerId": ownerId, "runId": value(r["runId"]), "effectId": id, "kind": kind,
+            "stepIndex": value(r["stepIndex"]), "leaseGeneration": value(r["leaseGeneration"]),
+            "reservationId": value(r["reservationId"]), "payloadSha256": value(payload["sha256"])] as [String: Any]))
+        if kind == "measure_input" {
+            let fields = ["method", "payloadSha256", "mediaSha256", "sdkVersion", "modelId", "modelConfigDigest", "totalTokens",
+                          "startedAtMs", "finishedAtMs", "completeEnvelope", "responseSha256"]
+            out["measurements"] = (ev["measurements"] as? [[String: Any]] ?? []).map { m in
+                Dictionary(uniqueKeysWithValues: fields.map { ($0, value(m[$0])) }) }
+            out["error"] = value(ev["error"])
+            return try canonical(out)
+        }
+        if type == "sdk_failed" {
+            // No observation: counts are known zero only for a verified non-dispatch.
+            let counted: Any = ev["noDispatchVerified"] as? Bool == true ? 0 : null
+            out.merge(["provenance": "unknown", "observedLocal": counted, "observedCloud": counted, "verifiedUnused": null,
+                       "finishReason": null, "error": value(ev["error"]), "observation": null,
+                       "fallbackObserved": origin == "sdk_hybrid" && counted is NSNull ? null : false] as [String: Any]) { $1 }
+            return try canonical(out)
+        }
+        let rawSha256 = sha(Data((ev["rawOutput"] as? String ?? "").utf8))
+        let observation = ev["observation"] as? [String: Any] ?? [:]
+        if let given = observation["rawSha256"] as? String, given != rawSha256 { throw MemoedReceiptError.rawHashMismatch }
+        let provenance = ev["provenance"] as? String ?? "unknown"
+        let observedLocal = ev["observedLocal"] as? Int ?? 0, observedCloud = ev["observedCloud"] as? Int ?? 0
+        let fallback: Any
+        switch origin {
+        case "core_local_only":
+            guard observedCloud == 0, provenance != "in_cloud" else { throw MemoedReceiptError.privacyViolation }
+            fallback = false
+        case "core_cloud_only":
+            guard observedLocal == 0, provenance != "on_device" else { throw MemoedReceiptError.routeViolation }
+            fallback = false
+        default:
+            fallback = provenance == "unknown" ? null : provenance != (selected == "prefer_on_device" ? "on_device" : "in_cloud")
+        }
+        var picked = Dictionary(uniqueKeysWithValues: ["sdkVersion", "modelId", "returnedModelId", "startedAtMs", "finishedAtMs", "usage",
+            "traceId", "rawSha256", "outputTokenUpperBound"].map { ($0, value(observation[$0])) })
+        picked["rawSha256"] = rawSha256
+        out.merge(["provenance": provenance, "observedLocal": value(ev["observedLocal"]), "observedCloud": value(ev["observedCloud"]),
+                   "verifiedUnused": value(ev["verifiedUnused"]), "finishReason": value(ev["finishReason"]), "error": null,
+                   "observation": picked, "fallbackObserved": fallback] as [String: Any]) { $1 }
+        return try canonical(out)
     }
 }
