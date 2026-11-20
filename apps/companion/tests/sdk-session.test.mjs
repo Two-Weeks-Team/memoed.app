@@ -505,7 +505,7 @@ test('#109(1) an unauthenticated cancel notice without a tombstone aborts nothin
  store.close();
 });
 for(const stage of ['measure','invoke'])test(`#109(1) ${stage}: an unreadable tombstone fails closed as its own non-deadline failure`,async()=>{
- const docs=documents(),effect=flight(companionInput(),stage).result.effect,message=await bound(effect);
+ const docs=documents(),h=flight(companionInput(),stage),effect=h.result.effect,message=await bound(effect);
  const store=await docs.open();store.cancelled=async()=>{throw new DOMException('synthetic read failure','UnknownError');};
  const a=await companion(docs,sdkStub(),{store});
  const result=await a.session.execute(message,sender);
@@ -516,6 +516,15 @@ for(const stage of ['measure','invoke'])test(`#109(1) ${stage}: an unreadable to
  assert.equal(result.status,'executed');assert.equal((await store.outcome(effect.id)).late,false);
  const again=await a.session.execute(message,sender);
  assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(result.envelope));
+ if(stage==='invoke'){
+  // Actual Core treats the verified non-dispatch as unused: no UNKNOWN, and
+  // the reservation is released back to the Goal budget.
+  assert.equal(advance(h,result.envelope).ok,true);
+  assert.equal(h.result.view.ledger.unknown,0);assert.equal(h.result.state.traces.at(-1).verifiedUnused,1);
+  assert.equal(h.result.effect.kind,'release_reservation');
+  assert.equal(advance(h,{type:'cleanup_finished',effectId:h.result.effect.id,success:true}).ok,true);
+  assert.equal(h.result.view.ledger.reserved,0);assert.equal(h.result.view.remainingAttempts,h.result.view.ledger.limit);
+ }
  store.close();
 });
 test('#109(1) the return follows the stored late flag: a cancel that is not durable is not answered as cancelled',async()=>{
