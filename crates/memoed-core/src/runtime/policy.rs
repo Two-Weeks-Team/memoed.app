@@ -397,7 +397,17 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
     if !task_envelope(p) {
         return PolicyDecision::blocked(TaskEnvelopeExceeded);
     }
-    if (p.host.platform == Platform::Windows || p.host.companion_api) && !registered_companion(p) {
+    // A registered companion transport id is never a direct document route:
+    // it requires the companion report (`companionApi`), and the Node route
+    // is Windows-only.
+    let names_companion = [
+        NODE_COMPANION_TRANSPORT,
+        CHROME_DOCUMENT_COMPANION_TRANSPORT,
+    ]
+    .contains(&p.transport_id.as_str());
+    if (p.host.platform == Platform::Windows || p.host.companion_api || names_companion)
+        && !registered_companion(p)
+    {
         let mut d = PolicyDecision::blocked(ExplicitCompanionRequired);
         if p.cloud_allowed && p.mode != OnlyOnDevice {
             d.status = PolicyStatus::NeedsCompanion;

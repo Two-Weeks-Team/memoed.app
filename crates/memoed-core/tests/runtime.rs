@@ -170,6 +170,38 @@ fn chrome_document_companion_transport_is_registered_for_both_requesters() {
 }
 
 #[test]
+fn companion_transport_ids_never_pass_the_direct_chrome_route() {
+    // Without the companion report a registered transport id is not a direct
+    // document route, for either transport.
+    for transport in ["chrome-document-companion-v1", "node-sdk-stdio-v1"] {
+        let mut p = policy();
+        let q = &mut p["policy"];
+        q["transportId"] = json!(transport);
+        q["mode"] = json!("only_in_cloud");
+        if transport == "node-sdk-stdio-v1" {
+            q["host"]["localApi"] = json!(false);
+            q["host"]["localReady"] = json!(false);
+        }
+        bind_policy(q);
+        assert!(p["policy"]["host"].get("companionApi").is_none());
+        let r = run(&p);
+        assert_eq!(
+            r["result"]["reason"], "explicit_companion_required",
+            "{transport}: {r}"
+        );
+        // The same id with the companion report: only the document route
+        // is registered for a Chrome requester.
+        p["policy"]["host"]["companionApi"] = json!(true);
+        let r = run(&p);
+        if transport == "chrome-document-companion-v1" {
+            assert_eq!(r["result"]["status"], "ready", "{r}");
+        } else {
+            assert_eq!(r["result"]["reason"], "explicit_companion_required", "{r}");
+        }
+    }
+}
+
+#[test]
 fn unready_preferred_local_routes_use_the_verified_cloud_subset_without_local_measurement() {
     for (platform, surface, sdk) in [
         ("chrome", "firebase_web", "13.3.0"),
