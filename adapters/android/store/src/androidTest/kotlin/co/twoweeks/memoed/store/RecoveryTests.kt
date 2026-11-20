@@ -195,7 +195,8 @@ class RecoveryTests : InstrumentationTestCase() {
             assertEquals(4, observed.getInt("admissionRevision"))
             assertEquals("fixture-down", observed.getJSONObject("event").getString("eventId"))
             assertEquals(149, observed.getInt("startMs"))
-            val snapshot = JSONObject(authority(1)).put("tombstones", JSONArray().put(obj("sourceId" to id, "sourceEpoch" to 2)))
+            val removalEpoch = JSONObject(store.source(id)!!).getLong("sourceEpoch") + 1
+            val snapshot = JSONObject(authority(1)).put("tombstones", JSONArray().put(obj("sourceId" to id, "sourceEpoch" to removalEpoch)))
             store.recover(snapshot.toString())
             assertNull(store.contextOriginal(id))
             assertNull(store.stagedOriginal(handle))
