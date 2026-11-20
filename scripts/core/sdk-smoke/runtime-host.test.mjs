@@ -2,15 +2,36 @@ import {syntheticTokenMeasurement} from '../synthetic_token_measurement.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';import {readFileSync} from 'node:fs';
 import {createMemoedRuntime} from '../../../adapters/web/runtime.mjs';
+import {openMemoedJournal} from '../../../adapters/web/indexeddb-journal.mjs';
+import {randomUUID} from 'node:crypto';
 const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-begin.json',import.meta.url),'utf8'));
 const cli = fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
 const core = request => JSON.parse(execFileSync(cli,{input:JSON.stringify(request),timeout:5000,maxBuffer:4194304}));
-function journal() {
- const claims=new Set(),outcomes=[];let saved=null;
- return {outcomes,load:async()=>structuredClone(saved),
-  loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>row.effect.id===id&&row.effect.kind===kind)?.event??null),
-  commit:async(expected,result)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(result);return true;},
-  claim:async(id,expected)=>{if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);return true;},
+/** Durable rows shared by journal instances (documents/processes) of one run. */
+function storage(requests=new Map()) {return {claims:new Set(),outcomes:[],saved:null,requests};}
+/** The adapters/web/indexeddb-journal.mjs contract, in memory: the first
+ * commit binds `spec.requestKey` to the run, and a pending SDK effect claimed
+ * by another instance without an outcome is recorded and returned as UNKNOWN. */
+function journal(store=storage()) {
+ const {claims,outcomes,requests}=store,own=new Set();
+ const unknown={invoke_sdk:id=>({type:'sdk_failed',effectId:id,error:'unknown',noDispatchVerified:false}),
+  measure_input:id=>({type:'input_measurement_failed',effectId:id,error:'unknown'})};
+ return {outcomes,store,load:async()=>structuredClone(store.saved),
+  loadOutcome:async(id,kind)=>{
+   const recorded=outcomes.findLast(row=>row.effect.id===id&&row.effect.kind===kind);
+   if(recorded||outcomes.some(row=>row.effect.id===id))return structuredClone(recorded?.event??null);
+   const pending=store.saved?.state.pending;
+   if(!unknown[kind]||own.has(id)||!claims.has(id)||pending?.id!==id||pending.kind!==kind)return null;
+   const event=unknown[kind](id);outcomes.push({effect:structuredClone(pending),event});return structuredClone(event);
+  },
+  commit:async(expected,result)=>{
+   if((store.saved?.state.revision??0)!==expected)return false;
+   const key=result.state.spec.requestKey,run=result.state.spec.runId;
+   if(expected===0&&key!==undefined){if(requests.has(key)&&requests.get(key)!==run)return false;requests.set(key,run);}
+   store.saved=structuredClone(result);return true;
+  },
+  requestRun:async key=>requests.get(key)??null,
+  claim:async(id,expected)=>{const saved=store.saved;if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);own.add(id);return true;},
   recordOutcome:async(effect,event)=>{outcomes.push({effect:structuredClone(effect),event:structuredClone(event)});}};
 }
 function setup(overrides={}) {
@@ -155,6 +176,50 @@ test('UI cancellation keeps a late SDK completion in the journal and never publi
  assert.equal(h.r.view.status,'cancelled');assert.equal(h.r.state.ledger.committed,0);
  assert.equal(h.j.outcomes.at(-1).event.type,'sdk_completed');
  assert.equal(h.r.state.artifact.answer,null);assert.equal(h.r.state.ledger.logicalCalls,1);
+ // Core keeps the late outcome once, never applied and never refunded.
+ assert.equal(h.r.state.sdkOutcomes.length,1);assert.equal(h.r.state.sdkOutcomes[0].applied,false);
+ assert.equal(h.r.state.ledger.unknown,1);assert.equal(h.r.view.remainingAttempts,1);
+ assert.deepEqual(h.r.state.traces.map(t=>t.observation),[null]);
+ const revision=h.r.state.revision;await h.r.run();assert.equal(h.r.state.revision,revision);
+});
+test('a re-request for the same Goal cannot open a fresh budget and resumes the bound run once',async()=>{
+ const h=setup(),spec={...structuredClone(fixture.spec),requestKey:'synthetic-goal-key'};
+ await h.r.start(spec,fixture.configuration);await h.r.step();await h.r.step();await h.r.step();
+ assert.equal(h.r.state.pending.kind,'invoke_sdk');const before=h.r.state,beforeView=h.r.view;
+ // A new request from a new document: a new run id, the same requester key.
+ const again={...structuredClone(spec),runId:'synthetic-goal-2',nowMs:h.now};
+ const other=journal(storage(h.j.store.requests));
+ const fresh=createMemoedRuntime({core,ports:h.ports,journal:other,clock:()=>h.now});
+ await assert.rejects(fresh.start(again,fixture.configuration),/STATE_CAS_CONFLICT/);
+ assert.equal(h.sdkCalls,0);assert.equal(other.store.saved,null);
+ assert.equal(await other.requestRun(spec.requestKey),spec.runId);
+ const resumed=createMemoedRuntime({core,ports:h.ports,journal:journal(h.j.store),clock:()=>h.now});
+ await resumed.restore(spec.runId);
+ await resumed.send({type:'request_redelivered',spec:again,configuration:fixture.configuration});
+ assert.deepEqual(resumed.state.ledger,before.ledger);assert.equal(resumed.view.remainingAttempts,beforeView.remainingAttempts);
+ assert.deepEqual(resumed.state.spec,before.spec);assert.equal(resumed.state.pending.id,before.pending.id);
+ for(const changed of [{inputText:'A different question.'},{deadlineMs:spec.deadlineMs+1000},{stopAtMs:spec.stopAtMs+1000},{lease:{...spec.lease,generation:2}}])
+  await assert.rejects(resumed.send({type:'request_redelivered',spec:{...again,...changed},configuration:fixture.configuration}),/invalid_state/);
+ await resumed.run();
+ assert.equal(resumed.view.status,'completed');assert.equal(h.sdkCalls,2);
+ assert.equal(resumed.state.ledger.logicalCalls,2);assert.equal(resumed.state.ledger.committed,2);
+ assert.equal(resumed.state.spec.runId,spec.runId);
+});
+test('an SDK call claimed before a restart without a recorded outcome is UNKNOWN and never re-executed',async()=>{
+ const h=setup(),execute=h.ports.execute;let entered;const ready=new Promise(resolve=>{entered=resolve;});
+ // The document holding the claimed call disappears before any outcome.
+ h.ports.execute=(effect,context)=>{if(effect.kind==='invoke_sdk'){entered();return new Promise(()=>{});}return execute(effect,context);};
+ await h.r.start(fixture.spec,fixture.configuration);h.r.run();await ready;
+ const claimed=h.r.state.pending.id;h.ports.execute=execute;
+ for(const pass of [1,2]){
+  const restored=createMemoedRuntime({core,ports:h.ports,journal:journal(h.j.store),clock:()=>h.now});
+  await restored.restore(fixture.spec.runId);await restored.run();
+  assert.equal(h.sdkCalls,0,'a claimed SDK effect is never re-executed');
+  assert.equal(restored.view.status,'failed');assert.equal(restored.state.reason,'sdk_unknown');
+  assert.equal(restored.state.ledger.unknown,1);assert.equal(restored.state.ledger.logicalCalls,1);
+  assert.equal(restored.state.sdkOutcomes.length,1);assert.equal(restored.state.sdkOutcomes[0].applied,true);
+  assert.equal(h.j.outcomes.filter(row=>row.effect.id===claimed).length,1,'pass '+pass+': UNKNOWN recorded once');
+ }
 });
 test('restoring an unclaimed SDK effect after its deadline performs no model request',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);
@@ -283,4 +348,178 @@ test('a completed export ACK after cancellation remains a durable fact without r
  assert.equal(h.r.view.status,'cancelled');assert.equal(h.r.view.artifact,null);
  assert.equal(h.r.state.hostCompletions.at(-1).receiptId,'late-export-completed');
  assert.equal(h.r.state.pending,null);
+});
+
+/** The IndexedDB subset adapters/web/indexeddb-journal.mjs uses, in process,
+ * so this CI node test runs the journal module itself (no added dependency).
+ * Transactions run one at a time, requests fire asynchronously in order,
+ * an unhandled request error or abort() rolls the transaction back, and
+ * values are structured clones. Web Locks and WebCrypto are Node's own. The
+ * actual-browser proof of the same module is scripts/core/browser-journal. */
+function memoryIndexedDB() {
+ const databases=new Map(),keyOf=key=>JSON.stringify(key);let queue=Promise.resolve();
+ function transaction(data,names,mode){
+  const ops=[];let finished=false,active=false,scheduled=false,release,snapshot;
+  const finish=error=>{
+   if(finished)return;finished=true;
+   if(error&&snapshot)for(const [name,copy] of snapshot)data.stores.set(name,copy);
+   if(error)tx.error=error;
+   setTimeout(()=>{(error?tx.onabort:tx.oncomplete)?.();release?.();},0);
+  };
+  const pump=()=>{if(!scheduled&&active&&!finished){scheduled=true;setTimeout(step,0);}};
+  function step(){
+   scheduled=false;if(finished)return;
+   const op=ops.shift();if(!op){finish(null);return;}
+   try{op.req.result=op.run();op.req.onsuccess?.({target:op.req});}
+   catch(error){
+    op.req.error=error;let prevented=false;
+    op.req.onerror?.({target:op.req,preventDefault(){prevented=true;},stopPropagation(){}});
+    if(!prevented){finish(error);return;}
+   }
+   pump();
+  }
+  const request=run=>{const req={result:undefined,error:null,onsuccess:null,onerror:null};ops.push({req,run});pump();return req;};
+  const write=()=>{if(mode!=='readwrite')throw new DOMException('read-only transaction','ReadOnlyError');};
+  const store=name=>{
+   if(!names.includes(name))throw new DOMException(name,'NotFoundError');
+   const s=()=>data.stores.get(name);
+   const put=(value,key,add)=>{
+    write();const t=s();if(key===undefined)key=t.next++;
+    if(add&&t.rows.has(keyOf(key)))throw new DOMException('key exists','ConstraintError');
+    t.rows.set(keyOf(key),{key,value:structuredClone(value)});return key;
+   };
+   return {get:key=>request(()=>structuredClone(s().rows.get(keyOf(key))?.value)),
+    put:(value,key)=>request(()=>put(value,key,false)),add:(value,key)=>request(()=>put(value,key,true)),
+    index:index=>({getAll:key=>request(()=>{const path=s().indexes.get(index);
+     return [...s().rows.values()].filter(r=>keyOf(path.map(k=>r.value[k]))===keyOf(key)).map(r=>structuredClone(r.value));})})};
+  };
+  const tx={error:null,oncomplete:null,onabort:null,onerror:null,objectStore:store,abort(){finish(new DOMException('aborted','AbortError'));}};
+  queue=queue.then(()=>new Promise(resolve=>{
+   release=resolve;if(finished){resolve();return;}
+   snapshot=new Map(names.map(name=>{const t=data.stores.get(name);return [name,{...t,rows:new Map(t.rows)}];}));
+   active=true;pump();
+  }));
+  return tx;
+ }
+ return {databases,open(name,version){
+  const req={result:null,error:null,onsuccess:null,onerror:null,onupgradeneeded:null,onblocked:null};
+  setTimeout(()=>{
+   if(!databases.has(name))databases.set(name,{version:0,stores:new Map()});
+   const data=databases.get(name),old=data.version;
+   req.result={close(){},onversionchange:null,objectStoreNames:[...data.stores.keys()],
+    createObjectStore(store,{autoIncrement=false}={}){const t={autoIncrement,next:1,rows:new Map(),indexes:new Map()};data.stores.set(store,t);return {createIndex(index,path){t.indexes.set(index,path);}};},
+    transaction:(names,mode)=>transaction(data,[].concat(names),mode)};
+   if(version>old){data.version=version;req.onupgradeneeded?.({oldVersion:old,newVersion:version});}
+   req.onsuccess?.();
+  },0);
+  return req;
+ }};
+}
+globalThis.indexedDB=memoryIndexedDB();
+/** Open documents of one encrypted journal database (real journal module). */
+function documents() {
+ const database='memoed-a3-'+randomUUID();
+ return {database,open:()=>openMemoedJournal({database,ownerId:'synthetic-owner',runId:fixture.spec.runId})};
+}
+const runtimeOn=(h,journal)=>createMemoedRuntime({core,ports:h.ports,journal,clock:()=>h.now});
+const outcomesOf=async(journal,id)=>(await journal.outcomes()).filter(row=>row.effect.id===id);
+/** Document A claims the first SDK call and keeps executing it (never settles
+ * unless `finish` is called). Returns A, its journal and the claimed id. */
+async function claimedByLiveDocument(h,docs){
+ const execute=h.ports.execute;let entered,finish=null;const ready=new Promise(resolve=>{entered=resolve;});
+ h.ports.execute=(effect,context)=>{
+  if(effect.kind==='invoke_sdk'&&!finish){return new Promise(resolve=>{finish=()=>resolve(execute(effect,context));entered();});}
+  return execute(effect,context);
+ };
+ const journal=await docs.open(),a=runtimeOn(h,journal);
+ await a.start(fixture.spec,fixture.configuration);const running=a.run().catch(error=>error.message);await ready;
+ return {a,journal,running,claimed:a.state.pending.id,finish:()=>finish()};
+}
+test('the journal never closes a live claim as UNKNOWN; another document adopts its recorded outcome',async()=>{
+ const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);
+ // A records the outcome, then its document exits before advancing the run.
+ const commit=A.journal.commit;A.journal.commit=async(expected,result)=>{if(result.state.ledger.committed===1)throw new Error('DOCUMENT_A_EXIT');return commit(expected,result);};
+ const journalB=await docs.open(),b=runtimeOn(h,journalB);
+ await b.restore(fixture.spec.runId);await b.run();await b.run();
+ assert.equal(b.view.status,'in_flight');assert.equal(b.state.pending.id,A.claimed);
+ assert.equal(await journalB.loadOutcome(A.claimed,'invoke_sdk'),null,'a live claim is never UNKNOWN');
+ assert.equal((await outcomesOf(journalB,A.claimed)).length,0);assert.equal(h.sdkCalls,0,'B never executes the claimed call');
+ A.finish();assert.equal(await A.running,'DOCUMENT_A_EXIT');assert.equal(h.sdkCalls,1);
+ // Recording the outcome ends the claim: A no longer holds its claim lock.
+ assert(!(await navigator.locks.query()).held.some(lock=>lock.name.includes(JSON.stringify(A.claimed))),'claim lock released with the outcome');
+ await b.run();
+ const rows=await outcomesOf(journalB,A.claimed);
+ assert.deepEqual(rows.map(row=>row.event.type),['sdk_completed']);
+ assert.equal(b.view.status,'completed');assert.equal(h.sdkCalls,2);
+ assert.equal(b.state.ledger.committed,2);assert.equal(b.state.ledger.unknown,0);
+ A.journal.close();journalB.close();
+});
+test('a claim whose document ended is closed as UNKNOWN exactly once, even by concurrent documents',async()=>{
+ const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);
+ A.journal.close(); // the document ends: its claim lock is released, no outcome exists
+ const journals=await Promise.all([docs.open(),docs.open()]),pumps=journals.map(j=>runtimeOn(h,j));
+ await Promise.all(pumps.map(r=>r.restore(fixture.spec.runId)));
+ const settled=await Promise.allSettled(pumps.map(r=>r.run()));
+ for(const s of settled)if(s.status==='rejected')assert.match(s.reason.message,/STATE_CAS_CONFLICT/);
+ const reader=await docs.open(),d=runtimeOn(h,reader);await d.restore(fixture.spec.runId);await d.run();
+ const rows=await outcomesOf(reader,A.claimed);
+ assert.equal(rows.length,1,'one UNKNOWN for one interrupted claim');
+ assert.deepEqual(rows[0].event,{type:'sdk_failed',effectId:A.claimed,error:'unknown',noDispatchVerified:false});
+ assert.equal(h.sdkCalls,0,'the interrupted call is never re-executed');
+ assert.equal(d.view.status,'failed');assert.equal(d.state.reason,'sdk_unknown');assert.equal(d.state.ledger.unknown,1);
+ const again=runtimeOn(h,await docs.open());await again.restore(fixture.spec.runId);await again.run();
+ assert.equal((await outcomesOf(reader,A.claimed)).length,1);
+ for(const j of [...journals,reader])j.close();
+});
+test('without Web Locks a claim is never closed as UNKNOWN and stays pending until its permit expires',async()=>{
+ Object.defineProperty(globalThis.navigator,'locks',{value:undefined,configurable:true});
+ try{
+  const h=setup(),docs=documents(),A=await claimedByLiveDocument(h,docs);A.journal.close();
+  const journal=await docs.open(),b=runtimeOn(h,journal);
+  await b.restore(fixture.spec.runId);await b.run();
+  assert.equal(b.view.status,'in_flight');assert.equal((await outcomesOf(journal,A.claimed)).length,0);
+  h.advanceClock(32000-h.now);await b.run();
+  assert.equal(b.view.status,'expired');assert.equal(b.state.ledger.unknown,1);assert.equal(h.sdkCalls,0);
+  assert.equal((await outcomesOf(journal,A.claimed)).length,0);journal.close();
+ }finally{delete globalThis.navigator.locks;}
+ assert.equal(typeof navigator.locks?.request,'function');
+});
+test('the journal binds one requester key to one run and rejects a binding moved to another key',async()=>{
+ const docs=documents(),spec={...structuredClone(fixture.spec),requestKey:'synthetic-goal-key'};
+ const h=setup(),first=await docs.open();await runtimeOn(h,first).start(spec,fixture.configuration);
+ const second=await openMemoedJournal({database:docs.database,ownerId:'synthetic-owner',runId:'synthetic-goal-2'});
+ await assert.rejects(runtimeOn(h,second).start({...spec,runId:'synthetic-goal-2'},fixture.configuration),/STATE_CAS_CONFLICT/);
+ assert.equal(await second.load('synthetic-goal-2'),null);
+ assert.equal(await second.requestRun(spec.requestKey),spec.runId);
+ assert.equal(await second.requestRun('synthetic-goal-other'),null);
+ // The binding's AAD names its key: the same row under another key is rejected.
+ const requests=globalThis.indexedDB.databases.get(docs.database).stores.get('requests').rows;
+ const row=requests.get(JSON.stringify(['synthetic-owner',spec.requestKey]));
+ requests.set(JSON.stringify(['synthetic-owner','synthetic-goal-moved']),{key:['synthetic-owner','synthetic-goal-moved'],value:row.value});
+ await assert.rejects(second.requestRun('synthetic-goal-moved'));
+ requests.set(JSON.stringify(['synthetic-owner',spec.requestKey]),{...row,value:{...row.value,runId:'synthetic-goal-2'}});
+ await assert.rejects(second.requestRun(spec.requestKey),/INVALID_REQUEST_BINDING/);
+ first.close();second.close();
+});
+test('a document that read no outcome before another closed the claim still records no second UNKNOWN',async()=>{
+ const docs=documents(),id=fixture.spec.runId+':4';
+ const state={revision:1,spec:{ownerId:'synthetic-owner',runId:fixture.spec.runId},pending:{id,kind:'invoke_sdk'}};
+ const claimant=await docs.open();await claimant.commit(0,{state,view:{},effect:state.pending});
+ assert.equal(await claimant.claim(id,1),true);claimant.close();
+ const [b,c]=await Promise.all([docs.open(),docs.open()]);
+ // Both documents read "no outcome"; C may take the lock only after B has
+ // recorded UNKNOWN, so only the in-transaction recheck can stop C.
+ const request=navigator.locks.request;let calls=0,bDone;const firstDone=new Promise(resolve=>{bDone=resolve;});
+ Object.defineProperty(navigator.locks,'request',{configurable:true,value:async(...args)=>{
+  if(String(args[0]).includes(JSON.stringify(id))&&++calls===2)await firstDone;
+  return request.apply(navigator.locks,args);
+ }});
+ try{
+  const first=b.loadOutcome(id,'invoke_sdk').then(event=>{bDone();return event;});
+  const answers=await Promise.all([first,c.loadOutcome(id,'invoke_sdk')]);
+  assert.equal(calls,2,'both documents reached the claim lock');
+  const rows=await outcomesOf(b,id);
+  assert.equal(rows.length,1,'one UNKNOWN for one interrupted claim');
+  assert.deepEqual(answers,[rows[0].event,rows[0].event]);
+ }finally{delete navigator.locks.request;b.close();c.close();}
 });

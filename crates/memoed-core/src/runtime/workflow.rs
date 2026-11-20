@@ -114,6 +114,7 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     if ![&s.run_id, &s.owner_id, &s.scope.digest, &s.input_ref]
         .iter()
         .all(|s| field(s))
+        || s.request_key.as_deref().is_some_and(|k| !field(k))
         || ![
             s.scope.epoch,
             s.scope.source_revision,
@@ -478,6 +479,51 @@ impl RunState {
             },
         )
     }
+    /// A3: whether `spec` redelivers this run's request. The run id and the
+    /// request time belong to the new delivery; the requester key, owner and
+    /// the whole bound identity must be equal: kind (task schemas), locale,
+    /// lease, scope (digest, epoch, source revision, source versions,
+    /// consent), the single deadline (`deadlineMs`, `stopAtMs`), payload input
+    /// and media, records, memo base revisions, and for each task the mode,
+    /// model profile, transport, SDK version, envelope and dispatch bound (W).
+    /// Only host readiness flags may differ between deliveries; the run
+    /// continues under its stored spec either way.
+    pub(super) fn same_request(&self, spec: &RunSpec) -> bool {
+        let bound = |s: &RunSpec| {
+            let mut s = s.clone();
+            s.run_id.clear();
+            s.now_ms = 0;
+            s.records = vec![];
+            for p in &mut s.policies {
+                for flag in [
+                    &mut p.host.local_api,
+                    &mut p.host.local_ready,
+                    &mut p.host.secure_context,
+                    &mut p.host.user_activation,
+                    &mut p.host.no_cloud_guard_verified,
+                    &mut p.host.cloud_api,
+                    &mut p.host.app_check_ready,
+                ] {
+                    *flag = false;
+                }
+                p.remaining_goal_attempts = 0;
+                p.remaining_stage_attempts = 0;
+            }
+            s
+        };
+        // Reads replace a record with its current copy of the same original
+        // at the same revision; the original itself never changes.
+        let records = |s: &RunSpec| {
+            s.records
+                .iter()
+                .map(|r| (r.original.clone(), r.revision))
+                .collect::<Vec<_>>()
+        };
+        self.spec.request_key.is_some()
+            && spec.request_key == self.spec.request_key
+            && records(spec) == records(&self.spec)
+            && bound(spec) == bound(&self.spec)
+    }
     pub(super) fn deadline(&self) -> u64 {
         self.spec
             .deadline_ms
@@ -702,6 +748,13 @@ impl RunState {
                     });
                 }
             }
+        }
+        for (effect_id, accepted) in self.late_sdk_effects() {
+            out.push(RecoveryEffect {
+                effect_id,
+                kind: RecoveryKind::InvokeSdk,
+                accepted_event_types: accepted.iter().map(|t| (*t).into()).collect(),
+            });
         }
         if !self.cleanup_pending()
             && let (Some(id), Some(kind)) = (
@@ -945,6 +998,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         local_input_unavailable: false,
         memo_target_observed: vec![],
         inference_error: None,
+        sdk_outcomes: vec![],
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -1072,7 +1126,18 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     if pending_request
         .into_iter()
         .chain(s.input_request.as_deref())
-        .any(|q| !s.request_contract_matches(q))
+        .any(|q| !s.request_contract_matches(q) || q.deadline_ms != s.deadline())
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // One deadline, fixed at run start: min(deadline, stopAt, lease expiry).
+    // A host or checkpoint cannot carry an extended deadline in the outbox.
+    if let Some(Effect::InvokeSdk {
+        deadline_ms,
+        stop_at_ms,
+        ..
+    }) = &s.pending
+        && (*deadline_ms != s.deadline() || *stop_at_ms != s.spec.stop_at_ms)
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -1115,7 +1180,11 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
             .as_deref()
             .is_some_and(|id| !effect_field(id))
         || (s.interrupted_host_effect_kind.is_some() && s.interrupted_host_effect_id.is_none())
-        || s.interrupted_host_effect_kind == Some(RecoveryKind::ReserveAttempts)
+        || matches!(
+            s.interrupted_host_effect_kind,
+            Some(RecoveryKind::ReserveAttempts | RecoveryKind::InvokeSdk)
+        )
+        || !s.valid_sdk_outcomes()
     {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -1176,6 +1245,34 @@ pub fn advance_run(
     if !valid_number(now) || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
+    if let RuntimeEvent::RequestRedelivered {
+        spec,
+        configuration,
+    } = event
+    {
+        // A3: a new request or recovery for the same Goal resumes this run.
+        // It never opens a fresh 2/3/14/1 budget, deadline, lease, W or
+        // UNKNOWN account; a different request is rejected, never answered
+        // with this run's stale outcome.
+        let spec = match configuration {
+            Some(config) => super::configuration::configure(*spec, &config)?,
+            None => *spec,
+        };
+        if !state.same_request(&spec) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        return restore_run(state, expected, now, authority);
+    }
+    // The received SDK event as delivered, before normalization, so a
+    // redelivery is idempotent only when every field is equal.
+    let event_sha256 = match &event {
+        RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::SdkCompleted { .. }
+        | RuntimeEvent::SdkFailed { .. } => Some(crate::content::sha256(
+            &serde_json::to_vec(&event).map_err(|_| ErrorCode::InternalError)?,
+        )),
+        _ => None,
+    };
     let mut s = state.clone();
     s.revision += 1;
     s.last_now_ms = now;
@@ -1212,6 +1309,28 @@ pub fn advance_run(
         },
         other => other,
     };
+    if let (
+        Some(sha256),
+        RuntimeEvent::SdkCompleted { effect_id, .. } | RuntimeEvent::SdkFailed { effect_id, .. },
+    ) = (&event_sha256, &event)
+        && !matches!(&state.pending, Some(Effect::InvokeSdk { id, .. }) if id == effect_id)
+    {
+        let request = match &event {
+            RuntimeEvent::SdkCompleted { request, .. } => Some(request.as_ref()),
+            _ => None,
+        };
+        return match state.sdk_redelivery(effect_id, sha256, request)? {
+            super::ledger::Redelivery::Unchanged => {
+                let mut result = state.clone().finish();
+                result.effect = None;
+                Ok(result)
+            }
+            super::ledger::Redelivery::Late => {
+                s.record_sdk_outcome(&event, sha256.clone(), false, now)?;
+                Ok(s.finish())
+            }
+        };
+    }
     let event = if let RuntimeEvent::EffectFailed { effect_id, error } = event {
         if state.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
             || s.host_failures.len() >= 64
@@ -1673,6 +1792,20 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
         }
+    }
+    // The applied outcome of the pending InvokeSdk; a host-reported failure
+    // is recorded as the UNKNOWN `sdk_failed` Core applies for it.
+    if let RuntimeEvent::SdkCompleted { effect_id, .. } | RuntimeEvent::SdkFailed { effect_id, .. } =
+        &event
+        && matches!(&s.pending, Some(Effect::InvokeSdk { id, .. }) if id == effect_id)
+    {
+        let sha256 = match event_sha256 {
+            Some(sha256) => sha256,
+            None => crate::content::sha256(
+                &serde_json::to_vec(&event).map_err(|_| ErrorCode::InternalError)?,
+            ),
+        };
+        s.record_sdk_outcome(&event, sha256, true, now)?;
     }
     match event {
         RuntimeEvent::SdkCompleted {
@@ -2317,27 +2450,7 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
             let selection = s.selection.as_ref().ok_or(ErrorCode::InvalidState)?.clone();
-            let intent = ReservationIntent {
-                run_id: request.run_id.clone(),
-                owner_id: s.spec.owner_id.clone(),
-                step_index: request.step_index,
-                task: request.task,
-                mode: request.mode,
-                lease_generation: request.lease_generation,
-                scope_digest: request.scope_digest.clone(),
-                epoch: request.epoch,
-                source_versions: request.source_versions.clone(),
-                sdk_version: request.sdk_version.clone(),
-                surface: request.surface,
-                model_profile_id: request.model_profile.id.clone(),
-                model_config_digest: request.model_profile.config_digest.clone(),
-                transport_id: request.transport_id.clone(),
-                payload_sha256: request.payload.sha256.clone(),
-                media_sha256: super::request::media_digest(&request.media)?,
-                deadline_ms: request.deadline_ms,
-                envelope: request.envelope.clone(),
-                local_api_unavailable: request.local_api_unavailable,
-            };
+            let intent = s.intent_for(&request)?;
             let expires = now.saturating_add(30_000).min(s.deadline());
             s.ledger.reserved = selection.reserved_attempts;
             s.ledger.cloud_reserved = selection.reserved_cloud_attempts;
@@ -2558,7 +2671,8 @@ pub fn advance_run(
         | RuntimeEvent::RetryCleanup {}
         | RuntimeEvent::ContinuePartial {}
         | RuntimeEvent::ReconcileReservation { .. }
-        | RuntimeEvent::CleanupFinished { .. } => {
+        | RuntimeEvent::CleanupFinished { .. }
+        | RuntimeEvent::RequestRedelivered { .. } => {
             return Err(ErrorCode::InvalidState.into());
         }
     }

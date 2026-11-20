@@ -25,7 +25,12 @@ pub struct RuntimeConfiguration {
     /// derives task bindings; arbitrary tools/chat/other SDK methods are absent.
     pub bounds: Vec<ModeBound>,
 }
-pub fn begin_run(mut spec: RunSpec, config: RuntimeConfiguration) -> CoreResult<RuntimeResult> {
+pub fn begin_run(spec: RunSpec, config: RuntimeConfiguration) -> CoreResult<RuntimeResult> {
+    start_run(configure(spec, &config)?)
+}
+/// The spec `runtime_begin` starts: policies derived from `config`. A
+/// redelivered request is compared after the same derivation.
+pub(super) fn configure(mut spec: RunSpec, config: &RuntimeConfiguration) -> CoreResult<RunSpec> {
     if !spec.policies.is_empty()
         || config.bounds.len() > 4
         || config
@@ -132,5 +137,5 @@ pub fn begin_run(mut spec: RunSpec, config: RuntimeConfiguration) -> CoreResult<
         p.dispatch_bound = first;
         spec.policies.push(p);
     }
-    start_run(spec)
+    Ok(spec)
 }
