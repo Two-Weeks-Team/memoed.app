@@ -45,6 +45,11 @@ pub struct CollectionSpec {
     pub audio_allowed: bool,
     pub images_allowed: bool,
     pub events_allowed: bool,
+    /// A host Store's bound on the summed bytes of every admitted audio and
+    /// image member. A member that would exceed it is omitted and closes the
+    /// gate, so the events and the members already admitted are still saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_bytes_limit: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -89,6 +94,9 @@ pub enum CollectionEffect {
         images: bool,
         events: bool,
         targets: Vec<String>,
+        /// The spec's member byte limit, bound for the rest of the run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_bytes_limit: Option<u64>,
     },
     StopAcquisition {
         id: String,
@@ -381,6 +389,8 @@ fn validate_spec(s: &CollectionSpec) -> CoreResult<()> {
             .enumerate()
             .any(|(i, t)| !id(t) || s.targets[..i].contains(t))
         || (s.images_allowed && s.targets.is_empty())
+        || s.member_bytes_limit
+            .is_some_and(|limit| limit == 0 || limit > MAX_REVISION)
     {
         return Err(ErrorCode::InvalidField.into());
     }
@@ -429,6 +439,10 @@ impl CollectionState {
                     || o.observed_at_ms > MAX_REVISION
             })
             || self.image_bytes() > 100 * 1024 * 1024
+            || self
+                .spec
+                .member_bytes_limit
+                .is_some_and(|limit| self.member_bytes() > limit)
             || self
                 .outbox
                 .iter()
@@ -488,6 +502,7 @@ impl CollectionState {
                     images,
                     events,
                     targets,
+                    member_bytes_limit,
                     ..
                 } => {
                     *context_id == self.spec.run_id
@@ -496,6 +511,7 @@ impl CollectionState {
                         && *images == self.spec.images_allowed
                         && *events == self.spec.events_allowed
                         && *targets == self.spec.targets
+                        && *member_bytes_limit == self.spec.member_bytes_limit
                         && self.active_at_ms.is_some_and(|a| {
                             *gate_deadline_ms == (a + 120_000).min(self.spec.stop_at_ms)
                         })
@@ -719,6 +735,20 @@ impl CollectionState {
             .iter()
             .fold(0u64, |sum, i| sum.saturating_add(i.asset.bytes))
     }
+    fn member_bytes(&self) -> u64 {
+        self.audio
+            .iter()
+            .fold(self.image_bytes(), |sum, a| sum.saturating_add(a.bytes))
+    }
+    /// Whether admitting `bytes` more would pass the host's member bound.
+    fn exceeds_member_limit(&self, bytes: u64) -> bool {
+        self.spec
+            .member_bytes_limit
+            .is_some_and(|limit| bytes > limit.saturating_sub(self.member_bytes()))
+    }
+    fn member_limit_reached(&self) -> bool {
+        self.spec.member_bytes_limit == Some(self.member_bytes())
+    }
     fn contains_asset(&self, id: &str) -> bool {
         self.images.iter().any(|i| i.asset.asset_id == id)
             || self.audio.iter().any(|a| a.asset_id == id)
@@ -932,6 +962,9 @@ impl CollectionState {
             near_limit: self.images.len() >= 18
                 || self.frame_requests() >= 54
                 || self.image_bytes() >= 90 * 1024 * 1024
+                || self.spec.member_bytes_limit.is_some_and(|limit| {
+                    u128::from(self.member_bytes()) * 10 >= u128::from(limit) * 9
+                })
                 || self.events.len() >= 180
                 || self
                     .active_at_ms
@@ -1171,6 +1204,7 @@ pub fn advance_collection(
                     images: s.spec.images_allowed,
                     events: s.spec.events_allowed,
                     targets: s.spec.targets.clone(),
+                    member_bytes_limit: s.spec.member_bytes_limit,
                 });
             }
         }
@@ -1403,6 +1437,9 @@ pub fn advance_collection(
             } else if s.images.len() >= 20 || asset.bytes > 100 * 1024 * 1024 - s.image_bytes() {
                 s.omit(&asset.asset_id, "image_storage_exceeded", now);
                 s.close(now, "image_bytes_cap");
+            } else if s.exceeds_member_limit(asset.bytes) {
+                s.omit(&asset.asset_id, "member_storage_exceeded", now);
+                s.close(now, "member_bytes_cap");
             } else {
                 s.admissions
                     .insert(format!("asset:{}", asset.asset_id), s.revision);
@@ -1417,6 +1454,8 @@ pub fn advance_collection(
                     s.close(now, "image_count_cap");
                 } else if s.image_bytes() == 100 * 1024 * 1024 {
                     s.close(now, "image_bytes_cap");
+                } else if s.member_limit_reached() {
+                    s.close(now, "member_bytes_cap");
                 }
             }
         }
@@ -1458,6 +1497,9 @@ pub fn advance_collection(
             } else if s.audio.len() >= 12 {
                 s.omit(&asset.asset_id, "audio_chunk_cap", now);
                 s.close(now, "audio_chunk_cap");
+            } else if s.exceeds_member_limit(asset.bytes) {
+                s.omit(&asset.asset_id, "member_storage_exceeded", now);
+                s.close(now, "member_bytes_cap");
             } else {
                 s.admissions
                     .insert(format!("asset:{}", asset.asset_id), s.revision);
@@ -1465,6 +1507,8 @@ pub fn advance_collection(
                 s.audio.sort_by_key(|a| a.timing.lower_ms);
                 if s.audio.len() == 12 {
                     s.close(now, "audio_chunk_cap");
+                } else if s.member_limit_reached() {
+                    s.close(now, "member_bytes_cap");
                 }
             }
         }

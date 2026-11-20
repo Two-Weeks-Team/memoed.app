@@ -994,3 +994,197 @@ fn an_admitted_uppercase_member_digest_still_resolves_to_its_lowercase_member() 
     assert_eq!(resolved["result"]["handle"], "protected-audio-a");
     assert_eq!(resolved["result"]["pendingTarget"]["kind"], "context_audio");
 }
+fn active_limited(limit: u64) -> Value {
+    let mut limited = spec();
+    limited["memberBytesLimit"] = json!(limit);
+    let r = call(
+        json!({"schemaVersion":1,"operation":"collection_begin","clockDomain":"host-monotonic","spec":limited}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let a = send(&r["result"], 2000, json!({"type":"tick"}));
+    let id = a["effects"][0]["id"].clone();
+    send(
+        &a,
+        2001,
+        json!({"type":"command_completed","effectId":id,"success":true,"receiptId":"os-started"}),
+    )
+}
+fn wav(id: &str, lower: u64, upper: u64) -> Value {
+    let mut a = asset(id, lower, upper);
+    a["mimeType"] = json!("audio/wav");
+    a
+}
+fn last_omission(s: &Value) -> Value {
+    s["state"]["omissions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
+}
+#[test]
+fn a_member_byte_limit_omits_the_image_that_would_exceed_it_and_still_saves_admitted_members() {
+    let requested = request_frame(&active_limited(1536), 2200);
+    let id = requested["effects"][0]["id"].clone();
+    let admitted = frame(&requested, 2201, id, asset("frame-a", 2200, 2200));
+    assert_eq!(admitted["view"]["collecting"], true);
+    let requested = request_frame(&admitted, 2300);
+    let id = requested["effects"][0]["id"].clone();
+    let over = frame(&requested, 2301, id, asset("frame-b", 2300, 2300));
+    assert_eq!(over["state"]["images"].as_array().unwrap().len(), 1);
+    assert_eq!(over["state"]["images"][0]["asset"]["assetId"], "frame-a");
+    assert_eq!(last_omission(&over)["inputId"], "frame-b");
+    assert_eq!(last_omission(&over)["reason"], "member_storage_exceeded");
+    assert_eq!(over["state"]["reason"], "member_bytes_cap");
+    assert_eq!(over["view"]["collecting"], false);
+    assert_eq!(over["effects"][0]["kind"], "stop_acquisition");
+    let store = send(
+        &over,
+        2400,
+        json!({"type":"command_completed","effectId":over["effect"]["id"],"success":true,"receiptId":"drained"}),
+    );
+    let manifest = &store["effect"]["manifest"];
+    assert_eq!(store["effect"]["kind"], "store_context");
+    assert_eq!(manifest["images"].as_array().unwrap().len(), 1);
+    assert!(
+        manifest["omissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["inputId"] == "frame-b" && o["reason"] == "member_storage_exceeded")
+    );
+}
+#[test]
+fn a_member_byte_limit_counts_audio_and_omits_the_chunk_that_would_exceed_it() {
+    let a = active_limited(1536);
+    let start = a["state"]["outbox"][0]["effect"]["id"].clone();
+    let requested = request_frame(&a, 2200);
+    let id = requested["effects"][0]["id"].clone();
+    let image = frame(&requested, 2201, id, asset("frame-a", 2200, 2200));
+    let over = send(
+        &image,
+        2300,
+        json!({"type":"audio_received","startEffectId":start,"asset":wav("audio-a", 2001, 2299)}),
+    );
+    assert_eq!(over["state"]["audio"], json!([]));
+    assert_eq!(last_omission(&over)["inputId"], "audio-a");
+    assert_eq!(last_omission(&over)["reason"], "member_storage_exceeded");
+    assert_eq!(over["state"]["reason"], "member_bytes_cap");
+    assert_eq!(over["view"]["collecting"], false);
+
+    // A member that exactly fills the limit is admitted and then closes the gate.
+    let exact = send(
+        &active_limited(1024),
+        2300,
+        json!({"type":"audio_received","startEffectId":start,"asset":wav("audio-a", 2001, 2299)}),
+    );
+    assert_eq!(exact["state"]["audio"].as_array().unwrap().len(), 1);
+    assert_eq!(exact["state"]["omissions"], json!([]));
+    assert_eq!(exact["state"]["reason"], "member_bytes_cap");
+    assert_eq!(exact["view"]["collecting"], false);
+}
+#[test]
+fn without_a_member_byte_limit_the_collection_state_and_admission_are_unchanged() {
+    let a = active();
+    assert!(a["state"]["spec"].get("memberBytesLimit").is_none());
+    let start = a["state"]["outbox"][0]["effect"]["id"].clone();
+    let requested = request_frame(&a, 2200);
+    let id = requested["effects"][0]["id"].clone();
+    let image = frame(&requested, 2201, id, asset("frame-a", 2200, 2200));
+    let audio = send(
+        &image,
+        2300,
+        json!({"type":"audio_received","startEffectId":start,"asset":wav("audio-a", 2001, 2299)}),
+    );
+    assert_eq!(audio["state"]["images"].as_array().unwrap().len(), 1);
+    assert_eq!(audio["state"]["audio"].as_array().unwrap().len(), 1);
+    assert_eq!(audio["state"]["omissions"], json!([]));
+    assert_eq!(audio["view"]["collecting"], true);
+    assert!(audio["state"]["spec"].get("memberBytesLimit").is_none());
+    for invalid in [json!(0), json!(-1), json!("8388608")] {
+        let mut s = spec();
+        s["memberBytesLimit"] = invalid;
+        let r = call(
+            json!({"schemaVersion":1,"operation":"collection_begin","clockDomain":"host-monotonic","spec":s}),
+        );
+        assert_eq!(r["ok"], false, "{r}");
+    }
+    let limited = active_limited(8 * 1024 * 1024);
+    assert_eq!(
+        limited["state"]["spec"]["memberBytesLimit"],
+        8 * 1024 * 1024
+    );
+}
+fn advance_raw(state: &Value, now: u64, event: Value) -> Value {
+    call(
+        json!({"schemaVersion":1,"operation":"collection_advance","state":state,"expectedRevision":state["revision"],"nowMs":now,"clockDomain":"host-monotonic","authority":authority(now),"event":event}),
+    )
+}
+#[test]
+fn a_member_byte_limit_is_bound_to_the_start_effect_for_the_rest_of_the_run() {
+    let requested = request_frame(&active_limited(1536), 2200);
+    let id = requested["effects"][0]["id"].clone();
+    let admitted = frame(&requested, 2201, id, asset("frame-a", 2200, 2200));
+    assert_eq!(
+        admitted["state"]["outbox"][0]["effect"]["memberBytesLimit"],
+        1536
+    );
+    let tick = json!({"type":"tick"});
+    assert_eq!(
+        advance_raw(&admitted["state"], 2300, tick.clone())["ok"],
+        true
+    );
+    // Raising, lowering or removing the spec value mid-run is a different run.
+    for changed in [json!(4096), json!(512), Value::Null] {
+        let mut state = admitted["state"].clone();
+        match changed.clone() {
+            Value::Null => {
+                state["spec"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("memberBytesLimit");
+            }
+            value => state["spec"]["memberBytesLimit"] = value,
+        }
+        let r = advance_raw(&state, 2300, tick.clone());
+        assert_eq!(r["error"]["code"], "invalid_state", "{changed}: {r}");
+    }
+    // A restored state whose admitted members exceed its own bound limit is invalid too.
+    let mut restored = admitted["state"].clone();
+    restored["spec"]["memberBytesLimit"] = json!(512);
+    restored["outbox"][0]["effect"]["memberBytesLimit"] = json!(512);
+    let r = advance_raw(&restored, 2300, tick.clone());
+    assert_eq!(r["error"]["code"], "invalid_state", "{r}");
+    // Without the field the start effect keeps its existing shape.
+    assert!(
+        active()["state"]["outbox"][0]["effect"]
+            .get("memberBytesLimit")
+            .is_none()
+    );
+    let mut unbound = active()["state"].clone();
+    unbound["spec"]["memberBytesLimit"] = json!(8 * 1024 * 1024);
+    let r = advance_raw(&unbound, 2300, tick);
+    assert_eq!(r["error"]["code"], "invalid_state", "{r}");
+}
+#[test]
+fn a_member_byte_limit_above_the_revision_bound_is_rejected_and_warns_at_ninety_percent() {
+    let mut s = spec();
+    s["memberBytesLimit"] = json!(9_007_199_254_740_992u64);
+    let r = call(
+        json!({"schemaVersion":1,"operation":"collection_begin","clockDomain":"host-monotonic","spec":s}),
+    );
+    assert_eq!(r["error"]["code"], "invalid_field", "{r}");
+    assert_eq!(
+        active_limited(9_007_199_254_740_991)["state"]["spec"]["memberBytesLimit"],
+        9_007_199_254_740_991u64
+    );
+    // 1024 of 1100 bytes is at least 90%; 1024 of 2048 is not.
+    for (limit, near) in [(1100, true), (2048, false)] {
+        let requested = request_frame(&active_limited(limit), 2200);
+        let id = requested["effects"][0]["id"].clone();
+        let admitted = frame(&requested, 2201, id, asset("frame-a", 2200, 2200));
+        assert_eq!(admitted["view"]["collecting"], true);
+        assert_eq!(admitted["view"]["nearLimit"], near, "{limit}");
+    }
+    assert_eq!(request_frame(&active(), 2200)["view"]["nearLimit"], false);
+}
