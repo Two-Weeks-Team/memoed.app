@@ -8,6 +8,7 @@ import android.system.Os
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.File
@@ -41,6 +42,7 @@ internal fun removed(s: JSONObject) = s.optString("status") in listOf("deleted",
 internal val purgeScopes = listOf("original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications")
 private const val MaxContextManifestBytes = 256 * 1024
 private const val MaxContextWavBytes = 1024 * 1024
+private const val GcmChunkBytes = 32 * 1024
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -186,7 +188,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         nonces.execSQL("INSERT INTO nonces VALUES(?,?)",arrayOf(keyVersion,cipher.iv))
         val row=obj("format" to 1,"keyVersion" to keyVersion,"ownerId" to ownerId,"kind" to kind,"id" to id,"sourceId" to source,"rowRevision" to revision,"generation" to generationLocked())
         cipher.updateAAD(canonical(row).toByteArray())
-        row.put("nonce",Base64.encodeToString(cipher.iv,Base64.NO_WRAP));row.put("ciphertext",Base64.encodeToString(cipher.doFinal(payload),Base64.NO_WRAP));return row
+        row.put("nonce",Base64.encodeToString(cipher.iv,Base64.NO_WRAP));row.put("ciphertext",Base64.encodeToString(gcm(cipher,payload),Base64.NO_WRAP));return row
+    }
+    // Android 8.0 Keystore truncates one-shot AES-GCM decryption above 64 KiB and
+    // mis-tags large one-shot encryption. Bounded updates produce the same GCM stream.
+    private fun gcm(cipher: Cipher,input: ByteArray): ByteArray {
+        val output=ByteArrayOutputStream(input.size+16);var offset=0
+        while(offset<input.size) { val n=minOf(GcmChunkBytes,input.size-offset);cipher.update(input,offset,n)?.let(output::write);offset+=n }
+        output.write(cipher.doFinal());return output.toByteArray()
     }
     private fun unseal(row: JSONObject): ByteArray {
         requireStore(row.getInt("format")==1&&row.getString("ownerId")==ownerId,"FOREIGN_RECORD")
@@ -201,7 +210,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,keyStore.key(keyVersion,false),GCMParameterSpec(128,nonce))
         cipher.updateAAD(canonical(identity(row)).toByteArray())
-        try { return cipher.doFinal(Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP)) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
+        try { return gcm(cipher,Base64.decode(row.getString("ciphertext"),Base64.NO_WRAP)) } catch (_: Exception) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
     }
     private fun save(row: JSONObject,connection: SQLiteDatabase=db) {
         val values=ContentValues().apply { put("kind",row.getString("kind"));put("id",row.getString("id"));put("source",row.getString("sourceId"));put("revision",row.getLong("rowRevision"));put("generation",row.getLong("generation"));put("key_version",row.getInt("keyVersion"));put("payload",row.toString().toByteArray()) }
