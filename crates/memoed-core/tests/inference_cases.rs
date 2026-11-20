@@ -155,6 +155,17 @@ fn drive(case: &Value) -> Outcome {
         let Some(kind) = e["kind"].as_str() else {
             break;
         };
+        // Test-only stops (never in the fixture): leave the outbox pending.
+        if (kind == "invoke_sdk" && e["task"] == case["stopAtInvoke"])
+            || (kind == "commit_artifact" && case["stopAtCommit"] == true)
+        {
+            return Outcome {
+                result: r,
+                kinds,
+                invokes,
+                commits,
+            };
+        }
         kinds.push(kind.to_owned());
         if matches!(kind, "cancel_operation" | "release_reservation") {
             break;
@@ -495,7 +506,7 @@ fn every_inference_case_matches_the_real_core() {
     let doc: Value = serde_json::from_str(CASES).unwrap();
     let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     let cases = doc["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 58);
+    assert_eq!(cases.len(), 74);
     // Every case runs; a failure names all failing case ids, not only the first.
     let failed = cases
         .iter()
@@ -660,7 +671,7 @@ fn a_d5_proposal_restores_as_published_and_never_coexists_with_drafts() {
 }
 
 #[test]
-fn drafts_written_before_memo_draft_2_restore_unchanged_but_are_never_model_output() {
+fn drafts_written_before_memo_draft_2_restore_unchanged_and_are_not_a1_model_output() {
     let mut state = drive(&case("capture-asr-memo-en-success")).result["result"]["state"].clone();
     let legacy = json!({"targetRef":CONTEXT,"body":"Quiet waves at Gangmun.",
         "sources":[{"originalId":"first-voice","revision":1}],"needsReview":true});
@@ -689,4 +700,146 @@ fn drafts_written_before_memo_draft_2_restore_unchanged_but_are_never_model_outp
     let bound = json!({"type":"memo","contextSetID":CONTEXT,"items":[{"targetRefs":[TARGET],"body":"Quiet waves.",
         "evidenceRefs":[{"originalId":"first-voice","revision":1}],"needsReview":true,"sourceRevision":7}]});
     assert!(serde_json::from_value::<TaskOutput>(bound).is_err());
+}
+
+fn advance(state: &Value, now: u64, change: &Value, event: Value) -> Value {
+    core(
+        &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,"expectedRevision":state["revision"],
+        "nowMs":now,"authority":authority(state, now, change),"event":event}),
+    )
+}
+
+#[test]
+fn stripping_the_unhashed_schema_id_never_selects_the_previous_memo_validator() {
+    let mut c = case("capture-asr-memo-en-success");
+    c["stopAtInvoke"] = json!("memo");
+    let state = drive(&c).result["result"]["state"].clone();
+    assert_eq!(state["pending"]["task"], "memo");
+    // The review's bypass input: only the unhashed identity schema id removed.
+    let mut stripped = state.clone();
+    for request in ["/pending/request", "/inputRequest"] {
+        stripped
+            .pointer_mut(request)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("schemaId");
+    }
+    assert_eq!(
+        restore(&stripped, &Value::Null)["error"]["code"],
+        "invalid_state"
+    );
+    let e = &stripped["pending"];
+    let now = stripped["lastNowMs"].as_u64().unwrap() + 10;
+    let previous = json!({"type":"memo","contextRef":CONTEXT,"items":[{"targetRef":CONTEXT,
+        "body":"We go back tomorrow with twenty friends.","sources":[{"originalId":"first-voice","revision":1}],"needsReview":true}]});
+    let returned = json!({"type":"sdk_returned","effectId":e["id"],"request":e["request"],"provenance":"in_cloud",
+        "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","rawOutput":previous.to_string(),
+        "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":e["request"]["dispatchedAtMs"],
+            "finishedAtMs":now,"usage":null,"traceId":"trace-bypass"}});
+    let r = advance(&stripped, now, &Value::Null, returned.clone());
+    assert_eq!(r["error"]["code"], "invalid_state", "{r}");
+    // Every Core-bound field stripped too: memo targets still forbid it, and
+    // without them the rebuilt pre-A1 hash does not match the A1 payload.
+    for request in ["/pending/request", "/inputRequest"] {
+        let q = stripped.pointer_mut(request).unwrap();
+        for key in ["locale", "sourceRevision", "baseRevisions"] {
+            q.as_object_mut().unwrap().remove(key);
+        }
+        let content = q.pointer_mut("/payload/content").unwrap();
+        for key in ["schemaId", "locale", "promptVersion", "validatorVersion"] {
+            content.as_object_mut().unwrap().remove(key);
+        }
+    }
+    assert_eq!(
+        restore(&stripped, &Value::Null)["error"]["code"],
+        "invalid_state"
+    );
+    stripped["spec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("memoTargets");
+    let mut returned = returned;
+    returned["request"] = stripped["pending"]["request"].clone();
+    let r = advance(&stripped, now, &Value::Null, returned);
+    assert_eq!(r["error"]["code"], "invalid_state", "{r}");
+    // The untouched A1 checkpoint rejects the previous shape as a schema violation.
+    let mut untouched = returned_for(&state, &previous, now);
+    untouched = advance(&state, now, &Value::Null, untouched);
+    assert_eq!(
+        untouched["result"]["state"]["inferenceError"]["class"],
+        "schema_violation"
+    );
+}
+fn returned_for(state: &Value, output: &Value, now: u64) -> Value {
+    let e = &state["pending"];
+    json!({"type":"sdk_returned","effectId":e["id"],"request":e["request"],"provenance":"in_cloud",
+        "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop","rawOutput":output.to_string(),
+        "observation":{"sdkVersion":"13.3.0","modelId":"gemini-3.5-flash-lite","startedAtMs":e["request"]["dispatchedAtMs"],
+            "finishedAtMs":now,"usage":null,"traceId":"trace-untouched"}})
+}
+
+#[test]
+fn a_target_edit_never_drops_a_draft_stored_in_the_previous_shape() {
+    let mut c = case("capture-asr-memo-ko-success");
+    c["stopAtCommit"] = true.into();
+    let state = drive(&c).result["result"]["state"].clone();
+    assert_eq!(state["pending"]["kind"], "commit_artifact");
+    let current = state["artifact"]["drafts"][0].clone();
+    let legacy = json!({"targetRef":CONTEXT,"body":"강문에서 파도 소리를 들었다.",
+        "sources":[{"originalId":"first-voice","revision":1}],"needsReview":true});
+    let edited = json!({"memoTargets":[{"targetRef":TARGET,"revision":4}]});
+    for (drafts, kept, proposed) in [
+        (json!([legacy]), json!([legacy]), 0),
+        (json!([legacy, current]), json!([legacy]), 1),
+    ] {
+        let mut s = state.clone();
+        s["artifact"]["drafts"] = drafts;
+        s["pending"]["artifact"]["drafts"] = s["artifact"]["drafts"].clone();
+        let now = s["lastNowMs"].as_u64().unwrap() + 10;
+        // The prepare/Tick path and the commit ACK both keep the old draft.
+        let ticked = advance(&s, now, &edited, json!({"type":"tick"}));
+        assert_eq!(ticked["ok"], true, "{ticked}");
+        assert_eq!(ticked["result"]["state"]["artifact"]["drafts"], kept);
+        let acked = advance(
+            &s,
+            now,
+            &edited,
+            json!({"type":"host_completed","effectId":s["pending"]["id"],"success":true,"receiptId":"commit-x","records":[]}),
+        );
+        let done = &acked["result"]["state"];
+        assert_eq!(done["status"], "completed", "{acked}");
+        assert_eq!(done["artifact"]["drafts"], kept);
+        assert_eq!(
+            done["artifact"]["memoProposal"]["drafts"]
+                .as_array()
+                .map_or(0, Vec::len),
+            proposed
+        );
+        assert_eq!(acked["result"]["view"]["artifact"]["drafts"], kept);
+    }
+}
+
+#[test]
+fn an_edited_commit_still_rejects_foreign_and_failed_acks_as_before() {
+    let mut c = case("capture-asr-memo-en-success");
+    c["stopAtCommit"] = true.into();
+    let state = drive(&c).result["result"]["state"].clone();
+    let edited = json!({"memoTargets":[{"targetRef":TARGET,"revision":4}]});
+    let now = state["lastNowMs"].as_u64().unwrap() + 10;
+    let foreign = advance(
+        &state,
+        now,
+        &edited,
+        json!({"type":"host_completed","effectId":"run-other:9","success":true,"receiptId":"commit-x","records":[]}),
+    );
+    assert_eq!(foreign["error"]["code"], "invalid_state", "{foreign}");
+    let failed = advance(
+        &state,
+        now,
+        &edited,
+        json!({"type":"host_completed","effectId":state["pending"]["id"],"success":false,"receiptId":"commit-x","records":[]}),
+    );
+    assert_eq!(failed["result"]["state"]["status"], "failed", "{failed}");
+    assert_eq!(failed["result"]["state"]["reason"], "host_effect_failed");
 }

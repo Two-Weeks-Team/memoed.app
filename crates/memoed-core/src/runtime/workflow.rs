@@ -371,7 +371,13 @@ impl RunState {
         if self.spec.memo_targets.is_empty() || self.artifact.drafts.is_empty() {
             return false;
         }
-        let drafts = std::mem::take(&mut self.artifact.drafts)
+        // Only memo-draft@2 items move; a draft stored in the previous shape
+        // stays published exactly as written. Nothing is dropped.
+        let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.artifact.drafts)
+            .into_iter()
+            .partition(|d| matches!(d, super::MemoDraft::Draft(_)));
+        self.artifact.drafts = kept;
+        let drafts = moved
             .into_iter()
             .filter_map(|d| match d {
                 super::MemoDraft::Draft(item) => Some(item),
@@ -399,6 +405,56 @@ impl RunState {
         });
         self.classify(InferenceErrorClass::StaleRevision);
         true
+    }
+    /// Whether `q` is a genuine pre-A1 request: no Core-bound A1 field in the
+    /// identity, none in the hashed content, no memo targets, and the payload
+    /// rebuilt the pre-A1 way matches the stored hash. Removing unhashed
+    /// identity fields from an A1 checkpoint is `InvalidState`, never a
+    /// downgrade to the previous validator.
+    fn pre_a1_request(&self, q: &RequestIdentity) -> CoreResult<bool> {
+        if !q.schema_id.is_empty() {
+            return Ok(false);
+        }
+        let task = q.task;
+        let rebuilt = super::request::build_pre_a1_payload(
+            &self.spec,
+            &self.artifact,
+            task,
+            q.step_index,
+            &self.current_input_ref(task),
+        )?;
+        if !self.request_contract_matches(q) || rebuilt.sha256 != q.payload.sha256 {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        Ok(true)
+    }
+    /// The unhashed Core-bound identity fields agree with the hashed content
+    /// and the spec: all A1 fields present and equal, or (pre-A1) all absent
+    /// in a run without memo targets.
+    fn request_contract_matches(&self, q: &RequestIdentity) -> bool {
+        let c = &q.payload.content;
+        if q.schema_id.is_empty() {
+            return c.schema_id.is_empty()
+                && c.locale.is_none()
+                && c.prompt_version.is_empty()
+                && c.validator_version.is_empty()
+                && q.locale.is_none()
+                && q.source_revision.is_none()
+                && q.base_revisions.is_empty()
+                && self.spec.memo_targets.is_empty();
+        }
+        let (schema_id, locale, source_revision, base_revisions) =
+            self.bound_request_fields(q.task);
+        q.schema_id == schema_id
+            && c.schema_id == schema_id
+            && q.locale == locale
+            && c.locale == locale
+            && q.source_revision == source_revision
+            && q.base_revisions == base_revisions
+            && locale.is_some_and(|l| {
+                c.prompt_version == super::request::prompt_version(q.task, l)
+                    && c.validator_version == super::request::validator_version(q.task, l)
+            })
     }
     /// Core-bound request fields beside the hashed payload: schema id,
     /// locale, source revision and the memo target base revisions (D5).
@@ -1005,6 +1061,21 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     {
         return Err(ErrorCode::InvalidState.into());
     }
+    // Unhashed identity fields must agree with the hashed content (see
+    // `request_contract_matches`); a stripped A1 checkpoint is rejected.
+    let pending_request = match &s.pending {
+        Some(Effect::InvokeSdk { request, .. } | Effect::MeasureInput { request, .. }) => {
+            Some(request.as_ref())
+        }
+        _ => None,
+    };
+    if pending_request
+        .into_iter()
+        .chain(s.input_request.as_deref())
+        .any(|q| !s.request_contract_matches(q))
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
     if !s.valid_reservations()
         || s.revision == 0
         || s.revision >= MAX_REVISION
@@ -1589,7 +1660,10 @@ pub fn advance_run(
         {
             let acknowledged = matches!(&event,
                 RuntimeEvent::HostCompleted { effect_id, success: true, .. } if *effect_id == id);
-            if s.propose_memo(authority) && !acknowledged {
+            // Only this commit's ACK or a freshness Tick (prepare path) acts
+            // here; a foreign or failed event is handled as before.
+            let tick = matches!(event, RuntimeEvent::Tick {});
+            if (acknowledged || tick) && s.propose_memo(authority) && tick {
                 s.pending = Some(Effect::CommitArtifact {
                     id: s.id(),
                     input_ref,
@@ -1621,8 +1695,9 @@ pub fn advance_run(
                 _ => return Err(ErrorCode::InvalidState.into()),
             };
             let media = request.media.clone();
-            // A request stored before schema ids is completed under its own contract.
-            let pre_a1 = request.schema_id.is_empty();
+            // A request stored before schema ids is completed under its own
+            // contract only if its hashed content is a genuine pre-A1 payload.
+            let pre_a1 = s.pre_a1_request(&request)?;
             let observed_identity_valid =
                 observation_matches(&request, &observation, provenance, now);
             let output_admission = if request.surface == super::Surface::FirebaseWeb

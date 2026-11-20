@@ -3238,6 +3238,780 @@
       }
     },
     {
+      "id": "number-ko-noun-sale-ceiling-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "강문 세일 매장 천장이 높았다.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-ko-noun-generation-tropical-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "세대를 넘는 열대 과일 가게가 있었다.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-ko-noun-fever-nail-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "열병 걱정 없이 네일샵에 들렀다.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-ko-noun-catholic-sacheon-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "천주교 성당과 사천시 이야기를 들었다.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-captured-at-date-en-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Quiet waves at Gangmun. Bring a notebook next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Captured on 2026-11-14. Bring a notebook next weekend.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-captured-at-date-ko-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "2026-11-14에 강문에서 파도 소리를 들었다.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-en-digits-ground-compound-word-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Bring 25 notebooks next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          },
+          "textVariant": true
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Bring twenty-five notebooks next weekend.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-en-teen-word-grounds-digits-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Bring fifteen notebooks next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          },
+          "textVariant": true
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Bring 15 notebooks next weekend.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "number-en-hundreds-word-grounds-digits-success",
+      "kind": "success",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Bring two hundred notebooks next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          },
+          "textVariant": true
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Bring 200 notebooks next weekend.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "grounding-number-en-tens-and-teens",
+      "kind": "counter_example",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": "grounding_violation",
+      "grounding": "number",
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Quiet waves at Gangmun. Bring a notebook next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Seventy people and fifteen dogs came.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "failed",
+        "reason": "invalid_task_output",
+        "logicalCalls": 2,
+        "transcripts": 1,
+        "drafts": 0,
+        "published": false
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "grounding-number-ko-sino-digit-counter",
+      "kind": "counter_example",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": "grounding_violation",
+      "grounding": "number",
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "오 분 뒤에 수첩을 챙기자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "failed",
+        "reason": "invalid_task_output",
+        "logicalCalls": 2,
+        "transcripts": 1,
+        "drafts": 0,
+        "published": false
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "grounding-date-ko-copula-ending",
+      "kind": "counter_example",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": "grounding_violation",
+      "grounding": "date",
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "내일이면 수첩을 챙기자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "failed",
+        "reason": "invalid_task_output",
+        "logicalCalls": 2,
+        "transcripts": 1,
+        "drafts": 0,
+        "published": false
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "grounding-date-ko-connective-ending",
+      "kind": "counter_example",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": "grounding_violation",
+      "grounding": "date",
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "오늘부터는 수첩을 챙기자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "status": "failed",
+        "reason": "invalid_task_output",
+        "logicalCalls": 2,
+        "transcripts": 1,
+        "drafts": 0,
+        "published": false
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
       "id": "limitation-unlisted-place-name-en",
       "kind": "known_limitation",
       "workflow": "capture",
@@ -3453,6 +4227,186 @@
                   "memo-first-note"
                 ],
                 "body": "다음 주말에 강문 근처 카페를 예약하자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted_known_limitation",
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "limitation-ko-attached-single-sino-numeral",
+      "kind": "known_limitation",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "이층에 수첩을 두자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted_known_limitation",
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "limitation-ko-attached-ambiguous-native-numeral",
+      "kind": "known_limitation",
+      "workflow": "capture",
+      "locale": "ko",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "강문에서 조용한 파도 소리를 들었다. 다음 주말에는 수첩을 챙기자.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "세시에 수첩을 챙기자.",
+                "evidenceRefs": [
+                  {
+                    "originalId": "first-voice",
+                    "revision": 1
+                  }
+                ],
+                "needsReview": true
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted_known_limitation",
+        "status": "completed",
+        "reason": null,
+        "logicalCalls": 2,
+        "drafts": 1,
+        "published": true
+      },
+      "cells": {
+        "synthetic": "crates/memoed-core/tests/inference_cases.rs",
+        "sdkCompile": "NOT_RUN",
+        "realInference": "NOT_RUN",
+        "deferredTo": "M4-01"
+      }
+    },
+    {
+      "id": "limitation-en-month-march-not-a-date-term",
+      "kind": "known_limitation",
+      "workflow": "capture",
+      "locale": "en",
+      "sourceIds": [
+        "first-voice",
+        "first-note"
+      ],
+      "errorClass": null,
+      "grounding": null,
+      "steps": [
+        {
+          "task": "capture_asr",
+          "output": {
+            "type": "transcript",
+            "inputRef": "first-voice-seg-1",
+            "text": "Quiet waves at Gangmun. Bring a notebook next weekend.",
+            "uncertainty": "low",
+            "method": "speech_transcription"
+          }
+        },
+        {
+          "task": "memo",
+          "output": {
+            "type": "memo",
+            "contextSetID": "context-first-voice",
+            "items": [
+              {
+                "targetRefs": [
+                  "memo-first-note"
+                ],
+                "body": "Bring a notebook in March.",
                 "evidenceRefs": [
                   {
                     "originalId": "first-voice",

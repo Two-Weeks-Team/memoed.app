@@ -4635,17 +4635,30 @@ fn fi1_the_current_projector_writes_explain_literal_6_and_publishes_it() {
 }
 
 #[test]
-fn a1_requests_stored_without_schema_ids_still_complete_unchanged() {
+fn a1_requests_stripped_to_look_pre_a1_are_rejected_not_downgraded() {
     let r = in_flight();
     let mut state = r["result"]["state"].clone();
     assert_eq!(state["pending"]["request"]["schemaId"], "plan@1");
-    assert_eq!(state["pending"]["request"]["locale"], "en");
-    assert_eq!(state["pending"]["request"]["sourceRevision"], 7);
     assert_eq!(
         state["pending"]["request"]["payload"]["content"]["schemaId"],
         "plan@1"
     );
-    // A checkpoint written before A1 has none of the Core-bound fields.
+    // Only the unhashed identity field removed: the hashed content still
+    // names plan@1, so the state itself is rejected.
+    let mut identity_only = state.clone();
+    for request in ["/pending/request", "/inputRequest"] {
+        identity_only
+            .pointer_mut(request)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("schemaId");
+    }
+    let rejected =
+        run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":identity_only}));
+    assert_eq!(rejected["error"]["code"], "invalid_state", "{rejected}");
+    // Every A1 field removed, hash kept: consistent fields, but the payload
+    // is not a pre-A1 payload, so completion is rejected, not downgraded.
     for request in ["/pending/request", "/inputRequest"] {
         let q = state.pointer_mut(request).unwrap();
         for key in ["schemaId", "locale", "sourceRevision"] {
@@ -4656,21 +4669,13 @@ fn a1_requests_stored_without_schema_ids_still_complete_unchanged() {
             content.as_object_mut().unwrap().remove(key);
         }
     }
-    let restored =
-        run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":state}));
-    assert_eq!(restored["ok"], true, "{restored}");
     let legacy = json!({"result":{"effect":state["pending"].clone()}});
     let next = advance(
         &state,
         success_event(&legacy, json!({"type":"plan","steps":[]})),
         1300,
     );
-    assert_eq!(
-        next["result"]["effect"]["kind"], "refresh_authority",
-        "{next}"
-    );
-    let trace = &next["result"]["state"]["traces"][0]["request"];
-    assert!(trace.get("schemaId").is_none() && trace.get("locale").is_none());
+    assert_eq!(next["error"]["code"], "invalid_state", "{next}");
 }
 
 // ---- I1: checkpoints written by the pre-A1 Core (12428f7) ----

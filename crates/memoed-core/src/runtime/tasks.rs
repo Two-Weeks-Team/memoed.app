@@ -74,8 +74,10 @@ pub struct MemoDraftItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_revision: Option<u64>,
 }
-/// A draft written by a release before `memo-draft@2`. It is restored and
-/// shown exactly as stored; new model output is never accepted in this shape.
+/// A draft in the shape before `memo-draft@2`: restored and shown as stored,
+/// and produced only by `validate_pre_a1_output` for a genuine pre-A1 request
+/// (hashed content without schema id, rebuilt hash matching). An A1 request
+/// never accepts this shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LegacyMemoDraft {
@@ -437,7 +439,7 @@ const EN_DATE_TERMS: &[&str] = &[
     "sunday",
     "january",
     "february",
-    "march",
+    // "march"/"may" are ordinary English words; they are not date terms here.
     "april",
     "june",
     "july",
@@ -447,95 +449,140 @@ const EN_DATE_TERMS: &[&str] = &[
     "november",
     "december",
 ];
-/// English number words with their values; digits and words are each
-/// other's evidence (`two` ↔ `2`). "one" is too ambiguous in prose to count.
-const EN_NUMBER_TERMS: &[(&str, u64)] = &[
-    ("two", 2),
-    ("three", 3),
-    ("four", 4),
-    ("five", 5),
-    ("six", 6),
-    ("seven", 7),
-    ("eight", 8),
-    ("nine", 9),
-    ("ten", 10),
-    ("eleven", 11),
-    ("twelve", 12),
-    ("dozen", 12),
-    ("twenty", 20),
-    ("thirty", 30),
-    ("forty", 40),
-    ("fifty", 50),
-    ("hundred", 100),
-    ("thousand", 1000),
-    ("million", 1_000_000),
+/// English number words. Compounds and multipliers are summed
+/// (`twenty-five` = 25, `two hundred` = 200); digits and words are each
+/// other's evidence. A lone `one` is idiomatic and never counted.
+const EN_SMALL: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
 ];
-/// Korean date words. They match on word boundaries: the last word may carry
-/// only a listed particle, so `그제야` and `오늘날` are not date words.
-const KO_DATE_TERMS: &[&str] = &[
-    "오늘",
-    "내일",
-    "어제",
-    "모레",
-    "그제",
-    "그저께",
-    "주말",
-    "다음 주",
-    "다음주",
-    "지난 주",
-    "지난주",
-    "이번 주",
-    "이번주",
-    "다음 달",
-    "다음달",
-    "지난 달",
-    "지난달",
-    "이번 달",
-    "내년",
-    "작년",
-    "올해",
-    "월요일",
-    "화요일",
-    "수요일",
-    "목요일",
-    "금요일",
-    "토요일",
-    "일요일",
+const EN_TENS: &[&str] = &[
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+fn en_number_values(text: &str) -> Vec<u64> {
+    let lower = text.to_lowercase();
+    let mut values = Vec::new();
+    let (mut total, mut current, mut any) = (0u64, 0u64, false);
+    let mut flush = |total: &mut u64, current: &mut u64, any: &mut bool| {
+        if *any {
+            values.push(*total + *current);
+        }
+        (*total, *current, *any) = (0, 0, false);
+    };
+    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if let Some(v) = EN_SMALL.iter().position(|w| *w == word) {
+            current += v as u64;
+            any = true;
+        } else if let Some(v) = EN_TENS.iter().position(|w| *w == word) {
+            current += 20 + 10 * v as u64;
+            any = true;
+        } else if word == "hundred" {
+            current = current.max(1) * 100;
+            any = true;
+        } else if let Some(m) = match word {
+            "thousand" => Some(1_000),
+            "million" => Some(1_000_000),
+            "billion" => Some(1_000_000_000),
+            _ => None,
+        } {
+            total += current.max(1) * m;
+            current = 0;
+            any = true;
+        } else if word == "dozen" {
+            flush(&mut total, &mut current, &mut any);
+            (current, any) = (12, true);
+            flush(&mut total, &mut current, &mut any);
+        } else if !(word.is_empty() || (word == "and" && any)) {
+            flush(&mut total, &mut current, &mut any);
+        }
+    }
+    flush(&mut total, &mut current, &mut any);
+    values
+}
+/// Korean date terms; each group lists spellings of one term (spacing).
+/// The last word may carry only a listed particle or copula ending, so
+/// `그제야` and `오늘날` are not date words, while `오늘이에요` is.
+const KO_DATE_TERMS: &[&[&str]] = &[
+    &["오늘"],
+    &["내일"],
+    &["어제"],
+    &["모레"],
+    &["그제", "그저께"],
+    &["주말"],
+    &["다음 주", "다음주"],
+    &["지난 주", "지난주"],
+    &["이번 주", "이번주"],
+    &["다음 달", "다음달"],
+    &["지난 달", "지난달"],
+    &["이번 달", "이번달"],
+    &["내년"],
+    &["작년"],
+    &["올해"],
+    &["월요일"],
+    &["화요일"],
+    &["수요일"],
+    &["목요일"],
+    &["금요일"],
+    &["토요일"],
+    &["일요일"],
 ];
 const KO_PARTICLES: &[&str] = &[
     "", "은", "는", "이", "가", "을", "를", "에", "에는", "에도", "엔", "도", "만", "까지", "부터",
     "의", "로", "으로", "과", "와", "처럼", "보다", "이나", "나", "쯤", "에서", "씩",
 ];
-/// Korean counters; a numeral directly before one is a quantity or time.
-const KO_COUNTERS: &[&str] = &[
-    "시간",
-    "시",
+/// Copula and connective endings a date noun takes as a predicate.
+const KO_DATE_ENDINGS: &[&str] = &[
+    "이에요",
+    "예요",
+    "이야",
+    "이다",
+    "입니다",
+    "이면",
+    "이라",
+    "이라서",
+    "인데",
+    "이고",
+    "부터는",
+    "까지는",
+    "에만",
+];
+/// Counters by numeral class. A counter counts only as a whole word with an
+/// optional particle (`권을`), never as the start of another noun (`세대`).
+const KO_NATIVE_COUNTERS: &[&str] = &[
+    "시간", "시", "권", "개", "명", "번째", "번", "마리", "살", "잔", "병", "장", "곳", "가지",
+    "달", "대",
+];
+const KO_SINO_COUNTERS: &[&str] = &[
     "분",
     "초",
-    "권",
+    "일",
     "개월",
-    "개",
-    "번째",
-    "번",
-    "명",
-    "장",
-    "살",
-    "주일",
-    "주",
-    "달",
+    "월",
     "년",
-    "잔",
-    "병",
-    "곳",
-    "마리",
-    "대",
     "층",
+    "원",
     "쪽",
     "페이지",
-    "가지",
+    "주",
     "박",
-    "일",
-    "원",
 ];
 const KO_NATIVE_TENS: &[(&str, u64)] = &[
     ("스물", 20),
@@ -564,7 +611,8 @@ const KO_NATIVE_UNITS: &[(&str, u64)] = &[
     ("넷", 4),
     ("네", 4),
 ];
-/// Native forms that are also ordinary words; they count only before a counter.
+/// Native forms that are also ordinary words or noun prefixes (`세일`,
+/// `열대`, `네일`): they count only before a separate counter word (`세 시`).
 const KO_AMBIGUOUS: &[&str] = &["하나", "한", "두", "세", "네", "열", "스무"];
 fn word_at(hay: &str, term: &str) -> bool {
     hay.match_indices(term).any(|(at, _)| {
@@ -595,8 +643,10 @@ fn ko_native(t: &str) -> Option<(u64, &str, bool)> {
     let word = &t[..t.len() - rest.len()];
     (tens + unit > 0).then(|| (tens + unit, rest, KO_AMBIGUOUS.contains(&word)))
 }
-/// Sino-Korean numeral with at least one place unit (`십`, `삼십`, `이백오십`).
-fn ko_sino(t: &str) -> Option<(u64, &str)> {
+/// Sino-Korean numeral prefix: digits with place units (`삼십`, `이백오십`)
+/// or a single digit (`오`). Returns the value, the rest and whether the
+/// numeral is a single character (`오`, `천`), which needs a separate counter.
+fn ko_sino(t: &str) -> Option<(u64, &str, bool)> {
     let digit = |c: char| {
         "일이삼사오육칠팔구"
             .chars()
@@ -609,55 +659,55 @@ fn ko_sino(t: &str) -> Option<(u64, &str)> {
         '천' => Some(1000),
         _ => None,
     };
-    let (mut total, mut pending, mut used, mut units) = (0u64, None::<u64>, 0, 0);
+    let (mut total, mut pending, mut used, mut chars) = (0u64, None::<u64>, 0, 0);
     for c in t.chars() {
         if let Some(d) = digit(c).filter(|_| pending.is_none()) {
             pending = Some(d);
         } else if let Some(u) = unit(c) {
             total += pending.take().unwrap_or(1) * u;
-            units += 1;
         } else {
             break;
         }
         used += c.len_utf8();
+        chars += 1;
     }
-    if let Some(d) = pending {
-        // A trailing digit after a unit (`이백오`) belongs to the number;
-        // a lone digit (`이`, `삼`) is not a numeral here.
-        if units == 0 {
-            used -= c_len(t, used);
-        } else {
-            total += d;
-        }
-    }
-    (units > 0).then(|| (total, &t[used..]))
+    total += pending.unwrap_or(0);
+    (total > 0).then(|| (total, &t[used..], chars == 1))
 }
-fn c_len(t: &str, end: usize) -> usize {
-    t[..end].chars().next_back().map_or(0, char::len_utf8)
+/// `word` is exactly a counter, optionally followed by a particle.
+fn counter_word(word: &str, counters: &[&str]) -> bool {
+    counters.iter().any(|c| {
+        word.strip_prefix(c)
+            .is_some_and(|rest| KO_PARTICLES.contains(&rest))
+    })
 }
-fn ko_counter(rest: &str) -> bool {
-    KO_COUNTERS.iter().any(|c| rest.starts_with(c))
-}
-/// Values of Korean number expressions: a native or Sino-Korean numeral with
-/// an attached or following counter (`세 시`, `다섯 권`, `삼십 분`), or an
-/// unambiguous native numeral word (`다섯`, `스물두`). Like English "one",
-/// the value 1 (`한번`, `하나도`) is idiomatic and not counted.
+/// Values of Korean number expressions, conservatively: a numeral counts
+/// only before a counter of its own class (native `세 시`, `다섯 권`; Sino
+/// `삼십 분`, `오 분`) or as an unambiguous native word on its own (`다섯`).
+/// Ambiguous or single-character numerals need the counter as a separate
+/// word; `이` (also "this") and the idiomatic value 1 never count.
 fn ko_number_values(text: &str) -> Vec<u64> {
     let tokens = ko_tokens(text);
     let mut values = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
-        let next_counter = tokens.get(i + 1).is_some_and(|n| ko_counter(n));
-        if let Some((v, rest, ambiguous)) = ko_native(t)
-            && (ko_counter(rest)
-                || (rest.is_empty() && next_counter)
-                || (!ambiguous && KO_PARTICLES.contains(&rest)))
+        let next = tokens.get(i + 1).copied().unwrap_or("");
+        if let Some((v, rest, ambiguous)) = ko_native(t) {
+            let separate = rest.is_empty() && counter_word(next, KO_NATIVE_COUNTERS);
+            let attached = !ambiguous && !rest.is_empty() && counter_word(rest, KO_NATIVE_COUNTERS);
+            let alone = !ambiguous && KO_PARTICLES.contains(&rest) && !separate;
+            if separate || attached || alone {
+                values.push(v);
+                continue;
+            }
+        }
+        if let Some((v, rest, single)) = ko_sino(t)
+            && !t.starts_with('이')
         {
-            values.push(v);
-        } else if let Some((v, rest)) = ko_sino(t)
-            && *t != "만"
-            && (ko_counter(rest) || (rest.is_empty() && next_counter))
-        {
-            values.push(v);
+            let separate = rest.is_empty() && counter_word(next, KO_SINO_COUNTERS);
+            let attached = !single && !rest.is_empty() && counter_word(rest, KO_SINO_COUNTERS);
+            if separate || attached {
+                values.push(v);
+            }
         }
     }
     values.retain(|v| *v != 1);
@@ -665,20 +715,24 @@ fn ko_number_values(text: &str) -> Vec<u64> {
 }
 /// Digit integers, English number words and Korean number expressions.
 fn number_values(text: &str) -> Vec<u64> {
-    let lower = text.to_lowercase();
     let mut values = text
         .split(|c: char| !c.is_ascii_digit())
         .filter(|d| !d.is_empty() && d.len() <= 15)
         .filter_map(|d| d.parse::<u64>().ok())
         .collect::<Vec<_>>();
-    values.extend(
-        EN_NUMBER_TERMS
-            .iter()
-            .filter(|(w, _)| word_at(&lower, w))
-            .map(|(_, v)| *v),
-    );
+    values.extend(en_number_values(text).into_iter().filter(|v| *v != 1));
     values.extend(ko_number_values(text));
     values
+}
+/// Date literal and its components (`2026-11-14`, 2026, 11, 14) of a record
+/// timestamp or visit period; times of day are not evidence.
+fn stamp_evidence(stamp: &str) -> (String, Vec<u64>) {
+    let date = stamp.split('T').next().unwrap_or("");
+    let parts = date
+        .split('-')
+        .filter_map(|p| p.parse::<u64>().ok())
+        .collect::<Vec<_>>();
+    (date.to_owned(), parts)
 }
 fn ko_term_at(text: &str, term: &str) -> bool {
     let tokens = ko_tokens(text);
@@ -688,7 +742,7 @@ fn ko_term_at(text: &str, term: &str) -> bool {
         w[..head.len()] == *head
             && w[head.len()]
                 .strip_prefix(last)
-                .is_some_and(|rest| KO_PARTICLES.contains(&rest))
+                .is_some_and(|rest| KO_PARTICLES.contains(&rest) || KO_DATE_ENDINGS.contains(&rest))
     })
 }
 /// Whether `body` uses a date word of either language that `corpus` lacks.
@@ -697,9 +751,10 @@ fn ungrounded_date(body: &str, corpus: &str) -> bool {
     EN_DATE_TERMS
         .iter()
         .any(|t| word_at(&body, t) && !word_at(corpus, t))
-        || KO_DATE_TERMS
-            .iter()
-            .any(|t| ko_term_at(&body, t) && !ko_term_at(corpus, t))
+        || KO_DATE_TERMS.iter().any(|group| {
+            group.iter().any(|t| ko_term_at(&body, t))
+                && !group.iter().any(|t| ko_term_at(corpus, t))
+        })
 }
 fn record_places(record: &Record) -> impl Iterator<Item = &str> {
     record
@@ -913,13 +968,18 @@ pub fn validate_task_output(
                     )
                     .collect::<Vec<_>>()
                     .join("\n");
+                // Record timestamps and visit periods ground their date
+                // (`2026-11-14`) and its year, month and day values.
+                let stamp_dates = stamps.iter().map(|s| stamp_evidence(s)).collect::<Vec<_>>();
                 let literals = stamps
                     .iter()
                     .copied()
                     .chain([prose.as_str()])
                     .flat_map(numeric_literals)
+                    .chain(stamp_dates.iter().map(|(d, _)| d.as_str()))
                     .collect::<std::collections::BTreeSet<_>>();
-                let values = number_values(&prose);
+                let mut values = number_values(&prose);
+                values.extend(stamp_dates.iter().flat_map(|(_, v)| v.iter().copied()));
                 if numeric_literals(&item.body).iter().any(|n| {
                     !literals.contains(n)
                         && !(n.bytes().all(|b| b.is_ascii_digit())
