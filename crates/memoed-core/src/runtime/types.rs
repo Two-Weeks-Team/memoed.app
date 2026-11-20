@@ -105,6 +105,12 @@ pub struct RunSpec {
     /// input ref is the only target and no user-edit revision is bound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memo_targets: Vec<super::MemoTarget>,
+    /// Requester-owned idempotency key of one Goal (A3). A new request or a
+    /// recovery carrying the same key resumes the run bound to it through
+    /// `request_redelivered`; it never opens a fresh budget, deadline, lease
+    /// or W. A durable requester journal binds the key to one run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,6 +327,15 @@ pub enum RuntimeEvent {
         effect_id: String,
         success: bool,
     },
+    /// The requester re-sent the request bound to the run's `requestKey`.
+    /// Core resumes the existing run only when the whole bound identity
+    /// matches; any difference is `InvalidState`. `configuration`, when
+    /// present, is applied to `spec` exactly as `runtime_begin` does.
+    RequestRedelivered {
+        spec: Box<RunSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        configuration: Option<Box<super::RuntimeConfiguration>>,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -399,6 +414,30 @@ pub struct RunState {
     /// Contract class of the latest classified inference failure or veto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_error: Option<super::InferenceError>,
+    /// SDK outcomes Core received for its InvokeSdk effects (A3): the one
+    /// applied outcome, and at most one late outcome that arrived after
+    /// cancellation, expiry or an UNKNOWN result. A late outcome is kept
+    /// here and never applied; it changes no ledger count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdk_outcomes: Vec<SdkOutcomeRecord>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SdkOutcomeRecord {
+    pub effect_id: String,
+    /// SHA-256 of the received event JSON, so a redelivery is idempotent only
+    /// when every field, including the bound request identity, is equal.
+    pub event_sha256: String,
+    pub applied: bool,
+    pub observed_at_ms: u64,
+    pub provenance: Provenance,
+    pub observed_local: u16,
+    pub observed_cloud: u16,
+    pub verified_unused: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<SdkFailure>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_dispatch_verified: bool,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -667,6 +706,9 @@ pub enum RecoveryKind {
     Synchronize,
     Export,
     CommitArtifact,
+    /// An InvokeSdk interrupted by cancellation or expiry: its late outcome
+    /// is recorded once in `sdkOutcomes` and never applied.
+    InvokeSdk,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

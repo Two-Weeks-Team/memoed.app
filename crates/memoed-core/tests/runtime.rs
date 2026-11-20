@@ -4856,3 +4856,387 @@ fn i1_a_pre_a1_capture_reservation_accepts_its_previous_transcript_shape() {
     );
     assert_eq!(r["result"]["state"]["reason"], "invalid_task_output", "{r}");
 }
+
+// ---- A3: requester-owned RunState continuity across requests and restarts ----
+fn keyed_spec() -> Value {
+    let mut s = start_spec();
+    s["spec"]["requestKey"] = json!("goal-1");
+    s
+}
+/// The keyed text Goal with its first (plan) SDK call in flight.
+fn keyed_in_flight() -> Value {
+    let r = run(&keyed_spec());
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    )
+}
+/// The same Goal delivered again: a new run id and request time.
+fn redelivery() -> Value {
+    let mut spec = keyed_spec()["spec"].clone();
+    spec["runId"] = json!("run-2");
+    spec["nowMs"] = json!(1150);
+    spec["locale"] = json!("en");
+    spec
+}
+fn redeliver(state: &Value, spec: &Value, now: u64) -> Value {
+    advance(
+        state,
+        json!({"type":"request_redelivered","spec":spec}),
+        now,
+    )
+}
+/// Cancel the in-flight SDK call and settle its cleanup to `cancelled`.
+fn cancel_in_flight(r: &Value, now: u64) -> Value {
+    let c = advance(&r["result"]["state"], json!({"type":"cancel"}), now);
+    assert_eq!(c["result"]["effect"]["kind"], "cancel_operation", "{c}");
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        now + 10,
+    );
+    assert_eq!(c["result"]["effect"]["kind"], "release_reservation", "{c}");
+    let c = advance(
+        &c["result"]["state"],
+        json!({"type":"cleanup_finished","effectId":c["result"]["effect"]["id"],"success":true}),
+        now + 20,
+    );
+    assert_eq!(c["result"]["state"]["status"], "cancelled", "{c}");
+    c
+}
+#[test]
+fn a3_a_rerequest_or_recovery_cannot_reset_the_goal_budget_deadline_or_lease() {
+    let r = keyed_in_flight();
+    let plan = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    let s = &plan["result"]["state"];
+    assert_eq!(s["ledger"]["limit"], 2);
+    assert_eq!(s["ledger"]["committed"], 1);
+    // A readiness flag may differ between deliveries; the run keeps its spec.
+    let mut again = redelivery();
+    again["policies"][0]["host"]["userActivation"] = json!(true);
+    let resumed = redeliver(s, &again, 1400);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    let t = &resumed["result"]["state"];
+    assert_eq!(resumed["result"]["view"]["runId"], "run-1");
+    assert_eq!(resumed["result"]["view"]["remainingAttempts"], 1);
+    assert_eq!(t["ledger"], s["ledger"]);
+    assert_eq!(t["spec"], s["spec"], "deadline, stopAt and lease are fixed");
+    assert_eq!(t["reservations"], s["reservations"]);
+    assert_eq!(
+        resumed["result"]["effect"]["id"],
+        plan["result"]["effect"]["id"]
+    );
+    // The second step still spends the one Goal budget; cancelling it is
+    // UNKNOWN, and a further redelivery cannot refund or reopen anything.
+    let e = advance(
+        t,
+        json!({"type":"authority_refreshed","effectId":resumed["result"]["effect"]["id"]}),
+        1500,
+    );
+    assert_eq!(e["result"]["effect"]["kind"], "reserve_attempts", "{e}");
+    let e = advance(
+        &e["result"]["state"],
+        json!({"type":"reservation_committed","effectId":e["result"]["effect"]["id"],"receiptId":"reservation-2"}),
+        1600,
+    );
+    assert_eq!(e["result"]["effect"]["task"], "explain");
+    let c = cancel_in_flight(&e, 1700);
+    let cancelled = &c["result"]["state"];
+    assert_eq!(cancelled["ledger"]["unknown"], 1);
+    assert_eq!(c["result"]["view"]["remainingAttempts"], 0);
+    let again = redeliver(cancelled, &redelivery(), 1800);
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["result"]["view"]["remainingAttempts"], 0);
+    assert_eq!(again["result"]["state"]["ledger"], cancelled["ledger"]);
+    assert_eq!(again["result"]["view"]["status"], "cancelled");
+    assert!(again["result"]["effect"].is_null());
+}
+#[test]
+fn a3_a_redelivered_request_with_any_other_bound_identity_is_rejected() {
+    let r = keyed_in_flight();
+    let s = &r["result"]["state"];
+    let mismatches: [(&str, Value); 20] = [
+        ("/requestKey", json!("goal-2")),
+        ("/ownerId", json!("owner-2")),
+        ("/kind", json!("prepare")),
+        ("/locale", json!("ko")),
+        ("/lease/generation", json!(2)),
+        ("/lease/expiresAtMs", json!(70_000)),
+        ("/deadlineMs", json!(47_000)),
+        ("/stopAtMs", json!(91_000)),
+        ("/scope/digest", json!("digest-2")),
+        ("/scope/epoch", json!(5)),
+        ("/scope/sourceRevision", json!(8)),
+        ("/scope/cloudAi", json!(false)),
+        ("/inputText", json!("Find other saved references.")),
+        ("/inputRef", json!("query-2")),
+        ("/policies/0/mode", json!("only_in_cloud")),
+        ("/policies/0/transportId", json!("other-transport")),
+        ("/policies/0/host/sdkVersion", json!("13.4.0")),
+        (
+            "/policies/0/modelProfile/configDigest",
+            json!("other-config"),
+        ),
+        ("/policies/0/dispatchBound/maximum", json!(2)),
+        ("/policies/1/input/inputTokenUpperBound", json!(512)),
+    ];
+    for (path, value) in mismatches {
+        let mut spec = redelivery();
+        *spec.pointer_mut(path).unwrap_or_else(|| panic!("{path}")) = value;
+        let v = redeliver(s, &spec, 1300);
+        assert_eq!(v["error"]["code"], "invalid_state", "{path}: {v}");
+    }
+    let mut spec = redelivery();
+    spec["memoTargets"] = json!([{"targetRef":"memo-1","baseRevision":1}]);
+    assert_eq!(redeliver(s, &spec, 1300)["error"]["code"], "invalid_state");
+    let mut spec = redelivery();
+    spec.as_object_mut().unwrap().remove("requestKey");
+    assert_eq!(redeliver(s, &spec, 1300)["error"]["code"], "invalid_state");
+    // A run started without a requester key never matches a redelivery.
+    let unkeyed = in_flight();
+    let mut spec = start_spec()["spec"].clone();
+    spec["runId"] = json!("run-2");
+    assert_eq!(
+        redeliver(&unkeyed["result"]["state"], &spec, 1300)["error"]["code"],
+        "invalid_state"
+    );
+    // A returned SDK result is checked against the whole dispatched identity.
+    let c = cancel_in_flight(&r, 1300);
+    let late = success_event(&r, json!({"type":"plan","steps":[]}));
+    for (path, value) in [
+        ("/request/deadlineMs", json!(47_000)),
+        ("/request/locale", json!("ko")),
+        ("/request/sourceRevision", json!(8)),
+        ("/request/schemaId", json!("memoed.plan@0")),
+        ("/request/transportId", json!("other-transport")),
+        ("/request/sdkVersion", json!("13.4.0")),
+        ("/request/modelProfile/cloudModel", json!("other-model")),
+        ("/request/payload/sha256", json!("b".repeat(64))),
+        (
+            "/request/sourceVersions",
+            json!([{"sourceId":"s1","contentRevision":1,"rowRevision":1,"contentDigest":"d1","tombstoneGeneration":0}]),
+        ),
+        ("/request/epoch", json!(5)),
+        ("/request/mode", json!("only_in_cloud")),
+        (
+            "/request/media",
+            json!({"contextRef":"ctx-1","clockDomain":"clock-1","acquisitionStartMs":0,
+                "acquisitionEndMs":1,"audioSegments":[],"frames":[]}),
+        ),
+    ] {
+        let mut event = late.clone();
+        *event.pointer_mut(path).unwrap_or_else(|| panic!("{path}")) = value;
+        let v = advance(&c["result"]["state"], event, 1400);
+        assert_eq!(v["error"]["code"], "invalid_state", "{path}: {v}");
+    }
+}
+#[test]
+fn a3_a_late_callback_after_cancel_or_expiry_is_kept_and_never_applied() {
+    let r = keyed_in_flight();
+    let late = success_event(&r, json!({"type":"plan","steps":[]}));
+    // While the cancellation outbox is live the host journal keeps it.
+    let cancelling = advance(&r["result"]["state"], json!({"type":"cancel"}), 1300);
+    let held = advance(&cancelling["result"]["state"], late.clone(), 1310);
+    assert_eq!(held["ok"], true, "{held}");
+    assert_eq!(
+        held["result"]["state"]["revision"],
+        cancelling["result"]["state"]["revision"]
+    );
+    assert!(held["result"]["state"]["sdkOutcomes"].is_null());
+    let c = cancel_in_flight(&r, 1300);
+    let s = &c["result"]["state"];
+    let effect_id = &r["result"]["effect"]["id"];
+    assert_eq!(c["result"]["recoveryEffects"][0]["effectId"], *effect_id);
+    assert_eq!(c["result"]["recoveryEffects"][0]["kind"], "invoke_sdk");
+    // The late result claims a verified-unused attempt: never a refund.
+    let mut claim_unused = late.clone();
+    claim_unused["verifiedUnused"] = json!(1);
+    claim_unused["observedLocal"] = json!(0);
+    for event in [late.clone(), claim_unused] {
+        let kept = advance(s, event, 1400);
+        assert_eq!(kept["ok"], true, "{kept}");
+        let k = &kept["result"]["state"];
+        assert_eq!(k["status"], "cancelled");
+        assert_eq!(k["ledger"], s["ledger"], "UNKNOWN is never refunded");
+        assert_eq!(k["ledger"]["unknown"], 1);
+        assert_eq!(k["artifact"], s["artifact"]);
+        assert!(kept["result"]["view"]["artifact"].is_null());
+        assert_eq!(k["sdkOutcomes"].as_array().unwrap().len(), 1);
+        assert_eq!(k["sdkOutcomes"][0]["applied"], false);
+        assert_eq!(k["sdkOutcomes"][0]["effectId"], *effect_id);
+        assert!(kept["result"]["recoveryEffects"].is_null());
+        assert_usable(k, 1500, "late outcome kept");
+    }
+    let kept = advance(s, late.clone(), 1400);
+    let k = &kept["result"]["state"];
+    // The same late outcome again returns the recorded state; a different
+    // one for the same effect is rejected.
+    let same = advance(k, late.clone(), 1500);
+    assert_eq!(same["result"]["state"]["revision"], k["revision"]);
+    let other = advance(
+        k,
+        json!({"type":"sdk_failed","effectId":effect_id,"error":"network","noDispatchVerified":true}),
+        1500,
+    );
+    assert_eq!(other["error"]["code"], "invalid_state");
+    // Expiry: the permit lapses before the call is claimed.
+    let r = keyed_in_flight();
+    let mut q = input_admission_request(&r["result"]["state"], 12, 31_100);
+    q["operation"] = json!("runtime_prepare_effect");
+    q.as_object_mut().unwrap().remove("measurements");
+    let expired = run(&q);
+    assert_eq!(
+        expired["result"]["state"]["terminalAfterCleanup"],
+        "expired"
+    );
+    let mut e = expired;
+    while e["result"]["effect"]["kind"] != Value::Null {
+        e = advance(
+            &e["result"]["state"],
+            json!({"type":"cleanup_finished","effectId":e["result"]["effect"]["id"],"success":true}),
+            31_200,
+        );
+    }
+    assert_eq!(e["result"]["state"]["status"], "expired", "{e}");
+    let late = success_event(&r, json!({"type":"plan","steps":[]}));
+    let kept = advance(&e["result"]["state"], late, 31_300);
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert_eq!(kept["result"]["state"]["status"], "expired");
+    assert_eq!(kept["result"]["state"]["ledger"]["unknown"], 1);
+    assert_eq!(kept["result"]["state"]["ledger"]["committed"], 0);
+    assert_eq!(kept["result"]["state"]["sdkOutcomes"][0]["applied"], false);
+}
+#[test]
+fn a3_restart_restores_the_remaining_budget_and_unknown_consumption() {
+    let r = keyed_in_flight();
+    let plan = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    let e = advance(
+        &plan["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":plan["result"]["effect"]["id"]}),
+        1400,
+    );
+    let e = advance(
+        &e["result"]["state"],
+        json!({"type":"reservation_committed","effectId":e["result"]["effect"]["id"],"receiptId":"reservation-2"}),
+        1500,
+    );
+    let c = cancel_in_flight(&e, 1600);
+    // A process restart: the requester reloads its journaled checkpoint bytes.
+    let bytes = serde_json::to_string(&c["result"]["state"]).unwrap();
+    let saved: Value = serde_json::from_str(&bytes).unwrap();
+    let restored = core_op(&saved, "runtime_restore", 2000, None);
+    assert_eq!(restored["ok"], true, "{restored}");
+    let v = &restored["result"]["view"];
+    assert_eq!(v["remainingAttempts"], 0);
+    assert_eq!(v["ledger"]["committed"], 1);
+    assert_eq!(v["ledger"]["unknown"], 1);
+    assert_eq!(v["ledger"]["logicalCalls"], 2);
+    assert_eq!(v["status"], "cancelled");
+    assert_eq!(restored["result"]["state"]["spec"]["requestKey"], "goal-1");
+    assert_eq!(
+        restored["result"]["state"]["sdkOutcomes"][0]["applied"],
+        true
+    );
+    // The interrupted Explain call is the one effect whose late outcome the
+    // restarted host still applies from its journal; nothing re-executes.
+    assert_eq!(
+        restored["result"]["recoveryEffects"][0]["effectId"],
+        e["result"]["effect"]["id"]
+    );
+    assert!(restored["result"]["effect"].is_null());
+    // A tampered checkpoint cannot extend the single deadline in its outbox.
+    for (path, value) in [
+        ("/pending/deadlineMs", json!(47_000)),
+        ("/pending/stopAtMs", json!(91_000)),
+        ("/pending/request/deadlineMs", json!(47_000)),
+    ] {
+        let mut bad = e["result"]["state"].clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        let v = core_op(&bad, "runtime_restore", 1550, None);
+        assert_eq!(v["error"]["code"], "invalid_state", "{path}: {v}");
+    }
+    let mut stop_first = keyed_spec();
+    stop_first["spec"]["stopAtMs"] = json!(20_000);
+    let r = run(&stop_first);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"reservation-1"}),
+        1200,
+    );
+    assert_eq!(r["result"]["effect"]["deadlineMs"], 20_000);
+    assert_eq!(r["result"]["effect"]["request"]["deadlineMs"], 20_000);
+    // Checkpoints written before A3 restore with the new fields defaulted.
+    let doc = legacy_pending();
+    let legacy = &doc["textReserveAttempts"];
+    assert!(legacy["spec"].get("requestKey").is_none());
+    let restored = auth_op(legacy, "runtime_restore", 1200, None, false);
+    assert_eq!(restored["ok"], true, "{restored}");
+    assert!(restored["result"]["state"]["sdkOutcomes"].is_null());
+    assert!(
+        restored["result"]["state"]["spec"]
+            .get("requestKey")
+            .is_none()
+    );
+}
+#[test]
+fn a3_redelivery_restart_and_duplicate_outcomes_never_execute_or_apply_twice() {
+    let r = keyed_in_flight();
+    let s = &r["result"]["state"];
+    let invoke = &r["result"]["effect"];
+    // The same Goal again while its SDK call is claimed: the same outbox id,
+    // no new reservation, no second logical call.
+    let again = redeliver(s, &redelivery(), 1250);
+    assert_eq!(again["result"]["effect"]["id"], invoke["id"]);
+    assert_eq!(again["result"]["effect"]["kind"], "invoke_sdk");
+    assert_eq!(again["result"]["state"]["revision"], s["revision"]);
+    assert_eq!(again["result"]["state"]["ledger"]["logicalCalls"], 1);
+    assert_eq!(
+        again["result"]["state"]["reservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let restored = core_op(s, "runtime_restore", 1260, None);
+    assert_eq!(restored["result"]["effect"]["id"], invoke["id"]);
+    // The applied result redelivered returns the recorded state unchanged.
+    let success = success_event(&r, json!({"type":"plan","steps":[]}));
+    let applied = advance(s, success.clone(), 1300);
+    let a = &applied["result"]["state"];
+    assert_eq!(a["ledger"]["committed"], 1);
+    assert_eq!(a["sdkOutcomes"][0]["applied"], true);
+    let duplicate = advance(a, success.clone(), 1310);
+    assert_eq!(duplicate["ok"], true, "{duplicate}");
+    assert_eq!(duplicate["result"]["state"], *a);
+    assert!(duplicate["result"]["effect"].is_null());
+    // A different outcome for the applied effect is rejected, not applied.
+    let mut changed = success.clone();
+    changed["observation"]["traceId"] = json!("sdk-trace-2");
+    assert_eq!(advance(a, changed, 1310)["error"]["code"], "invalid_state");
+    let failed = json!({"type":"sdk_failed","effectId":invoke["id"],"error":"unknown","noDispatchVerified":false});
+    assert_eq!(advance(a, failed, 1310)["error"]["code"], "invalid_state");
+    // After a restart the next step is a new effect, never the old call.
+    let restarted = core_op(a, "runtime_restore", 1400, None);
+    assert_ne!(restarted["result"]["effect"]["id"], invoke["id"]);
+    assert_eq!(restarted["result"]["effect"]["kind"], "refresh_authority");
+    assert_eq!(restarted["result"]["state"]["ledger"]["logicalCalls"], 1);
+}

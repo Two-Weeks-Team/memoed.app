@@ -1,5 +1,8 @@
 //! Durable-host attestations settle accounting only. They never authorize replay.
-use super::{Authority, Reconciliation, ReservationIntent, ReservationRecord, RunState};
+use super::{
+    Authority, InferenceTrace, Provenance, Reconciliation, RequestIdentity, ReservationIntent,
+    ReservationRecord, RunState, RuntimeEvent, SdkFailure, SdkOutcomeRecord, TraceRequest,
+};
 use crate::{CoreResult, ErrorCode};
 impl RunState {
     pub(super) fn valid_reservations(&self) -> bool {
@@ -151,3 +154,201 @@ impl RunState {
         Ok(())
     }
 }
+/// How Core answers an SDK outcome whose effect is no longer the pending
+/// InvokeSdk (A3).
+pub(super) enum Redelivery {
+    /// The same outcome was already recorded, or the host journal keeps it
+    /// until the outbox is empty: return the recorded state unchanged.
+    Unchanged,
+    /// A late outcome after cancellation, expiry or an UNKNOWN result: keep
+    /// it in `sdk_outcomes`, never apply it and never refund UNKNOWN.
+    Late,
+}
+impl RunState {
+    /// The exact intent Core reserves for `q` (`ReserveAttempts`).
+    pub(super) fn intent_for(&self, q: &RequestIdentity) -> CoreResult<ReservationIntent> {
+        Ok(ReservationIntent {
+            run_id: q.run_id.clone(),
+            owner_id: self.spec.owner_id.clone(),
+            step_index: q.step_index,
+            task: q.task,
+            mode: q.mode,
+            lease_generation: q.lease_generation,
+            scope_digest: q.scope_digest.clone(),
+            epoch: q.epoch,
+            source_versions: q.source_versions.clone(),
+            sdk_version: q.sdk_version.clone(),
+            surface: q.surface,
+            model_profile_id: q.model_profile.id.clone(),
+            model_config_digest: q.model_profile.config_digest.clone(),
+            transport_id: q.transport_id.clone(),
+            payload_sha256: q.payload.sha256.clone(),
+            media_sha256: super::request::media_digest(&q.media)?,
+            deadline_ms: q.deadline_ms,
+            envelope: q.envelope.clone(),
+            local_api_unavailable: q.local_api_unavailable,
+        })
+    }
+    /// Whole bound identity of a returned request against what Core
+    /// dispatched: the trace (media, schema, mode, scope, epoch, locale,
+    /// source/base revisions, payload, deadline), the reservation intent
+    /// (source versions, transport, SDK, envelope) and the task's model
+    /// profile. Any difference rejects the outcome.
+    fn dispatched_identity_matches(&self, q: &RequestIdentity, trace: &InferenceTrace) -> bool {
+        TraceRequest::from(q) == trace.request
+            && self.intent_for(q).is_ok_and(|intent| {
+                self.reservations
+                    .iter()
+                    .any(|r| r.id == q.reservation_id && r.intent == intent)
+            })
+            && self.spec.policies.iter().any(|p| {
+                p.task == q.task
+                    && p.model_profile.as_ref() == Some(&q.model_profile)
+                    && p.transport_id == q.transport_id
+                    && p.host.surface == q.surface
+                    && p.host.sdk_version == q.sdk_version
+                    && p.input == q.envelope
+            })
+    }
+    /// Classify an SDK outcome for a non-pending effect. Only an effect Core
+    /// dispatched and charged UNKNOWN (interrupted, or failed UNKNOWN) can
+    /// gain one late outcome; a different redelivery of a definite outcome,
+    /// a second late outcome or a foreign effect is `InvalidState`.
+    pub(super) fn sdk_redelivery(
+        &self,
+        effect_id: &str,
+        sha256: &str,
+        request: Option<&RequestIdentity>,
+    ) -> CoreResult<Redelivery> {
+        let trace = self
+            .traces
+            .iter()
+            .rev()
+            .find(|t| t.request.effect_id == effect_id)
+            .ok_or(ErrorCode::InvalidState)?;
+        if request.is_some_and(|q| !self.dispatched_identity_matches(q, trace)) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        let records = self
+            .sdk_outcomes
+            .iter()
+            .filter(|o| o.effect_id == effect_id)
+            .collect::<Vec<_>>();
+        if records.iter().any(|o| o.event_sha256 == sha256) {
+            return Ok(Redelivery::Unchanged);
+        }
+        let charged_unknown = match records.as_slice() {
+            [] => {
+                trace.observation.is_none()
+                    && trace.error == Some(SdkFailure::Unknown)
+                    && trace.verified_unused == 0
+            }
+            [applied] => {
+                applied.applied
+                    && applied.error == Some(SdkFailure::Unknown)
+                    && !applied.no_dispatch_verified
+            }
+            _ => false,
+        };
+        if !charged_unknown {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        // Recording now would bump the revision under a live outbox id. The
+        // host journal keeps the outcome; Core records it once the outbox is
+        // empty (`recovery_effects`).
+        Ok(if self.pending.is_some() {
+            Redelivery::Unchanged
+        } else {
+            Redelivery::Late
+        })
+    }
+    /// Effects whose late outcome Core still records (`RecoveryKind::InvokeSdk`).
+    pub(super) fn late_sdk_effects(&self) -> Vec<String> {
+        if self.pending.is_some() {
+            return vec![];
+        }
+        let mut out = Vec::<String>::new();
+        for t in &self.traces {
+            let id = &t.request.effect_id;
+            if t.observation.is_none()
+                && t.error == Some(SdkFailure::Unknown)
+                && t.verified_unused == 0
+                && !self.sdk_outcomes.iter().any(|o| o.effect_id == *id)
+                && !out.contains(id)
+            {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+    pub(super) fn record_sdk_outcome(
+        &mut self,
+        event: &RuntimeEvent,
+        event_sha256: String,
+        applied: bool,
+        now: u64,
+    ) -> CoreResult<()> {
+        let record = match event {
+            RuntimeEvent::SdkCompleted {
+                effect_id,
+                provenance,
+                observed_local,
+                observed_cloud,
+                verified_unused,
+                ..
+            } => SdkOutcomeRecord {
+                effect_id: effect_id.clone(),
+                event_sha256,
+                applied,
+                observed_at_ms: now,
+                provenance: *provenance,
+                observed_local: *observed_local,
+                observed_cloud: *observed_cloud,
+                verified_unused: *verified_unused,
+                error: None,
+                no_dispatch_verified: false,
+            },
+            RuntimeEvent::SdkFailed {
+                effect_id,
+                error,
+                no_dispatch_verified,
+            } => SdkOutcomeRecord {
+                effect_id: effect_id.clone(),
+                event_sha256,
+                applied,
+                observed_at_ms: now,
+                provenance: Provenance::Unknown,
+                observed_local: 0,
+                observed_cloud: 0,
+                verified_unused: 0,
+                error: Some(*error),
+                no_dispatch_verified: *no_dispatch_verified,
+            },
+            _ => return Err(ErrorCode::InternalError.into()),
+        };
+        if self.sdk_outcomes.len() >= MAX_SDK_OUTCOMES {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        self.sdk_outcomes.push(record);
+        Ok(())
+    }
+    /// One applied and at most one late outcome per dispatched effect.
+    pub(super) fn valid_sdk_outcomes(&self) -> bool {
+        self.sdk_outcomes.len() <= MAX_SDK_OUTCOMES
+            && self.sdk_outcomes.iter().enumerate().all(|(i, o)| {
+                o.event_sha256.len() == 64
+                    && o.event_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                    && o.observed_at_ms <= self.last_now_ms
+                    && self
+                        .traces
+                        .iter()
+                        .any(|t| t.request.effect_id == o.effect_id)
+                    && !self.sdk_outcomes[..i].iter().any(|p| {
+                        p.effect_id == o.effect_id
+                            && (p.applied == o.applied || p.event_sha256 == o.event_sha256)
+                    })
+            })
+    }
+}
+/// Fourteen dispatches, each with one applied and one late outcome.
+const MAX_SDK_OUTCOMES: usize = 28;
