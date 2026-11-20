@@ -1,5 +1,6 @@
 package example.memoed
 
+import co.twoweeks.memoed.store.ContextWavResolution
 import co.twoweeks.memoed.store.PhotoOriginalResolution
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.SourceJournal
@@ -61,6 +62,12 @@ fun ProtectedStore.openVideoOriginal(access: String, card: String): VideoOrigina
 fun ProtectedStore.openTextOriginal(access: String, card: String): String = resolveTextOriginal(access, card, ::processStoreCore) {
     request, original -> MemoedCore.processOriginal(request.toByteArray(), original).decodeToString()
 }
+
+/** Open the acquired ContextSet WAV and interval selected by [searchSources]. */
+fun ProtectedStore.openContextWavOriginal(access: String, card: String): ContextWavResolution =
+    openContextWavOriginal(access, card, ::processStoreCore) { request, original ->
+        MemoedCore.processOriginal(request.toByteArray(), original).decodeToString()
+    }
 
 /** Open the admitted ContextSet observation selected by [searchSources]. */
 fun ProtectedStore.openContextEventOriginal(access: String, card: String): String =

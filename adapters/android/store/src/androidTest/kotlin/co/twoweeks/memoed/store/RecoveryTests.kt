@@ -104,7 +104,7 @@ class RecoveryTests : InstrumentationTestCase() {
         .bufferedReader().use { it.readText() })
 
     private fun prepareCollectionStore(store: ProtectedStore, id: String, domain: String, target: String,
-        wav: ByteArray? = null): Pair<Long, JSONObject> {
+        wav: ByteArray? = null, wavHandle: String = "protected-wav"): Pair<Long, JSONObject> {
         val spec = obj("runId" to id, "ownerId" to "owner-synthetic", "clockDomain" to domain,
             "pressedAtMs" to 1000, "stopAtMs" to 10000, "scopeDigest" to "fixture-input-only",
             "permissionEpoch" to 9, "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null),
@@ -155,7 +155,7 @@ class RecoveryTests : InstrumentationTestCase() {
             val timing = obj("rawClockDomain" to domain, "rawTicks" to "2075", "rawUnit" to "ms",
                 "mappingId" to "fixture-wav-map", "mappedClockDomain" to domain, "verified" to true,
                 "lowerMs" to 2075, "upperMs" to 2325)
-            val asset = obj("assetId" to "fixture-wav", "handle" to "protected-wav", "sha256" to hash(wav).uppercase(),
+            val asset = obj("assetId" to "fixture-wav", "handle" to wavHandle, "sha256" to hash(wav).uppercase(),
                 "bytes" to wav.size, "mimeType" to "audio/wav", "timing" to timing)
             change("advance", obj("type" to "audio_received", "startEffectId" to start, "asset" to asset))
         }
@@ -309,6 +309,104 @@ class RecoveryTests : InstrumentationTestCase() {
             assertTrue(store.stagedOriginal("protected-wav")!!.contentEquals(wav))
             assertTrue(File(store.root, "Media/${hash("protected-wav".encodeToByteArray())}.blob").delete())
             expect("CONTEXT_MEMBER_MISSING") { journal.loadOutcome(effectId, "store_context") }
+        }
+    }
+
+    private fun publishWavContext(store: ProtectedStore, id: String, wav: ByteArray): Pair<JSONObject, ByteArray> {
+        val generation = store.generation()
+        val journal = store.collectionJournal(id, generation)
+        val (revision, effect) = prepareCollectionStore(store, id, "fixture-context-clock", "fixture-window", wav, "$id-wav")
+        assertTrue(journal.claim(effect.getString("id"), revision))
+        val action: suspend () -> String = { store.storeContext(effect.toString(), id, generation, ::core, {}) { wav } }
+        var result: Result<String>? = null
+        action.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+        journal.recordOutcome(effect.toString(), checkNotNull(result).getOrThrow())
+        val manifest = effect.getJSONObject("manifest")
+        val timing = manifest.getJSONArray("audio").getJSONObject(0).getJSONObject("timing")
+        val active = manifest.getLong("activeAtMs")
+        val interval = obj("startMs" to timing.getLong("lowerMs") - active, "endMs" to timing.getLong("upperMs") - active)
+        return interval to effect.getString("manifestJson").encodeToByteArray()
+    }
+
+    private fun wavSource(store: ProtectedStore, id: String, raw: ByteArray, start: Long, end: Long): JSONObject {
+        val source = mediaSource(id, raw, "capture", "숙소 주차에 관한 합성 발언", obj("kind" to "audio", "startMs" to start, "endMs" to end))
+        source.put("original", JSONObject(store.contextOriginal(id)!!)).getJSONObject("content").put("method", "asr")
+        return source
+    }
+
+
+    private fun findWav(store: ProtectedStore, id: String): Pair<String, String> {
+        val search = JSONObject(store.searchSources(searchSpec("주차", id), ::core))
+        return search.getJSONObject("originalAccess").toString() to search.getJSONObject("result").getJSONArray("cards").getJSONObject(0).toString()
+    }
+
+    private fun assertWavUnavailable(opened: ContextWavResolution, status: String) {
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals(opened.response, status, result.getString("status"))
+        assertFalse(result.has("target")); assertNull(opened.original)
+    }
+
+    fun testProtectedContextWavOpensOnlyTheExactAcquiredInterval() = withCase { context ->
+        val wav = syntheticCollectionWav()
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val (interval, raw) = publishWavContext(store, "context-wav-exact", wav)
+            val start = interval.getLong("startMs"); val end = interval.getLong("endMs")
+            assertEquals(250L, end - start)
+            runMediaSource(store, wavSource(store, "context-wav-exact", raw, start, end), "ingest", raw)
+            val (access, card) = findWav(store, "context-wav-exact")
+            val opened = store.openContextWavOriginal(access, card, ::core, ::originalCore)
+            assertTrue(opened.response, JSONObject(opened.response).optBoolean("ok"))
+            val target = JSONObject(opened.response).getJSONObject("result").getJSONObject("target")
+            assertEquals("context_audio", target.getString("kind"))
+            assertEquals("fixture-context-clock", target.getString("clockDomain"))
+            assertEquals(start, target.getLong("startMs")); assertEquals(end, target.getLong("endMs"))
+            assertTrue(opened.original!!.contentEquals(wav))
+
+            for ((suffix, range) in listOf("gap" to (end to end + 250), "partial" to (start + 1 to end), "short" to (start to end - 1))) {
+                val other = "context-wav-$suffix"
+                val (_, otherRaw) = publishWavContext(store, other, wav)
+                runMediaSource(store, wavSource(store, other, otherRaw, range.first, range.second), "ingest", otherRaw)
+                val selection = findWav(store, other)
+                assertWavUnavailable(store.openContextWavOriginal(selection.first, selection.second, ::core, ::originalCore), "unverified_anchor")
+            }
+
+            // Ordinary staging of the same manifest and WAV does not acquire ContextSet provenance.
+            val ordinary = "ordinary-context-import"
+            val imported = JSONObject(raw.decodeToString()).put("contextId", ordinary)
+            imported.getJSONArray("audio").getJSONObject(0).put("handle", "ordinary-import-wav")
+            val importedRaw = imported.toString().encodeToByteArray()
+            store.putOriginal(ordinary, "ordinary-import-wav", wav)
+            val plain = mediaSource(ordinary, importedRaw, "capture", "숙소 주차에 관한 합성 발언", obj("kind" to "audio", "startMs" to start, "endMs" to end))
+            plain.getJSONObject("content").put("method", "asr")
+            runMediaSource(store, plain, "ingest", importedRaw)
+            assertNull(store.contextOriginal(ordinary))
+            val plainSelection = findWav(store, ordinary)
+            assertWavUnavailable(store.openContextWavOriginal(plainSelection.first, plainSelection.second, ::core, ::originalCore), "unverified_anchor")
+
+            assertWavUnavailable(store.openContextWavOriginal(JSONObject(access).put("generation", store.generation() + 1).toString(), card, ::core, ::originalCore), "stale")
+            assertWavUnavailable(store.openContextWavOriginal(JSONObject(access).put("ownerId", "foreign-owner").toString(), card, ::core, ::originalCore), "denied")
+
+            var released: ByteArray? = null
+            val raced = fixtureStore(context).use { writer ->
+                writer.recover(authority())
+                store.openContextWavOriginal(access, card, ::core) { request, bytes ->
+                    val response = originalCore(request, bytes)
+                    if (JSONObject(request).getString("operation") == "audio_gate") {
+                        released = bytes
+                        runMediaSource(writer, JSONObject(writer.source("context-wav-exact")!!), "correct_text", body = "정정한 합성 주차 발언")
+                    }
+                    response
+                }
+            }
+            assertWavUnavailable(raced, "stale")
+            assertTrue(released!!.all { it == 0.toByte() })
+            val corrected = findWav(store, "context-wav-exact")
+            assertEquals("user_correction", JSONObject(corrected.second).getString("matchOrigin"))
+            assertTrue(store.openContextWavOriginal(corrected.first, corrected.second, ::core, ::originalCore).original!!.contentEquals(wav))
+            runMediaSource(store, JSONObject(store.source("context-wav-exact")!!), "delete")
+            assertWavUnavailable(store.openContextWavOriginal(corrected.first, corrected.second, ::core, ::originalCore), "denied")
+            println("ANDROID_CONTEXT_WAV_OPEN api=${android.os.Build.VERSION.SDK_INT} exact [$start,$end) 4000 samples; gap/partial/short/ordinary/stale/denied/peer correction/delete PASS")
         }
     }
 

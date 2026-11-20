@@ -44,6 +44,10 @@ private const val MaxContextWavBytes = 1024 * 1024
 private const val GcmChunkBytes = 32 * 1024
 private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
+private const val ContextWavInspect = """{"schemaVersion":1,"operation":"audio_gate","wav":[]}"""
+
+/** The acquired WAV bytes are returned only with a verified `context_audio` target. */
+data class ContextWavResolution(val response: String, val original: ByteArray? = null)
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -775,6 +779,77 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 else originalStatus("unverified_anchor")
             } finally { raw.fill(0) }
         }
+    }
+
+    private data class SelectedContextWav(val manifest: OriginalMedia, val descriptor: JSONObject, val member: OriginalMedia,
+        val target: JSONObject, val bytes: ByteArray)
+
+    /** Open the acquired WAV selected by [searchSources] and its half-open ContextSet interval. Core selects the
+     * member from the authenticated manifest; the PCM sample count is checked between two protected snapshots so
+     * the SQLite writer lock is not held during audio validation. */
+    fun openContextWavOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String): ContextWavResolution {
+        val selection = parseOriginalRequest(access, card)
+        var selected: SelectedContextWav? = null
+        val first = withCurrentOriginal(selection, processCore, { it }) { current ->
+            selectContextWavLocked(selection, current, processOriginal).also { selected = it.second }.first
+        }
+        val chosen = selected ?: return ContextWavResolution(first)
+        var returned = false
+        try {
+            val audio = JSONObject(processOriginal(ContextWavInspect, chosen.bytes))
+            val duration = chosen.target.getLong("endMs") - chosen.target.getLong("startMs")
+            val verified = audio.opt("ok") == true && audio.optJSONObject("result")?.optLong("sampleCount", -1L) == duration * 16
+            var original: ByteArray? = null
+            val response = withCurrentOriginal(selection, processCore, { it }) { current ->
+                val marker = contextMarkerLocked(selection, current, "audio") ?: return@withCurrentOriginal originalStatus("unverified_anchor")
+                val manifest = contextMediaLocked(selection.id, marker, selection.generation)
+                val member = originalMediaLocked(selection.id, chosen.descriptor, selection.generation, MaxContextWavBytes)
+                when {
+                    manifest != chosen.manifest || member != chosen.member -> originalStatus("stale")
+                    !mediaFile(manifest.handle).isFile || !mediaFile(member.handle).isFile -> originalStatus("missing")
+                    !verified -> originalStatus("unverified_anchor")
+                    else -> {
+                        original = chosen.bytes
+                        obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to "local", "target" to chosen.target)).toString()
+                    }
+                }
+            }
+            returned = original != null
+            return ContextWavResolution(response, original)
+        } finally { if (!returned) chosen.bytes.fill(0) }
+    }
+
+    private fun contextMarkerLocked(selection: OriginalRequest, current: CurrentOriginal, anchorKind: String): JSONObject? {
+        val content = current.source.optJSONObject("content")
+        if (current.preflight.opt("status") != "verification_required" || current.source.opt("kind") != "capture" ||
+            content?.optJSONObject("anchor")?.opt("kind") != anchorKind) return null
+        val marker = collectionRow("context_manifest", selection.id, selection.id, selection.generation) ?: return null
+        requireStore(same(marker, current.source.getJSONObject("original")), "CONTEXT_BINDING_FAILED")
+        return marker
+    }
+
+    private fun selectContextWavLocked(selection: OriginalRequest, current: CurrentOriginal,
+        processOriginal: (String, ByteArray) -> String): Pair<String, SelectedContextWav?> {
+        val unverified = originalStatus("unverified_anchor") to null
+        val marker = contextMarkerLocked(selection, current, "audio") ?: return unverified
+        val manifest = contextMediaLocked(selection.id, marker, selection.generation)
+        if (!mediaFile(manifest.handle).isFile) return originalStatus("missing") to null
+        val raw = readOriginalLocked(selection.id, manifest)
+        val response = try { processOriginal(current.request.toString(), raw) } finally { raw.fill(0) }
+        val envelope = JSONObject(response)
+        if (envelope.opt("ok") != true) return response to null
+        val result = envelope.getJSONObject("result")
+        val target = result.optJSONObject("pendingTarget")
+        val length = result.optLong("bytes", -1L)
+        if (result.opt("status") != "context_member_required" || result.opt("mimeType") != "audio/wav" ||
+            target?.opt("kind") != "context_audio" || length !in 1..MaxContextWavBytes.toLong()) return unverified
+        // Core admits either hex case; the Store records lowercase digests.
+        val descriptor = obj("handle" to opaque(result.getString("handle")), "bytes" to length,
+            "sha256" to result.getString("sha256").lowercase())
+        val member = originalMediaLocked(selection.id, descriptor, selection.generation, MaxContextWavBytes)
+        if (!mediaFile(member.handle).isFile) return originalStatus("missing") to null
+        return "" to SelectedContextWav(manifest, descriptor, member, target, readOriginalLocked(selection.id, member))
     }
 
     private data class ContextWav(val handle: String, val bytes: Int, val sha: String)
