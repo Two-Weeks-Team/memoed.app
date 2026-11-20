@@ -13,6 +13,10 @@ swiftc -swift-version 6 -I "$output" -I adapters/swift/store/Sources/CSQLite "${
   -o "$output/apple-text-original"
 "$output/apple-text-original" target/store-vectors.json scripts/store/fixtures/portrait-exif6.jpg \
   scripts/store/fixtures/apple-video-pts.mp4 scripts/store/fixtures/apple-video-iso6.mp4 scripts/store/fixtures/video-pts-rounding.webm
+swiftc -swift-version 6 -I "$output" -I adapters/swift/store/Sources/CSQLite "${bridge[@]}" \
+  scripts/store/AppleContextStoreProbe.swift "$output/libMemoedStore.a" target/debug/libmemoed_native.a -lsqlite3 \
+  -o "$output/apple-context-store"
+"$output/apple-context-store" target/store-vectors.json
 for sdk in iphoneos iphonesimulator; do
   triple=arm64-apple-ios26.0
   if [[ "$sdk" == iphonesimulator ]]; then triple=arm64-apple-ios26.0-simulator; fi

@@ -43,6 +43,17 @@ struct Row: Codable {
     var nonce: Data; var ciphertext: Data
 }
 
+enum StorePayloadLimit {
+    case standard, capturedImage
+
+    var bytes: Int {
+        switch self {
+        case .standard: return 64 * 1024 * 1024
+        case .capturedImage: return 100 * 1024 * 1024
+        }
+    }
+}
+
 func readBoundedOriginalEnvelope(_ url: URL, maximumBytes: Int) throws -> Data {
     let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { throw StoreError.missingOriginal }
@@ -277,9 +288,10 @@ public final class ProtectedStore: @unchecked Sendable {
     private func identity(_ row: Row) throws -> Data {
         try bytes(["format":1,"keyVersion":row.keyVersion,"ownerId":ownerID,"kind":row.kind,"id":row.id,"sourceId":row.source,"rowRevision":row.revision,"generation":row.generation])
     }
-    func seal(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data) throws -> Row {
+    func seal(_ kind: String, _ id: String, source: String, revision: Int64, payload: Data,
+              limit: StorePayloadLimit = .standard) throws -> Row {
         try opaque(id); try opaque(source)
-        guard revision > 0, payload.count <= 64*1024*1024, let nonce = noncePool.popLast() else { throw StoreError.nonceExhausted }
+        guard revision > 0, payload.count <= limit.bytes, let nonce = noncePool.popLast() else { throw StoreError.nonceExhausted }
         var row = Row(kind:kind,id:id,source:source,revision:revision,generation:try generationLocked(),keyVersion:writeKeyVersion,nonce:nonce,ciphertext:Data())
         let box = try AES.GCM.seal(payload,using:keys.key(version:row.keyVersion,create:false),nonce:AES.GCM.Nonce(data:nonce),authenticating:identity(row))
         row.ciphertext = box.ciphertext + box.tag; return row
@@ -341,17 +353,17 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     func mediaURL(_ handle: String) -> URL { root.appendingPathComponent("Media").appendingPathComponent(hash(Data(handle.utf8)) + ".blob") }
-    func originalLocked(_ handle: String, generation: Int64? = nil, boundedVideoBytes: Int? = nil) throws -> Data? {
+    func originalLocked(_ handle: String, generation: Int64? = nil, boundedBytes: Int? = nil) throws -> Data? {
         guard let descriptor = try stored("media",handle) else { return nil }
         let encoded: Data
-        if let boundedVideoBytes {
-            encoded = try readBoundedOriginalEnvelope(mediaURL(handle), maximumBytes: sealedOriginalLimit(plaintextBytes: boundedVideoBytes))
+        if let boundedBytes {
+            encoded = try readBoundedOriginalEnvelope(mediaURL(handle), maximumBytes: sealedOriginalLimit(plaintextBytes: boundedBytes))
         } else {
             encoded = try Data(contentsOf: mediaURL(handle))
         }
         let file = try JSONDecoder().decode(Row.self, from: encoded)
         guard file.kind == "original",file.id == handle,file.source == descriptor.source else { throw StoreError.authentication }
-        if let boundedVideoBytes, file.ciphertext.count != boundedVideoBytes + 16 { throw StoreError.authentication }
+        if let boundedBytes, file.ciphertext.count != boundedBytes + 16 { throw StoreError.authentication }
         if let generation {
             guard descriptor.generation == generation, file.generation == generation,
                   file.revision == descriptor.revision else { throw StoreError.authentication }
@@ -359,14 +371,14 @@ public final class ProtectedStore: @unchecked Sendable {
         return try unseal(file)
     }
     public func stagedOriginal(handle: String) throws -> Data? { try snapshot { try opaque(handle); if let row = try stored("media",handle), try tombstoneLocked(row.source) != nil { throw StoreError.removed }; return try originalLocked(handle) } }
-    func stage(_ sourceID: String, _ handle: String, _ data: Data) throws {
+    func stage(_ sourceID: String, _ handle: String, _ data: Data, limit: StorePayloadLimit = .standard) throws {
         try opaque(sourceID); try opaque(handle); guard !data.isEmpty else { throw StoreError.invalidInput }
         if let source = try sourceLocked(sourceID), removed(source) { throw StoreError.removed }
         if try tombstoneLocked(sourceID) != nil { throw StoreError.removed }
         if let existing = try stored("media",handle) {
             guard existing.source == sourceID, try originalLocked(handle) == data else { throw StoreError.conflict }; return
         }
-        let row = try seal("original",handle,source:sourceID,revision:1,payload:data)
+        let row = try seal("original",handle,source:sourceID,revision:1,payload:data,limit:limit)
         let temporary = root.appendingPathComponent("Media").appendingPathComponent(UUID().uuidString + ".tmp")
         let fd = Darwin.open(temporary.path,O_WRONLY | O_CREAT | O_EXCL,0o600)
         guard fd >= 0 else { throw StoreError.missingOriginal }
@@ -400,10 +412,10 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     private func originalLocked(_ sourceID: String, source: Object, generation: Int64? = nil,
-                                boundedVideoBytes: Int? = nil) throws -> Data {
+                                boundedBytes: Int? = nil) throws -> Data {
         guard let original = source["original"] as? Object, original["availability"] as? String == "local",
               let handle = original["handle"] as? String, let row = try stored("media",handle), row.source == sourceID,
-              let data = try originalLocked(handle, generation: generation, boundedVideoBytes: boundedVideoBytes),
+              let data = try originalLocked(handle, generation: generation, boundedBytes: boundedBytes),
               hash(data) == original["sha256"] as? String,
               data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
         return data
@@ -639,7 +651,7 @@ public final class ProtectedStore: @unchecked Sendable {
     public func journal(runID: String, sourceID: String, generation: Int64) throws -> SourceJournal {
         try opaque(runID); try opaque(sourceID); return SourceJournal(store:self,runID:runID,sourceID:sourceID,generation:generation)
     }
-    private func requireProjectionReady() throws {
+    func requireProjectionReady() throws {
         guard ready, try meta("ready") == "1" else { throw StoreError.notReady }
     }
     private func searchableSourceLocked(_ id: String) throws -> Object? {
@@ -774,7 +786,7 @@ public final class ProtectedStore: @unchecked Sendable {
             case ("video_original_required", .video):
                 guard let original = source["original"] as? Object, let count = original["bytes"] as? Int,
                       (16...maxVideoOriginalBytes).contains(count) else { return try originalStatus("unverified_anchor") }
-                let raw = try originalLocked(sourceID, source: source, generation: current, boundedVideoBytes: count)
+                let raw = try originalLocked(sourceID, source: source, generation: current, boundedBytes: count)
                 return MediaOriginalResolution(response: preflight, original: raw)
             default:
                 return try originalStatus("unverified_anchor")
