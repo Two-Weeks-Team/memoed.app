@@ -588,6 +588,168 @@ class RecoveryTests : InstrumentationTestCase() {
         }
     }
 
+    private fun publishPngContext(store: ProtectedStore, id: String, png: ByteArray): Pair<JSONObject, ByteArray> {
+        val generation = store.generation()
+        val (revision, effect) = prepareCollectionStore(store, id, "fixture-context-clock", "fixture-window",
+            images = listOf(imageAsset("fixture-frame", "$id-png", png.size, hash(png).uppercase())))
+        val journal = store.collectionJournal(id, generation)
+        assertTrue(journal.claim(effect.getString("id"), revision))
+        journal.recordOutcome(effect.toString(), storeContextWith(store, effect, id, generation) { png })
+        val manifest = effect.getJSONObject("manifest")
+        val timing = manifest.getJSONArray("images").getJSONObject(0).getJSONObject("asset").getJSONObject("timing")
+        val active = manifest.getLong("activeAtMs")
+        val interval = obj("startMs" to timing.getLong("lowerMs") - active, "endMs" to timing.getLong("upperMs") - active)
+        return interval to effect.getString("manifestJson").encodeToByteArray()
+    }
+
+    private fun pngSource(store: ProtectedStore, id: String, raw: ByteArray, atMs: Long, frameSha256: String): JSONObject =
+        mediaSource(id, raw, "capture", "합성 화면 영역에 있는 기록", obj("kind" to "frame", "atMs" to atMs, "frameSha256" to frameSha256))
+            .put("original", JSONObject(store.contextOriginal(id)!!))
+
+    private fun findPng(store: ProtectedStore, id: String): Pair<String, String> {
+        val search = JSONObject(store.searchSources(searchSpec("화면", id), ::core))
+        assertEquals(search.toString(), "matches", search.getJSONObject("result").getString("status"))
+        return search.getJSONObject("originalAccess").toString() to search.getJSONObject("result").getJSONArray("cards").getJSONObject(0).toString()
+    }
+
+    private fun assertPngUnavailable(opened: ContextPngResolution, status: String, label: String = "") {
+        val result = JSONObject(opened.response).getJSONObject("result")
+        assertEquals(label + opened.response, status, result.getString("status"))
+        assertFalse(result.has("target")); assertNull(opened.original)
+    }
+
+    /** The 4x3 fixture with another IHDR width and a recomputed IHDR CRC. */
+    private fun ihdrWidthPng(png: ByteArray, width: Int): ByteArray = png.copyOf().also { bytes ->
+        ByteBuffer.wrap(bytes).putInt(16, width)
+        val crc = java.util.zip.CRC32().apply { update(bytes, 12, 17) }
+        ByteBuffer.wrap(bytes).putInt(29, crc.value.toInt())
+    }
+
+    /** Width 8193 exceeds only the edge bound. */
+    private fun oversizedEdgePng(png: ByteArray): ByteArray = ihdrWidthPng(png, 8193)
+
+    private fun pngChunk(type: String, data: ByteArray): ByteArray {
+        val chunk = ByteBuffer.allocate(12 + data.size).putInt(data.size).put(type.encodeToByteArray()).put(data)
+        val crc = java.util.zip.CRC32().apply { update(chunk.array(), 4, 4 + data.size) }
+        return chunk.putInt(crc.value.toInt()).array()
+    }
+
+    fun testContextPngNeedsTheWholeIhdrRasterInOneIdatRun() = withCase { _ ->
+        val png = screenPng()
+        val signature = png.copyOf(8)
+        val ihdr = png.copyOfRange(8, 33)
+        assertEquals("IDAT", png.copyOfRange(37, 41).decodeToString())
+        val data = png.copyOfRange(41, 41 + ByteBuffer.wrap(png).getInt(33))
+        val iend = png.copyOfRange(png.size - 12, png.size)
+        assertTrue(iend.copyOfRange(4, 8).decodeToString() == "IEND" && png.size == 41 + data.size + 4 + 12)
+        val selection = obj("kind" to "context_screen")
+        val first = pngChunk("IDAT", data.copyOf(10))
+        val rest = pngChunk("IDAT", data.copyOfRange(10, data.size))
+        // The fixture and the same zlib stream split across consecutive IDAT chunks hold the whole 4x3 raster.
+        for (accepted in listOf(png, signature + ihdr + first + rest + iend))
+            assertEquals("4x3", contextPngTarget(accepted, selection)?.getJSONObject("pixelRange")?.let { "${it.getInt("width")}x${it.getInt("height")}" })
+        val rejected = linkedMapOf(
+            // BitmapFactory fills the rows the IDAT stream does not contain.
+            "ihdr-8x3" to ihdrWidthPng(png, 8),
+            "data-after-iend" to png + pngChunk("meMo", ByteArray(4)),
+            "missing-idat" to signature + ihdr + iend,
+            "non-consecutive-idat" to signature + ihdr + first + pngChunk("meMo", ByteArray(4)) + rest + iend)
+        assertEquals(emptyList<String>(), rejected.filter { (_, bytes) -> contextPngTarget(bytes, selection) != null }.keys.toList())
+    }
+
+    fun testProtectedContextPngOpensOnlyTheExactAcquiredScreen() = withCase { context ->
+        val png = screenPng()
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val id = "context-png-exact"
+            val (interval, raw) = publishPngContext(store, id, png)
+            val start = interval.getLong("startMs")
+            assertEquals(2L, interval.getLong("endMs") - start)
+            runMediaSource(store, pngSource(store, id, raw, start, hash(png)), "ingest", raw)
+            val (access, card) = findPng(store, id)
+            val opened = store.openContextPngOriginal(access, card, ::core, ::originalCore)
+            assertTrue(opened.response, JSONObject(opened.response).optBoolean("ok"))
+            assertJson(obj("kind" to "context_screen", "assetId" to "fixture-frame", "targetId" to "fixture-window",
+                "clockDomain" to "fixture-context-clock", "acquiredStartMs" to start, "acquiredEndMs" to start + 2,
+                "selection" to obj("x" to 21, "y" to 33, "width" to 4, "height" to 3, "coordinateSpace" to "fixture-screen-px"),
+                "pixelRange" to obj("x" to 0, "y" to 0, "width" to 4, "height" to 3)),
+                JSONObject(opened.response).getJSONObject("result").getJSONObject("target"))
+            assertTrue(opened.original!!.contentEquals(png))
+
+            // Core rejects an interior time or another frame digest; the Store rejects incomplete or oversized PNGs.
+            val cases = listOf(Triple("interior", png, 1L), Triple("hash", png, 0L), Triple("truncated", png.copyOf(45), 0L),
+                Triple("missing-end", png.copyOf(png.size - 12), 0L), Triple("oversized-edge", oversizedEdgePng(png), 0L))
+            for ((suffix, bytes, shift) in cases) {
+                val other = "context-png-$suffix"
+                val (otherInterval, otherRaw) = publishPngContext(store, other, bytes)
+                val frame = if (suffix == "hash") "f".repeat(64) else hash(bytes)
+                runMediaSource(store, pngSource(store, other, otherRaw, otherInterval.getLong("startMs") + shift, frame), "ingest", otherRaw)
+                val selection = findPng(store, other)
+                var inspected: ByteArray? = null
+                val rejected = store.openContextPngOriginal(selection.first, selection.second, ::core, ::originalCore) { member, target ->
+                    inspected = member
+                    contextPngTarget(member, target)
+                }
+                assertPngUnavailable(rejected, "unverified_anchor", "$suffix: ")
+                // Core selects no member for an interior time or another digest; the Store zeroes each rejected PNG.
+                if (suffix == "interior" || suffix == "hash") assertNull(suffix, inspected)
+                else assertTrue(suffix, inspected!!.all { it == 0.toByte() })
+            }
+            assertPngUnavailable(store.openContextPngOriginal(JSONObject(access).put("generation", store.generation() + 1).toString(), card, ::core, ::originalCore), "stale")
+            assertPngUnavailable(store.openContextPngOriginal(JSONObject(access).put("ownerId", "foreign-owner").toString(), card, ::core, ::originalCore), "denied")
+
+            // Ordinary staging of the same manifest and PNG does not acquire ContextSet provenance.
+            val ordinary = "ordinary-screen-import"
+            val imported = JSONObject(raw.decodeToString()).put("contextId", ordinary)
+            imported.getJSONArray("images").getJSONObject(0).getJSONObject("asset").put("handle", "ordinary-import-png")
+            val importedRaw = imported.toString().encodeToByteArray()
+            store.putOriginal(ordinary, "ordinary-import-png", png)
+            runMediaSource(store, mediaSource(ordinary, importedRaw, "capture", "합성 화면 영역에 있는 기록",
+                obj("kind" to "frame", "atMs" to start, "frameSha256" to hash(png))), "ingest", importedRaw)
+            assertNull(store.contextOriginal(ordinary))
+            val plain = findPng(store, ordinary)
+            assertPngUnavailable(store.openContextPngOriginal(plain.first, plain.second, ::core, ::originalCore) { _, _ ->
+                fail("ordinary PNG reached original validation"); null }, "unverified_anchor")
+
+            // A member re-staged while the PNG is validated keeps the Source current but changes its Media identity.
+            var restaged: ByteArray? = null
+            val replaced = fixtureStore(context).use { writer ->
+                writer.recover(authority())
+                store.openContextPngOriginal(access, card, ::core, ::originalCore) { member, target ->
+                    restaged = member
+                    SQLiteDatabase.openDatabase(File(store.root, "main.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                        it.delete("records", "kind='media' AND id=?", arrayOf("$id-png"))
+                    }
+                    writer.putOriginal(id, "$id-png", png)
+                    contextPngTarget(member, target)
+                }
+            }
+            assertPngUnavailable(replaced, "stale")
+            assertTrue(restaged!!.all { it == 0.toByte() })
+            assertTrue(store.openContextPngOriginal(access, card, ::core, ::originalCore).original!!.contentEquals(png))
+
+            var released: ByteArray? = null
+            val raced = fixtureStore(context).use { writer ->
+                writer.recover(authority())
+                store.openContextPngOriginal(access, card, ::core, ::originalCore) { member, target ->
+                    val decoded = contextPngTarget(member, target)
+                    assertNotNull(decoded)
+                    released = member
+                    runMediaSource(writer, JSONObject(writer.source(id)!!), "correct_text", body = "정정한 합성 화면 기록")
+                    decoded
+                }
+            }
+            assertPngUnavailable(raced, "stale")
+            assertTrue(released!!.all { it == 0.toByte() })
+            val corrected = findPng(store, id)
+            assertEquals("user_correction", JSONObject(corrected.second).getString("matchOrigin"))
+            assertTrue(store.openContextPngOriginal(corrected.first, corrected.second, ::core, ::originalCore).original!!.contentEquals(png))
+            runMediaSource(store, JSONObject(store.source(id)!!), "delete")
+            assertPngUnavailable(store.openContextPngOriginal(corrected.first, corrected.second, ::core, ::originalCore), "denied")
+            println("ANDROID_CONTEXT_PNG_OPEN api=${android.os.Build.VERSION.SDK_INT} exact 4x3 screen at $start; interior time, frame digest, truncated, missing IEND, oversized edge, stale, denied, ordinary staging, re-staged member, peer correction and delete PASS")
+        }
+    }
+
     private fun photoFixture(): ByteArray = android.util.Base64.decode("""
         /9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgIC
         AgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoK
