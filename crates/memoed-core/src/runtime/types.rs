@@ -69,6 +69,10 @@ pub struct Authority {
     pub lease_generation: u64,
     pub server_sequence: u64,
     pub source_versions: Vec<SourceVersion>,
+    /// Current revision of each memo target of the run (D5). Required exactly
+    /// when the spec names memo targets; absent from other authorities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memo_targets: Vec<super::TargetRevision>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -96,6 +100,11 @@ pub struct RunSpec {
     pub include_vision: bool,
     #[serde(default)]
     pub media: Option<MediaInputs>,
+    /// Capture memo targets with the revision fixed when the run started
+    /// (`memo-draft@2` base revision, D5). Without targets the ContextSet
+    /// input ref is the only target and no user-edit revision is bound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memo_targets: Vec<super::MemoTarget>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,6 +392,13 @@ pub struct RunState {
     /// never supplies a fabricated local token count or authorizes generation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_input_unavailable: bool,
+    /// Latest memo target revisions Core accepted (D5). A later authority
+    /// below this value is a regression, not a new edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memo_target_observed: Vec<super::TargetRevision>,
+    /// Contract class of the latest classified inference failure or veto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_error: Option<super::InferenceError>,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -435,6 +451,17 @@ pub struct RequestIdentity {
     pub envelope: InputEnvelope,
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_api_unavailable: bool,
+    /// Versioned task schema id; also inside the hashed payload content.
+    /// Empty only in requests stored before schema ids existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub schema_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<super::Locale>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<u64>,
+    /// Memo target base revisions (D5); empty for other tasks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_revisions: Vec<super::MemoTarget>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -561,6 +588,14 @@ pub struct TraceRequest {
     pub dispatched_at_ms: u64,
     pub deadline_ms: u64,
     pub media: Option<MediaInputs>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub schema_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<super::Locale>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_revisions: Vec<super::MemoTarget>,
 }
 impl From<&RequestIdentity> for TraceRequest {
     fn from(r: &RequestIdentity) -> Self {
@@ -580,6 +615,10 @@ impl From<&RequestIdentity> for TraceRequest {
             dispatched_at_ms: r.dispatched_at_ms,
             deadline_ms: r.deadline_ms,
             media: r.media.clone(),
+            schema_id: r.schema_id.clone(),
+            locale: r.locale,
+            source_revision: r.source_revision,
+            base_revisions: r.base_revisions.clone(),
         }
     }
 }

@@ -25,7 +25,7 @@ fn policy(task: &str, out: u64) -> Value {
         "mode":"only_in_cloud","cloudAllowed":true,"localAllowed":true,"task":task,"features":[],"transportId":"web-fetch-single",
         "modelProfile":{"id":"synthetic-text-profile","cloudModel":"gemini-3.5-flash-lite","localModel":"chrome-managed",
             "configDigest":"config-1","evidenceId":"synthetic-model-contract","inputTokenLimit":4096,"outputTokenLimit":1024,
-            "modalities":["text"],"features":[]},
+            "modalities":["text"],"features":[],"languages":["ko","en"]},
         "input":{"inputTokenUpperBound":2048,"outputTokens":out,"imageCount":0,"audioMs":0,"videoMs":0,"documentCount":0,
             "serializedBytes":65536},
         "dispatchBound":{"maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-bound","binding":{"platform":"chrome",
@@ -963,7 +963,7 @@ fn memo_draft(body: &str) -> bool {
         revision: 1,
     }];
     let mut artifact = RuntimeArtifact::default();
-    let candidate: TaskOutput = serde_json::from_value(json!({"type":"memo","contextRef":"query-1","items":[{"targetRef":"query-1","body":body,"sources":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
+    let candidate: TaskOutput = serde_json::from_value(json!({"type":"memo","contextSetID":"query-1","items":[{"targetRefs":["query-1"],"body":body,"evidenceRefs":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
     validate_output(
         Task::Memo,
         candidate,

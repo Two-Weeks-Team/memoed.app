@@ -19,7 +19,7 @@ fn policy(task: &str, out: u64) -> Value {
         "mode":"only_in_cloud","cloudAllowed":true,"localAllowed":true,"task":task,"features":[],"transportId":"web-fetch-single",
         "modelProfile":{"id":"synthetic-text-profile","cloudModel":"gemini-3.5-flash-lite","localModel":"chrome-managed",
             "configDigest":"config-1","evidenceId":"synthetic-model-contract","inputTokenLimit":4096,"outputTokenLimit":1024,
-            "modalities":["text"],"features":[]},
+            "modalities":["text"],"features":[],"languages":["ko","en"]},
         "input":{"inputTokenUpperBound":2048,"outputTokens":out,"imageCount":0,"audioMs":0,"videoMs":0,"documentCount":0,
             "serializedBytes":65536},
         "dispatchBound":{"maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-bound","binding":{"platform":"chrome",

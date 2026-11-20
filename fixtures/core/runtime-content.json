@@ -190,7 +190,11 @@
         "text"
       ],
       "features": [],
-      "thinkingLevel": "MINIMAL"
+      "thinkingLevel": "MINIMAL",
+      "languages": [
+        "ko",
+        "en"
+      ]
     },
     "bounds": [
       {
