@@ -158,6 +158,11 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
    const sdk=await sdkModel();
    if(r.mode==='only_on_device'){
+    // Zero cloud traffic under ONLY_ON_DEVICE (CloudAI=false) is the port's own
+    // invariant, not only the injected localGuard's: without the ChromeAdapter
+    // the SDK really built (GenerativeModel.chromeAdapter), callCloudOrDevice
+    // sends the request to cloud. Refuse before generateContent.
+    if(sdk.chromeAdapter?.mode!==firebaseAi.InferenceMode.ONLY_ON_DEVICE)return fail('unsupported',true);
     // TOCTOU: the pinned ChromeAdapter.isAvailable lets ONLY_ON_DEVICE through
     // for "downloadable"/"downloading" and then LanguageModel.create can start
     // a download. Re-ask availability with the same locale-bound options right
@@ -165,8 +170,8 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
     // (PREFER needs no re-check: isAvailable itself requires "available" there.)
     const provider=(typeof window==='undefined'?globalThis:window).LanguageModel;
     if(typeof provider?.availability!=='function'||await provider.availability(localOptions)!=='available')return fail('unsupported',true);
-    // Non-dispatch is provable only through the adapter the SDK really built
-    // (GenerativeModel.chromeAdapter); without it the SDK goes to cloud.
+    // Non-dispatch is provable only through that adapter; derive it again so
+    // the proof never outlives a weakened guard above.
     localAdapter=sdk.chromeAdapter?.mode===firebaseAi.InferenceMode.ONLY_ON_DEVICE;
    }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);

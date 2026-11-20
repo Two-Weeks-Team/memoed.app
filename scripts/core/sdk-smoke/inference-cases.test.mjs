@@ -303,7 +303,8 @@ function begin(mode,{cloudAi=true,localApi=true,localReady=true,boundMode=mode}=
 }
 const plan='{"type":"plan","steps":[]}';
 function hybridSdk(source){
- return {...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>({totalTokens:12}),
+ // A browser-build model: the factory builds a ChromeAdapter when a provider exists.
+ return {...firebaseAi,getGenerativeModel:(_ai,p)=>({chromeAdapter:{mode:p.mode},countTokens:async()=>({totalTokens:12}),
   generateContent:async()=>({response:{inferenceSource:source,candidates:[{finishReason:'STOP'}],text:()=>plan}})})};
 }
 async function flightReceipts(h,requestedMode,source){

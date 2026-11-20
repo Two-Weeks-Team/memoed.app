@@ -189,7 +189,7 @@ test('local output uses an independently bound tokenizer observation and retains
   input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
   input.configuration.bounds=[{...input.configuration.bounds[0],mode:'only_on_device',cloudMaximum:0}];
   const h=flight(input),raw='{"type":"plan","steps":[]}'+ ' '.repeat(700);let measured=0,generated=0;
-  const sdk={...firebaseAi,getGenerativeModel:()=>({generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>raw}};}})};
+  const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>({chromeAdapter:{mode:p.mode},generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>raw}};}})};
   const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
    measureLocalOutput:async(request,text)=>{assert.equal(text,raw);assert.equal(request.payload.sha256,h.result.effect.request.payload.sha256);measured++;if(!available)throw new Error('MEASURE_UNAVAILABLE');return {totalTokens:8,contextWindow:9216};}});
   const event=await execute(h.result.effect);assert.equal(event.type,'sdk_returned');assert.equal(event.rawOutput,raw);
@@ -209,7 +209,7 @@ test('local-only profiles with no cloud model measure without AI initialization 
  const sdk={...firebaseAi,getGenerativeModel:(_ai,params)=>{
   constructed++;assert.equal(params.mode,firebaseAi.InferenceMode.ONLY_ON_DEVICE);
   if(!params.inCloudParams.model)throw new Error('NO_MODEL');
-  return {countTokens:async()=>{cloudCalls++;throw new Error('MUST_NOT_COUNT_CLOUD');},generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}};}};
+  return {chromeAdapter:{mode:params.mode},countTokens:async()=>{cloudCalls++;throw new Error('MUST_NOT_COUNT_CLOUD');},generateContent:async()=>{generated++;return {response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}};}};
  }};
  const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:async()=>{initialized++;return {};},sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
   measureLocalInput:async()=>{localMeasurements++;return {totalTokens:12};},measureLocalOutput:async()=>({totalTokens:8})});
@@ -242,7 +242,7 @@ test('local availability, measurement and generation options carry only the Core
    const h=localFlight(locale);assert.equal(h.result.effect.request.locale,locale);
    assert.equal((await measureChromeInput(h.result.effect.request)).totalTokens,5);
    const e=localFlight(locale,false).result.effect;let params;
-   const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>{params=p;return {generateContent:async()=>({response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}})};}};
+   const sdk={...firebaseAi,getGenerativeModel:(_ai,p)=>{params=p;return {chromeAdapter:{mode:p.mode},generateContent:async()=>({response:{inferenceSource:firebaseAi.InferenceSource.ON_DEVICE,text:()=>'{"type":"plan","steps":[]}'}})};}};
    const execute=createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,measureLocalOutput:async()=>({totalTokens:3})});
    assert.equal((await execute(e)).type,'sdk_returned');seen.push(params.onDeviceParams.createOptions);
    assert.equal(seen.length,4);// measure availability+create, invoke re-check, SDK createOptions
@@ -333,30 +333,47 @@ test('a real SDK local refusal is unsupported with no UNKNOWN attempt',async()=>
   transition(h,{...event,effectId:h.result.effect.id},1200);assert.equal(h.result.state.ledger.unknown,1);
  }finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
 });
-// Review reproduction with the real pinned node-build SDK (no chromeAdapterFactory,
-// so no ChromeAdapter): ONLY_ON_DEVICE reaches cloud fetch and the SDK throws
-// 'unsupported' while mapping a videoMetadata response. That is after a dispatch.
-test('non-dispatch comes from the adapter the SDK built, not from globals',async()=>{
+// Review reproduction with the real pinned node-build SDK, which registers no
+// chromeAdapterFactory and so builds no ChromeAdapter. A videoMetadata response
+// makes the SDK throw 'unsupported' after a cloud fetch.
+async function nodeBuildRun(effect,{localGuard=async()=>true}={}){
  const {initializeApp,deleteApp}=await import('firebase/app');
- const app=initializeApp({apiKey:'synthetic-key',projectId:'synthetic-project',appId:'1:1:web:synthetic'},'memoed-node-build-'+Date.now());
- const fetchDescriptor=Object.getOwnPropertyDescriptor(globalThis,'fetch');let fetches=0,built;
+ const app=initializeApp({apiKey:'synthetic-key',projectId:'synthetic-project',appId:'1:1:web:synthetic'},'memoed-node-build-'+Date.now()+Math.random());
+ const fetchDescriptor=Object.getOwnPropertyDescriptor(globalThis,'fetch');let fetches=0,built,sessions=0,prompts=0;
  globalThis.fetch=async()=>{fetches++;return new Response(JSON.stringify({candidates:[{index:0,finishReason:'STOP',
   content:{role:'model',parts:[{text:'{}',videoMetadata:{startOffset:'0s',endOffset:'1s'}}]}}]}),{status:200,headers:{'content-type':'application/json'}});};
+ // A provider global that availability says is ready, but the SDK builds no adapter.
+ globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'available',
+  create:async()=>{sessions++;return {prompt:async()=>{prompts++;return '';},destroy(){}};}});
  const sdk={...firebaseAi,getGenerativeModel:(...args)=>built=firebaseAi.getGenerativeModel(...args)};
- const run=()=>createFirebaseSdkPort({firebaseAi:sdk,sdkVersion:'13.3.0',clock:()=>1200,localGuard:async()=>true,
-  createAi:()=>firebaseAi.getAI(app,{backend:new firebaseAi.GoogleAIBackend()})})(localFlight('en',false).result.effect);
  try{
-  // A provider global that availability says is ready, but the SDK built no adapter.
-  globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=> 'available'});
-  const event=await run();
-  assert.equal(built.chromeAdapter,undefined);assert.ok(fetches>=1);
-  assert.equal(event.type,'sdk_failed');assert.equal(event.error,'unsupported');assert.equal(event.noDispatchVerified,false);
-  // A null provider never reaches the SDK: the pre-generation re-check refuses.
-  globalThis.LanguageModel=null;fetches=0;
-  const refused=await run();assert.equal(refused.error,'unsupported');assert.equal(refused.noDispatchVerified,true);assert.equal(fetches,0);
+  const event=await createFirebaseSdkPort({firebaseAi:sdk,sdkVersion:'13.3.0',clock:()=>1200,localGuard,
+   createAi:()=>firebaseAi.getAI(app,{backend:new firebaseAi.GoogleAIBackend()})})(effect);
+  return {event,fetches,sessions,prompts,adapter:built?.chromeAdapter};
  }finally{
   delete globalThis.LanguageModel;
   if(fetchDescriptor)Object.defineProperty(globalThis,'fetch',fetchDescriptor);else delete globalThis.fetch;
   await deleteApp(app);
+ }
+}
+test('ONLY_ON_DEVICE without the SDK-built ChromeAdapter is refused before any cloud traffic',async()=>{
+ const o=await nodeBuildRun(localFlight('en',false).result.effect);
+ assert.equal(o.adapter,undefined);
+ assert.deepEqual({fetches:o.fetches,sessions:o.sessions,prompts:o.prompts},{fetches:0,sessions:0,prompts:0});
+ assert.equal(o.event.type,'sdk_failed');assert.equal(o.event.error,'unsupported');assert.equal(o.event.noDispatchVerified,true);
+});
+function preferOnDeviceFlight(){
+ const input=structuredClone(fixture);input.configuration.mode='prefer_on_device';input.configuration.localAllowed=true;
+ Object.assign(input.configuration.host,{localApi:true,localReady:true,userActivation:true,noCloudGuardVerified:true});
+ input.configuration.modelProfile.localModel='chrome-managed';input.configuration.modelProfile.thinkingLevel=null;
+ input.configuration.bounds=[{...input.configuration.bounds[0],mode:'prefer_on_device'}];
+ return flight(input);
+}
+test('a cloud-allowed route never verifies non-dispatch from an unsupported thrown after a cloud response',async()=>{
+ for(const e of [effect(),preferOnDeviceFlight().result.effect]){
+  assert.ok(['only_in_cloud','prefer_on_device'].includes(e.request.mode));
+  const o=await nodeBuildRun(e);
+  assert.equal(o.adapter,undefined);assert.ok(o.fetches>=1,e.request.mode);
+  assert.equal(o.event.type,'sdk_failed');assert.equal(o.event.error,'unsupported');assert.equal(o.event.noDispatchVerified,false,e.request.mode);
  }
 });
