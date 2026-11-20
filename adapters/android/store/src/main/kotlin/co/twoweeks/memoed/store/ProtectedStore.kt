@@ -270,28 +270,36 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         canonical(obj("ownerId" to ownerId,"sourceId" to sourceId,"rowRevision" to (marker?.getLong("rowRevision") ?: source?.getLong("rowRevision") ?: 0),"contentRevision" to (marker?.getLong("contentRevision") ?: source?.getLong("contentRevision") ?: 0),"sourceEpoch" to (marker?.getLong("sourceEpoch") ?: source?.getLong("sourceEpoch") ?: missingEpoch),"deleted" to (marker!=null||(source?.let(::removed) ?: false)),"observedAtMs" to nowMs))
     }
     private fun mediaFile(handle: String) = File(media,hash(handle.toByteArray())+".blob")
-    private class SealedEnvelope(val row: JSONObject,val ciphertext: ByteArray)
-    /** Original files are org.json envelopes whose ciphertext member holds Base64, with optional
-     * escaped slashes. The member is decoded from bytes so a large original never becomes a JSON
-     * string. The remaining small members still parse as JSON. Opaque IDs cannot contain quotes,
-     * so the key occurs only once. */
+    private class SealedEnvelope(val row: JSONObject,private val bytes: ByteArray,private val offset: Int,private val length: Int,private val valid: Boolean) {
+        /** Decoded only after the caller checked the identity members. */
+        fun ciphertext(): ByteArray {
+            requireStore(valid,"PAYLOAD_AUTHENTICATION_FAILED")
+            return try { Base64.decode(bytes,offset,length,Base64.NO_WRAP) } catch(_: IllegalArgumentException) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
+        }
+    }
+    /** Original files are org.json envelopes whose last member is the Base64 ciphertext, with
+     * optional escaped slashes. That member is unescaped in place and decoded from bytes, so a
+     * large original never becomes a JSON string, and the remaining small members still parse as
+     * JSON. The member must directly follow a comma and end the file. Opaque IDs cannot contain
+     * quotes, so the key occurs only once. */
     private fun envelope(bytes: ByteArray): SealedEnvelope {
         val start=indexOf(bytes,CiphertextMember,0)
-        requireStore(start>=0&&indexOf(bytes,CiphertextMember,start+1)<0,"ORIGINAL_INTEGRITY_FAILED")
-        val valueStart=start+CiphertextMember.size;val encoded=ByteArray(bytes.size-valueStart);var length=0;var i=valueStart
+        requireStore(start>0&&bytes[start-1].toInt()==','.code&&indexOf(bytes,CiphertextMember,start+1)<0,"ORIGINAL_INTEGRITY_FAILED")
+        val valueStart=start+CiphertextMember.size;var length=0;var i=valueStart;var valid=true
         while(true) {
             requireStore(i<bytes.size,"ORIGINAL_INTEGRITY_FAILED")
             val b=bytes[i].toInt()
             if(b=='"'.code) break
-            if(b=='\\'.code) { requireStore(i+1<bytes.size&&bytes[i+1].toInt()=='/'.code,"PAYLOAD_AUTHENTICATION_FAILED");encoded[length++]='/'.code.toByte();i+=2;continue }
-            requireStore(b in 'A'.code..'Z'.code||b in 'a'.code..'z'.code||b in '0'.code..'9'.code||b=='+'.code||b=='/'.code||b=='='.code,"PAYLOAD_AUTHENTICATION_FAILED")
-            encoded[length++]=b.toByte();i++
+            // The write index never passes the read index, so unescaping in place is safe.
+            if(b=='\\'.code&&i+1<bytes.size&&bytes[i+1].toInt()=='/'.code) { bytes[valueStart+length++]='/'.code.toByte();i+=2;continue }
+            valid=valid&&(b in 'A'.code..'Z'.code||b in 'a'.code..'z'.code||b in '0'.code..'9'.code||b=='+'.code||b=='/'.code||b=='='.code)
+            bytes[valueStart+length++]=b.toByte();i++
         }
-        val members=ByteArray(valueStart+bytes.size-i);bytes.copyInto(members,0,0,valueStart);bytes.copyInto(members,valueStart,i,bytes.size)
-        val row=JSONObject(members.decodeToString(throwOnInvalidSequence=true))
+        requireStore(i==bytes.size-2&&bytes[i+1].toInt()=='}'.code,"ORIGINAL_INTEGRITY_FAILED")
+        val members=ByteArray(valueStart+2);bytes.copyInto(members,0,0,valueStart);members[valueStart]='"'.code.toByte();members[valueStart+1]='}'.code.toByte()
+        val row=try { JSONObject(members.decodeToString(throwOnInvalidSequence=true)) } catch(_: Exception) { throw StoreException("ORIGINAL_INTEGRITY_FAILED") }
         requireStore(row.opt("ciphertext")=="","ORIGINAL_INTEGRITY_FAILED")
-        val ciphertext=try { Base64.decode(encoded,0,length,Base64.NO_WRAP) } catch(_: IllegalArgumentException) { throw StoreException("PAYLOAD_AUTHENTICATION_FAILED") }
-        return SealedEnvelope(row,ciphertext)
+        return SealedEnvelope(row,bytes,valueStart,length,valid)
     }
     private fun indexOf(bytes: ByteArray,needle: ByteArray,from: Int): Int {
         outer@ for(i in from..bytes.size-needle.size) { for(j in needle.indices) if(bytes[i+j]!=needle[j]) continue@outer;return i }
@@ -308,7 +316,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private fun originalLocked(handle: String): ByteArray? {
         val descriptor=stored("media",handle) ?: return null
         val sealed=envelope(mediaFile(handle).readBytes());val row=sealed.row
-        requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row) { sealed.ciphertext }
+        requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row,sealed::ciphertext)
     }
     private fun stage(sourceId: String,handle: String,bytes: ByteArray) {
         opaque(sourceId);opaque(handle);requireStore(bytes.isNotEmpty(),"INVALID_ORIGINAL")
@@ -671,7 +679,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val row = opened.row
         requireStore(row.getString("kind") == "original" && row.getString("id") == media.handle && row.getString("sourceId") == sourceId &&
             row.getLong("generation") == media.generation && row.getLong("rowRevision") == media.revision, "FOREIGN_ORIGINAL")
-        val raw = unseal(row) { opened.ciphertext }
+        val raw = unseal(row, opened::ciphertext)
         if (raw.size != media.bytes || hash(raw) != media.sha) {
             raw.fill(0)
             throw StoreException("ORIGINAL_INTEGRITY_FAILED")
