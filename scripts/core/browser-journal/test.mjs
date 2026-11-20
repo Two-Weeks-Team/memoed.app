@@ -48,6 +48,26 @@ document.querySelector('#run').onclick=async()=>{
   check('foreign owner state rejected',rejected);
   rejected=false;try{await first.claim('foreign-run:1',1);}catch{rejected=true;}
   check('foreign run claim rejected',rejected);
+  // A3: one requester key binds one run; a new run for the same Goal cannot commit.
+  const keyed=runId=>({state:{revision:1,spec:{ownerId:settings.ownerId,runId,requestKey:'synthetic-goal-key'},pending:{id:runId+':1',kind:'refresh_authority'}},view:{status:'awaiting_authority'},effect:{id:runId+':1',kind:'refresh_authority'}});
+  const goalA=await open({runId:'synthetic-goal-a'}),goalB=await open({runId:'synthetic-goal-b'});
+  const racers=await Promise.all([goalA.commit(0,keyed('synthetic-goal-a')),goalB.commit(0,keyed('synthetic-goal-b'))]);
+  check('concurrent first commits bind one requester key to exactly one run',racers.filter(Boolean).length===1);
+  const owner=racers[0]?'synthetic-goal-a':'synthetic-goal-b',loser=racers[0]?goalB:goalA;
+  check('the losing run has no state and no fresh budget',await loser.load(racers[0]?'synthetic-goal-b':'synthetic-goal-a')===null);
+  check('either run journal resolves the key to the bound run',await goalA.requestRun('synthetic-goal-key')===owner&&await goalB.requestRun('synthetic-goal-key')===owner);
+  check('a later commit of the bound run keeps its binding',await (racers[0]?goalA:goalB).commit(1,{...keyed(owner),state:{...keyed(owner).state,revision:2}})===true);
+  check('another owner does not see the binding',await (await open({ownerId:'other-owner',runId:'synthetic-goal-c'})).requestRun('synthetic-goal-key')===null);
+  // A3: an SDK effect claimed by an earlier document without an outcome is UNKNOWN, once.
+  const sdk={state:{revision:1,spec:{ownerId:settings.ownerId,runId:'synthetic-sdk'},pending:{id:'synthetic-sdk:1',kind:'invoke_sdk'}},view:{status:'in_flight'},effect:{id:'synthetic-sdk:1',kind:'invoke_sdk'}};
+  const before=await open({runId:'synthetic-sdk'});await before.commit(0,sdk);
+  check('the earlier document claims the SDK effect',await before.claim('synthetic-sdk:1',1)===true);
+  check('its own live claim is not reported UNKNOWN',await before.loadOutcome('synthetic-sdk:1','invoke_sdk')===null);
+  const after=await open({runId:'synthetic-sdk'});
+  const unknown=await after.loadOutcome('synthetic-sdk:1','invoke_sdk');
+  check('a restarted document receives UNKNOWN instead of re-running the claimed call',unknown?.type==='sdk_failed'&&unknown.error==='unknown'&&unknown.noDispatchVerified===false&&await after.claim('synthetic-sdk:1',1)===false);
+  check('UNKNOWN is recorded durably once',JSON.stringify(await (await open({runId:'synthetic-sdk'})).loadOutcome('synthetic-sdk:1','invoke_sdk'))===JSON.stringify(unknown)&&(await after.outcomes()).length===1);
+  check('a non-SDK claimed effect is not given a fabricated outcome',await (await open()).loadOutcome('synthetic-run:3','cancel_operation')===null);
   // Inspect only this test's own database to establish ciphertext/tamper evidence.
   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(database);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
   connection=db;
@@ -57,7 +77,11 @@ document.querySelector('#run').onclick=async()=>{
   const key=await read('keys',settings.ownerId);check('AES key is nonextractable',key.extractable===false&&key.algorithm.name==='AES-GCM');
   row.envelope.ciphertext=new Uint8Array(row.envelope.ciphertext).map((v,i)=>i===0?v^1:v).buffer;
   await new Promise((resolve,reject)=>{const t=db.transaction('runs','readwrite');t.objectStore('runs').put(row,[settings.ownerId,settings.runId]);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
-  rejected=false;try{await first.load(settings.runId);}catch{rejected=true;}check('tampered ciphertext is rejected',rejected);db.close();
+  rejected=false;try{await first.load(settings.runId);}catch{rejected=true;}check('tampered ciphertext is rejected',rejected);
+  const binding=await read('requests',[settings.ownerId,'synthetic-goal-key']);
+  check('the requester binding is ciphertext bound to its key',binding.envelope?.ciphertext instanceof ArrayBuffer);
+  await new Promise((resolve,reject)=>{const t=db.transaction('requests','readwrite');t.objectStore('requests').put({...binding,runId:'synthetic-goal-x'},[settings.ownerId,'synthetic-goal-key']);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+  rejected=false;try{await first.requestRun('synthetic-goal-key');}catch{rejected=true;}check('a rewritten requester binding is rejected',rejected);db.close();
   report={status:'PASS',checks,providerCalls:0,authority:'not tested; local storage only'};
  }catch(error){report={status:'FAIL',error:String(error),checks};}
  report=await finishProof(report,async()=>{connection?.close();for(const j of journals)j.close();await new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase(database);r.onsuccess=resolve;r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('test cleanup blocked'));});});

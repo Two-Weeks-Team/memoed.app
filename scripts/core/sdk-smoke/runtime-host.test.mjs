@@ -5,12 +5,31 @@ import {createMemoedRuntime} from '../../../adapters/web/runtime.mjs';
 const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-begin.json',import.meta.url),'utf8'));
 const cli = fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
 const core = request => JSON.parse(execFileSync(cli,{input:JSON.stringify(request),timeout:5000,maxBuffer:4194304}));
-function journal() {
- const claims=new Set(),outcomes=[];let saved=null;
- return {outcomes,load:async()=>structuredClone(saved),
-  loadOutcome:async(id,kind)=>structuredClone(outcomes.find(row=>row.effect.id===id&&row.effect.kind===kind)?.event??null),
-  commit:async(expected,result)=>{if((saved?.state.revision??0)!==expected)return false;saved=structuredClone(result);return true;},
-  claim:async(id,expected)=>{if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);return true;},
+/** Durable rows shared by journal instances (documents/processes) of one run. */
+function storage(requests=new Map()) {return {claims:new Set(),outcomes:[],saved:null,requests};}
+/** The adapters/web/indexeddb-journal.mjs contract, in memory: the first
+ * commit binds `spec.requestKey` to the run, and a pending SDK effect claimed
+ * by another instance without an outcome is recorded and returned as UNKNOWN. */
+function journal(store=storage()) {
+ const {claims,outcomes,requests}=store,own=new Set();
+ const unknown={invoke_sdk:id=>({type:'sdk_failed',effectId:id,error:'unknown',noDispatchVerified:false}),
+  measure_input:id=>({type:'input_measurement_failed',effectId:id,error:'unknown'})};
+ return {outcomes,store,load:async()=>structuredClone(store.saved),
+  loadOutcome:async(id,kind)=>{
+   const recorded=outcomes.findLast(row=>row.effect.id===id&&row.effect.kind===kind);
+   if(recorded||outcomes.some(row=>row.effect.id===id))return structuredClone(recorded?.event??null);
+   const pending=store.saved?.state.pending;
+   if(!unknown[kind]||own.has(id)||!claims.has(id)||pending?.id!==id||pending.kind!==kind)return null;
+   const event=unknown[kind](id);outcomes.push({effect:structuredClone(pending),event});return structuredClone(event);
+  },
+  commit:async(expected,result)=>{
+   if((store.saved?.state.revision??0)!==expected)return false;
+   const key=result.state.spec.requestKey,run=result.state.spec.runId;
+   if(expected===0&&key!==undefined){if(requests.has(key)&&requests.get(key)!==run)return false;requests.set(key,run);}
+   store.saved=structuredClone(result);return true;
+  },
+  requestRun:async key=>requests.get(key)??null,
+  claim:async(id,expected)=>{const saved=store.saved;if(saved?.state.revision!==expected||saved.state.pending?.id!==id||claims.has(id))return false;claims.add(id);own.add(id);return true;},
   recordOutcome:async(effect,event)=>{outcomes.push({effect:structuredClone(effect),event:structuredClone(event)});}};
 }
 function setup(overrides={}) {
@@ -155,6 +174,50 @@ test('UI cancellation keeps a late SDK completion in the journal and never publi
  assert.equal(h.r.view.status,'cancelled');assert.equal(h.r.state.ledger.committed,0);
  assert.equal(h.j.outcomes.at(-1).event.type,'sdk_completed');
  assert.equal(h.r.state.artifact.answer,null);assert.equal(h.r.state.ledger.logicalCalls,1);
+ // Core keeps the late outcome once, never applied and never refunded.
+ assert.equal(h.r.state.sdkOutcomes.length,1);assert.equal(h.r.state.sdkOutcomes[0].applied,false);
+ assert.equal(h.r.state.ledger.unknown,1);assert.equal(h.r.view.remainingAttempts,1);
+ assert.deepEqual(h.r.state.traces.map(t=>t.observation),[null]);
+ const revision=h.r.state.revision;await h.r.run();assert.equal(h.r.state.revision,revision);
+});
+test('a re-request for the same Goal cannot open a fresh budget and resumes the bound run once',async()=>{
+ const h=setup(),spec={...structuredClone(fixture.spec),requestKey:'synthetic-goal-key'};
+ await h.r.start(spec,fixture.configuration);await h.r.step();await h.r.step();await h.r.step();
+ assert.equal(h.r.state.pending.kind,'invoke_sdk');const before=h.r.state,beforeView=h.r.view;
+ // A new request from a new document: a new run id, the same requester key.
+ const again={...structuredClone(spec),runId:'synthetic-goal-2',nowMs:h.now};
+ const other=journal(storage(h.j.store.requests));
+ const fresh=createMemoedRuntime({core,ports:h.ports,journal:other,clock:()=>h.now});
+ await assert.rejects(fresh.start(again,fixture.configuration),/STATE_CAS_CONFLICT/);
+ assert.equal(h.sdkCalls,0);assert.equal(other.store.saved,null);
+ assert.equal(await other.requestRun(spec.requestKey),spec.runId);
+ const resumed=createMemoedRuntime({core,ports:h.ports,journal:journal(h.j.store),clock:()=>h.now});
+ await resumed.restore(spec.runId);
+ await resumed.send({type:'request_redelivered',spec:again,configuration:fixture.configuration});
+ assert.deepEqual(resumed.state.ledger,before.ledger);assert.equal(resumed.view.remainingAttempts,beforeView.remainingAttempts);
+ assert.deepEqual(resumed.state.spec,before.spec);assert.equal(resumed.state.pending.id,before.pending.id);
+ for(const changed of [{inputText:'A different question.'},{deadlineMs:spec.deadlineMs+1000},{stopAtMs:spec.stopAtMs+1000},{lease:{...spec.lease,generation:2}}])
+  await assert.rejects(resumed.send({type:'request_redelivered',spec:{...again,...changed},configuration:fixture.configuration}),/invalid_state/);
+ await resumed.run();
+ assert.equal(resumed.view.status,'completed');assert.equal(h.sdkCalls,2);
+ assert.equal(resumed.state.ledger.logicalCalls,2);assert.equal(resumed.state.ledger.committed,2);
+ assert.equal(resumed.state.spec.runId,spec.runId);
+});
+test('an SDK call claimed before a restart without a recorded outcome is UNKNOWN and never re-executed',async()=>{
+ const h=setup(),execute=h.ports.execute;let entered;const ready=new Promise(resolve=>{entered=resolve;});
+ // The document holding the claimed call disappears before any outcome.
+ h.ports.execute=(effect,context)=>{if(effect.kind==='invoke_sdk'){entered();return new Promise(()=>{});}return execute(effect,context);};
+ await h.r.start(fixture.spec,fixture.configuration);h.r.run();await ready;
+ const claimed=h.r.state.pending.id;h.ports.execute=execute;
+ for(const pass of [1,2]){
+  const restored=createMemoedRuntime({core,ports:h.ports,journal:journal(h.j.store),clock:()=>h.now});
+  await restored.restore(fixture.spec.runId);await restored.run();
+  assert.equal(h.sdkCalls,0,'a claimed SDK effect is never re-executed');
+  assert.equal(restored.view.status,'failed');assert.equal(restored.state.reason,'sdk_unknown');
+  assert.equal(restored.state.ledger.unknown,1);assert.equal(restored.state.ledger.logicalCalls,1);
+  assert.equal(restored.state.sdkOutcomes.length,1);assert.equal(restored.state.sdkOutcomes[0].applied,true);
+  assert.equal(h.j.outcomes.filter(row=>row.effect.id===claimed).length,1,'pass '+pass+': UNKNOWN recorded once');
+ }
 });
 test('restoring an unclaimed SDK effect after its deadline performs no model request',async()=>{
  const h=setup();await h.r.start(fixture.spec,fixture.configuration);
