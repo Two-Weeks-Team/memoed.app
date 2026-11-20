@@ -980,6 +980,17 @@ class RecoveryTests : InstrumentationTestCase() {
         assertTrue("rejected database's original changed", originalBytes.contentEquals(original.readBytes()))
     }
 
+    fun testOriginalsAboveKeystoreChunkReopenExactly() = withCase { context ->
+        // Android 8.0 Keystore truncates or fails one-shot AES-GCM input above 64 KiB.
+        val sizes = listOf(65537, 131072, 1 shl 20, 4 shl 20)
+        val bodies = sizes.mapIndexed { index, size -> ByteArray(size) { (it * 31 + index).toByte() } }
+        val store = fixtureStore(context)
+        bodies.forEachIndexed { index, body -> store.putOriginal("source-chunk-$index", "original-chunk-$index", body) }
+        store.close()
+        val reopened = fixtureStore(context)
+        bodies.forEachIndexed { index, body -> assertTrue("original ${sizes[index]}", reopened.stagedOriginal("original-chunk-$index")!!.contentEquals(body)) }
+        reopened.close()
+    }
     fun testOriginalReopenUsesAndroidKeystoreAndEncryptedFiles() {
       withCase { context ->
         val store = fixtureStore(context)
