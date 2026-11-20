@@ -74,7 +74,7 @@ export interface CapabilityVerifier {
   /** null when every D4 item binds this exact effect; otherwise the item. */
   verify(message: ExecuteMessage, sender: Sender, nowMs: number): Promise<string | null>;
   /** A cancellation needs the same authentic capability from the same sender. */
-  verifyCancel(message: CancelMessage, sender: Sender): Promise<string | null>;
+  verifyCancel(message: CancelMessage, sender: Sender, nowMs: number): Promise<string | null>;
 }
 function capabilityShape(capability: unknown): capability is Capability {
   if (!exactKeys(capability, [...CAPABILITY_FIELDS, 'signature'])) return false;
@@ -138,10 +138,11 @@ export function createLocalCapabilityVerifier({ ownerId, allowedOrigins, allowed
       if (!routes[c.requestedMode] || !routes[r.mode] || (c.requestedMode !== r.mode && !(c.requestedMode.startsWith('prefer_') && r.mode.startsWith('only_')))) return 'requested_mode';
       return null;
     },
-    async verifyCancel(message, sender) {
+    async verifyCancel(message, sender, nowMs) {
       const failure = await authentic(message?.capability, sender);
       if (failure) return failure;
-      return message.capability.effectId === message.effectId ? null : 'effect_id';
+      if (message.capability.effectId !== message.effectId) return 'effect_id';
+      return nowMs >= message.capability.expiresAtMs ? 'expired' : null;
     },
   };
 }
@@ -180,11 +181,19 @@ export interface CompanionStore {
    * `claimed`/`interrupted` leave this document holding the claim lock. */
   admit(effectId: string, bindingSha256: string, nonce: string): Promise<Admission>;
   /** Durable outcome for a claim this document holds; throws if not committed. */
-  recordOutcome(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<void>;
+  /** Resolves to the stored `late` flag: true when a cancellation (from any
+   * document) was durable before this outcome. */
+  recordOutcome(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<boolean>;
   /** UNKNOWN for an interrupted claim: only if the claim has no outcome yet. */
   closeInterrupted(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<boolean>;
   outcome(effectId: string): Promise<(OutcomeRecord & { late: boolean }) | null>;
+  /** Durable cancellation tombstone, then a best-effort notice to the other
+   * documents of this origin (BroadcastChannel). */
   cancel(effectId: string, atMs: number): Promise<void>;
+  /** Whether a durable cancellation tombstone exists for the effect. */
+  cancelled(effectId: string): Promise<boolean>;
+  /** Cancellation notices from other documents; returns an unsubscribe. */
+  onCancel(listener: (effectId: string) => void): () => void;
   /** Ends this document's claim; only once it will never return a result. */
   release(effectId: string): void;
   close(): void;
@@ -208,7 +217,13 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
   let closed = false;
   const held = new Map<string, () => void>();
   const locks: LockManager | null = globalThis.navigator?.locks ?? null;
-  function close() { if (closed) return; closed = true; for (const id of [...held.keys()]) release(id); db.close(); }
+  // Cancellation notices between documents of this origin. Best effort only:
+  // the durable tombstone, checked right before every dispatch, is the rule.
+  const listeners = new Set<(effectId: string) => void>();
+  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('memoed-companion-cancel:' + JSON.stringify([database, ownerId])) : null;
+  (channel as unknown as { unref?: () => void } | null)?.unref?.(); // Node only: do not keep a process alive
+  if (channel) channel.onmessage = event => { const id = event.data?.effectId; if (typeof id === 'string') for (const listener of listeners) listener(id); };
+  function close() { if (closed) return; closed = true; for (const id of [...held.keys()]) release(id); channel?.close(); db.close(); }
   // A schema upgrade elsewhere closes through close(): held claims end, and
   // every later write here fails definitely (issue #106).
   db.onversionchange = () => close();
@@ -308,14 +323,18 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
       },
       async recordOutcome(id, bindingSha256, record) {
         const sealed = await seal(id, record);
-        await transaction(['claims', 'outcomes', 'cancellations'], 'readwrite', tx => {
+        const late = await transaction<boolean>(['claims', 'outcomes', 'cancellations'], 'readwrite', (tx, done) => {
           const claim = tx.objectStore('claims').get(rowKey(id)), cancel = tx.objectStore('cancellations').get(rowKey(id));
           claim.onsuccess = () => {
             if (claim.result?.bindingSha256 !== bindingSha256) { tx.abort(); return; }
-            cancel.onsuccess = () => { tx.objectStore('outcomes').add({ sealed, late: cancel.result !== undefined }, rowKey(id)); };
+            cancel.onsuccess = () => {
+              const late = cancel.result !== undefined;
+              tx.objectStore('outcomes').add({ sealed, late }, rowKey(id)); done(late);
+            };
           };
         });
         release(id); // the claim ends only once its outcome is durable
+        return late;
       },
       async closeInterrupted(id, bindingSha256, record) {
         if (!held.has(id)) throw new Error('CLAIM_NOT_HELD');
@@ -339,7 +358,12 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
           const store = tx.objectStore('cancellations'), current = store.get(rowKey(id));
           current.onsuccess = () => { if (current.result === undefined) store.add({ atMs }, rowKey(id)); };
         });
+        channel?.postMessage({ effectId: id });
       },
+      async cancelled(id) {
+        return await read('cancellations', rowKey(id)) !== undefined;
+      },
+      onCancel(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
       release,
       close,
     };
@@ -350,13 +374,21 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
 
 export interface CompanionEnvironment {
   top?: unknown; self?: unknown; isSecureContext?: boolean; location?: { origin?: string };
-  navigator?: { userAgentData?: { brands?: { brand: string; version: string }[] } };
+  navigator?: { userAgentData?: { brands?: { brand: string; version: string }[] }; userActivation?: { isActive?: boolean; hasBeenActive?: boolean } };
   LanguageModel?: { availability?: (options: Dict) => Promise<string> };
 }
 export interface SessionReport {
   transportId: string; surface: string; sdkVersion: string; origin: string | null;
   topLevel: boolean; secureContext: boolean; chromeMajor: number | null; officialSdk: boolean;
-  localApi: boolean; availability: Record<string, string> | null; executable: boolean; blockers: string[];
+  localApi: boolean; availability: Record<string, string> | null;
+  /** Chrome's own user activation for this document, or null without the API. */
+  userActivation: { isActive: boolean; hasBeenActive: boolean } | null;
+  executable: boolean; blockers: string[];
+}
+/** The user activation Chrome reports for this document right now. */
+function activationOf(env: CompanionEnvironment): { isActive: boolean; hasBeenActive: boolean } | null {
+  const activation = env.navigator?.userActivation;
+  return activation ? { isActive: activation.isActive === true, hasBeenActive: activation.hasBeenActive === true } : null;
 }
 /** This document's session and Chrome local availability (no generation, no
  * session creation, no download: availability() only). */
@@ -386,7 +418,7 @@ export async function describeSession({ sdkVersion, firebaseAi, environment = gl
     ...(officialSdk ? [] : ['sdk_version']),
   ];
   return { transportId: TRANSPORT_ID, surface: SURFACE, sdkVersion, origin: env.location?.origin ?? null, topLevel, secureContext,
-    chromeMajor, officialSdk, localApi, availability, executable: blockers.length === 0, blockers };
+    chromeMajor, officialSdk, localApi, availability, userActivation: activationOf(env), executable: blockers.length === 0, blockers };
 }
 type PortExecute = (effect: BoundEffect, options: { signal?: AbortSignal }) => Promise<CoreEvent>;
 export interface PortHooks {
@@ -412,10 +444,41 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   store: CompanionStore; clock?: () => number; environment?: CompanionEnvironment; port?: PortHooks;
 }): Promise<CompanionSession> {
   if (!IDENTITY.test(ownerId) || typeof verifier?.verify !== 'function' || typeof store?.admit !== 'function') throw new TypeError('INVALID_COMPANION_SESSION');
-  const report = await describeSession({ sdkVersion, firebaseAi, environment });
+  const env = environment ?? globalThis as CompanionEnvironment;
+  const report = await describeSession({ sdkVersion, firebaseAi, environment: env });
   const createPort = firebasePort.createFirebaseSdkPort as unknown as (options: Dict) => PortExecute;
-  const executePort = createPort({ firebaseAi, createAi, sdkVersion, clock, ...port });
+  const measureLocal = (port.measureLocalInput ?? firebasePort.measureChromeInput) as NonNullable<PortHooks['measureLocalInput']>;
   const inFlight = new Map<string, { controller: AbortController; cancelled: boolean }>();
+  // A cancellation from another document aborts the call in flight here.
+  store.onCancel(id => { const entry = inFlight.get(id); if (entry) { entry.cancelled = true; entry.controller.abort(); } });
+  /** The port for one claimed effect: every SDK dispatch (local measurement,
+   * cloud countTokens, generateContent) first re-reads the durable
+   * cancellation tombstone, which another document may have written. */
+  function portFor(effect: BoundEffect, entry: { controller: AbortController; cancelled: boolean }): PortExecute {
+    const gate = async () => {
+      let cancelled = true; // an unreadable store fails closed: no dispatch
+      try { cancelled = entry.cancelled || await store.cancelled(effect.id); } catch { cancelled = true; }
+      if (cancelled) { entry.cancelled = true; entry.controller.abort(); throw new Error('CANCELLED_BEFORE_DISPATCH'); }
+    };
+    const guarded = (model: Dict) => new Proxy(model, {
+      get(target, name) {
+        if (name === 'countTokens') return async (...args: unknown[]) => { await gate(); return target.countTokens(...args); };
+        const value = Reflect.get(target, name, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return createPort({
+      firebaseAi: { ...firebaseAi, getGenerativeModel: (ai: unknown, params: Dict) => guarded(firebaseAi.getGenerativeModel(ai, params)) },
+      createAi, sdkVersion, clock, ...port,
+      measureLocalInput: async (request: Dict, options: Dict) => { await gate(); return measureLocal(request, options); },
+      // After the host's own hook and immediately before generateContent:
+      // a tombstone here is a verified non-dispatch.
+      onDispatch: async (dispatched: BoundEffect) => { await port.onDispatch?.(dispatched); await gate(); },
+    });
+  }
+  /** Contract: Chrome user activation is received in Chrome itself. Host
+   * booleans from the requester do not stand in for it. */
+  const activated = () => { const activation = activationOf(env); return !!activation && (activation.isActive || activation.hasBeenActive); };
   const reject = (reason: string): ExecuteResult => ({ status: 'rejected', reason });
   async function receiptFor(effect: BoundEffect, capability: Capability, event: CoreEvent): Promise<OutcomeRecord> {
     const eventJson = JSON.stringify(event);
@@ -452,22 +515,26 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       }
     }
     // Claimed: the claim is durable before any SDK I/O below.
-    const event = await executePort(structuredClone(effect), { signal: entry.controller.signal })
-      .catch((): CoreEvent => unknownEvent(effect));
+    const event = effect.kind === 'invoke_sdk' && effect.request.mode === 'only_on_device' && !activated()
+      // The port's own failure shape for a refused local route.
+      ? { type: 'sdk_failed', effectId: effect.id, error: 'unsupported', noDispatchVerified: true }
+      : await portFor(effect, entry)(structuredClone(effect), { signal: entry.controller.signal }).catch((): CoreEvent => unknownEvent(effect));
     const record = await receiptFor(effect, capability, event);
+    let late: boolean;
     try {
-      await store.recordOutcome(effect.id, binding, record);
+      late = await store.recordOutcome(effect.id, binding, record);
     } catch {
       // A definite write failure (too large, quota, closed): the result is
       // withheld. Record UNKNOWN in its place, then end the claim either way;
       // this document will not return the unrecorded result (issue #106).
       if (entry.cancelled) { store.release(effect.id); return reject('cancelled'); }
       const substitute = await receiptFor(effect, capability, unknownEvent(effect));
-      try { await store.recordOutcome(effect.id, binding, substitute); return envelopeOf('withheld', substitute); }
+      try { return await store.recordOutcome(effect.id, binding, substitute) ? reject('cancelled') : envelopeOf('withheld', substitute); }
       catch { store.release(effect.id); return { status: 'failed', reason: 'outcome_not_durable' }; }
     }
-    // A return after cancellation is kept as late evidence, never returned.
-    return entry.cancelled ? reject('cancelled') : envelopeOf('executed', record);
+    // A return after cancellation (here or in any other document) is kept as
+    // late evidence, never returned.
+    return late || entry.cancelled ? reject('cancelled') : envelopeOf('executed', record);
   }
   return {
     report,
@@ -488,7 +555,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     },
     async cancel(message, sender) {
       if (!exactKeys(message, ['capability', 'effectId'])) return { status: 'rejected', reason: 'message_shape' };
-      const reason = await verifier.verifyCancel(message, sender);
+      const reason = await verifier.verifyCancel(message, sender, clock());
       if (reason) return { status: 'rejected', reason };
       const entry = inFlight.get(message.effectId);
       if (entry) { entry.cancelled = true; entry.controller.abort(); }

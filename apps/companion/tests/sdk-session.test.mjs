@@ -19,7 +19,7 @@ const fixture=JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-be
 const NOW=1200,OWNER='synthetic-owner',REQUESTER='chrome-extension://abcdefghijklmnopabcdefghijklmnop',COMPANION='https://companion.memoed.test';
 const sender=Object.freeze({origin:REQUESTER,context:'chrome_extension'});
 const environment=Object.freeze({top:'window',self:'window',isSecureContext:true,location:{origin:COMPANION},
- navigator:{userAgentData:{brands:[{brand:'Chromium',version:'157'},{brand:'Google Chrome',version:'157'}]}}});
+ navigator:{userAgentData:{brands:[{brand:'Chromium',version:'157'},{brand:'Google Chrome',version:'157'}]},userActivation:{isActive:false,hasBeenActive:true}}});
 
 /** Core run whose effects name the companion transport (actual Rust policy). */
 function companionInput({local=false,runId}={}) {
@@ -70,12 +70,12 @@ function capabilityFields(effect,overrides={}){
 const bound=async(effect,overrides,signingKey)=>({effect,capability:await sign(capabilityFields(effect,overrides),signingKey)});
 
 /** Stubbed official SDK model. `gate(signal)` holds an SDK call open. */
-function sdkStub({text='{"type":"plan","steps":[]}',gate=null,onIo=()=>{},chromeAdapter}={}){
+function sdkStub({text='{"type":"plan","steps":[]}',gate=null,gateCreate=null,onIo=()=>{},chromeAdapter,source='IN_CLOUD'}={}){
  const calls={createAi:0,countTokens:0,generateContent:0,signals:[]};let entered;const started=new Promise(resolve=>{entered=resolve;});
- const io=async(name,signal)=>{calls[name]++;onIo(name);if(name!=='createAi'){calls.signals.push(signal);entered();if(gate)await gate(signal);}};
+ const io=async(name,signal)=>{calls[name]++;onIo(name);if(name==='createAi'){if(gateCreate){entered();await gateCreate();}}else{calls.signals.push(signal);entered();if(gate)await gate(signal);}};
  const model={chromeAdapter,countTokens:async(_request,options)=>{await io('countTokens',options?.signal);return {totalTokens:100};},
   generateContent:async(_parts,options)=>{await io('generateContent',options?.signal);
-   return {response:{inferenceSource:firebaseAi.InferenceSource.IN_CLOUD,candidates:[{finishReason:'STOP'}],modelVersion:'gemini-3.5-flash-lite',text:()=>typeof text==='function'?text():text}};}};
+   return {response:{inferenceSource:firebaseAi.InferenceSource[source],candidates:[{finishReason:'STOP'}],modelVersion:'gemini-3.5-flash-lite',text:()=>typeof text==='function'?text():text}};}};
  return {calls,started,firebaseAi:{...firebaseAi,getGenerativeModel:()=>model},createAi:async()=>{await io('createAi');return {};},
   get total(){return calls.createAi+calls.countTokens+calls.generateContent;}};
 }
@@ -102,7 +102,8 @@ test('the session reports its document, the pinned SDK and local availability; a
  const availability=async options=>({ko:'unavailable',en:'downloadable'})[options.expectedInputs[0].languages[0]];
  const report=await describeSession({sdkVersion:'13.3.0',firebaseAi,environment:{...environment,LanguageModel:{availability}}});
  assert.deepEqual(report,{transportId:'chrome-document-companion-v1',surface:'firebase_web',sdkVersion:'13.3.0',origin:COMPANION,topLevel:true,secureContext:true,
-  chromeMajor:157,officialSdk:true,localApi:true,availability:{ko:'unavailable',en:'downloadable'},executable:true,blockers:[]});
+  chromeMajor:157,officialSdk:true,localApi:true,availability:{ko:'unavailable',en:'downloadable'},userActivation:{isActive:false,hasBeenActive:true},executable:true,blockers:[]});
+ assert.equal((await describeSession({sdkVersion:'13.3.0',firebaseAi,environment:{...environment,navigator:{userAgentData:environment.navigator.userAgentData}}})).userActivation,null);
  const blocked=[
   [{...environment,top:'parent'},'13.3.0','not_top_level_document'],
   [{...environment,isSecureContext:false},'13.3.0','insecure_context'],
@@ -184,6 +185,18 @@ test('per-effect preconditions: an unreserved measurement and a verified, reserv
  assert.equal(c.stub.total,0);assert.equal(rows(docs,'claims').size,0);
  for(const stage of ['measure','invoke'])assert.equal((await c.session.execute(await bound(flight(companionInput(),stage).result.effect),sender)).status,'executed');
  c.store.close();
+});
+test('request-side transport, surface, SDK version and kind are the companion\'s own checks',async()=>{
+ const docs=documents(),c=await companion(docs);
+ const resigned=async(stage,edit,overrides={})=>{const e=structuredClone(flight(companionInput(),stage).result.effect);edit(e);return bound(e,{effectSha256:sha(canonical(e)),...overrides});};
+ const cases=[
+  ['transport',await resigned('measure',e=>{e.request.transportId='web-fetch-single';})],
+  ['surface',await resigned('measure',e=>{e.request.surface='firebase_android';})],
+  ['sdk_version',await resigned('measure',e=>{e.request.sdkVersion='13.4.0';})],
+  ['effect_kind',await resigned('invoke',e=>{e.kind='export';},{kind:'export'})],
+ ];
+ for(const [reason,message] of cases)assert.deepEqual(await c.session.execute(message,sender),{status:'rejected',reason},reason);
+ assert.equal(c.stub.total,0);assert.equal(rows(docs,'claims').size,0);c.store.close();
 });
 test('a nonce bound to one effect is rejected for any other effect',async()=>{
  const docs=documents(),c=await companion(docs);
@@ -323,6 +336,9 @@ test('cancellation: no later dispatch, an in-flight return is late evidence and 
  const first=flight().result.effect,early=await bound(first);
  assert.deepEqual(await c.session.cancel({effectId:first.id,capability:early.capability},{origin:'https://evil.example',context:'chrome_extension'}),{status:'rejected',reason:'sender_origin'});
  assert.deepEqual(await c.session.cancel({effectId:'synthetic-goal-1:999',capability:early.capability},sender),{status:'rejected',reason:'effect_id'});
+ const expired=await companion(docs,sdkStub(),{now:()=>first.request.deadlineMs});
+ assert.deepEqual(await expired.session.cancel({effectId:first.id,capability:early.capability},sender),{status:'rejected',reason:'expired'});
+ assert.equal(rows(docs,'cancellations').size,0);expired.store.close();
  assert.deepEqual(await c.session.cancel({effectId:first.id,capability:early.capability},sender),{status:'cancelled',inFlight:false});
  assert.deepEqual(await c.session.execute(early,sender),{status:'rejected',reason:'cancelled'});
  assert.equal(c.stub.total,0);assert.equal(rows(docs,'claims').size,0);
@@ -378,6 +394,78 @@ test('ONLY_ON_DEVICE with CloudAI=false and ko unavailable: no generation and no
  }
 });
 
+/** Stores opened inside run() see no BroadcastChannel: only the durable
+ * tombstone can carry a cancellation between documents. */
+async function withoutBroadcast(run){
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'BroadcastChannel');
+ Object.defineProperty(globalThis,'BroadcastChannel',{value:undefined,configurable:true});
+ try{return await run();}finally{Object.defineProperty(globalThis,'BroadcastChannel',descriptor);}
+}
+const until=async(condition,label)=>{for(let i=0;i<200&&!condition();i++)await new Promise(resolve=>setTimeout(resolve,5));assert.ok(condition(),label);};
+test('a cancel from another document aborts the call in flight and its return is never returned',async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const a=await companion(docs,sdkStub({gate:hold.gate}));
+ const running=a.session.execute(message,sender);await a.stub.started;
+ const b=await companion(docs);
+ assert.deepEqual(await b.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'cancelled',inFlight:false});
+ await until(()=>a.stub.calls.signals[0].aborted,'the other document\'s cancel aborts this SDK signal');
+ assert.deepEqual(await running,{status:'rejected',reason:'cancelled'});
+ const late=await a.store.outcome(effect.id);assert.equal(late.late,true);
+ assert.deepEqual(JSON.parse(late.eventJson),{type:'sdk_failed',effectId:effect.id,error:'deadline',noDispatchVerified:false});
+ a.store.close();b.store.close();
+});
+test('without a notice, the durable late flag still rejects a return after another document cancelled',async()=>withoutBroadcast(async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const a=await companion(docs,sdkStub({gate:hold.gate}));
+ const running=a.session.execute(message,sender);await a.stub.started;
+ const b=await companion(docs);
+ assert.deepEqual(await b.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'cancelled',inFlight:false});
+ hold.release();
+ assert.deepEqual(await running,{status:'rejected',reason:'cancelled'});
+ assert.equal(a.stub.calls.signals[0].aborted,false);
+ const late=await a.store.outcome(effect.id);assert.equal(late.late,true);assert.equal(JSON.parse(late.eventJson).type,'sdk_returned');
+ a.store.close();b.store.close();
+}));
+for(const stage of ['measure','invoke','local-measure'])test(`${stage}: a cancel from another document before dispatch means zero dispatches`,async()=>withoutBroadcast(async()=>{
+ const docs=documents(),local=stage==='local-measure',hold=holdOpen();
+ const effect=flight(companionInput({local}),stage==='invoke'?'invoke':'measure').result.effect,message=await bound(effect);
+ let paused,localCalls=0;const pausedAt=new Promise(resolve=>{paused=resolve;});
+ const stub=sdkStub({gateCreate:()=>{paused();return hold.gate();}});
+ const a=await companion(docs,stub,{port:local?{localGuard:async()=>{paused();await hold.gate();return true;},measureLocalInput:async()=>{localCalls++;return {totalTokens:10};}}:{}});
+ const running=a.session.execute(message,sender);await pausedAt;
+ const b=await companion(docs);
+ assert.deepEqual(await b.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'cancelled',inFlight:false});
+ hold.release();
+ assert.deepEqual(await running,{status:'rejected',reason:'cancelled'});
+ assert.equal(stub.calls.countTokens+stub.calls.generateContent+localCalls,0,'no dispatch after a durable cancel');
+ const late=await a.store.outcome(effect.id);assert.equal(late.late,true);
+ assert.deepEqual(JSON.parse(late.eventJson),effect.kind==='measure_input'?{type:'input_measurement_failed',effectId:effect.id,error:'deadline'}
+  :{type:'sdk_failed',effectId:effect.id,error:'deadline',noDispatchVerified:true});
+ a.store.close();b.store.close();
+}));
+test('ONLY_ON_DEVICE generation requires Chrome user activation in this document',async()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'LanguageModel');
+ globalThis.LanguageModel=Object.assign(async()=>{},{availability:async()=>'available',create:async()=>{throw new Error('MUST_NOT_CREATE');}});
+ try{
+  const port={localGuard:async()=>true,measureLocalOutput:async()=>({totalTokens:5})};
+  const run=async userActivation=>{
+   const docs=documents(),stub=sdkStub({source:'ON_DEVICE',chromeAdapter:{mode:firebaseAi.InferenceMode.ONLY_ON_DEVICE}});
+   const env={...environment,LanguageModel:globalThis.LanguageModel,navigator:{userAgentData:environment.navigator.userAgentData,...(userActivation?{userActivation}:{})}};
+   const c=await companion(docs,stub,{env,port});const effect=flight(companionInput({local:true}),'invoke').result.effect;
+   const result=await c.session.execute(await bound(effect),sender);c.store.close();return {result,stub,effect,report:c.session.report};
+  };
+  for(const activation of [null,{isActive:false,hasBeenActive:false}]){
+   const {result,stub,effect,report}=await run(activation);
+   assert.deepEqual(report.userActivation,activation);
+   assert.deepEqual(result.envelope,{type:'sdk_failed',effectId:effect.id,error:'unsupported',noDispatchVerified:true});
+   assert.equal(stub.total,0);
+  }
+  for(const activation of [{isActive:true,hasBeenActive:false},{isActive:false,hasBeenActive:true}]){
+   const {result,stub}=await run(activation);
+   assert.equal(result.envelope.type,'sdk_returned');assert.equal(result.envelope.provenance,'on_device');assert.equal(stub.calls.generateContent,1);
+  }
+ }finally{if(descriptor)Object.defineProperty(globalThis,'LanguageModel',descriptor);else delete globalThis.LanguageModel;}
+});
 for(const stage of ['measure','invoke'])test(`${stage}: the envelope is the port's Core event byte for byte and the receipt carries no content`,async()=>{
  const docs=documents(),h=flight(companionInput(),stage),effect=h.result.effect,c=await companion(docs);
  const result=await c.session.execute(await bound(effect),sender);assert.equal(result.status,'executed');
