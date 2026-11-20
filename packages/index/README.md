@@ -16,7 +16,18 @@ The golden cases are synthetic. Particle suffixes can also occur inside nouns, s
 holds one transaction across scoped Source reads, authenticated current
 projection checks, candidate retrieval and final Core validation. A correction
 or revocation from a second Store connection is ordered before or after that
-read. Opening an original still calls the Store separately.
+read. The host search adds `originalAccess` with the owner and work generation
+from the same transaction. Pass that snapshot and the chosen text card to
+`openTextOriginal(access, card)`.
+
+The text opener rechecks the active key, current Source and correction
+revisions, tombstone, generation and original binding in one protected
+transaction. It bounds the encrypted file read and verifies the original SHA
+and byte length. The additive `MemoedCore.processOriginal` JNI call sends
+metadata and raw bytes in separate 4 MiB buffers through
+`memoed_process_original_v1`. A verified note or web excerpt returns its
+verbatim quote and half-open UTF-8 byte and UTF-16 ranges. The ordinary JSON
+JNI and the existing `ProjectionIndex.search` signature remain available.
 
 The adapter opens a query-local framework SQLite FTS4 database in memory with
 `temp_store=MEMORY` and closes it before returning. Reopen and recovery use the

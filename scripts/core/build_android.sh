@@ -17,7 +17,10 @@ cargo build -p memoed-native --target aarch64-linux-android --locked
 "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-readelf" -h target/aarch64-linux-android/debug/libmemoed_jni.so
 python3 - "$ndk/toolchains/llvm/prebuilt/$host/bin/llvm-nm" <<'PYTHON'
 import subprocess,sys
-for library,symbol in [('libmemoed_jni.so','Java_example_memoed_MemoedCore_process'),('libmemoed_native.so','memoed_process_v1')]:
+for library,symbol in [('libmemoed_jni.so','Java_example_memoed_MemoedCore_process'),
+                       ('libmemoed_jni.so','Java_example_memoed_MemoedCore_processOriginal'),
+                       ('libmemoed_native.so','memoed_process_v1'),
+                       ('libmemoed_native.so','memoed_process_original_v1')]:
  output=subprocess.check_output([sys.argv[1],'-D','--defined-only','target/aarch64-linux-android/debug/'+library],text=True)
  names={line.split()[-1].split('@')[0] for line in output.splitlines() if line.split()}
  assert symbol in names,(library,symbol)

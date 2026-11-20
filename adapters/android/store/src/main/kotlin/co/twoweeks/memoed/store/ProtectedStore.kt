@@ -43,6 +43,7 @@ private const val MaxContextManifestBytes = 256 * 1024
 private const val MaxContextWavBytes = 1024 * 1024
 private const val GcmChunkBytes = 32 * 1024
 private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
+internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
 
 /** App-private system SQLite + Android Keystore payload AES-GCM. The separate
  * no-backup nonce ledger records an IV before encryption and survives a rolled
@@ -616,6 +617,23 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             returned = opened.original != null
             return opened
         } finally { if (!returned) raw.fill(0) }
+    }
+
+    /** Verifies the card's text anchor against the exact protected bytes. Both callbacks are
+     * synchronous, pure Core calls inside the Store transaction that fenced the selection. */
+    fun resolveTextOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String): String {
+        val selection = parseOriginalRequest(access, card)
+        return withCurrentOriginal(selection, processCore, { it }) { selected ->
+            val anchor = selected.source.optJSONObject("content")?.optJSONObject("anchor")
+            if (selected.preflight.opt("status") != "verification_required" || anchor?.optString("kind") != "text")
+                return@withCurrentOriginal originalStatus("unverified_anchor")
+            val descriptor = originalMediaLocked(selection.id, selected.source.getJSONObject("original"), selection.generation,
+                MaxTextOriginalBytes)
+            if (!mediaFile(descriptor.handle).isFile) return@withCurrentOriginal originalStatus("missing")
+            val raw = readOriginalLocked(selection.id, descriptor)
+            try { processOriginal(selected.request.toString(), raw) } finally { raw.fill(0) }
+        }
     }
 
     private fun originalStatus(status: String): String = obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to status)).toString()
