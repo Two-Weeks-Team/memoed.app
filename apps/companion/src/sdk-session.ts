@@ -135,7 +135,8 @@ export function createLocalCapabilityVerifier({ ownerId, allowedOrigins, allowed
       if (c.deadlineMs !== r.deadlineMs || nowMs >= r.deadlineMs) return 'deadline';
       // The receipt's requestedMode: Core only narrows PREFER to ONLY.
       const routes = firebasePort.ROUTE_ORIGINS as Record<string, string>;
-      if (!routes[c.requestedMode] || !routes[r.mode] || (c.requestedMode !== r.mode && !(c.requestedMode.startsWith('prefer_') && r.mode.startsWith('only_')))) return 'requested_mode';
+      // Own keys only: an inherited name ('constructor') is not a mode (#109).
+      if (!Object.hasOwn(routes, c.requestedMode) || !Object.hasOwn(routes, r.mode) || (c.requestedMode !== r.mode && !(c.requestedMode.startsWith('prefer_') && r.mode.startsWith('only_')))) return 'requested_mode';
       return null;
     },
     async verifyCancel(message, sender, nowMs) {
@@ -202,8 +203,11 @@ export interface CompanionStore {
   cancel(effectId: string, atMs: number): Promise<void>;
   /** Whether a durable cancellation tombstone exists for the effect. */
   cancelled(effectId: string): Promise<boolean>;
-  /** Cancellation notices from other documents; returns an unsubscribe. */
+  /** Cancellation notices from other documents; returns an unsubscribe. A
+   * notice is not authenticated: a listener re-reads the tombstone. */
   onCancel(listener: (effectId: string) => void): () => void;
+  /** Called once when the store closes (close() or a versionchange). */
+  onClose(listener: () => void): () => void;
   /** Requester-independent run state of a companion-local run (CAS on revision). */
   commitRun(runId: string, expectedRevision: number, result: Dict): Promise<boolean>;
   loadRun(runId: string): Promise<Dict | null>;
@@ -239,10 +243,18 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
   // Cancellation notices between documents of this origin. Best effort only:
   // the durable tombstone, checked right before every dispatch, is the rule.
   const listeners = new Set<(effectId: string) => void>();
+  const closeListeners = new Set<() => void>();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('memoed-companion-cancel:' + JSON.stringify([database, ownerId])) : null;
   (channel as unknown as { unref?: () => void } | null)?.unref?.(); // Node only: do not keep a process alive
   if (channel) channel.onmessage = event => { const id = event.data?.effectId; if (typeof id === 'string') for (const listener of listeners) listener(id); };
-  function close() { if (closed) return; closed = true; for (const id of [...held.keys()]) release(id); channel?.close(); db.close(); }
+  function close() {
+    if (closed) return; closed = true;
+    for (const id of [...held.keys()]) release(id);
+    channel?.close(); listeners.clear(); db.close();
+    // Sessions abort their in-flight SDK calls: no result here can be kept (#109).
+    const ending = [...closeListeners]; closeListeners.clear();
+    for (const listener of ending) { try { listener(); } catch { /* one listener cannot keep others open */ } }
+  }
   // A schema upgrade elsewhere closes through close(): held claims end, and
   // every later write here fails definitely (issue #106).
   db.onversionchange = () => close();
@@ -431,11 +443,12 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
       async cancelled(id) {
         return await read('cancellations', rowKey(id)) !== undefined;
       },
-      onCancel(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      onCancel(listener) { if (!closed) listeners.add(listener); return () => { listeners.delete(listener); }; },
+      onClose(listener) { if (!closed) closeListeners.add(listener); return () => { closeListeners.delete(listener); }; },
       release,
       close,
     };
-  } catch (error) { db.close(); throw error; }
+  } catch (error) { channel?.close(); listeners.clear(); db.close(); throw error; } // #109: no channel outlives a failed open
 }
 
 // ------------------------------------------------------- session and executor
@@ -501,8 +514,12 @@ export interface CompanionSession {
   execute(message: ExecuteMessage, sender: Sender): Promise<ExecuteResult>;
   /** Cancels an effect: no later dispatch, an in-flight call is aborted and
    * its return is recorded as late evidence but never returned. */
-  cancel(message: CancelMessage, sender: Sender): Promise<{ status: 'cancelled'; inFlight: boolean } | { status: 'rejected' | 'failed'; reason: string }>;
+  cancel(message: CancelMessage, sender: Sender): Promise<CancelResult>;
+  /** Detaches this session from its store (cancel notice and close
+   * listeners). Calls still in flight keep running to their outcome. */
+  dispose(): void;
 }
+export type CancelResult = { status: 'cancelled'; inFlight: boolean } | { status: 'rejected' | 'failed'; reason: string };
 const unknownEvent = (effect: BoundEffect): CoreEvent => effect.kind === 'measure_input'
   ? { type: 'input_measurement_failed', effectId: effect.id, error: 'unknown' }
   : { type: 'sdk_failed', effectId: effect.id, error: 'unknown', noDispatchVerified: false };
@@ -516,16 +533,32 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   const report = await describeSession({ sdkVersion, firebaseAi, environment: env });
   const createPort = firebasePort.createFirebaseSdkPort as unknown as (options: Dict) => PortExecute;
   const measureLocal = (port.measureLocalInput ?? firebasePort.measureChromeInput) as NonNullable<PortHooks['measureLocalInput']>;
-  const inFlight = new Map<string, { controller: AbortController; cancelled: boolean }>();
-  // A cancellation from another document aborts the call in flight here.
-  store.onCancel(id => { const entry = inFlight.get(id); if (entry) { entry.cancelled = true; entry.controller.abort(); } });
+  type Entry = { controller: AbortController; cancelled: boolean };
+  const inFlight = new Map<string, Entry>();
+  // A cancel notice from another document is not authenticated (any script
+  // of this origin can post one): abort only once the durable tombstone is
+  // read back. An unreadable store aborts nothing here; the gate below
+  // re-reads it before every dispatch (#109).
+  const unsubscribe = [
+    store.onCancel(id => {
+      const entry = inFlight.get(id);
+      if (!entry) return;
+      store.cancelled(id).then(cancelled => { if (cancelled && inFlight.get(id) === entry) { entry.cancelled = true; entry.controller.abort(); } }, () => {});
+    }),
+    // A closed store (close() or a versionchange) can keep no result: stop
+    // the SDK calls in flight instead of letting them run on (#109).
+    store.onClose(() => { for (const entry of inFlight.values()) entry.controller.abort(); }),
+  ];
   /** The port for one claimed effect: every SDK dispatch (local measurement,
    * cloud countTokens, generateContent) first re-reads the durable
    * cancellation tombstone, which another document may have written. */
-  function portFor(effect: BoundEffect, entry: { controller: AbortController; cancelled: boolean }): PortExecute {
+  function portFor(effect: BoundEffect, entry: Entry): PortExecute {
     const gate = async () => {
-      let cancelled = true; // an unreadable store fails closed: no dispatch
-      try { cancelled = entry.cancelled || await store.cancelled(effect.id); } catch { cancelled = true; }
+      let cancelled: boolean;
+      try { cancelled = entry.cancelled || await store.cancelled(effect.id); }
+      // Fail closed without calling it a cancellation: no dispatch, and the
+      // port records its own non-deadline failure (#109).
+      catch { throw new Error('CANCEL_STATE_UNREADABLE'); }
       if (cancelled) { entry.cancelled = true; entry.controller.abort(); throw new Error('CANCELLED_BEFORE_DISPATCH'); }
     };
     const guarded = (model: Dict) => new Proxy(model, {
@@ -560,7 +593,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   const envelopeOf = (status: 'executed' | 'recorded' | 'withheld', record: OutcomeRecord): ExecuteResult => ({
     status, envelope: JSON.parse(record.eventJson), receipt: record.receipt, ...(record.receiptError ? { receiptError: record.receiptError } : {}),
   });
-  async function run(effect: BoundEffect, capability: Capability, binding: string, entry: { controller: AbortController; cancelled: boolean }): Promise<ExecuteResult> {
+  async function run(effect: BoundEffect, capability: Capability, binding: string, entry: Entry): Promise<ExecuteResult> {
     let admission = await store.admit(effect.id, binding, capability.nonce);
     // Contention is transient (another document's interrupted-claim check
     // holds the lock without a claim): try once more, then report it apart
@@ -596,14 +629,18 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       // A definite write failure (too large, quota, closed): the result is
       // withheld. Record UNKNOWN in its place, then end the claim either way;
       // this document will not return the unrecorded result (issue #106).
-      if (entry.cancelled) { store.release(effect.id); return reject('cancelled'); }
+      // Whether it was cancelled is read from the tombstone (#109).
+      let cancelled: boolean;
+      try { cancelled = await store.cancelled(effect.id); } catch { store.release(effect.id); return { status: 'failed', reason: 'outcome_not_durable' }; }
+      if (cancelled) { store.release(effect.id); return reject('cancelled'); }
       const substitute = await receiptFor(effect, capability, unknownEvent(effect));
       try { return await store.recordOutcome(effect.id, binding, substitute) ? reject('cancelled') : envelopeOf('withheld', substitute); }
       catch { store.release(effect.id); return { status: 'failed', reason: 'outcome_not_durable' }; }
     }
     // A return after cancellation (here or in any other document) is kept as
-    // late evidence, never returned.
-    return late || entry.cancelled ? reject('cancelled') : envelopeOf('executed', record);
+    // late evidence, never returned. The stored flag decides, so the answer
+    // and a later redelivery always agree (#109).
+    return late ? reject('cancelled') : envelopeOf('executed', record);
   }
   return {
     report,
@@ -634,5 +671,6 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       catch { return { status: 'failed', reason: 'cancel_not_durable' }; }
       return { status: 'cancelled', inFlight: !!entry };
     },
+    dispose() { for (const off of unsubscribe.splice(0)) off(); },
   };
 }

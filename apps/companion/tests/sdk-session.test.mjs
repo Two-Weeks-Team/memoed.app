@@ -484,3 +484,93 @@ test('the capability field list is the signed field list',()=>{
  assert.deepEqual([...CAPABILITY_FIELDS],Object.keys(capabilityFields(flight().result.effect)).sort());
 });
 
+// ------------------------------------------------- issue #109 (PR-C2 fixes)
+
+test('#109(1) an unauthenticated cancel notice without a tombstone aborts nothing',async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const store=await docs.open(),heard=[],listen=store.onCancel;
+ store.onCancel=listener=>listen(id=>{heard.push(id);listener(id);});
+ const a=await companion(docs,sdkStub({gate:hold.gate}),{store});
+ const running=a.session.execute(message,sender);await a.stub.started;
+ // Any script of the companion origin can post this notice.
+ const forger=new BroadcastChannel('memoed-companion-cancel:'+JSON.stringify([docs.database,OWNER]));
+ forger.postMessage({effectId:effect.id});forger.close();
+ await until(()=>heard.length===1,'the notice reached the session');await new Promise(resolve=>setTimeout(resolve,30));
+ assert.equal(a.stub.calls.signals[0].aborted,false,'no tombstone, no abort');
+ hold.release();const done=await running;
+ assert.equal(done.status,'executed');assert.equal(done.envelope.type,'sdk_returned');
+ assert.equal((await store.outcome(effect.id)).late,false);
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(done.envelope));
+ store.close();
+});
+for(const stage of ['measure','invoke'])test(`#109(1) ${stage}: an unreadable tombstone fails closed as its own non-deadline failure`,async()=>{
+ const docs=documents(),effect=flight(companionInput(),stage).result.effect,message=await bound(effect);
+ const store=await docs.open();store.cancelled=async()=>{throw new DOMException('synthetic read failure','UnknownError');};
+ const a=await companion(docs,sdkStub(),{store});
+ const result=await a.session.execute(message,sender);
+ assert.equal(a.stub.calls.countTokens+a.stub.calls.generateContent,0,'no dispatch without a readable tombstone');
+ assert.deepEqual(result.envelope,stage==='measure'?{type:'input_measurement_failed',effectId:effect.id,error:'unknown'}
+  :{type:'sdk_failed',effectId:effect.id,error:'unknown',noDispatchVerified:true});
+ // The answer and the stored record agree: no cancellation was recorded.
+ assert.equal(result.status,'executed');assert.equal((await store.outcome(effect.id)).late,false);
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(result.envelope));
+ store.close();
+});
+test('#109(1) the return follows the stored late flag: a cancel that is not durable is not answered as cancelled',async()=>{
+ const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+ const a=await companion(docs,sdkStub({gate:hold.gate}));
+ const running=a.session.execute(message,sender);await a.stub.started;
+ globalThis.indexedDB.fault=({store})=>store==='cancellations'?new DOMException('quota','QuotaExceededError'):null;
+ try{assert.deepEqual(await a.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'failed',reason:'cancel_not_durable'});}
+ finally{globalThis.indexedDB.fault=null;}
+ const done=await running,stored=await a.store.outcome(effect.id);
+ assert.equal(stored.late,false);
+ assert.deepEqual(done,{status:'executed',envelope:JSON.parse(stored.eventJson),receipt:stored.receipt});
+ const again=await a.session.execute(message,sender);
+ assert.equal(again.status,'recorded');assert.equal(JSON.stringify(again.envelope),JSON.stringify(done.envelope));
+ a.store.close();
+});
+test('#109(2) close() and a versionchange abort the SDK call in flight',async()=>{
+ for(const end of ['close','versionchange']){
+  const docs=documents(),effect=flight(companionInput(),'invoke').result.effect,message=await bound(effect),hold=holdOpen();
+  const a=await companion(docs,sdkStub({gate:hold.gate}));
+  const running=a.session.execute(message,sender);await a.stub.started;
+  let upgraded=null;
+  if(end==='close')a.store.close();
+  else upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,STORE_VERSION+1);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
+  assert.equal(a.stub.calls.signals[0].aborted,true,end);
+  assert.deepEqual(await running,{status:'failed',reason:'outcome_not_durable'});
+  assert.equal(a.stub.calls.generateContent,1);assert.equal(rows(docs,'outcomes').size,0);
+  hold.release();upgraded?.close();
+ }
+});
+test('#109(3) an inherited property name is not a mode: no claim is made',async()=>{
+ const docs=documents(),c=await companion(docs);
+ for(const mode of ['constructor','toString','__proto__']){
+  const effect=structuredClone(flight().result.effect);effect.request.mode=mode;effect.mode=mode;
+  const message=await bound(effect,{effectSha256:sha(canonical(effect)),requestedMode:mode});
+  assert.deepEqual(await c.session.execute(message,sender),{status:'rejected',reason:'requested_mode'},mode);
+ }
+ assert.equal(rows(docs,'claims').size,0);assert.equal(rows(docs,'nonces').size,0);assert.equal(c.stub.total,0);c.store.close();
+});
+test('#109(5) a failed store open closes its cancel channel',async()=>{
+ const docs=documents(),opened=[],closed=[],Native=globalThis.BroadcastChannel;
+ globalThis.BroadcastChannel=class extends Native{constructor(name){super(name);opened.push(this);}close(){closed.push(this);super.close();}};
+ try{
+  const first=await docs.open();first.close();
+  // An invalid owner key row makes the next open fail after the channel exists.
+  globalThis.indexedDB.databases.get(docs.database).stores.get('keys').rows.set(JSON.stringify(OWNER),{key:OWNER,value:'not-a-key'});
+  await assert.rejects(docs.open(),/INVALID_STORE_KEY/);
+  assert.equal(opened.length,2);assert.deepEqual(closed,opened,'every channel is closed');
+ }finally{globalThis.BroadcastChannel=Native;}
+});
+test('#109(5) dispose() removes the session listeners from a shared store',async()=>{
+ const docs=documents(),store=await docs.open();let active=0;
+ for(const name of ['onCancel','onClose']){const original=store[name];store[name]=listener=>{active++;const off=original(listener);return ()=>{active--;off();};};}
+ const sessions=[];for(let i=0;i<3;i++)sessions.push((await companion(docs,sdkStub(),{store})).session);
+ assert.equal(active,6);
+ for(const session of sessions){session.dispose();session.dispose();}
+ assert.equal(active,0,'no listener accumulates on the shared store');store.close();
+});
