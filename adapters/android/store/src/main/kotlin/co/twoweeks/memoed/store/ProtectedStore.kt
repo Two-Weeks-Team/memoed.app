@@ -494,6 +494,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         VIDEO("video_original_required", "atMs", MaxVideoOriginalBytes)
     }
     private data class OriginalRequest(val owner: String, val id: String, val generation: Long, val card: JSONObject)
+    private data class CurrentOriginal(val source: JSONObject, val request: JSONObject, val preflight: JSONObject)
     private data class OriginalMedia(val handle: String, val bytes: Int, val sha: String, val generation: Long,
         val revision: Long, val keyVersion: Int, val nonce: String)
     private data class SelectedOriginal(val response: String, val media: OriginalMedia? = null, val anchor: Any? = null,
@@ -514,8 +515,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         verify: (ByteArray, Any?) -> JSONObject?): VideoOriginalResolution =
         openSelectedOriginal(access, card, processCore, OriginalKind.VIDEO, verify).let { VideoOriginalResolution(it.response, it.original) }
 
-    private fun openSelectedOriginal(access: String, card: String, processCore: (String) -> String, kind: OriginalKind,
-        verify: (ByteArray, Any?) -> JSONObject?): OpenedOriginal {
+    private fun parseOriginalRequest(access: String, card: String): OriginalRequest {
         requireStore(access.toByteArray().size <= 65_536 && card.toByteArray().size <= 4 * 1024 * 1024, "INVALID_ORIGINAL_SELECTION")
         val json = JSONObject(access)
         val originalCard = JSONObject(card)
@@ -523,19 +523,25 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         requireStore(value is Int || value is Long, "INVALID_ORIGINAL_SELECTION")
         val generation = (value as Number).toLong()
         requireStore(generation in 1..9_007_199_254_740_991L, "INVALID_ORIGINAL_SELECTION")
-        val selection = OriginalRequest(opaque(json.getString("ownerId")), opaque(originalCard.getString("sourceId")), generation, originalCard)
-        val selected = withCurrentOriginal(selection, kind, processCore, { SelectedOriginal(it) }) { original, anchor ->
+        return OriginalRequest(opaque(json.getString("ownerId")), opaque(originalCard.getString("sourceId")), generation, originalCard)
+    }
+
+    private fun openSelectedOriginal(access: String, card: String, processCore: (String) -> String, kind: OriginalKind,
+        verify: (ByteArray, Any?) -> JSONObject?): OpenedOriginal {
+        val selection = parseOriginalRequest(access, card)
+        val generation = selection.generation
+        val selected = withSelectedOriginal(selection, kind, processCore, { SelectedOriginal(it) }) { original, anchor ->
             val size = original.getLong("bytes")
-            if (size !in 1..kind.maxBytes.toLong()) return@withCurrentOriginal SelectedOriginal(originalStatus("unverified_anchor"))
+            if (size !in 1..kind.maxBytes.toLong()) return@withSelectedOriginal SelectedOriginal(originalStatus("unverified_anchor"))
             val descriptor = originalMediaLocked(selection.id, original, generation, kind.maxBytes)
-            if (!mediaFile(descriptor.handle).isFile) return@withCurrentOriginal SelectedOriginal(originalStatus("missing"))
+            if (!mediaFile(descriptor.handle).isFile) return@withSelectedOriginal SelectedOriginal(originalStatus("missing"))
             SelectedOriginal("", descriptor, anchor, readOriginalLocked(selection.id, descriptor))
         }
         val raw = selected.bytes ?: return OpenedOriginal(selected.response)
         var returned = false
         try {
             val target = verify(raw, selected.anchor)
-            val opened = withCurrentOriginal(selection, kind, processCore, { OpenedOriginal(it) }) { original, anchor ->
+            val opened = withSelectedOriginal(selection, kind, processCore, { OpenedOriginal(it) }) { original, anchor ->
                 val descriptor = originalMediaLocked(selection.id, original, generation, kind.maxBytes)
                 when {
                     descriptor != selected.media || !same(anchor, selected.anchor) -> OpenedOriginal(originalStatus("stale"))
@@ -552,25 +558,34 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     private fun originalStatus(status: String): String = obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to status)).toString()
 
-    private fun <T> withCurrentOriginal(selection: OriginalRequest, kind: OriginalKind, processCore: (String) -> String,
-        unavailable: (String) -> T, current: (JSONObject, Any?) -> T): T {
+    private fun <T> withSelectedOriginal(selection: OriginalRequest, kind: OriginalKind, processCore: (String) -> String,
+        unavailable: (String) -> T, current: (JSONObject, Any?) -> T): T =
+        withCurrentOriginal(selection, processCore, unavailable) { selected ->
+            if (selected.preflight.opt("status") == kind.status)
+                current(selected.source.getJSONObject("original"), selected.preflight.opt(kind.anchor))
+            else unavailable(originalStatus("unverified_anchor"))
+        }
+
+    private fun <T> withCurrentOriginal(selection: OriginalRequest, processCore: (String) -> String,
+        unavailable: (String) -> T, current: (CurrentOriginal) -> T): T {
         if (selection.owner != ownerId) return unavailable(originalStatus("denied"))
         return transaction {
             requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
             keyStore.key(activeKey(), false)
             if (tombstoneLocked(selection.id) != null) return@transaction unavailable(originalStatus("denied"))
-            if (selection.generation != generationLocked()) return@transaction unavailable(originalStatus("stale"))
+            val generation = generationLocked()
+            if (selection.generation != generation) return@transaction unavailable(originalStatus("stale"))
             val source = searchableSourceLocked(selection.id) ?: return@transaction unavailable(originalStatus("denied"))
-            val response = processCore(obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to ownerId,
-                "expectedGeneration" to selection.generation, "currentGeneration" to generationLocked(),
-                "source" to source, "card" to selection.card).toString())
+            val request = obj("schemaVersion" to 1, "operation" to "source_original_resolve", "ownerId" to ownerId,
+                "expectedGeneration" to selection.generation, "currentGeneration" to generation,
+                "source" to source, "card" to selection.card)
+            val response = processCore(request.toString())
             val envelope = JSONObject(response)
             if (envelope.opt("ok") != true) return@transaction unavailable(response)
             val result = envelope.getJSONObject("result")
             when (result.getString("status")) {
-                kind.status -> current(source.getJSONObject("original"), result.opt(kind.anchor))
                 "denied", "stale", "missing", "other_device", "unverified_anchor" -> unavailable(response)
-                else -> unavailable(originalStatus("unverified_anchor"))
+                else -> current(CurrentOriginal(source, request, result))
             }
         }
     }
@@ -635,18 +650,50 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     private fun contextOriginalLocked(contextId: String, generation: Long): JSONObject? {
         val descriptor = collectionRow("context_manifest", contextId, contextId, generation) ?: return null
-        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextManifestBytes)
-        requireStore(descriptor.opt("availability") == "local" && media.handle == "context-${media.sha}", "CONTEXT_BINDING_FAILED")
+        val media = contextMediaLocked(contextId, descriptor, generation)
         requireStore(mediaFile(media.handle).isFile, "CONTEXT_ORIGINAL_MISSING")
         // A reused success still has to point to the same authenticated original bytes.
         readOriginalLocked(contextId, media).fill(0)
         return descriptor
     }
 
+    private fun contextMediaLocked(contextId: String, descriptor: JSONObject, generation: Long): OriginalMedia {
+        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextManifestBytes)
+        requireStore(descriptor.opt("availability") == "local" && media.handle == "context-${media.sha}", "CONTEXT_BINDING_FAILED")
+        return media
+    }
+
     fun contextOriginal(contextId: String): String? = transaction {
         opaque(contextId)
         requireCollectionReady()
         if (contextRemoved(contextId)) null else contextOriginalLocked(contextId, generationLocked())?.let(::canonical)
+    }
+
+    /** Return the observed event selected within the current protected manifest. */
+    fun openContextEventOriginal(access: String, card: String, processCore: (String) -> String): String {
+        val selection = parseOriginalRequest(access, card)
+        return withCurrentOriginal(selection, processCore, { it }) { current ->
+            val content = current.source.optJSONObject("content")
+            if (current.preflight.opt("status") != "verification_required" || current.source.opt("kind") != "capture" ||
+                content?.opt("method") != "observed_input" || content.optJSONObject("anchor")?.opt("kind") != "context_event")
+                return@withCurrentOriginal originalStatus("unverified_anchor")
+            val marker = collectionRow("context_manifest", selection.id, selection.id, selection.generation)
+                ?: return@withCurrentOriginal originalStatus("unverified_anchor")
+            requireStore(same(marker, current.source.getJSONObject("original")), "CONTEXT_BINDING_FAILED")
+            val media = contextMediaLocked(selection.id, marker, selection.generation)
+            if (!mediaFile(media.handle).isFile) return@withCurrentOriginal originalStatus("missing")
+            val raw = readOriginalLocked(selection.id, media)
+            try {
+                current.request.put("originalText", raw.decodeToString(throwOnInvalidSequence = true))
+                val response = processCore(current.request.toString())
+                val envelope = JSONObject(response)
+                if (envelope.opt("ok") != true) return@withCurrentOriginal response
+                val result = envelope.getJSONObject("result")
+                if (result.opt("status") == "local" && result.optJSONObject("target")?.opt("kind") == "context_event")
+                    response
+                else originalStatus("unverified_anchor")
+            } finally { raw.fill(0) }
+        }
     }
 
     /** Publish the exact Core manifest and the successful outcome of a currently claimed event-only Collection. */

@@ -175,12 +175,32 @@ class RecoveryTests : InstrumentationTestCase() {
             store.recover(authority())
             val journal = store.collectionJournal(id, store.generation())
             assertEquals(outcome, journal.loadOutcome(effect.getString("id"), "store_context"))
-            val handle = JSONObject(store.contextOriginal(id)!!).getString("handle")
-            assertTrue(store.stagedOriginal(handle)!!.contentEquals(effect.getString("manifestJson").encodeToByteArray()))
-            val snapshot = JSONObject(authority(1)).put("tombstones", JSONArray().put(obj("sourceId" to id, "sourceEpoch" to 2)))
+            val original = JSONObject(store.contextOriginal(id)!!)
+            val handle = original.getString("handle")
+            val raw = store.stagedOriginal(handle)!!
+            assertTrue(raw.contentEquals(effect.getString("manifestJson").encodeToByteArray()))
+            val selection = obj("eventId" to "fixture-down", "targetId" to target, "coordinateSpace" to "fixture-window-px",
+                "rawClockDomain" to domain, "clockDomain" to domain, "startMs" to 149, "endMs" to 149)
+            val source = mediaSource(id, raw, "capture", "입력 이벤트", obj("kind" to "context_event", "selection" to selection))
+            source.put("original", original).getJSONObject("content").put("method", "observed_input")
+            runMediaSource(store, source, "ingest", raw)
+            val search = JSONObject(store.searchSources(searchSpec("이벤트", id), ::core))
+            val access = search.getJSONObject("originalAccess").toString()
+            val card = search.getJSONObject("result").getJSONArray("cards").getJSONObject(0).toString()
+            val opened = JSONObject(store.openContextEventOriginal(access, card, ::core)).getJSONObject("result")
+            assertEquals("local", opened.getString("status"))
+            assertFalse(opened.has("bytes"))
+            val observed = opened.getJSONObject("target")
+            assertEquals("context_event", observed.getString("kind"))
+            assertEquals(4, observed.getInt("admissionRevision"))
+            assertEquals("fixture-down", observed.getJSONObject("event").getString("eventId"))
+            assertEquals(149, observed.getInt("startMs"))
+            val removalEpoch = JSONObject(store.source(id)!!).getLong("sourceEpoch") + 1
+            val snapshot = JSONObject(authority(1)).put("tombstones", JSONArray().put(obj("sourceId" to id, "sourceEpoch" to removalEpoch)))
             store.recover(snapshot.toString())
             assertNull(store.contextOriginal(id))
             assertNull(store.stagedOriginal(handle))
+            assertEquals("denied", JSONObject(store.openContextEventOriginal(access, card, ::core)).getJSONObject("result").getString("status"))
             expect("SOURCE_REMOVED") { journal.loadOutcome(effect.getString("id"), "store_context") }
         }
     }

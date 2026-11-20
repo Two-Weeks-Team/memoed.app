@@ -52,3 +52,7 @@ fun ProtectedStore.openPhotoOriginal(access: String, card: String): PhotoOrigina
 /** Open the MP4 at the verified presentation timestamp selected by [searchSources]. */
 fun ProtectedStore.openVideoOriginal(access: String, card: String): VideoOriginalResolution =
     openVideoOriginal(access, card, ::processStoreCore)
+
+/** Open the admitted ContextSet observation selected by [searchSources]. */
+fun ProtectedStore.openContextEventOriginal(access: String, card: String): String =
+    openContextEventOriginal(access, card, ::processStoreCore)
