@@ -30,6 +30,8 @@ class MemoedSourceStorePorts(private val store: ProtectedStore,private val sourc
     }
 }
 
+/** Collection ports for the protected Store. Start the Collection with
+ * [co.twoweeks.memoed.store.AndroidContextMemberBytesLimit] as the spec's `memberBytesLimit`. */
 class MemoedCollectionStorePorts(private val store: ProtectedStore, private val contextId: String,
     private val generation: Long, private val acquisition: MemoedPorts,
     private val original: suspend (String) -> ByteArray?) : MemoedPorts {

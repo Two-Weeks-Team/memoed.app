@@ -104,11 +104,13 @@ class RecoveryTests : InstrumentationTestCase() {
         .bufferedReader().use { it.readText() })
 
     private fun prepareCollectionStore(store: ProtectedStore, id: String, domain: String, target: String,
-        wav: ByteArray? = null, wavHandle: String = "protected-wav"): Pair<Long, JSONObject> {
+        wav: ByteArray? = null, wavHandle: String = "protected-wav", images: List<JSONObject> = emptyList(),
+        memberBytesLimit: Int? = AndroidContextMemberBytesLimit, persist: Boolean = true): Pair<Long, JSONObject> {
         val spec = obj("runId" to id, "ownerId" to "owner-synthetic", "clockDomain" to domain,
             "pressedAtMs" to 1000, "stopAtMs" to 10000, "scopeDigest" to "fixture-input-only",
             "permissionEpoch" to 9, "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null),
-            "imagesAllowed" to false, "eventsAllowed" to true)
+            "imagesAllowed" to images.isNotEmpty(), "eventsAllowed" to true)
+        if (memberBytesLimit != null) spec.put("memberBytesLimit", memberBytesLimit)
         fun execute(operation: String, request: JSONObject): JSONObject {
             val response = JSONObject(core(request.put("schemaVersion", 1).put("operation", "collection_$operation").put("clockDomain", domain).toString()))
             assertTrue(response.toString(), response.getBoolean("ok"))
@@ -116,30 +118,40 @@ class RecoveryTests : InstrumentationTestCase() {
         }
         val journal = store.collectionJournal(id, store.generation())
         var state = execute("begin", obj("spec" to spec))
-        assertTrue(journal.commit(0, state.toString()))
+        // Without persistence only Core runs, as for a host that bypassed the protected journal.
+        if (persist) assertTrue(journal.commit(0, state.toString()))
         fun revision() = state.getJSONObject("state").getLong("revision")
         var now = 2000
         fun change(operation: String, event: JSONObject? = null) {
             val expected = revision()
             val authority = obj("ownerId" to store.ownerId, "scopeDigest" to "fixture-input-only", "permissionEpoch" to 9,
-                "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null), "imagesAllowed" to false, "eventsAllowed" to true,
+                "targets" to JSONArray(listOf(target)), "audioAllowed" to (wav != null), "imagesAllowed" to images.isNotEmpty(), "eventsAllowed" to true,
                 "observedAtMs" to now, "revoked" to false)
             val request = obj("state" to state.getJSONObject("state"), "expectedRevision" to expected, "nowMs" to now, "authority" to authority)
             if (event != null) request.put("event", event)
             state = execute(operation, request)
-            if (revision() != expected) assertTrue(journal.commit(expected, state.toString()))
+            if (persist && revision() != expected) assertTrue(journal.commit(expected, state.toString()))
         }
-        fun command(kind: String): String {
+        fun command(kind: String, result: (String) -> JSONObject = { effectId ->
+            obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to "synthetic-$kind") }): String {
             change("prepare_effect")
             val effect = state.getJSONObject("effect")
             val effectId = effect.getString("id")
             assertEquals(kind, effect.getString("kind"))
-            assertTrue(journal.claim(effectId, revision()))
-            val receipt = obj("type" to "command_completed", "effectId" to effectId, "success" to true, "receiptId" to "synthetic-$kind")
-            journal.recordOutcome(effect.toString(), receipt.toString())
+            val receipt = result(effectId)
+            if (persist) {
+                assertTrue(journal.claim(effectId, revision()))
+                journal.recordOutcome(effect.toString(), receipt.toString())
+            }
             change("advance", receipt)
             return effectId
         }
+        fun input(action: String, gesture: String, routing: String, x: Int, y: Int, at: Int) =
+            change("advance", obj("type" to "input_observed", "input" to obj("eventId" to "fixture-$gesture-$action",
+                "gestureId" to gesture, "action" to action, "routing" to routing, "targetId" to target,
+                "x" to x, "y" to y, "coordinateSpace" to "fixture-screen-px", "timing" to obj(
+                    "rawClockDomain" to domain, "rawTicks" to at.toString(), "rawUnit" to "ms", "mappingId" to "fixture-screen-map",
+                    "mappedClockDomain" to domain, "verified" to true, "lowerMs" to at, "upperMs" to at))))
         change("advance", obj("type" to "tick"))
         val start = command("start_acquisition")
         for ((action, at) in listOf("down" to 2150, "up" to 2200)) {
@@ -159,8 +171,27 @@ class RecoveryTests : InstrumentationTestCase() {
                 "bytes" to wav.size, "mimeType" to "audio/wav", "timing" to timing)
             change("advance", obj("type" to "audio_received", "startEffectId" to start, "asset" to asset))
         }
+        // Each image is a 4x3 screen region selected at base+2..base+5 and acquired over [base+10, base+12].
+        // Core omits an image past memberBytesLimit and closes the gate, so later images are not requested.
+        for ((index, image) in images.withIndex()) {
+            if (state.getJSONObject("view").getString("phase") != "active") break
+            val base = 2340 + 30 * index
+            now = base
+            change("advance", obj("type" to "set_region_mode", "enabled" to true))
+            now = base + 2
+            input("down", "region-$index", "region_selection", 21, 33, now)
+            now = base + 5
+            input("up", "region-$index", "region_selection", 25, 36, now)
+            now = base + 15
+            command("capture_frame") { effectId ->
+                val timing = obj("rawClockDomain" to domain, "rawTicks" to (base + 10).toString(), "rawUnit" to "ms",
+                    "mappingId" to "fixture-frame-map", "mappedClockDomain" to domain, "verified" to true,
+                    "lowerMs" to base + 10, "upperMs" to base + 12)
+                obj("type" to "frame_received", "effectId" to effectId, "asset" to JSONObject(image.toString()).put("timing", timing))
+            }
+        }
         now = 3000
-        change("advance", obj("type" to "release"))
+        if (state.getJSONObject("view").getString("phase") == "active") change("advance", obj("type" to "release"))
         command("stop_acquisition")
         change("prepare_effect")
         val effect = state.getJSONObject("effect")
@@ -309,6 +340,143 @@ class RecoveryTests : InstrumentationTestCase() {
             assertTrue(store.stagedOriginal("protected-wav")!!.contentEquals(wav))
             assertTrue(File(store.root, "Media/${hash("protected-wav".encodeToByteArray())}.blob").delete())
             expect("CONTEXT_MEMBER_MISSING") { journal.loadOutcome(effectId, "store_context") }
+        }
+    }
+
+    private fun screenPng(): ByteArray = android.util.Base64.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAHUlEQVR4nGPkEpH7L88izgDDLBz2nAwcLAiMIQAAbaoDEZjssB8AAAAASUVORK5CYII=",
+        android.util.Base64.DEFAULT)
+
+    private fun imageAsset(assetId: String, handle: String, bytes: Int, sha256: String, mimeType: String = "image/png") =
+        obj("assetId" to assetId, "handle" to handle, "sha256" to sha256, "bytes" to bytes, "mimeType" to mimeType)
+
+    private fun storeContextWith(store: ProtectedStore, effect: JSONObject, id: String, generation: Long,
+        load: (String) -> ByteArray?): String {
+        val action: suspend () -> String = { store.storeContext(effect.toString(), id, generation, ::core, {}) { load(it) } }
+        var result: Result<String>? = null
+        action.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+        return checkNotNull(result).getOrThrow()
+    }
+
+    fun testProtectedCollectionImagesNeedExactMembersWithinTheHeapBudget() = withCase { context ->
+        val id = "protected-image-context"
+        val wav = syntheticCollectionWav()
+        val png = screenPng()
+        val jpeg = photoFixture()
+        val members = linkedMapOf("protected-wav" to wav, "$id-png" to png, "$id-jpeg" to jpeg)
+        val (effect, outcome) = fixtureStore(context).use { store ->
+            store.recover(authority())
+            val generation = store.generation()
+            val journal = store.collectionJournal(id, generation)
+            val (revision, effect) = prepareCollectionStore(store, id, "fixture-context-clock", "fixture-window", wav, images = listOf(
+                imageAsset("fixture-png", "$id-png", png.size, hash(png).uppercase()),
+                imageAsset("fixture-jpeg", "$id-jpeg", jpeg.size, hash(jpeg), "image/jpeg")))
+            assertEquals(2, effect.getJSONObject("manifest").getJSONArray("images").length())
+            assertTrue(journal.claim(effect.getString("id"), revision))
+            val loads = mutableListOf<String>()
+            val tampered = png.copyOf().apply { this[40] = (this[40] + 1).toByte() }
+            expect("CONTEXT_MEMBER_MISMATCH") {
+                storeContextWith(store, effect, id, generation) { handle -> loads.add(handle); if (handle == "$id-png") tampered else members[handle] }
+            }
+            assertNull(store.contextOriginal(id))
+            assertNull(store.stagedOriginal("$id-png"))
+            loads.clear()
+            val outcome = storeContextWith(store, effect, id, generation) { handle -> loads.add(handle); members[handle] }
+            assertEquals(members.keys.toList(), loads)
+            journal.recordOutcome(effect.toString(), outcome)
+            assertEquals(outcome, journal.loadOutcome(effect.getString("id"), "store_context"))
+            for ((handle, bytes) in members) assertTrue(handle, store.stagedOriginal(handle)!!.contentEquals(bytes))
+
+            // A journal without memberBytesLimit is rejected at its commit. If a host bypassed the journal, a manifest
+            // with one image above 8 MiB or members above 8 MiB together still fails before any claim check or load.
+            val mib = 1024 * 1024
+            for ((other, sizes) in listOf("image-over-limit" to listOf(8 * mib + 1), "images-over-budget" to listOf(6 * mib, 2 * mib))) {
+                val (_, otherEffect) = prepareCollectionStore(store, other, "fixture-context-clock", "fixture-window", wav,
+                    "$other-wav", sizes.mapIndexed { index, size -> imageAsset("fixture-large-$index", "$other-large-$index", size, "a".repeat(64)) },
+                    memberBytesLimit = null, persist = false)
+                assertNull(store.collectionJournal(other, generation).load(other))
+                var oversized = 0
+                expect("CONTEXT_MEMBER_SIZE_UNSUPPORTED") { storeContextWith(store, otherEffect, other, generation) { oversized++; null } }
+                assertEquals(0, oversized)
+                assertNull(store.contextOriginal(other))
+            }
+            effect to outcome
+        }
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val journal = store.collectionJournal(id, store.generation())
+            assertEquals(outcome, journal.loadOutcome(effect.getString("id"), "store_context"))
+            assertTrue(store.stagedOriginal("$id-jpeg")!!.contentEquals(jpeg))
+            // Recovery authenticates every image member before it reuses the durable success.
+            assertTrue(File(store.root, "Media/${hash("$id-png".encodeToByteArray())}.blob").delete())
+            expect("CONTEXT_MEMBER_MISSING") { journal.loadOutcome(effect.getString("id"), "store_context") }
+        }
+        println("ANDROID_CONTEXT_IMAGES api=${android.os.Build.VERSION.SDK_INT} WAV+PNG+JPEG stored exactly; image mismatch, 8 MiB per image, 8 MiB per ContextSet and missing image on recovery PASS")
+    }
+
+    fun testCoreOmitsAContextMemberPastTheAndroidLimitAndTheStoreKeepsTheRest() = withCase { context ->
+        val id = "member-limit-context"
+        val wav = syntheticCollectionWav()
+        val png = screenPng()
+        val jpeg = photoFixture()
+        val members = linkedMapOf("protected-wav" to wav, "$id-png" to png, "$id-jpeg" to jpeg)
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val generation = store.generation()
+            val journal = store.collectionJournal(id, generation)
+            val (revision, effect) = prepareCollectionStore(store, id, "fixture-context-clock", "fixture-window", wav, images = listOf(
+                imageAsset("fixture-png", "$id-png", png.size, hash(png)),
+                imageAsset("fixture-jpeg", "$id-jpeg", jpeg.size, hash(jpeg), "image/jpeg"),
+                imageAsset("fixture-large", "$id-large", 9 * 1024 * 1024, "a".repeat(64))))
+            val manifest = effect.getJSONObject("manifest")
+            val images = manifest.getJSONArray("images")
+            assertEquals(listOf("fixture-png", "fixture-jpeg"), (0 until images.length()).map { images.getJSONObject(it).getJSONObject("asset").getString("assetId") })
+            assertEquals(1, manifest.getJSONArray("audio").length())
+            assertTrue(manifest.getJSONArray("events").length() >= 2)
+            assertEquals("member_bytes_cap", manifest.getString("endReason"))
+            val omissions = manifest.getJSONArray("omissions")
+            assertTrue(omissions.toString(), (0 until omissions.length()).any {
+                omissions.getJSONObject(it).getString("inputId") == "fixture-large" &&
+                    omissions.getJSONObject(it).getString("reason") == "member_storage_exceeded" })
+
+            assertTrue(journal.claim(effect.getString("id"), revision))
+            val loads = mutableListOf<String>()
+            val outcome = storeContextWith(store, effect, id, generation) { handle -> loads.add(handle); members[handle] }
+            assertEquals(members.keys.toList(), loads)
+            journal.recordOutcome(effect.toString(), outcome)
+            assertEquals(outcome, journal.loadOutcome(effect.getString("id"), "store_context"))
+            for ((handle, bytes) in members) assertTrue(handle, store.stagedOriginal(handle)!!.contentEquals(bytes))
+            assertNull(store.stagedOriginal("$id-large"))
+            assertTrue(store.stagedOriginal(JSONObject(store.contextOriginal(id)!!).getString("handle"))!!
+                .contentEquals(effect.getString("manifestJson").encodeToByteArray()))
+        }
+        println("ANDROID_CONTEXT_MEMBER_LIMIT api=${android.os.Build.VERSION.SDK_INT} Core omitted a 9 MiB image past memberBytesLimit; events, WAV, PNG and JPEG stored PASS")
+    }
+
+    fun testCollectionJournalCommitNeedsTheAndroidMemberLimit() = withCase { context ->
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            val spec = obj("ownerId" to "owner-synthetic", "clockDomain" to "fixture-context-clock", "pressedAtMs" to 1000,
+                "stopAtMs" to 10000, "scopeDigest" to "fixture-input-only", "permissionEpoch" to 9,
+                "targets" to JSONArray(listOf("fixture-window")), "audioAllowed" to true, "imagesAllowed" to true, "eventsAllowed" to true)
+            fun begin(id: String, limit: Long?): String {
+                val request = obj("schemaVersion" to 1, "operation" to "collection_begin", "clockDomain" to "fixture-context-clock",
+                    "spec" to JSONObject(spec.toString()).put("runId", id).apply { if (limit != null) put("memberBytesLimit", limit) })
+                val response = JSONObject(core(request.toString()))
+                assertTrue(response.toString(), response.getBoolean("ok"))
+                return response.getJSONObject("result").toString()
+            }
+            // Core accepts each spec; the Store commits a Collection only with the Android limit or a smaller one.
+            for ((id, limit) in listOf("limit-missing" to null, "limit-larger" to AndroidContextMemberBytesLimit + 1L)) {
+                val journal = store.collectionJournal(id, store.generation())
+                expect("CONTEXT_MEMBER_LIMIT_REQUIRED") { journal.commit(0, begin(id, limit)) }
+                assertNull(journal.load(id))
+            }
+            for ((id, limit) in listOf("limit-exact" to AndroidContextMemberBytesLimit.toLong(), "limit-smaller" to 1024L)) {
+                val journal = store.collectionJournal(id, store.generation())
+                assertTrue(journal.commit(0, begin(id, limit)))
+                assertNotNull(journal.load(id))
+            }
         }
     }
 

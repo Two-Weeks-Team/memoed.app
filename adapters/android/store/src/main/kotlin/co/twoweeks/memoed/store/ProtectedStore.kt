@@ -41,6 +41,17 @@ internal fun removed(s: JSONObject) = s.optString("status") in listOf("deleted",
 internal val purgeScopes = listOf("original","derived_text","evidence","index","artifacts","corrections","temporary","journal","notifications")
 private const val MaxContextManifestBytes = 256 * 1024
 private const val MaxContextWavBytes = 1024 * 1024
+// Publication holds every member and several copies of the largest one in the 48 MiB API 26 heap. Measured on API 26:
+// one 8 MiB image and 6+4 or 5+5 MiB pass, while 10 MiB alone and 8+2 MiB run out of memory. The Windows image
+// limit is 100 MiB.
+internal const val MaxContextImageBytes = 8 * 1024 * 1024
+
+/** The summed bytes of every audio and image member the Android Store publishes for one ContextSet. Pass it as the
+ * Collection spec's `memberBytesLimit` so Core omits a member past it and still saves the events and the members
+ * already admitted. The Store rejects a larger ContextSet from a spec without it. */
+const val AndroidContextMemberBytesLimit = 8 * 1024 * 1024
+private val ContextAudioTypes = setOf("audio/wav")
+private val ContextImageTypes = setOf("image/png", "image/jpeg", "image/webp")
 private const val GcmChunkBytes = 32 * 1024
 private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
@@ -725,6 +736,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         return JSONObject(unseal(row).decodeToString())
     }
 
+    /** Core binds the spec's memberBytesLimit into StartAcquisition. A Collection journal is committed only with the
+     * Android limit, so Core omits a member before the Store would have to reject the whole ContextSet. */
+    private fun hasAndroidMemberLimit(state: JSONObject): Boolean {
+        val limit = state.optJSONObject("spec")?.opt("memberBytesLimit")
+        return (limit is Int || limit is Long) && (limit as Number).toLong() in 1..AndroidContextMemberBytesLimit.toLong()
+    }
+
     private fun matchesCollection(state: JSONObject?, contextId: String): Boolean {
         val spec = state?.optJSONObject("spec") ?: return false
         return !state.has("source") && spec.opt("runId") == contextId && spec.opt("ownerId") == ownerId && spec.opt("audioAllowed") is Boolean
@@ -854,9 +872,9 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         return "" to SelectedContextWav(manifest, descriptor, member, target, readOriginalLocked(selection.id, member))
     }
 
-    private data class ContextWav(val handle: String, val bytes: Int, val sha: String)
+    private data class ContextMember(val handle: String, val bytes: Int, val sha: String, val limit: Int)
     private data class ContextPublication(val contextId: String, val generation: Long, val id: String, val effect: JSONObject,
-        val manifestBytes: ByteArray, val descriptor: JSONObject, val members: List<ContextWav>)
+        val manifestBytes: ByteArray, val descriptor: JSONObject, val members: List<ContextMember>)
 
     /** Publish a claimed event-only Collection using the existing synchronous Store API. */
     fun storeContext(effectJson: String, contextId: String, generation: Long, processCore: (String) -> String,
@@ -865,7 +883,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         checkNotNull(publishContext(publication, processCore, checkActive))
     }
 
-    /** Load admitted WAVs outside the Store transaction, then recheck the claim before publishing. */
+    /** Load admitted WAV and image members outside the Store transaction, then recheck the claim before publishing. */
     suspend fun storeContext(effectJson: String, contextId: String, generation: Long, processCore: (String) -> String,
         checkActive: () -> Unit, loadOriginal: suspend (String) -> ByteArray?): String =
         withContextPublication(effectJson, contextId, generation) { publication ->
@@ -885,22 +903,24 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             } finally { files.values.forEach { it.fill(0) } }
         }
 
-    private fun contextWavMembers(manifest: JSONObject, manifestHandle: String): List<ContextWav> {
+    private fun contextMembers(manifest: JSONObject, manifestHandle: String): List<ContextMember> {
         val audio = manifest.getJSONArray("audio")
-        requireStore(manifest.getJSONArray("images").length() == 0, "CONTEXT_MEDIA_UNSUPPORTED")
-        requireStore(audio.length() <= 12, "CONTEXT_MEDIA_UNSUPPORTED")
-        val members = mutableMapOf<String, ContextWav>()
-        for (i in 0 until audio.length()) {
-            val asset = audio.getJSONObject(i)
+        val images = manifest.getJSONArray("images")
+        requireStore(audio.length() <= 12 && images.length() <= 20, "CONTEXT_MEDIA_UNSUPPORTED")
+        val assets = (0 until audio.length()).map { Triple(audio.getJSONObject(it), ContextAudioTypes, MaxContextWavBytes) } +
+            (0 until images.length()).map { Triple(images.getJSONObject(it).getJSONObject("asset"), ContextImageTypes, MaxContextImageBytes) }
+        val members = mutableMapOf<String, ContextMember>()
+        for ((asset, types, limit) in assets) {
             val handle = opaque(asset.getString("handle"))
             val length = asset.getLong("bytes")
-            requireStore(asset.opt("mimeType") == "audio/wav", "CONTEXT_MEDIA_UNSUPPORTED")
-            requireStore(length in 1..MaxContextWavBytes.toLong(), "CONTEXT_MEMBER_SIZE_UNSUPPORTED")
+            requireStore(asset.opt("mimeType") in types, "CONTEXT_MEDIA_UNSUPPORTED")
+            requireStore(length in 1..limit.toLong(), "CONTEXT_MEMBER_SIZE_UNSUPPORTED")
             // Match the Store digest without changing the exact Core manifest or claim.
-            val member = ContextWav(handle, length.toInt(), asset.getString("sha256").lowercase())
+            val member = ContextMember(handle, length.toInt(), asset.getString("sha256").lowercase(), limit)
             val existing = members.putIfAbsent(handle, member)
             requireStore(handle != manifestHandle && (existing == null || existing == member), "CONTEXT_ORIGINAL_CONFLICT")
         }
+        requireStore(members.values.sumOf { it.bytes.toLong() } <= AndroidContextMemberBytesLimit, "CONTEXT_MEMBER_SIZE_UNSUPPORTED")
         return members.values.toList()
     }
 
@@ -921,13 +941,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val handle = "context-$digest"
             val descriptor = obj("sha256" to digest, "bytes" to manifestBytes.size, "availability" to "local", "handle" to handle)
             return usePublication(ContextPublication(contextId, generation, id, effect, manifestBytes, descriptor,
-                contextWavMembers(manifest, handle)))
+                contextMembers(manifest, handle)))
         } finally { manifestBytes.fill(0) }
     }
 
-    private fun requireContextWavLocked(contextId: String, generation: Long, member: ContextWav) {
+    private fun requireContextMemberLocked(contextId: String, generation: Long, member: ContextMember) {
         val descriptor = obj("handle" to member.handle, "bytes" to member.bytes, "sha256" to member.sha)
-        val media = originalMediaLocked(contextId, descriptor, generation, MaxContextWavBytes)
+        val media = originalMediaLocked(contextId, descriptor, generation, member.limit)
         requireStore(mediaFile(media.handle).isFile, "CONTEXT_MEMBER_MISSING")
         readOriginalLocked(contextId, media).fill(0)
     }
@@ -961,14 +981,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 if (staged == null) stage(contextId, member.handle, checkNotNull(files).getValue(member.handle))
                 else {
                     requireStore(staged.getString("sourceId") == contextId, "ORIGINAL_CONFLICT")
-                    requireContextWavLocked(contextId, generation, member)
+                    requireContextMemberLocked(contextId, generation, member)
                 }
             }
             stage(contextId, handle, manifestBytes)
             put("context_manifest", contextId, contextId, 1, canonical(descriptor).encodeToByteArray())
         } else {
             requireStore(same(published, descriptor), "CONTEXT_ORIGINAL_CONFLICT")
-            for (member in members) requireContextWavLocked(contextId, generation, member)
+            for (member in members) requireContextMemberLocked(contextId, generation, member)
         }
         if (previous == null) put("outcome", id, contextId, 1, canonical(outcome).encodeToByteArray())
         checkActive()
@@ -999,6 +1019,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         if(operation=="commit") {
             val result=input.getJSONObject("result");val state=result.getJSONObject("state");val expected=input.getLong("expected");val revision=state.getLong("revision")
             requireStore(expected>=0&&revision==expected+1&&matches(state),"INVALID_JOURNAL_STATE")
+            if(collection) requireStore(hasAndroidMemberLimit(state),"CONTEXT_MEMBER_LIMIT_REQUIRED")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
             put("journal",runId,sourceId,revision,canonical(result).toByteArray());return@transaction true
@@ -1032,8 +1053,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                     val handle = descriptor.getString("handle")
                     requireStore(handle == recordedEvent.opt("receiptId") && descriptor.opt("sha256") == recordedEffect.opt("manifestSha256"),
                         "CONTEXT_OUTCOME_CONFLICT")
-                    for (member in contextWavMembers(recordedEffect.getJSONObject("manifest"), handle))
-                        requireContextWavLocked(sourceId, generation, member)
+                    for (member in contextMembers(recordedEffect.getJSONObject("manifest"), handle))
+                        requireContextMemberLocked(sourceId, generation, member)
                 }
                 canonical(recordedEvent)
             }
