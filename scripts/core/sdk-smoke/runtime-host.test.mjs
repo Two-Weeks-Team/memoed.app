@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_pr
 import {createMemoedRuntime} from '../../../adapters/web/runtime.mjs';
 import {openMemoedJournal} from '../../../adapters/web/indexeddb-journal.mjs';
 import {randomUUID} from 'node:crypto';
+import {memoryIndexedDB} from './memory-indexeddb.mjs';
 const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/core/runtime-begin.json',import.meta.url),'utf8'));
 const cli = fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
 const core = request => JSON.parse(execFileSync(cli,{input:JSON.stringify(request),timeout:5000,maxBuffer:4194304}));
@@ -350,71 +351,6 @@ test('a completed export ACK after cancellation remains a durable fact without r
  assert.equal(h.r.state.pending,null);
 });
 
-/** The IndexedDB subset adapters/web/indexeddb-journal.mjs uses, in process,
- * so this CI node test runs the journal module itself (no added dependency).
- * Transactions run one at a time, requests fire asynchronously in order,
- * an unhandled request error or abort() rolls the transaction back, and
- * values are structured clones. Web Locks and WebCrypto are Node's own. The
- * actual-browser proof of the same module is scripts/core/browser-journal. */
-function memoryIndexedDB() {
- const databases=new Map(),keyOf=key=>JSON.stringify(key);let queue=Promise.resolve();
- function transaction(data,names,mode){
-  const ops=[];let finished=false,active=false,scheduled=false,release,snapshot;
-  const finish=error=>{
-   if(finished)return;finished=true;
-   if(error&&snapshot)for(const [name,copy] of snapshot)data.stores.set(name,copy);
-   if(error)tx.error=error;
-   setTimeout(()=>{(error?tx.onabort:tx.oncomplete)?.();release?.();},0);
-  };
-  const pump=()=>{if(!scheduled&&active&&!finished){scheduled=true;setTimeout(step,0);}};
-  function step(){
-   scheduled=false;if(finished)return;
-   const op=ops.shift();if(!op){finish(null);return;}
-   try{op.req.result=op.run();op.req.onsuccess?.({target:op.req});}
-   catch(error){
-    op.req.error=error;let prevented=false;
-    op.req.onerror?.({target:op.req,preventDefault(){prevented=true;},stopPropagation(){}});
-    if(!prevented){finish(error);return;}
-   }
-   pump();
-  }
-  const request=run=>{const req={result:undefined,error:null,onsuccess:null,onerror:null};ops.push({req,run});pump();return req;};
-  const write=()=>{if(mode!=='readwrite')throw new DOMException('read-only transaction','ReadOnlyError');};
-  const store=name=>{
-   if(!names.includes(name))throw new DOMException(name,'NotFoundError');
-   const s=()=>data.stores.get(name);
-   const put=(value,key,add)=>{
-    write();const t=s();if(key===undefined)key=t.next++;
-    if(add&&t.rows.has(keyOf(key)))throw new DOMException('key exists','ConstraintError');
-    t.rows.set(keyOf(key),{key,value:structuredClone(value)});return key;
-   };
-   return {get:key=>request(()=>structuredClone(s().rows.get(keyOf(key))?.value)),
-    put:(value,key)=>request(()=>put(value,key,false)),add:(value,key)=>request(()=>put(value,key,true)),
-    index:index=>({getAll:key=>request(()=>{const path=s().indexes.get(index);
-     return [...s().rows.values()].filter(r=>keyOf(path.map(k=>r.value[k]))===keyOf(key)).map(r=>structuredClone(r.value));})})};
-  };
-  const tx={error:null,oncomplete:null,onabort:null,onerror:null,objectStore:store,abort(){finish(new DOMException('aborted','AbortError'));}};
-  queue=queue.then(()=>new Promise(resolve=>{
-   release=resolve;if(finished){resolve();return;}
-   snapshot=new Map(names.map(name=>{const t=data.stores.get(name);return [name,{...t,rows:new Map(t.rows)}];}));
-   active=true;pump();
-  }));
-  return tx;
- }
- return {databases,open(name,version){
-  const req={result:null,error:null,onsuccess:null,onerror:null,onupgradeneeded:null,onblocked:null};
-  setTimeout(()=>{
-   if(!databases.has(name))databases.set(name,{version:0,stores:new Map()});
-   const data=databases.get(name),old=data.version;
-   req.result={close(){},onversionchange:null,objectStoreNames:[...data.stores.keys()],
-    createObjectStore(store,{autoIncrement=false}={}){const t={autoIncrement,next:1,rows:new Map(),indexes:new Map()};data.stores.set(store,t);return {createIndex(index,path){t.indexes.set(index,path);}};},
-    transaction:(names,mode)=>transaction(data,[].concat(names),mode)};
-   if(version>old){data.version=version;req.onupgradeneeded?.({oldVersion:old,newVersion:version});}
-   req.onsuccess?.();
-  },0);
-  return req;
- }};
-}
 globalThis.indexedDB=memoryIndexedDB();
 /** Open documents of one encrypted journal database (real journal module). */
 function documents() {
