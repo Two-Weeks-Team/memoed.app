@@ -10,7 +10,7 @@ fn policy() -> Value {
         "task":"plan","features":[],"transportId":"web-fetch-single",
         "modelProfile":{"id":"synthetic-text-profile","cloudModel":"gemini-3.5-flash-lite",
             "localModel":"chrome-managed","configDigest":"config-1","evidenceId":"synthetic-model-contract",
-            "inputTokenLimit":4096,"outputTokenLimit":1024,"modalities":["text","audio"],"features":[]},
+            "inputTokenLimit":4096,"outputTokenLimit":1024,"modalities":["text","audio"],"features":[],"languages":["ko","en"]},
         "input":{"inputTokenUpperBound":1024,"outputTokens":256,"imageCount":0,
             "audioMs":0,"videoMs":0,"documentCount":0,"serializedBytes":8192},
         "dispatchBound":{"maximum":1,"cloudMaximum":1,"evidenceId":"verified-web-nonstream-v1",
@@ -879,7 +879,7 @@ fn sdk_effect_carries_prior_rust_validated_context_for_next_step() {
     );
     let mut e = success_event(
         &r,
-        json!({"type":"transcript","inputRef":"query-1","text":"Find my saved beach references."}),
+        json!({"type":"transcript","inputRef":"query-1","text":"Find my saved beach references.","uncertainty":"low","method":"speech_transcription"}),
     );
     e["provenance"] = json!("in_cloud");
     e["observation"]["modelId"] = json!("gemini-3.5-flash-lite");
@@ -1250,7 +1250,7 @@ fn capture_dispatch_binds_each_actual_chunk_instead_of_repeating_one_input() {
     );
     let mut event = success_event(
         &r,
-        json!({"type":"transcript","inputRef":"chunk-1","text":"Saved reference."}),
+        json!({"type":"transcript","inputRef":"chunk-1","text":"Saved reference.","uncertainty":"low","method":"speech_transcription"}),
     );
     event["provenance"] = json!("in_cloud");
     event["observation"]["modelId"] = json!("gemini-3.5-flash-lite");
@@ -2040,10 +2040,13 @@ fn memo_drafts_reject_new_numeric_literals_and_more_than_two_sentences() {
                 anchor: None,
                 method: Some(Task::CaptureAsr),
                 frame_refs: vec![],
+                uncertainty: None,
+                candidate_method: None,
+                source_revision: None,
             }],
             ..RuntimeArtifact::default()
         };
-        let candidate = serde_json::from_value(json!({"type":"memo","contextRef":"query-1","items":[{"targetRef":"query-1","body":body,"sources":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
+        let candidate = serde_json::from_value(json!({"type":"memo","contextSetID":"query-1","items":[{"targetRefs":["query-1"],"body":body,"evidenceRefs":[{"originalId":"source-a","revision":1}],"needsReview":true}]})).unwrap();
         assert!(
             validate_output(
                 Task::Memo,
@@ -2082,7 +2085,7 @@ fn vision_text_retains_only_the_exact_selected_frame_anchors() {
         &r["result"]["state"],
         success_event(
             &r,
-            json!({"type":"vision","inputRef":"query-1","text":"A selected reference frame.","sources":[]}),
+            json!({"type":"vision","inputRef":"query-1","text":"A selected reference frame.","uncertainty":"medium","method":"visual_description","sources":[]}),
         ),
         1300,
     );
@@ -2893,7 +2896,7 @@ fn a_rejected_capture_reservation_keeps_completed_transcripts_available_for_part
     let r = flight_from_spec(capture_spec());
     let mut e = success_event(
         &r,
-        json!({"type":"transcript","inputRef":"chunk-1","text":"Saved reference."}),
+        json!({"type":"transcript","inputRef":"chunk-1","text":"Saved reference.","uncertainty":"low","method":"speech_transcription"}),
     );
     e["provenance"] = json!("in_cloud");
     e["observedLocal"] = json!(0);
@@ -4516,7 +4519,27 @@ fn fi1_a_forged_or_relabelled_explain_literal_5_packet_is_rejected() {
 }
 
 /// Drives the current Core from a fixture spec to its CommitArtifact outbox.
-fn current_flow_to_commit(spec: &Value) -> Value {
+/// The legacy specs predate verified profile languages (A1); a new run
+/// registers them, while the unmodified spec defers before any measurement.
+fn current_flow_to_commit(legacy: &Value) -> Value {
+    let unverified = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":legacy}));
+    let unverified = auth_op(
+        &unverified["result"]["state"],
+        "runtime_advance",
+        1001,
+        Some(json!({"type":"authority_refreshed","effectId":unverified["result"]["effect"]["id"]})),
+        false,
+    );
+    assert_eq!(
+        unverified["result"]["state"]["reason"],
+        "unsupported_language"
+    );
+    assert!(unverified["result"]["effect"].is_null());
+    let mut spec = legacy.clone();
+    for p in spec["policies"].as_array_mut().unwrap() {
+        p["modelProfile"]["languages"] = json!(["ko", "en"]);
+    }
+    let spec = &spec;
     let mut r = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
     assert_eq!(r["ok"], true, "{r}");
     let mut now = 1000;
@@ -4609,4 +4632,43 @@ fn fi1_the_current_projector_writes_explain_literal_6_and_publishes_it() {
         );
         assert_usable(&done["result"]["state"], now + 20, kind);
     }
+}
+
+#[test]
+fn a1_requests_stored_without_schema_ids_still_complete_unchanged() {
+    let r = in_flight();
+    let mut state = r["result"]["state"].clone();
+    assert_eq!(state["pending"]["request"]["schemaId"], "plan@1");
+    assert_eq!(state["pending"]["request"]["locale"], "en");
+    assert_eq!(state["pending"]["request"]["sourceRevision"], 7);
+    assert_eq!(
+        state["pending"]["request"]["payload"]["content"]["schemaId"],
+        "plan@1"
+    );
+    // A checkpoint written before A1 has none of the Core-bound fields.
+    for request in ["/pending/request", "/inputRequest"] {
+        let q = state.pointer_mut(request).unwrap();
+        for key in ["schemaId", "locale", "sourceRevision"] {
+            q.as_object_mut().unwrap().remove(key);
+        }
+        let content = q.pointer_mut("/payload/content").unwrap();
+        for key in ["schemaId", "locale", "promptVersion", "validatorVersion"] {
+            content.as_object_mut().unwrap().remove(key);
+        }
+    }
+    let restored =
+        run(&json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":state}));
+    assert_eq!(restored["ok"], true, "{restored}");
+    let legacy = json!({"result":{"effect":state["pending"].clone()}});
+    let next = advance(
+        &state,
+        success_event(&legacy, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    assert_eq!(
+        next["result"]["effect"]["kind"], "refresh_authority",
+        "{next}"
+    );
+    let trace = &next["result"]["state"]["traces"][0]["request"];
+    assert!(trace.get("schemaId").is_none() && trace.get("locale").is_none());
 }

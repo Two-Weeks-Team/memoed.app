@@ -132,6 +132,11 @@ pub struct ModelProfile {
     pub features: Vec<Feature>,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    /// Locales verified for this exact profile on its host. Empty (absent in
+    /// profiles registered before A1) means unverified: Core neither measures
+    /// nor invokes, and never translates (`unsupported_language`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<super::Locale>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -332,6 +337,12 @@ fn model_supports(p: &PolicyInput, m: &ModelProfile, route: Route) -> bool {
             .iter()
             .enumerate()
             .any(|(i, v)| m.modalities[..i].contains(v))
+        && m.languages.len() <= 2
+        && !m
+            .languages
+            .iter()
+            .enumerate()
+            .any(|(i, v)| m.languages[..i].contains(v))
         && m.features.len() <= 10
         && !m
             .features

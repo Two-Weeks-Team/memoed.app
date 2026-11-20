@@ -1,8 +1,8 @@
 //! Pure transitions; all effects remain data for the thin Shell.
 use super::types::*;
 use super::{
-    InferenceMode, OmittedStep, PolicyStatus, ReadResult, RuntimeArtifact, Task, select_policy,
-    validate_output,
+    InferenceError, InferenceErrorClass, InferenceMode, OmittedStep, OutputContext, PolicyStatus,
+    ReadResult, RuntimeArtifact, Task, select_policy, validate_task_output,
 };
 use crate::{CoreResult, ErrorCode, MAX_REVISION, SourceRef, validate_dependencies};
 
@@ -156,6 +156,20 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
     if !s.scope.sources.is_empty() {
         validate_dependencies(&s.records, &s.scope.sources)?;
     }
+    if !s.memo_targets.is_empty()
+        && (s.kind != WorkflowKind::Capture
+            || s.memo_targets.len() > 3
+            || s.memo_targets.iter().enumerate().any(|(i, t)| {
+                !field(&t.target_ref)
+                    || t.base_revision == 0
+                    || !valid_number(t.base_revision)
+                    || s.memo_targets[..i]
+                        .iter()
+                        .any(|p| p.target_ref == t.target_ref)
+            }))
+    {
+        return Err(ErrorCode::InvalidField.into());
+    }
     if s.scope.source_versions.len() != s.scope.sources.len()
         || s.scope.source_versions.iter().enumerate().any(|(i, v)| {
             !field(&v.source_id)
@@ -190,6 +204,34 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
 /// policy still fails validation.
 const SUPERSEDED_EXPLAIN_POLICIES: &[&str] = &["explain-literal@4", "explain-literal@5"];
 const SUPERSEDED_REASON: &str = "artifact_policy_superseded";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetState {
+    Unchanged,
+    Edited,
+    Invalid,
+}
+/// Contract class of a non-ready route decision, if it is a modality limit.
+fn language_supported(p: &super::PolicyInput, locale: super::Locale) -> bool {
+    p.model_profile
+        .as_ref()
+        .is_some_and(|m| m.languages.contains(&locale))
+}
+fn selection_class(reason: super::PolicyReason) -> Option<InferenceErrorClass> {
+    matches!(
+        reason,
+        super::PolicyReason::LocalInputUnsupported | super::PolicyReason::ModelProfileUnsupported
+    )
+    .then_some(InferenceErrorClass::UnsupportedModality)
+}
+fn sdk_failure_class(error: SdkFailure) -> Option<InferenceErrorClass> {
+    match error {
+        SdkFailure::Safety => Some(InferenceErrorClass::Refusal),
+        SdkFailure::Unsupported => Some(InferenceErrorClass::UnsupportedModality),
+        SdkFailure::Deadline => Some(InferenceErrorClass::Expired),
+        SdkFailure::InvalidResponse => Some(InferenceErrorClass::SchemaViolation),
+        _ => None,
+    }
+}
 fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
     Some(match effect {
         Effect::ReadTool { .. } => RecoveryKind::ReadTool,
@@ -284,6 +326,61 @@ impl RunState {
     }
     fn id(&self) -> String {
         format!("{}:{}", self.spec.run_id, self.revision)
+    }
+    fn classify(&mut self, class: InferenceErrorClass) {
+        self.inference_error = Some(InferenceError::of(class));
+    }
+    /// D5: compares the authority's memo target revisions with the base
+    /// revisions fixed at run start. A missing, foreign, deleted or older
+    /// target is not a user edit and invalidates the run.
+    fn memo_target_state(&self, a: &Authority) -> TargetState {
+        if self.spec.memo_targets.is_empty() {
+            return TargetState::Unchanged;
+        }
+        if a.memo_targets.len() != self.spec.memo_targets.len() {
+            return TargetState::Invalid;
+        }
+        let mut edited = false;
+        for base in &self.spec.memo_targets {
+            let mut current = a
+                .memo_targets
+                .iter()
+                .filter(|t| t.target_ref == base.target_ref);
+            let (Some(t), None) = (current.next(), current.next()) else {
+                return TargetState::Invalid;
+            };
+            if t.deleted || !valid_number(t.revision) || t.revision < base.base_revision {
+                return TargetState::Invalid;
+            }
+            edited |= t.revision > base.base_revision;
+        }
+        if edited {
+            TargetState::Edited
+        } else {
+            TargetState::Unchanged
+        }
+    }
+    /// Core-bound request fields beside the hashed payload: schema id,
+    /// locale, source revision and the memo target base revisions (D5).
+    fn bound_request_fields(
+        &self,
+        task: Task,
+    ) -> (
+        String,
+        Option<super::Locale>,
+        Option<u64>,
+        Vec<super::MemoTarget>,
+    ) {
+        (
+            super::request::schema_id(task).into(),
+            Some(self.spec.locale),
+            Some(self.spec.scope.source_revision),
+            if task == Task::Memo {
+                self.spec.memo_targets.clone()
+            } else {
+                vec![]
+            },
+        )
     }
     pub(super) fn deadline(&self) -> u64 {
         self.spec
@@ -750,6 +847,7 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
         input_request: None,
         input_measurements: vec![],
         local_input_unavailable: false,
+        inference_error: None,
     };
     if now >= state.deadline() {
         state.status = RunStatus::Expired;
@@ -779,6 +877,40 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
                         revision: record.revision,
                     })
             })
+        })
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // Candidates carry the revision Core bound at validation; a D5 proposal
+    // exists only for a Capture run with memo targets and replaces drafts.
+    let revision = Some(s.spec.scope.source_revision);
+    let targets = super::request::memo_target_refs(&s.spec);
+    let draft_bound = |d: &super::MemoDraftItem| {
+        d.source_revision == revision
+            && !d.target_refs.is_empty()
+            && d.target_refs.iter().all(|t| targets.contains(t))
+    };
+    if s.artifact
+        .transcripts
+        .iter()
+        .any(|t| t.source_revision.is_some_and(|r| Some(r) != revision))
+        || s.artifact
+            .proposed_place_source_revision
+            .is_some_and(|r| Some(r) != revision)
+        || s.artifact.drafts.len() > 3
+        || s.artifact.drafts.iter().any(|d| match d {
+            super::MemoDraft::Draft(item) => !draft_bound(item),
+            super::MemoDraft::Legacy(_) => false,
+        })
+        || s.artifact.memo_proposal.as_ref().is_some_and(|proposal| {
+            s.spec.kind != WorkflowKind::Capture
+                || s.spec.memo_targets.is_empty()
+                || !s.artifact.drafts.is_empty()
+                || proposal.base_revisions != s.spec.memo_targets
+                || proposal.observed_revisions.len() != s.spec.memo_targets.len()
+                || proposal.drafts.is_empty()
+                || proposal.drafts.len() > 3
+                || !proposal.drafts.iter().all(draft_bound)
         })
     {
         return Err(ErrorCode::InvalidState.into());
@@ -1300,6 +1432,7 @@ pub fn advance_run(
     }
     if matches!(event, RuntimeEvent::Cancel {}) {
         s.stop(RunStatus::Cancelled);
+        s.classify(InferenceErrorClass::Cancelled);
         return Ok(s.finish());
     }
     if let RuntimeEvent::ReservationCommitted {
@@ -1318,16 +1451,24 @@ pub fn advance_run(
             .ok_or(ErrorCode::InvalidState)?
             .receipt_id = Some(receipt_id.clone());
     }
-    let publication_veto = if now >= s.spec.lease.expires_at_ms {
-        Some(RunStatus::Invalidated)
+    // D5: a changed memo target revision alone is a user edit, not a veto;
+    // a checked memo result becomes a separate proposal (below). Scope,
+    // consent, authority, lease or an invalid target still invalidate.
+    let target_state = s.memo_target_state(authority);
+    let (publication_veto, veto_class) = if now >= s.spec.lease.expires_at_ms {
+        (Some(RunStatus::Invalidated), InferenceErrorClass::Expired)
     } else if now >= s.deadline() {
-        Some(RunStatus::Expired)
-    } else if !s.authority_matches(authority, now) {
-        Some(RunStatus::Invalidated)
+        (Some(RunStatus::Expired), InferenceErrorClass::Expired)
+    } else if !s.authority_matches(authority, now) || target_state == TargetState::Invalid {
+        (
+            Some(RunStatus::Invalidated),
+            InferenceErrorClass::StaleRevision,
+        )
     } else {
-        None
+        (None, InferenceErrorClass::StaleRevision)
     };
     if let Some(terminal) = publication_veto {
+        s.classify(veto_class);
         if let RuntimeEvent::HostCompleted {
             effect_id,
             success: true,
@@ -1470,6 +1611,11 @@ pub fn advance_run(
                 || (provenance == Provenance::InCloud && observed_cloud == 0)
                 || finish_reason != FinishReason::Stop
             {
+                match finish_reason {
+                    FinishReason::Safety => s.classify(InferenceErrorClass::Refusal),
+                    FinishReason::MaxTokens => s.classify(InferenceErrorClass::SchemaViolation),
+                    FinishReason::Stop | FinishReason::Other => {}
+                }
                 s.fail_inference(input_ref, "unverifiable_or_incomplete_inference", true)?;
                 return Ok(s.finish());
             }
@@ -1489,18 +1635,48 @@ pub fn advance_run(
                 serde_json::Value::String(raw) => serde_json::from_str::<super::TaskOutput>(&raw),
                 other => serde_json::from_value::<super::TaskOutput>(other),
             }
-            .map_err(|_| crate::CoreError::from(ErrorCode::InvalidField));
-            match parsed.and_then(|output| {
-                validate_output(
-                    task,
-                    output,
-                    &input_ref,
-                    &allowed,
-                    &s.spec.records,
-                    &mut s.artifact,
-                )
-            }) {
+            .map_err(|_| InferenceError::of(InferenceErrorClass::SchemaViolation));
+            let targets = super::request::memo_target_refs(&s.spec);
+            let context = OutputContext {
+                input_ref: &input_ref,
+                allowed: &allowed,
+                records: &s.spec.records,
+                locale: s.spec.locale,
+                source_revision: Some(s.spec.scope.source_revision),
+                targets: &targets,
+            };
+            match parsed
+                .and_then(|output| validate_task_output(task, output, &context, &mut s.artifact))
+            {
                 Ok(reads) => {
+                    if task == Task::Memo && target_state == TargetState::Edited {
+                        // D5: never overwrite the user's edit with this result.
+                        let drafts = std::mem::take(&mut s.artifact.drafts)
+                            .into_iter()
+                            .filter_map(|d| match d {
+                                super::MemoDraft::Draft(item) => Some(item),
+                                super::MemoDraft::Legacy(_) => None,
+                            })
+                            .collect();
+                        s.artifact.memo_proposal = Some(super::MemoProposal {
+                            reason: "memo_target_edited".into(),
+                            base_revisions: s.spec.memo_targets.clone(),
+                            observed_revisions: s
+                                .spec
+                                .memo_targets
+                                .iter()
+                                .filter_map(|base| {
+                                    authority
+                                        .memo_targets
+                                        .iter()
+                                        .find(|t| t.target_ref == base.target_ref)
+                                        .cloned()
+                                })
+                                .collect(),
+                            drafts,
+                        });
+                        s.classify(InferenceErrorClass::StaleRevision);
+                    }
                     s.read_queue = reads;
                     if matches!(task, Task::PttAsr | Task::CaptureAsr)
                         && let Some(last) = s.artifact.transcripts.last_mut()
@@ -1512,7 +1688,8 @@ pub fn advance_run(
                         last.frame_refs = media.map_or_else(Vec::new, |m| m.frames);
                     }
                 }
-                Err(_) => {
+                Err(violation) => {
+                    s.inference_error = Some(violation);
                     s.fail_inference(input_ref, "invalid_task_output", true)?;
                     return Ok(s.finish());
                 }
@@ -1527,6 +1704,11 @@ pub fn advance_run(
         } => {
             if !matches!(&s.pending,Some(Effect::InvokeSdk{id,..}) if id==&effect_id) {
                 return Err(ErrorCode::InvalidState.into());
+            }
+            if publication_veto.is_none()
+                && let Some(class) = sdk_failure_class(error)
+            {
+                s.classify(class);
             }
             let mut failed_input_ref = s.spec.input_ref.clone();
             if let Some(Effect::InvokeSdk {
@@ -1785,15 +1967,34 @@ pub fn advance_run(
             };
             p.remaining_stage_attempts = p.remaining_stage_attempts.min(stage_limit);
             let selection = select_policy(&p);
-            if selection.status != PolicyStatus::Ready && task == Task::Explain {
+            // A locale the profile has not verified for this host is refused
+            // before measure_input: no token count, no dispatch, no translation.
+            let blocked = if !language_supported(&p, s.spec.locale) {
+                Some((
+                    "unsupported_language".to_owned(),
+                    Some(InferenceErrorClass::UnsupportedLanguage),
+                ))
+            } else if selection.status != PolicyStatus::Ready {
+                Some((
+                    serde_json::to_value(selection.reason)
+                        .map_err(|_| ErrorCode::InternalError)?
+                        .as_str()
+                        .ok_or(ErrorCode::InternalError)?
+                        .to_owned(),
+                    selection_class(selection.reason),
+                ))
+            } else {
+                None
+            };
+            if let Some((_, Some(class))) = &blocked {
+                s.classify(*class);
+            }
+            if let Some((reason, _)) = blocked.clone()
+                && task == Task::Explain
+            {
                 if let Some(packet) = &s.artifact.explain_packet {
                     s.artifact.explanations = super::template_lines(packet);
                 }
-                let reason = serde_json::to_value(selection.reason)
-                    .map_err(|_| ErrorCode::InternalError)?
-                    .as_str()
-                    .ok_or(ErrorCode::InternalError)?
-                    .to_owned();
                 s.artifact.answer = Some(super::answers::template_answer(
                     &s.spec.records,
                     &s.artifact.sources,
@@ -1810,15 +2011,9 @@ pub fn advance_run(
                 s.next_effect();
                 return Ok(s.finish());
             }
-            if selection.status != PolicyStatus::Ready {
+            if let Some((reason, _)) = blocked {
                 s.status = RunStatus::Deferred;
-                s.reason = Some(
-                    serde_json::to_value(selection.reason)
-                        .map_err(|_| ErrorCode::InternalError)?
-                        .as_str()
-                        .ok_or(ErrorCode::InternalError)?
-                        .into(),
-                );
+                s.reason = Some(reason);
                 s.selection = Some(selection);
                 s.pending = None;
                 return Ok(s.finish());
@@ -1847,6 +2042,14 @@ pub fn advance_run(
                 }
                 future.remaining_goal_attempts = future.remaining_goal_attempts.min(s.remaining());
                 future.remaining_stage_attempts = future.remaining_stage_attempts.min(stage_limit);
+                if !language_supported(&future, s.spec.locale) {
+                    s.status = RunStatus::Deferred;
+                    s.reason = Some("unsupported_language".into());
+                    s.classify(InferenceErrorClass::UnsupportedLanguage);
+                    s.selection = Some(selection);
+                    s.pending = None;
+                    return Ok(s.finish());
+                }
                 let future_selection = select_policy(&future);
                 // A Capture step blocked for a reason that offers explicit
                 // partial continuation is omittable, so it defers only when it
@@ -1861,6 +2064,9 @@ pub fn advance_run(
                     continue;
                 }
                 if future_selection.status != PolicyStatus::Ready {
+                    if let Some(class) = selection_class(future_selection.reason) {
+                        s.classify(class);
+                    }
                     s.status = RunStatus::Deferred;
                     s.reason = Some(
                         serde_json::to_value(future_selection.reason)
@@ -1898,6 +2104,7 @@ pub fn advance_run(
                 }
             };
             let mode = selection.mode.ok_or(ErrorCode::InvalidState)?;
+            let (schema_id, locale, source_revision, base_revisions) = s.bound_request_fields(task);
             let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
                 effect_id: s.id(),
@@ -1920,6 +2127,10 @@ pub fn advance_run(
                 envelope: p.input.clone(),
                 local_api_unavailable: mode == InferenceMode::PreferOnDevice
                     && super::policy::sdk_cloud_fallback(&p),
+                schema_id,
+                locale,
+                source_revision,
+                base_revisions,
             };
             s.input_request = None;
             s.input_measurements.clear();
@@ -2039,6 +2250,9 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
             let input_ref = input_ref.clone();
+            if error == SdkFailure::Unsupported {
+                s.classify(InferenceErrorClass::UnsupportedModality);
+            }
             let reason = format!(
                 "sdk_input_measurement_{}",
                 serde_json::to_value(error)
@@ -2069,6 +2283,7 @@ pub fn advance_run(
             let intent = reservation.intent.clone();
             if now >= s.permit_expires_at_ms.ok_or(ErrorCode::InvalidState)? {
                 s.stop(RunStatus::Expired);
+                s.classify(InferenceErrorClass::Expired);
                 return Ok(s.finish());
             }
             let task = s.current_task().ok_or(ErrorCode::InvalidState)?;
@@ -2083,6 +2298,7 @@ pub fn advance_run(
                 .iter()
                 .find(|p| p.task == task)
                 .ok_or(ErrorCode::InvalidState)?;
+            let (schema_id, locale, source_revision, base_revisions) = s.bound_request_fields(task);
             let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
                 effect_id: s.id(),
@@ -2114,6 +2330,10 @@ pub fn advance_run(
                 envelope: policy.input.clone(),
                 local_api_unavailable: mode == InferenceMode::PreferOnDevice
                     && super::policy::sdk_cloud_fallback(policy),
+                schema_id,
+                locale,
+                source_revision,
+                base_revisions,
             };
             if request.payload.sha256 != intent.payload_sha256
                 || request.local_api_unavailable != intent.local_api_unavailable

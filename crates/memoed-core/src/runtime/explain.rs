@@ -982,6 +982,26 @@ fn redaction_spans(n: &[char]) -> Vec<(usize, usize, RedactionReason)> {
     }
     spans
 }
+/// Whether a memo draft carries a link, path, code, credential, email or an
+/// action phrase, found by the same conservative scanner as Explain excerpts.
+pub(super) fn link_code_or_action(body: &str) -> bool {
+    let n = normalize_mapped(body)
+        .into_iter()
+        .map(|m| m.0)
+        .filter(|c| !is_format(*c))
+        .collect::<Vec<_>>();
+    redaction_spans(&n).iter().any(|(_, _, reason)| {
+        matches!(
+            reason,
+            RedactionReason::Url
+                | RedactionReason::FilePath
+                | RedactionReason::Code
+                | RedactionReason::Instruction
+                | RedactionReason::CredentialToken
+                | RedactionReason::EmailAddress
+        )
+    })
+}
 struct DisplayExcerpt {
     text: String,
     truncated: bool,

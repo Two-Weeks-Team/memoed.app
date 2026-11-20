@@ -24,7 +24,7 @@ object TestFixtures {
         "modelProfile" to linkedMapOf("id" to "synthetic-text-profile", "cloudModel" to "gemini-3.5-flash-lite",
             "localModel" to null, "configDigest" to "synthetic-minimal-v1", "evidenceId" to "synthetic-sdk-contract",
             "inputTokenLimit" to 4096L, "outputTokenLimit" to 1024L, "modalities" to listOf("text"),
-            "features" to emptyList<Any>(), "thinkingLevel" to "MINIMAL"),
+            "features" to emptyList<Any>(), "thinkingLevel" to "MINIMAL", "languages" to listOf("ko", "en")),
         "bounds" to listOf(linkedMapOf("mode" to "only_in_cloud", "maximum" to 1L, "cloudMaximum" to 1L,
             "evidenceId" to "synthetic-single-dispatch", "configDigest" to "synthetic-minimal-v1")))
     fun config(now: Long = T, edit: (MutableMap<String, Any?>) -> Unit = {}): MutableMap<String, Any?> {
