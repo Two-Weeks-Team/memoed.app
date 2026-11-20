@@ -1,5 +1,6 @@
 package example.memoed
 
+import co.twoweeks.memoed.store.ContextPngResolution
 import co.twoweeks.memoed.store.ContextWavResolution
 import co.twoweeks.memoed.store.PhotoOriginalResolution
 import co.twoweeks.memoed.store.ProtectedStore
@@ -68,6 +69,12 @@ fun ProtectedStore.openTextOriginal(access: String, card: String): String = reso
 /** Open the acquired ContextSet WAV and interval selected by [searchSources]. */
 fun ProtectedStore.openContextWavOriginal(access: String, card: String): ContextWavResolution =
     openContextWavOriginal(access, card, ::processStoreCore) { request, original ->
+        MemoedCore.processOriginal(request.toByteArray(), original).decodeToString()
+    }
+
+/** Open the acquired ContextSet PNG, screen selection and raster rectangle selected by [searchSources]. */
+fun ProtectedStore.openContextPngOriginal(access: String, card: String): ContextPngResolution =
+    openContextPngOriginal(access, card, ::processStoreCore) { request, original ->
         MemoedCore.processOriginal(request.toByteArray(), original).decodeToString()
     }
 

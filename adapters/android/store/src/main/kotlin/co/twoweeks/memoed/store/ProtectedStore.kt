@@ -57,6 +57,11 @@ private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
 private const val ContextWavInspect = """{"schemaVersion":1,"operation":"audio_gate","wav":[]}"""
 
+private class ContextMemberFormat(val anchorKind: String, val targetKind: String, val mimeType: String, val maxBytes: Int)
+private val ContextWavFormat = ContextMemberFormat("audio", "context_audio", "audio/wav", MaxContextWavBytes)
+// Windows reads a PNG up to 32 MiB. Android opens up to the 8 MiB image limit, which opened an exact 8 MiB PNG on API 26.
+private val ContextPngFormat = ContextMemberFormat("frame", "context_screen", "image/png", MaxContextImageBytes)
+
 /** The acquired WAV bytes are returned only with a verified `context_audio` target. */
 data class ContextWavResolution(val response: String, val original: ByteArray? = null)
 
@@ -799,44 +804,63 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
-    private data class SelectedContextWav(val manifest: OriginalMedia, val descriptor: JSONObject, val member: OriginalMedia,
+    private data class SelectedContextMember(val manifest: OriginalMedia, val descriptor: JSONObject, val member: OriginalMedia,
         val target: JSONObject, val bytes: ByteArray)
 
     /** Open the acquired WAV selected by [searchSources] and its half-open ContextSet interval. Core selects the
      * member from the authenticated manifest; the PCM sample count is checked between two protected snapshots so
      * the SQLite writer lock is not held during audio validation. */
     fun openContextWavOriginal(access: String, card: String, processCore: (String) -> String,
-        processOriginal: (String, ByteArray) -> String): ContextWavResolution {
+        processOriginal: (String, ByteArray) -> String): ContextWavResolution =
+        openContextMemberOriginal(access, card, processCore, processOriginal, ContextWavFormat) { bytes, target ->
+            val audio = JSONObject(processOriginal(ContextWavInspect, bytes))
+            val duration = target.getLong("endMs") - target.getLong("startMs")
+            target.takeIf { audio.opt("ok") == true && audio.optJSONObject("result")?.optLong("sampleCount", -1L) == duration * 16 }
+        }.let { ContextWavResolution(it.first, it.second) }
+
+    /** Open the acquired PNG selected by [searchSources] with Core's screen selection and the decoded raster rectangle.
+     * The PNG container and `BitmapFactory` decode are checked between the same two protected snapshots. */
+    fun openContextPngOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String): ContextPngResolution =
+        openContextPngOriginal(access, card, processCore, processOriginal, ::contextPngTarget)
+
+    internal fun openContextPngOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String, verify: (ByteArray, JSONObject) -> JSONObject?): ContextPngResolution =
+        openContextMemberOriginal(access, card, processCore, processOriginal, ContextPngFormat, verify)
+            .let { ContextPngResolution(it.first, it.second) }
+
+    private fun openContextMemberOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String, format: ContextMemberFormat,
+        verify: (ByteArray, JSONObject) -> JSONObject?): Pair<String, ByteArray?> {
         val selection = parseOriginalRequest(access, card)
-        var selected: SelectedContextWav? = null
+        var selected: SelectedContextMember? = null
         val first = try {
             withCurrentOriginal(selection, processCore, { it }) { current ->
-                selectContextWavLocked(selection, current, processOriginal).also { selected = it.second }.first
+                selectContextMemberLocked(selection, current, processOriginal, format).also { selected = it.second }.first
             }
         } catch (error: Throwable) { selected?.bytes?.fill(0); throw error }
-        val chosen = selected ?: return ContextWavResolution(first)
+        val chosen = selected ?: return first to null
         var returned = false
         try {
-            val audio = JSONObject(processOriginal(ContextWavInspect, chosen.bytes))
-            val duration = chosen.target.getLong("endMs") - chosen.target.getLong("startMs")
-            val verified = audio.opt("ok") == true && audio.optJSONObject("result")?.optLong("sampleCount", -1L) == duration * 16
+            val target = verify(chosen.bytes, chosen.target)
             var original: ByteArray? = null
             val response = withCurrentOriginal(selection, processCore, { it }) { current ->
-                val marker = contextMarkerLocked(selection, current, "audio") ?: return@withCurrentOriginal originalStatus("unverified_anchor")
+                val marker = contextMarkerLocked(selection, current, format.anchorKind)
+                    ?: return@withCurrentOriginal originalStatus("unverified_anchor")
                 val manifest = contextMediaLocked(selection.id, marker, selection.generation)
-                val member = originalMediaLocked(selection.id, chosen.descriptor, selection.generation, MaxContextWavBytes)
+                val member = originalMediaLocked(selection.id, chosen.descriptor, selection.generation, format.maxBytes)
                 when {
                     manifest != chosen.manifest || member != chosen.member -> originalStatus("stale")
                     !mediaFile(manifest.handle).isFile || !mediaFile(member.handle).isFile -> originalStatus("missing")
-                    !verified -> originalStatus("unverified_anchor")
+                    target == null -> originalStatus("unverified_anchor")
                     else -> {
                         original = chosen.bytes
-                        obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to "local", "target" to chosen.target)).toString()
+                        obj("schemaVersion" to 1, "ok" to true, "result" to obj("status" to "local", "target" to target)).toString()
                     }
                 }
             }
             returned = original != null
-            return ContextWavResolution(response, original)
+            return response to original
         } finally { if (!returned) chosen.bytes.fill(0) }
     }
 
@@ -849,10 +873,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         return marker
     }
 
-    private fun selectContextWavLocked(selection: OriginalRequest, current: CurrentOriginal,
-        processOriginal: (String, ByteArray) -> String): Pair<String, SelectedContextWav?> {
+    private fun selectContextMemberLocked(selection: OriginalRequest, current: CurrentOriginal,
+        processOriginal: (String, ByteArray) -> String, format: ContextMemberFormat): Pair<String, SelectedContextMember?> {
         val unverified = originalStatus("unverified_anchor") to null
-        val marker = contextMarkerLocked(selection, current, "audio") ?: return unverified
+        val marker = contextMarkerLocked(selection, current, format.anchorKind) ?: return unverified
         val manifest = contextMediaLocked(selection.id, marker, selection.generation)
         if (!mediaFile(manifest.handle).isFile) return originalStatus("missing") to null
         val raw = readOriginalLocked(selection.id, manifest)
@@ -862,14 +886,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val result = envelope.getJSONObject("result")
         val target = result.optJSONObject("pendingTarget")
         val length = result.optLong("bytes", -1L)
-        if (result.opt("status") != "context_member_required" || result.opt("mimeType") != "audio/wav" ||
-            target?.opt("kind") != "context_audio" || length !in 1..MaxContextWavBytes.toLong()) return unverified
+        if (result.opt("status") != "context_member_required" || result.opt("mimeType") != format.mimeType ||
+            target?.opt("kind") != format.targetKind || length !in 1..format.maxBytes.toLong()) return unverified
         // Core admits either hex case; the Store records lowercase digests.
         val descriptor = obj("handle" to opaque(result.getString("handle")), "bytes" to length,
             "sha256" to result.getString("sha256").lowercase())
-        val member = originalMediaLocked(selection.id, descriptor, selection.generation, MaxContextWavBytes)
+        val member = originalMediaLocked(selection.id, descriptor, selection.generation, format.maxBytes)
         if (!mediaFile(member.handle).isFile) return originalStatus("missing") to null
-        return "" to SelectedContextWav(manifest, descriptor, member, target, readOriginalLocked(selection.id, member))
+        return "" to SelectedContextMember(manifest, descriptor, member, target, readOriginalLocked(selection.id, member))
     }
 
     private data class ContextMember(val handle: String, val bytes: Int, val sha: String, val limit: Int)
