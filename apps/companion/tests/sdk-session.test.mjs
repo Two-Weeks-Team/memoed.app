@@ -10,7 +10,7 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {memoryIndexedDB} from '../../../scripts/core/sdk-smoke/memory-indexeddb.mjs';
 import {syntheticTokenMeasurement} from '../../../scripts/core/synthetic_token_measurement.mjs';
 import {createFirebaseSdkPort,inferenceReceipt} from '../../../adapters/web/firebase-port.mjs';
-import {CAPABILITY_FIELDS,TRANSPORT_ID,createCompanionSession,createHmacCapabilityAuthenticator,createLocalCapabilityVerifier,describeSession,openCompanionStore} from '../src/sdk-session.ts';
+import {CAPABILITY_FIELDS,STORE_VERSION,TRANSPORT_ID,createCompanionSession,createHmacCapabilityAuthenticator,createLocalCapabilityVerifier,describeSession,openCompanionStore} from '../src/sdk-session.ts';
 
 globalThis.indexedDB=memoryIndexedDB();
 const cli=fileURLToPath(new URL('../../../target/debug/'+(process.platform==='win32'?'memoed-cli.exe':'memoed-cli'),import.meta.url));
@@ -89,8 +89,8 @@ const rows=(docs,store)=>globalThis.indexedDB.databases.get(docs.database)?.stor
 const rowKey=id=>JSON.stringify([OWNER,id]);
 const lockName=(docs,id)=>'memoed-companion-claim:'+JSON.stringify([docs.database,OWNER,id]);
 const lockHeld=async name=>(await navigator.locks.query()).held.some(lock=>lock.name===name);
-async function companion(docs,stub=sdkStub(),{now=()=>NOW,env=environment,port={},sdkVersion='13.3.0'}={}){
- const store=await docs.open();
+async function companion(docs,stub=sdkStub(),{now=()=>NOW,env=environment,port={},sdkVersion='13.3.0',store}={}){
+ store??=await docs.open();
  const session=await createCompanionSession({ownerId:OWNER,firebaseAi:stub.firebaseAi,createAi:stub.createAi,sdkVersion,store,clock:now,environment:env,port,
   verifier:createLocalCapabilityVerifier({ownerId:OWNER,allowedOrigins:[REQUESTER],authenticate:createHmacCapabilityAuthenticator(key)})});
  return {store,session,stub};
@@ -323,7 +323,7 @@ test('a schema upgrade elsewhere closes the store through close(), ending held c
  const a=await companion(docs,sdkStub({gate:hold.gate}));
  const running=a.session.execute(message,sender);await a.stub.started;
  assert.equal(await lockHeld(lockName(docs,effect.id)),true);
- const upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,2);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
+ const upgraded=await new Promise((resolve,reject)=>{const r=indexedDB.open(docs.database,STORE_VERSION+1);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
  assert.equal(await lockHeld(lockName(docs,effect.id)),false,'versionchange released the claim lock');
  hold.release();assert.deepEqual(await running,{status:'failed',reason:'outcome_not_durable'});
  assert.deepEqual(await a.session.execute(await bound(flight().result.effect),sender),{status:'failed',reason:'store_unavailable'});
@@ -483,3 +483,4 @@ for(const stage of ['measure','invoke'])test(`${stage}: the envelope is the port
 test('the capability field list is the signed field list',()=>{
  assert.deepEqual([...CAPABILITY_FIELDS],Object.keys(capabilityFields(flight().result.effect)).sort());
 });
+

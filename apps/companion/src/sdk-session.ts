@@ -175,18 +175,28 @@ export interface OutcomeRecord { eventJson: string; receipt: Dict | null; receip
 export type Admission =
   | { state: 'claimed' | 'interrupted' }
   | { state: 'recorded'; outcome: OutcomeRecord }
-  | { state: 'cancelled' | 'nonce_replayed' | 'binding_mismatch' | 'contended' | 'live' | 'liveness_unknown' };
+  | { state: 'cancelled' | 'nonce_replayed' | 'binding_mismatch' | 'contended' | 'live' | 'liveness_unknown' | 'stale' };
+/** A run state this effect must still be pending in when it is claimed. */
+export interface RunGuard { runId: string; revision: number }
+export type Reconciliation = 'closed' | 'recorded' | 'live' | 'unclaimed' | 'liveness_unknown' | 'binding_mismatch';
 export interface CompanionStore {
   /** Atomically consumes the nonce and claims the effect, or reports why not.
-   * `claimed`/`interrupted` leave this document holding the claim lock. */
-  admit(effectId: string, bindingSha256: string, nonce: string): Promise<Admission>;
-  /** Durable outcome for a claim this document holds; throws if not committed. */
-  /** Resolves to the stored `late` flag: true when a cancellation (from any
+   * `claimed`/`interrupted` leave this document holding the claim lock. With
+   * `run`, the stored run must still be at that revision in the same
+   * transaction (`stale` otherwise), so a claim cannot follow a newer state. */
+  admit(effectId: string, bindingSha256: string, nonce: string, run?: RunGuard): Promise<Admission>;
+  /** Durable outcome for a claim this document holds; throws if not committed.
+   * Resolves to the stored `late` flag: true when a cancellation (from any
    * document) was durable before this outcome. */
   recordOutcome(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<boolean>;
   /** UNKNOWN for an interrupted claim: only if the claim has no outcome yet. */
   closeInterrupted(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<boolean>;
-  outcome(effectId: string): Promise<(OutcomeRecord & { late: boolean }) | null>;
+  /** Without claiming anything: if the effect's claim exists with this
+   * binding, has no outcome and its claimant's lock is free (the document
+   * ended), `record` becomes its outcome once. A held lock is `live`. */
+  closeIfInterrupted(effectId: string, bindingSha256: string, record: OutcomeRecord): Promise<Reconciliation>;
+  /** The recorded outcome; with a binding, only one recorded under that claim. */
+  outcome(effectId: string, bindingSha256?: string): Promise<(OutcomeRecord & { late: boolean }) | null>;
   /** Durable cancellation tombstone, then a best-effort notice to the other
    * documents of this origin (BroadcastChannel). */
   cancel(effectId: string, atMs: number): Promise<void>;
@@ -194,10 +204,15 @@ export interface CompanionStore {
   cancelled(effectId: string): Promise<boolean>;
   /** Cancellation notices from other documents; returns an unsubscribe. */
   onCancel(listener: (effectId: string) => void): () => void;
+  /** Requester-independent run state of a companion-local run (CAS on revision). */
+  commitRun(runId: string, expectedRevision: number, result: Dict): Promise<boolean>;
+  loadRun(runId: string): Promise<Dict | null>;
   /** Ends this document's claim; only once it will never return a result. */
   release(effectId: string): void;
   close(): void;
 }
+/** IndexedDB schema version of the companion store (v2 adds `runs`). */
+export const STORE_VERSION = 2;
 /** Origin-local IndexedDB store with A3's claim liveness (journal pattern):
  * the claimant holds a Web Lock named for the effect from before its claim
  * until its outcome is durable or the store closes. A released lock with a
@@ -208,8 +223,12 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
   if (!IDENTITY.test(ownerId) || typeof database !== 'string' || !database || database.length > 128) throw new TypeError('INVALID_STORE_IDENTITY');
   if (!globalThis.indexedDB || !globalThis.crypto?.subtle) throw new Error('PROTECTED_STORAGE_UNAVAILABLE');
   const db: IDBDatabase = await new Promise((resolve, reject) => {
-    const request = indexedDB.open(database, 1); let blocked = false;
-    request.onupgradeneeded = () => { for (const name of ['keys', 'claims', 'nonces', 'outcomes', 'cancellations']) request.result.createObjectStore(name); };
+    const request = indexedDB.open(database, STORE_VERSION); let blocked = false;
+    request.onupgradeneeded = event => {
+      if (event.oldVersion < 1) for (const name of ['keys', 'claims', 'nonces', 'outcomes', 'cancellations']) request.result.createObjectStore(name);
+      // v2 (C2): companion-local run states on the same store.
+      if (event.oldVersion < 2) request.result.createObjectStore('runs');
+    };
     request.onsuccess = () => { if (blocked) request.result.close(); else resolve(request.result); };
     request.onerror = () => reject(request.error);
     request.onblocked = () => { blocked = true; reject(new Error('STORE_UPGRADE_BLOCKED')); };
@@ -255,15 +274,19 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
     if (!key || key.extractable || algorithm?.name !== 'AES-GCM' || algorithm.length !== 256) throw new Error('INVALID_STORE_KEY');
     const decoder = new TextDecoder('utf-8', { fatal: true });
     const aad = (id: string) => encoder.encode(JSON.stringify([1, 'companion-outcome', ownerId, id]));
-    async function seal(id: string, record: OutcomeRecord) {
-      const plaintext = encoder.encode(JSON.stringify(record));
+    const runAad = (runId: string, revision: number) => encoder.encode(JSON.stringify([1, 'companion-run', ownerId, runId, revision]));
+    async function sealWith(additionalData: Uint8Array<ArrayBuffer>, value: unknown) {
+      const plaintext = encoder.encode(JSON.stringify(value));
       if (plaintext.byteLength > 8 * 1024 * 1024) throw new Error('STORE_RECORD_TOO_LARGE');
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      return { iv, ciphertext: await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(id) }, key, plaintext) };
+      return { iv, ciphertext: await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, plaintext) };
+    }
+    const seal = (id: string, record: OutcomeRecord) => sealWith(aad(id), record);
+    async function unsealWith(additionalData: Uint8Array<ArrayBuffer>, sealed: Dict): Promise<any> {
+      return JSON.parse(decoder.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv, additionalData }, key, sealed.ciphertext)));
     }
     async function unseal(id: string, row: Dict): Promise<OutcomeRecord & { late: boolean }> {
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.sealed.iv, additionalData: aad(id) }, key, row.sealed.ciphertext);
-      const record = JSON.parse(decoder.decode(plain));
+      const record = await unsealWith(aad(id), row.sealed);
       return { eventJson: record.eventJson, receipt: record.receipt, receiptError: record.receiptError, late: row.late === true };
     }
     const rowKey = (id: string): IDBValidKey => [ownerId, id];
@@ -278,9 +301,9 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
         }).catch(reject);
       });
     }
-    type Seen = { cancelled: boolean; nonce: Dict | undefined; claim: Dict | undefined; outcome: Dict | undefined };
-    function inspect(tx: IDBTransaction, id: string, nonce: string, next: (seen: Seen) => void) {
-      const seen: Partial<Seen> = {}; let waiting = 4;
+    type Seen = { cancelled: boolean; nonce: Dict | undefined; claim: Dict | undefined; outcome: Dict | undefined; run: Dict | undefined };
+    function inspect(tx: IDBTransaction, id: string, nonce: string, next: (seen: Seen) => void, runId?: string) {
+      const seen: Partial<Seen> = {}; let waiting = runId ? 5 : 4;
       const take = (field: keyof Seen, store: string, key: IDBValidKey, map: (value: any) => any) => {
         const r = tx.objectStore(store).get(key);
         r.onsuccess = () => { (seen as Dict)[field] = map(r.result); if (--waiting === 0) next(seen as Seen); };
@@ -289,18 +312,20 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
       take('nonce', 'nonces', [ownerId, nonce], v => v);
       take('claim', 'claims', rowKey(id), v => v);
       take('outcome', 'outcomes', rowKey(id), v => v);
+      if (runId) take('run', 'runs', rowKey(runId), v => v);
     }
     return {
-      async admit(id, bindingSha256, nonce) {
-        if (!IDENTITY.test(id) || !NONCE.test(nonce)) throw new TypeError('INVALID_ADMISSION');
+      async admit(id, bindingSha256, nonce, run) {
+        if (!IDENTITY.test(id) || !NONCE.test(nonce) || (run && (!IDENTITY.test(run.runId) || !Number.isSafeInteger(run.revision)))) throw new TypeError('INVALID_ADMISSION');
         // The liveness lock is taken before a claim can exist, so no other
         // document can observe this claim without its holder.
         const lock = await tryLock(id);
         const holding = typeof lock === 'function';
         let admission: Admission | { state: 'outcome'; row: Dict };
         try {
-          admission = await transaction(['cancellations', 'nonces', 'claims', 'outcomes'], 'readwrite', (tx, done) => inspect(tx, id, nonce, seen => {
+          admission = await transaction(['cancellations', 'nonces', 'claims', 'outcomes', ...(run ? ['runs'] : [])], 'readwrite', (tx, done) => inspect(tx, id, nonce, seen => {
             if (seen.cancelled) { done({ state: 'cancelled' }); return; }
+            if (run && seen.run?.revision !== run.revision) { done({ state: 'stale' }); return; }
             if (seen.nonce && seen.nonce.effectId !== id) { done({ state: 'nonce_replayed' }); return; }
             if (seen.claim && seen.claim.bindingSha256 !== bindingSha256) { done({ state: 'binding_mismatch' }); return; }
             const consume = () => { if (!seen.nonce) tx.objectStore('nonces').add({ effectId: id }, [ownerId, nonce]); };
@@ -314,7 +339,7 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
             }
             if (!holding && lock !== 'unsupported') { done({ state: 'contended' }); return; }
             consume(); tx.objectStore('claims').add({ bindingSha256 }, rowKey(id)); done({ state: 'claimed' });
-          }));
+          }, run?.runId));
         } catch (error) { if (holding) lock(); throw error; }
         if (admission.state === 'claimed' || admission.state === 'interrupted') { if (holding) held.set(id, lock); return admission; }
         if (holding) lock();
@@ -349,9 +374,52 @@ export async function openCompanionStore({ database = 'memoed-companion-v1', own
           });
         } finally { release(id); }
       },
-      async outcome(id) {
-        const row = await read<Dict | undefined>('outcomes', rowKey(id));
+      async closeIfInterrupted(id, bindingSha256, record) {
+        if (!IDENTITY.test(id)) throw new TypeError('INVALID_ADMISSION');
+        if (held.has(id)) return 'live'; // this document's own claim
+        const lock = await tryLock(id);
+        if (lock === 'unsupported') return 'liveness_unknown';
+        if (!lock) return 'live';
+        try {
+          const sealed = await seal(id, record);
+          return await transaction<Reconciliation>(['claims', 'outcomes'], 'readwrite', (tx, done) => {
+            const claim = tx.objectStore('claims').get(rowKey(id)), outcome = tx.objectStore('outcomes').get(rowKey(id));
+            outcome.onsuccess = () => {
+              if (claim.result === undefined) { done('unclaimed'); return; }
+              if (claim.result.bindingSha256 !== bindingSha256) { done('binding_mismatch'); return; }
+              if (outcome.result !== undefined) { done('recorded'); return; }
+              tx.objectStore('outcomes').add({ sealed, late: false }, rowKey(id)); done('closed');
+            };
+          });
+        } finally { lock(); }
+      },
+      async outcome(id, bindingSha256) {
+        const row = await transaction<Dict | undefined>(['claims', 'outcomes'], 'readonly', (tx, done) => {
+          const claim = tx.objectStore('claims').get(rowKey(id)), outcome = tx.objectStore('outcomes').get(rowKey(id));
+          outcome.onsuccess = () => done(bindingSha256 === undefined || claim.result?.bindingSha256 === bindingSha256 ? outcome.result : undefined);
+        });
         return row ? unseal(id, row) : null;
+      },
+      async commitRun(runId, expected, result) {
+        const revision = result?.state?.revision;
+        if (!IDENTITY.test(runId) || !Number.isSafeInteger(expected) || expected < 0 || revision !== expected + 1
+          || result.state.spec?.runId !== runId || result.state.spec?.ownerId !== ownerId) throw new Error('INVALID_RUN_STATE');
+        const sealed = await sealWith(runAad(runId, revision), result);
+        return transaction<boolean>(['runs'], 'readwrite', (tx, done) => {
+          const runs = tx.objectStore('runs'), current = runs.get(rowKey(runId));
+          current.onsuccess = () => {
+            if ((current.result?.revision ?? 0) !== expected) { done(false); return; }
+            runs.put({ revision, sealed }, rowKey(runId)); done(true);
+          };
+        });
+      },
+      async loadRun(runId) {
+        if (!IDENTITY.test(runId)) throw new TypeError('INVALID_RUN_STATE');
+        const row = await read<Dict | undefined>('runs', rowKey(runId));
+        if (!row) return null;
+        const result = await unsealWith(runAad(runId, row.revision), row.sealed);
+        if (result?.state?.revision !== row.revision || result.state.spec?.runId !== runId || result.state.spec?.ownerId !== ownerId) throw new Error('INVALID_RUN_STATE');
+        return result;
       },
       async cancel(id, atMs) {
         await transaction(['cancellations'], 'readwrite', tx => {
@@ -501,7 +569,8 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     switch (admission.state) {
       // Cancellation is checked first in the same transaction as the outcome.
       case 'recorded': return envelopeOf('recorded', admission.outcome);
-      case 'cancelled': case 'nonce_replayed': case 'binding_mismatch': return reject(admission.state);
+      // `stale` needs a run guard, which requester effects never pass.
+      case 'cancelled': case 'nonce_replayed': case 'binding_mismatch': case 'stale': return reject(admission.state);
       case 'contended': return { status: 'contended', reason: 'claim_lock_contended' };
       case 'live': return { status: 'in_progress', reason: 'claimed_by_live_document' };
       case 'liveness_unknown': return { status: 'pending', reason: 'claim_liveness_unknown' };
@@ -545,7 +614,9 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       if (reason) return reject(reason);
       const { effect, capability } = message;
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
-      const binding = await sha256Hex(canonicalJson({ ownerId, requestedMode: capability.requestedMode, effect }));
+      // The claim belongs to the requester that made it: a redelivery from
+      // another requester is a binding mismatch, never its envelope (C2).
+      const binding = await sha256Hex(canonicalJson({ ownerId, requestedMode: capability.requestedMode, requester: { origin: sender.origin, context: sender.context }, effect }));
       const entry = { controller: new AbortController(), cancelled: false };
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
       inFlight.set(effect.id, entry);
