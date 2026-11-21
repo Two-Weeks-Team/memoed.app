@@ -111,6 +111,16 @@
         }
       }
     },
+    "Discard selection": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택 취소"
+          }
+        }
+      }
+    },
     "Discard temporary recording": {
       "localizations": {
         "ko": {
@@ -421,6 +431,16 @@
         }
       }
     },
+    "Save selected media": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어 저장"
+          }
+        }
+      }
+    },
     "Saved on this device.": {
       "localizations": {
         "ko": {
@@ -521,32 +541,22 @@
         }
       }
     },
+    "The original could not be displayed or played.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본을 표시하거나 재생하지 못했습니다."
+          }
+        }
+      }
+    },
     "The original could not be opened.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "원본을 열지 못했습니다."
-          }
-        }
-      }
-    },
-    "The original is saved, but this file could not be played.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원본은 보관했습니다. 이 파일을 재생하지 못했습니다."
-          }
-        }
-      }
-    },
-    "The original is saved, but this photo could not be displayed.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원본은 보관했습니다. 이 사진을 표시하지 못했습니다."
           }
         }
       }
@@ -561,12 +571,32 @@
         }
       }
     },
-    "The selected media could not be saved.": {
+    "The selected media could not be saved. Choose it again.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "선택한 미디어를 저장하지 못했습니다."
+            "value": "선택한 미디어를 저장하지 못했습니다. 다시 선택해 주세요."
+          }
+        }
+      }
+    },
+    "The selected media could not be saved. Try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 저장하지 못했습니다. 다시 시도해 주세요."
+          }
+        }
+      }
+    },
+    "The selected media is ready to save.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 저장할 수 있습니다."
           }
         }
       }

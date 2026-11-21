@@ -219,11 +219,88 @@ struct FirstValueTests {
         try await app.close()
     }
 
+    @Test func testRecordingStagingIsExcludedAndErasedAcrossStoreReopen() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-staging-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let recorder = try AppServices(root: root)
+        let staging = try await recorder.recordingStaging()
+        let capture = UUID()
+        let raw = staging.directory.appendingPathComponent(capture.uuidString + ".wav")
+        let bytes = Self.waveFixture()
+        try bytes.write(to: raw)
+        try await recorder.close()
+
+        let writer = try ProtectedStore(root: root, ownerID: "device-local")
+        let stagingRoot = staging.directory.deletingLastPathComponent()
+        let rootProtection = try stagingRoot.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        let generationProtection = try staging.directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(rootProtection.isExcludedFromBackup == true)
+        #expect(generationProtection.isExcludedFromBackup == true)
+        #expect(try CaptureCoordinator.readMedia(raw) == bytes)
+        let freshGeneration = try writer.deleteAll()
+        #expect(freshGeneration > staging.generation)
+        #expect(!FileManager.default.fileExists(atPath: raw.path))
+        try writer.close()
+
+        let reopened = try AppServices(root: root)
+        let freshStaging = try await reopened.recordingStaging()
+        #expect(freshStaging.generation == freshGeneration)
+        #expect(freshStaging.directory != staging.directory)
+        await #expect(throws: StoreError.staleGeneration) {
+            try await reopened.saveMedia(bytes, kind: .audio, ownRecording: true, captureID: capture,
+                                         stagedGeneration: staging.generation)
+        }
+        #expect(try await reopened.library().entries.isEmpty)
+        try await reopened.close()
+    }
+
+    @Test func testStaleMediaSelectionCannotReadOriginalBytes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-media-stale-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let bytes = Self.waveFixture()
+        let id = try await app.saveMedia(bytes, kind: .audio)
+        let page = try await app.library()
+        let selected = try #require(page.entries.first)
+        #expect(try await app.original(selected) == bytes)
+        try await app.close()
+
+        let writer = try ProtectedStore(root: root, ownerID: "device-local")
+        try writer.recover(authority: JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": writer.ownerID, "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ]))
+        let generation = try writer.generation()
+        let stored = try writer.source(id)
+        let canonical = try #require(stored)
+        let value = try JSONSerialization.jsonObject(with: canonical)
+        let source = try #require(value as? [String: Any])
+        let keys = ["rowRevision", "contentRevision", "sourceEpoch"]
+        let version = try JSONSerialization.data(withJSONObject: source.filter { keys.contains($0.key) })
+        #expect(throws: StoreError.missingOriginal) {
+            try writer.localLibraryOriginal(sourceID: id, generation: generation, expectedVersion: version, maximumBytes: 1)
+        }
+        _ = try writer.deleteAll()
+        try writer.close()
+
+        let reopened = try AppServices(root: root)
+        await #expect(throws: StoreError.staleGeneration) { try await reopened.original(selected) }
+        try await reopened.close()
+    }
+
     @Test func testMediaReadRejectsOverflow() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-media-limit-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try Data([42]).write(to: url)
         #expect(try CaptureCoordinator.readMedia(url) == Data([42]))
+        let link = url.appendingPathExtension("link")
+        defer { try? FileManager.default.removeItem(at: link) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        #expect(throws: CaptureCoordinator.CaptureError.unsupportedMedia) { try CaptureCoordinator.readMedia(link) }
         let file = try FileHandle(forWritingTo: url)
         try file.truncate(atOffset: UInt64(CaptureCoordinator.maxOriginalBytes) + 1)
         try file.close()

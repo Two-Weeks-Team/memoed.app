@@ -12,21 +12,19 @@ struct MemoryView: View {
         List {
             if importingMedia { ProgressView("Opening selected media") }
             if let message = model.message { Text(message).foregroundStyle(.secondary) }
-            if let started = model.capture.startedAt {
-                Section {
-                    HStack {
-                        Label("Recording", systemImage: "mic.fill")
-                        Spacer()
-                        Text(started, style: .timer).monospacedDigit()
-                    }
-                    Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
-                        .accessibilityIdentifier("capture.stop")
-                }
-            } else if model.capture.pending != nil {
+            if model.capture.pending != nil {
                 Section {
                     Button("Save pending recording", systemImage: "waveform") { Task { await model.savePendingAudio() } }
                         .disabled(model.saving)
                     Button("Discard temporary recording", role: .destructive) { discardAudio = true }
+                        .disabled(model.saving)
+                }
+            }
+            if model.hasPendingSelectedMedia {
+                Section {
+                    Button("Save selected media") { Task { await model.savePendingSelectedMedia() } }
+                        .disabled(model.saving)
+                    Button("Discard selection", role: .destructive) { model.discardPendingSelectedMedia() }
                         .disabled(model.saving)
                 }
             }
@@ -63,7 +61,7 @@ struct MemoryView: View {
                             .foregroundStyle(.secondary)
                             Button("View original", systemImage: "doc.text") { Task { await model.open(record) } }
                                 .buttonStyle(.borderless)
-                                .disabled(model.capture.isRecording)
+                                .disabled(model.captureActive)
                         }
                     }
                     if model.nextLibraryPage != nil {
@@ -88,6 +86,7 @@ struct MemoryView: View {
                     Button("Choose a photo or video", systemImage: "photo.on.rectangle") {
                         pickerOpen = true
                     }
+                    .disabled(model.hasPendingSelectedMedia)
                     Button("Write a note", systemImage: "square.and.pencil") {
                         model.editor = .init(purpose: .record)
                     }
@@ -95,12 +94,12 @@ struct MemoryView: View {
                         model.editor = .init(purpose: .reference)
                     }
                 }
-                .disabled(!model.ready || model.saving || model.capture.isRecording || model.capture.requestingPermission || importingMedia)
+                .disabled(!model.ready || model.saving || model.captureActive || importingMedia)
                 .accessibilityIdentifier("memory.capture")
             }
         }
         .sheet(item: $model.editor) { editor in CorrectionView(model: model, editor: editor) }
-        .sheet(item: $model.opened) { item in OriginalView(item: item) }
+        .sheet(item: $model.opened) { item in OriginalView(model: model, item: item) }
         .photosPicker(isPresented: $pickerOpen, selection: $picked,
                       matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: picked) { _, selected in
@@ -114,13 +113,14 @@ struct MemoryView: View {
                     }
                 }
                 do {
+                    let generation = try await model.selectedMediaGeneration()
                     let media = try await selected.loadTransferable(type: PickedMedia.self)
                     guard picked == selected else { return }
                     guard let media else {
                         model.pickerFailed()
                         return
                     }
-                    await model.savePickedMedia(media)
+                    await model.savePickedMedia(media, generation: generation)
                 } catch {
                     if picked == selected { model.pickerFailed() }
                 }
@@ -154,6 +154,7 @@ struct MemoryView: View {
                     .accessibilityIdentifier("memory.result.correct")
                 }
                 .buttonStyle(.borderless)
+                .disabled(model.captureActive)
             }
             if lookup.withoutText > 0 { Text("Some originals are awaiting analysis.") }
             if lookup.truncated { Text("Search results cover a limited set of recent memories.") }

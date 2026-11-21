@@ -151,12 +151,20 @@ actor AppServices {
         return true
     }
 
+    func currentGeneration() throws -> Int64 { try store.generation() }
+
+    func recordingStaging() throws -> (directory: URL, generation: Int64) {
+        try store.recordingStaging()
+    }
+
     func saveMedia(_ original: Data, kind: Kind, ownRecording: Bool = false, captureID: UUID = UUID(),
-                   recordedAt: Date? = nil) async throws -> String {
+                   recordedAt: Date? = nil, stagedGeneration: Int64? = nil) async throws -> String {
         guard kind == .audio || kind == .photo || kind == .video, !original.isEmpty,
               original.count <= CaptureCoordinator.maxOriginalBytes, !ownRecording || kind == .audio else {
             throw Error.invalidInput
         }
+        let generation = try store.generation()
+        if let stagedGeneration, stagedGeneration != generation { throw StoreError.staleGeneration }
         let id = captureID.uuidString
         let digest = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
         if try noteSaved(id: id, kind: kind, purpose: .record, sha: digest) { return id }
@@ -172,9 +180,10 @@ actor AppServices {
             "firstObservedAtMs": timestamp, "recordedAtMs": timestamp,
         ]
         do {
-            try await mutate(source, type: "ingest", original: original)
+            try await mutate(source, type: "ingest", original: original, generation: generation)
         } catch {
-            guard (try? noteSaved(id: id, kind: kind, purpose: .record, sha: digest)) == true else { throw error }
+            guard (try? store.generation()) == generation,
+                  (try? noteSaved(id: id, kind: kind, purpose: .record, sha: digest)) == true else { throw error }
         }
         return id
     }
@@ -214,8 +223,10 @@ actor AppServices {
     }
 
     func original(_ record: Record) throws -> Data {
-        try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
-                                       expectedVersion: Self.encode(record.version.wire))
+        let text = record.kind == .note || record.kind == .web
+        return try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
+                                               expectedVersion: Self.encode(record.version.wire),
+                                               maximumBytes: text ? 4 * 1_024 * 1_024 : CaptureCoordinator.maxOriginalBytes)
     }
 
     func correct(_ evidence: Evidence, body: String) async throws {
@@ -263,13 +274,14 @@ actor AppServices {
         return source
     }
 
-    private func mutate(_ source: Object, type: String, original: Data? = nil, changes: Object = [:]) async throws {
+    private func mutate(_ source: Object, type: String, original: Data? = nil, changes: Object = [:],
+                        generation stagedGeneration: Int64? = nil) async throws {
         guard let id = source["id"] as? String, let epoch = source["sourceEpoch"] as? UInt64 else {
             throw Error.runtimeRejected
         }
         let run = UUID().uuidString
         let originalHandle = (source["original"] as? Object)?["handle"] as? String
-        let generation = try store.generation()
+        let generation = try stagedGeneration ?? store.generation()
         let runtime = MemoedRuntime(
             core: MemoedNative.process,
             ports: MemoedSourceStorePorts(store: store, sourceID: id, generation: generation, missingSourceEpoch: epoch,

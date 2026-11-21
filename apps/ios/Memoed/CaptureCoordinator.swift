@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreTransferable
+import Darwin
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -17,6 +18,7 @@ final class CaptureCoordinator {
     }
 
     private var stagingFolder: URL?
+    private(set) var stagingGeneration: Int64?
     private var recording: Recording?
     private var cutoff: Task<Void, Never>?
     private(set) var requestingPermission = false
@@ -24,13 +26,9 @@ final class CaptureCoordinator {
     private(set) var pending: URL?
     var isRecording: Bool { recording != nil }
 
-    func configure(under root: URL) throws {
-        var folder = root.appendingPathComponent("CaptureStaging", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var attributes = URLResourceValues()
-        attributes.isExcludedFromBackup = true
-        try folder.setResourceValues(attributes)
-        stagingFolder = folder
+    func configure(directory: URL, generation: Int64) {
+        stagingFolder = directory
+        stagingGeneration = generation
     }
 
     func start(onLimit: @escaping @MainActor () -> Void) async throws {
@@ -105,11 +103,15 @@ final class CaptureCoordinator {
     }
 
     nonisolated static func readMedia(_ url: URL) throws -> Data {
-        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw CaptureError.unsupportedMedia
-        }
-        let handle = try FileHandle(forReadingFrom: url)
+        guard url.isFileURL else { throw CaptureError.unsupportedMedia }
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { throw CaptureError.unsupportedMedia }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw CaptureError.unsupportedMedia }
+        guard status.st_size <= maxOriginalBytes else { throw CaptureError.tooLarge }
         var bytes = Data()
         while bytes.count <= maxOriginalBytes,
               let chunk = try handle.read(upToCount: min(256 * 1_024, maxOriginalBytes + 1 - bytes.count)),

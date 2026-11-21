@@ -6,11 +6,14 @@ import SwiftUI
 struct OriginalView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    let model: MemoryModel
     let item: MemoryModel.Opened
     @State private var audioPlayer: AVAudioPlayer?
     @State private var videoPlayer: AVPlayer?
     @State private var playbackFile: URL?
+    @State private var photo: UIImage?
     @State private var playbackFailed = false
+    @State private var mediaRequest = UUID()
 
     var body: some View {
         NavigationStack {
@@ -19,7 +22,7 @@ struct OriginalView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
                 if playbackFailed {
-                    Text("The original is saved, but this file could not be played.").foregroundStyle(.secondary)
+                    Text("The original could not be displayed or played.").foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Original")
@@ -27,8 +30,17 @@ struct OriginalView: View {
             .toolbar { Button("Done") { dismiss() }.accessibilityIdentifier("memory.original.done") }
         }
         .onDisappear(perform: stopPlayback)
+        .task(id: scenePhase) {
+            guard scenePhase == .active, case let .media(record) = item.content, record.kind == .photo else { return }
+            await openMedia(record)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { stopPlayback() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
+            guard let failed = event.object as? AVPlayerItem, failed === videoPlayer?.currentItem else { return }
+            stopPlayback()
+            playbackFailed = true
         }
     }
 
@@ -38,22 +50,60 @@ struct OriginalView: View {
         case let .text(text):
             Text(text).textSelection(.enabled)
                 .accessibilityIdentifier("memory.original.text")
-        case let .photo(bytes):
-            if let image = Self.previewImage(bytes) {
-                Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Photo original")
-            } else {
-                Text("The original is saved, but this photo could not be displayed.")
+        case let .media(record):
+            mediaContent(record)
+        }
+    }
+
+    @ViewBuilder
+    private func mediaContent(_ record: AppServices.Record) -> some View {
+        switch record.kind {
+        case .photo:
+            if let photo {
+                Image(uiImage: photo).resizable().scaledToFit().accessibilityLabel("Photo original")
+            } else if !playbackFailed {
+                ProgressView()
             }
-        case let .audio(bytes):
-            Button("Play recording", systemImage: "play.circle") { playAudio(bytes) }
+        case .audio:
             if audioPlayer != nil {
                 Button("Stop playback", systemImage: "stop.circle") { stopPlayback() }
+            } else {
+                Button("Play recording", systemImage: "play.circle") { Task { await openMedia(record) } }
             }
-        case let .video(bytes):
+        case .video:
             if let videoPlayer {
                 VideoPlayer(player: videoPlayer).frame(minHeight: 240)
             } else {
-                Button("Open video", systemImage: "film") { openVideo(bytes) }
+                Button("Open video", systemImage: "film") { Task { await openMedia(record) } }
+            }
+        case .note, .web:
+            EmptyView()
+        }
+    }
+
+    private func openMedia(_ record: AppServices.Record) async {
+        guard scenePhase == .active else { return }
+        stopPlayback()
+        let request = mediaRequest
+        playbackFailed = false
+        do {
+            let data = try await model.readLibraryOriginal(record)
+            guard mediaRequest == request, !Task.isCancelled, scenePhase == .active else { return }
+            switch record.kind {
+            case .photo:
+                guard let image = Self.previewImage(data) else { throw AppServices.Error.missingOriginal }
+                photo = image
+            case .audio:
+                try playAudio(data)
+            case .video:
+                try openVideo(data)
+            case .note, .web:
+                break
+            }
+        } catch {
+            if mediaRequest == request, !Task.isCancelled {
+                stopPlayback()
+                playbackFailed = true
             }
         }
     }
@@ -68,36 +118,22 @@ struct OriginalView: View {
         return UIImage(cgImage: image)
     }
 
-    private func playAudio(_ data: Data) {
-        stopPlayback()
-        playbackFailed = false
-        do {
-            let player = try AVAudioPlayer(data: data)
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            guard player.play() else { throw AppServices.Error.missingOriginal }
-            audioPlayer = player
-        } catch {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            playbackFailed = true
-        }
+    private func playAudio(_ data: Data) throws {
+        let player = try AVAudioPlayer(data: data)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setActive(true)
+        audioPlayer = player
+        guard player.play() else { throw AppServices.Error.missingOriginal }
     }
 
-    private func openVideo(_ data: Data) {
-        stopPlayback()
-        playbackFailed = false
-        do {
-            let file = FileManager.default.temporaryDirectory
-                .appendingPathComponent("memoed-playback-" + UUID().uuidString)
-                .appendingPathExtension("mov")
-            playbackFile = file
-            try data.write(to: file, options: [.withoutOverwriting, .completeFileProtection])
-            videoPlayer = AVPlayer(url: file)
-        } catch {
-            stopPlayback()
-            playbackFailed = true
-        }
+    private func openVideo(_ data: Data) throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-playback-" + UUID().uuidString)
+            .appendingPathExtension("mov")
+        playbackFile = file
+        try data.write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+        videoPlayer = AVPlayer(url: file)
     }
 
     static func removeAbandonedPlaybackFiles() {
@@ -114,6 +150,8 @@ struct OriginalView: View {
     }
 
     private func stopPlayback() {
+        mediaRequest = UUID()
+        photo = nil
         if let audioPlayer {
             audioPlayer.stop()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

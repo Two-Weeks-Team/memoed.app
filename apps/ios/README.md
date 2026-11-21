@@ -24,3 +24,5 @@ For a physical-device build, use the same Rust command with `aarch64-apple-ios` 
 The Record menu starts a foreground audio memory or opens the system photo and video picker. Selected files must fit within 16 MiB. The app saves the selected original and shows its analysis status. Use View original to open the file from this device.
 
 The optional microphone denial UI test uses an owned simulator where the product app is already installed. Revoke only this app's simulator microphone permission and set `TEST_RUNNER_MEMOED_MICROPHONE_DENIED=1` on the `xcodebuild test` command. Resetting the simulator permission separately exercises the system prompt. The simulator does not verify microphone hardware or recording quality.
+
+To run the system photo picker UI test, add a synthetic image as the newest asset in an owned simulator using `xcrun simctl addmedia`. Set `TEST_RUNNER_MEMOED_SYNTHETIC_PICKER_PHOTO=1` on the `xcodebuild test` command and use English app UI.
