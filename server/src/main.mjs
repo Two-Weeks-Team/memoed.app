@@ -3,6 +3,9 @@ import { createServer } from 'node:http';
 
 import { createDemoFirebasePorts } from './auth.mjs';
 import { createAuthority } from './authority.mjs';
+import { createPairProofStore } from './device-proof.mjs';
+import { createProvisioning } from './provisioning.mjs';
+import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
 
 const path = '/v0/authority';
 const maxBodyBytes = 65_536;
@@ -11,6 +14,7 @@ const operations = new Set([
   'reserve', 'claim_dispatch', 'release', 'revoke',
 ]);
 const publicErrors = new Map([
+  ['provisioning_denied', 403], ['invalid_proof_scope', 403],
   ['authentication_required', 401], ['route_not_found', 404], ['method_not_allowed', 405],
   ['invalid_content_type', 415], ['body_too_large', 413],
   ['invalid_request', 400], ['invalid_outcome', 400], ['invalid_capture_manifest', 400],
@@ -38,7 +42,7 @@ function reply(response, statusCode, body) {
   response.end(json);
 }
 
-async function parseCommand(request) {
+async function parseCommand(request, admittedOperations) {
   const type = request.headers['content-type'] ?? '';
   if (!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(type)) throw rejected('invalid_content_type');
   if (Number(request.headers['content-length'] ?? 0) > maxBodyBytes) throw rejected('body_too_large');
@@ -57,16 +61,17 @@ async function parseCommand(request) {
   } catch {
     throw rejected('invalid_request');
   }
-  if (!command || !operations.has(command.operation) || Object.hasOwn(command, 'ownerId')) {
+  if (!command || !admittedOperations.has(command.operation) || Object.hasOwn(command, 'ownerId')) {
     throw rejected('invalid_request');
   }
   return { command, bodySha256: createHash('sha256').update(body).digest('hex') };
 }
 
-export function createAuthorityHttpServer({ authority, authenticate }) {
+export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map() }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function') {
     throw new TypeError('invalid_authority_service');
   }
+  const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
   // These timeouts limit HTTP header and body receipt.
   const server = createServer({
     requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
@@ -75,14 +80,16 @@ export function createAuthorityHttpServer({ authority, authenticate }) {
       try {
         if (request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
-        const { command, bodySha256 } = await parseCommand(request);
-        const actor = await authenticate({
+        const { command, bodySha256 } = await parseCommand(request, admittedOperations);
+        const route = relayRoutes.get(command.operation);
+        const check = route?.ownerOnly ? authenticateOwner : authenticate;
+        const actor = await check({
           authorization: request.headers.authorization,
           appCheckToken: request.headers['x-firebase-appcheck'],
           proof: request.headers['x-memoed-requester-proof'],
           bodySha256,
         });
-        const result = await authority.execute(actor, command);
+        const result = route ? await route.execute(actor, command) : await authority.execute(actor, command);
         reply(response, 200, { result });
       } catch (error) {
         if (response.destroyed) return;
@@ -118,11 +125,55 @@ export function createAuthorityHttpServer({ authority, authenticate }) {
   };
 }
 
-export async function createDemoAuthorityService({ policies, clock = Date.now, ...firebase }) {
-  const ports = await createDemoFirebasePorts({ ...firebase, clock });
+async function relayOperations({ config, authority, store, proofStore, clock }) {
+  const { signer, keys, verifyConfirmation } = config;
+  await checkSigner(signer, keys);
+  const provisioning = createProvisioning({ store, verifyConfirmation, clock });
+  await authority.allowRelaySigner(signer.keyId);
+  const relay = createCapabilityRelay({ authority, signer, keys, clock });
+
+  return new Map([
+    ['begin_provisioning', { ownerOnly: true, execute: (actor, command) => provisioning.begin(actor, command.selection) }],
+    ['confirm_provisioning', { ownerOnly: true, async execute(actor, command) {
+      const activeIds = await authority.activeRelaySigners([...keys.keys()]);
+      const verificationKeys = await exportSigningKeys(new Map(activeIds.map((id) => [id, keys.get(id)])));
+      const binding = await provisioning.confirm(actor, command.proof);
+      return { ...binding, verificationKeys };
+    } }],
+    ['issue_device_challenge', { ownerOnly: true, execute: (actor, command) => proofStore.challenge({
+      ownerId: actor.ownerId, workspaceId: command.workspaceId, sessionId: command.sessionId, role: command.role,
+    }) }],
+    ['revoke_pair', { async execute(actor, command) {
+      if (actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
+      return authority.revokeRelayPair(actor);
+    } }],
+    ['issue_capability', { async execute(actor, command) {
+      if (!command.claim || !['claim_measurement', 'claim_dispatch'].includes(command.claim.operation)
+        || actor.role !== 'requester' || actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
+      const capability = await relay.issue(actor, { ...command.claim, workspaceId: command.workspaceId });
+      return { capability };
+    } }],
+    ['consume_capability', { async execute(actor, command) {
+      if (actor.role !== 'companion' || actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
+      return await relay.consume(actor, command.workspaceId, command.capability) || { dispatch: false };
+    } }],
+  ]);
+}
+
+export async function createDemoAuthorityService({ policies, clock = Date.now, relay, ...firebase }) {
+  let proofStore;
+  const ports = await createDemoFirebasePorts({
+    ...firebase, clock,
+    ...(relay ? { createDeviceVerifier(store) {
+      proofStore = createPairProofStore({ store, clock });
+      return proofStore.verify;
+    } } : {}),
+  });
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
-    const http = createAuthorityHttpServer({ authority, authenticate: ports.authenticate });
+    const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, proofStore, clock }) : new Map();
+    const http = createAuthorityHttpServer({ authority, relayRoutes,
+      authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let closing;
     return {
       listen: http.listen,

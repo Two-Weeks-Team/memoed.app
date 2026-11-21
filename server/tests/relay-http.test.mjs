@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { deleteApp, initializeApp } from 'firebase/app';
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
+
+import { verifyServerCapability } from '../authority/capability-wire.mjs';
+import { proofBytes } from '../src/device-proof.mjs';
+import { createDemoAuthorityService } from '../src/main.mjs';
+import { registrationProofBytes } from '../src/provisioning.mjs';
+
+const projectId = process.env.GCLOUD_PROJECT;
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+assert.match(projectId ?? '', /^demo-[a-z0-9-]+$/u);
+assert.match(authHost ?? '', /^127\.0\.0\.1:\d+$/u);
+assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^127\.0\.0\.1:\d+$/u);
+
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const encode = (data) => Buffer.from(data).toString('base64url');
+const p256 = { name: 'ECDSA', namedCurve: 'P-256' };
+const ecdsa = { name: 'ECDSA', hash: 'SHA-256' };
+
+test('Auth Emulator and HTTP bind provisioned requester and companion to one server dispatch', async () => {
+  const workspaceId = randomUUID();
+  const policyId = 'policy-fixture';
+  const policyDigest = sha256('fixed policy');
+  const signer = await crypto.subtle.generateKey(p256, false, ['sign', 'verify']);
+  const keyId = 'relay-' + workspaceId;
+  const server = await createDemoAuthorityService({
+    projectId, verifyAppCheck: (token) => token === 'fixture-app-check',
+    policies: [{
+      id: policyId, digest: policyDigest, workflow: 'text_goal', task: 'plan', attempts: 1, cloudAttempts: 1, countTokens: true,
+      relay: { surface: 'firebase_web', sdkVersion: '13.3.0', transportId: 'chrome-document-companion-v1', requestedMode: 'only_in_cloud',
+      modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1', modelProfileSha256: sha256('fixture-model-profile') },
+    }],
+    relay: {
+      signer: { keyId, privateKey: signer.privateKey }, keys: new Map([[keyId, signer.publicKey]]),
+      verifyConfirmation: ({ fingerprint, confirmation }) => confirmation === 'fixture-confirmed:' + fingerprint,
+    },
+  });
+  const apps = [];
+  try {
+    const origin = await server.listen();
+    async function account() {
+      const id = randomUUID();
+      const app = initializeApp({ projectId, apiKey: 'demo-only' }, id);
+      apps.push(app);
+      const auth = getAuth(app);
+      connectAuthEmulator(auth, 'http://' + authHost, { disableWarnings: true });
+      const { user } = await createUserWithEmailAndPassword(auth, id + '@example.test', 'SyntheticOnly-12345');
+      return { ownerId: user.uid, token: await user.getIdToken() };
+    }
+
+    async function send(body, actor, proof) {
+      const response = await fetch(origin + '/v0/authority', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-firebase-appcheck': 'fixture-app-check',
+          ...(actor ? { authorization: 'Bearer ' + actor.token } : {}),
+          ...(proof ? { 'x-memoed-requester-proof': proof } : {}),
+        },
+        body,
+      });
+      return { status: response.status, ...await response.json() };
+    }
+
+    const [owner, other] = await Promise.all([account(), account()]);
+    const [requesterKey, companionKey] = await Promise.all([
+      crypto.subtle.generateKey(p256, true, ['sign', 'verify']),
+      crypto.subtle.generateKey(p256, true, ['sign', 'verify']),
+    ]);
+    const selection = {
+      workspaceId, requesterSessionId: 'requester-session-a',
+      origin: 'chrome-extension://' + 'a'.repeat(32), context: 'chrome_extension',
+      companionSessionId: 'companion-session-a', companionOrigin: 'https://companion.memoed.test',
+      requesterPublicKey: encode(await crypto.subtle.exportKey('spki', requesterKey.publicKey)),
+      companionPublicKey: encode(await crypto.subtle.exportKey('spki', companionKey.publicKey)),
+    };
+    const begin = JSON.stringify({ operation: 'begin_provisioning', selection });
+    assert.deepEqual(await send(begin), { status: 401, error: 'authentication_required' });
+    const claimedPrincipal = JSON.stringify({ operation: 'begin_provisioning', selection: { ...selection, requesterId: 'claimed-device-id' } });
+    const invalid = await send(claimedPrincipal, owner);
+    assert.equal(invalid.status, 403);
+    assert.equal(invalid.error, 'provisioning_denied');
+    const opened = await send(begin, owner);
+    assert.equal(opened.status, 200);
+    const intent = opened.result;
+    const requesterSignature = encode(await crypto.subtle.sign(ecdsa, requesterKey.privateKey, registrationProofBytes(intent, 'requester')));
+    const companionSignature = encode(await crypto.subtle.sign(ecdsa, companionKey.privateKey, registrationProofBytes(intent, 'companion')));
+    const confirm = JSON.stringify({ operation: 'confirm_provisioning', proof: {
+      workspaceId, intentId: intent.intentId, challenge: intent.challenge, requesterSignature, companionSignature,
+      confirmation: 'fixture-confirmed:' + intent.fingerprint,
+    } });
+    assert.deepEqual(await send(confirm, other), { status: 403, error: 'provisioning_denied' });
+    const enrolled = await send(confirm, owner);
+    assert.equal(enrolled.status, 200);
+    assert.equal(enrolled.result.requesterSessionId, selection.requesterSessionId);
+    const { requesterId } = enrolled.result;
+    assert.match(requesterId, /^device-[0-9a-f-]{36}$/u);
+    const verificationKeys = await Promise.all(enrolled.result.verificationKeys.map(async ({ keyId: id, spki }) => [
+      id, await crypto.subtle.importKey('spki', Buffer.from(spki, 'base64url'), p256, false, ['verify']),
+    ]));
+
+    async function signedRequest(command, role) {
+      const sessionId = role === 'requester' ? selection.requesterSessionId : selection.companionSessionId;
+      const privateKey = role === 'requester' ? requesterKey.privateKey : companionKey.privateKey;
+      const challenge = await send(JSON.stringify({ operation: 'issue_device_challenge', workspaceId, sessionId, role }), owner);
+      assert.equal(challenge.status, 200);
+      const body = JSON.stringify({ workspaceId, ...command });
+      const data = {
+        ...challenge.result, ownerId: owner.ownerId, workspaceId, role, sessionId,
+        bodySha256: sha256(body), explicitRequest: role === 'requester',
+      };
+      const signature = encode(await crypto.subtle.sign(ecdsa, privateKey, proofBytes(data)));
+      return { body, proof: encode(JSON.stringify({ ...data, signature })) };
+    }
+
+    async function invoke(command, role = 'requester') {
+      const { body, proof } = await signedRequest(command, role);
+      return send(body, owner, proof);
+    }
+    const scopeId = 'scope-a';
+    const scopeDigest = sha256('synthetic source scope');
+    const scopeCommand = { operation: 'register_scope', scopeId, scopeDigest, sourceRevision: 1, sourceVersions: [],
+      cloudAi: true, sync: false, share: false, policyIds: [policyId] };
+    assert.deepEqual(await send(JSON.stringify({ workspaceId, ...scopeCommand }), owner), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await invoke(scopeCommand, 'companion'), { status: 403, error: 'authority_denied' });
+    const scope = await invoke(scopeCommand);
+    assert.equal(scope.status, 200);
+    assert.equal(scope.result.ownerId, owner.ownerId);
+
+    const deadlineMs = Date.now() + 60_000;
+    const runId = 'run-a';
+    const requestKey = 'request-a';
+    const lease = await invoke({ operation: 'acquire_lease', scopeId, runId, requestKey,
+      deadlineMs, goalId: 'goal-a', workflow: 'text_goal' });
+    assert.equal(lease.status, 200);
+    const claim = { operation: 'claim_measurement', policyId, idempotencyKey: 'measure-a',
+      sourceVersions: [], effectSha256: sha256('synthetic measure effect'), binding: {
+        workspaceId, scopeId, requestKey, requesterId, runId, effectId: 'run-a:2', stepIndex: 0,
+        leaseGeneration: lease.result.generation, scopeDigest, epoch: scope.result.epoch, sourceRevision: scope.result.sourceRevision,
+        serverSequence: scope.result.serverSequence, payloadSha256: sha256('synthetic payload'), policyDigest, deadlineMs,
+      } };
+    assert.deepEqual(await invoke(claim), { status: 403, error: 'policy_denied' });
+    const issued = await invoke({ operation: 'issue_capability', claim });
+    assert.equal(issued.status, 200);
+    const { capability } = issued.result;
+    assert.equal(capability.reservationId, 'unreserved');
+    assert.equal(await verifyServerCapability(capability, new Map(verificationKeys), { ...selection, requesterId, ownerId: owner.ownerId }, Date.now()), true);
+
+    const consume = { operation: 'consume_capability', capability };
+    assert.deepEqual(await invoke(consume), { status: 403, error: 'authority_denied' });
+    const [first, second] = await Promise.all([invoke(consume, 'companion'), invoke(consume, 'companion')]);
+    assert.deepEqual([first.result.dispatch, second.result.dispatch].sort(), [false, true]);
+    const accepted = first.result.dispatch ? first.result : second.result;
+    assert.equal(accepted.nonce, capability.nonce);
+    assert.ok(Number.isSafeInteger(accepted.observedAtMs) && accepted.observedAtMs >= capability.issuedAtMs
+      && accepted.observedAtMs < capability.expiresAtMs);
+    const { body, proof } = await signedRequest(consume, 'companion');
+    assert.deepEqual(await send(body, owner, proof), { status: 200, result: { dispatch: false } });
+    assert.deepEqual(await send(body, owner, proof), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await send(JSON.stringify({ operation: 'issue_device_challenge', workspaceId,
+      sessionId: 'missing-session', role: 'requester' }), owner), { status: 403, error: 'invalid_proof_scope' });
+  } finally {
+    await server.close();
+    await Promise.all(apps.map(deleteApp));
+  }
+});

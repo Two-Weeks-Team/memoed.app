@@ -1,0 +1,130 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { workspacePaths } from './authority.mjs';
+
+const lifetimeMs = 120_000;
+const retentionMs = 24 * 60 * 60_000;
+const ecdsa = { name: 'ECDSA', hash: 'SHA-256' };
+const ids = ['workspaceId', 'requesterSessionId', 'companionSessionId'];
+const fields = [...ids, 'origin', 'context', 'companionOrigin', 'requesterPublicKey', 'companionPublicKey'];
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const id = (text) => typeof text === 'string' && text.length > 0 && text.length <= 128 && !/[^A-Za-z0-9._:-]/u.test(text);
+const time = (value) => Number.isSafeInteger(value) && value >= 0;
+
+function requireProvisioning(ok) {
+  if (!ok) throw Object.assign(new Error('provisioning_denied'), { code: 'provisioning_denied' });
+}
+
+function decode(value, max) {
+  requireProvisioning(typeof value === 'string' && value.length > 0 && value.length <= max && !/[^A-Za-z0-9_-]/u.test(value));
+  const result = Buffer.from(value, 'base64url');
+  requireProvisioning(result.toString('base64url') === value);
+  return result;
+}
+
+async function publicKey(spki) {
+  try {
+    return await crypto.subtle.importKey(
+      'spki', decode(spki, 160), { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify'],
+    );
+  } catch { requireProvisioning(false); }
+}
+
+function httpsOrigin(value) {
+  if (typeof value !== 'string' || value.length > 512) return false;
+  try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value; }
+  catch { return false; }
+}
+
+function requesterOrigin(origin, context) {
+  return context === 'chrome_extension' ? typeof origin === 'string' && origin.length === 51
+      && /^chrome-extension:\/\/[a-p]{32}$/u.test(origin)
+    : context === 'windows_runtime' && httpsOrigin(origin);
+}
+
+export function registrationProofBytes(intent, role) {
+  return new TextEncoder().encode(JSON.stringify([
+    'memoed-provisioning@1', role, intent.intentId, intent.fingerprint, intent.challenge, intent.expiresAtMs,
+  ]));
+}
+
+export function createProvisioning({ store, verifyConfirmation, clock = Date.now }) {
+  requireProvisioning(typeof verifyConfirmation === 'function');
+  return {
+    async begin(authenticated, input) {
+      const { ownerId } = authenticated;
+      const selection = structuredClone(input);
+      requireProvisioning(selection && Object.keys(selection).length === fields.length
+        && fields.every((name) => Object.hasOwn(selection, name)) && ids.every((name) => id(selection[name]))
+        && requesterOrigin(selection.origin, selection.context) && httpsOrigin(selection.companionOrigin)
+        && selection.requesterPublicKey !== selection.companionPublicKey);
+      const spki = [selection.requesterPublicKey, selection.companionPublicKey];
+      const keys = await Promise.all(spki.map(publicKey));
+      const canonical = await Promise.all(keys.map(async (key) =>
+        Buffer.from(await crypto.subtle.exportKey('spki', key)).toString('base64url')));
+      requireProvisioning(spki.every((entry, index) => entry === canonical[index]));
+      const makeKey = workspacePaths(ownerId, selection.workspaceId);
+      const intentId = randomUUID();
+      const requesterId = 'device-' + randomUUID();
+      const challenge = randomBytes(32).toString('base64url');
+      const fingerprint = hash([ownerId, requesterId, ...fields.map((name) => selection[name])]);
+      const path = makeKey('provisioning', intentId);
+      return store.runTransaction(async (tx) => {
+        if (await tx.get(path)) requireProvisioning(false);
+        const now = clock();
+        requireProvisioning(time(now));
+        const expiresAtMs = now + lifetimeMs;
+        tx.set(path, {
+          fingerprint, selection: { ...selection, requesterId }, challengeHash: hash(challenge), createdAtMs: now, expiresAtMs,
+          confirmedAtMs: null, deleteAfterMs: now + retentionMs,
+        });
+        return { intentId, challenge, fingerprint, expiresAtMs };
+      });
+    },
+    async confirm(authenticated, input) {
+      const { ownerId } = authenticated;
+      requireProvisioning(input && typeof input === 'object' && !Array.isArray(input));
+      const { workspaceId, intentId, challenge, requesterSignature, companionSignature, confirmation } = structuredClone(input);
+      const makeKey = workspacePaths(ownerId, workspaceId);
+      requireProvisioning(id(intentId) && decode(challenge, 43).length === 32);
+      const intentPath = makeKey('provisioning', intentId);
+      const record = await store.runTransaction((tx) => tx.get(intentPath));
+      requireProvisioning(record && record.confirmedAtMs === null && record.challengeHash === hash(challenge));
+      const { selection, fingerprint, expiresAtMs } = record;
+      const intent = { intentId, fingerprint, challenge, expiresAtMs };
+      const [requesterKey, companionKey] = await Promise.all([
+        publicKey(selection.requesterPublicKey), publicKey(selection.companionPublicKey),
+      ]);
+      const [requesterOwnsKey, companionOwnsKey] = await Promise.all([
+        crypto.subtle.verify(ecdsa, requesterKey, decode(requesterSignature, 86), registrationProofBytes(intent, 'requester')),
+        crypto.subtle.verify(ecdsa, companionKey, decode(companionSignature, 86), registrationProofBytes(intent, 'companion')),
+      ]);
+      requireProvisioning(requesterOwnsKey && companionOwnsKey
+        && await verifyConfirmation({ ownerId, workspaceId, intentId, fingerprint, confirmation }) === true);
+
+      const { requesterId, requesterSessionId, companionSessionId } = selection;
+      const pairPath = makeKey('relayPairs', requesterSessionId);
+      const companionPath = makeKey('companionSessions', companionSessionId);
+      const principalPath = makeKey('requesterPrincipals', requesterId);
+      const publicKeyPaths = [selection.requesterPublicKey, selection.companionPublicKey]
+        .map((spki) => makeKey('deviceKeys', spki));
+      return store.runTransaction(async (tx) => {
+        const current = await tx.get(intentPath);
+        const pair = await tx.get(pairPath);
+        const companion = await tx.get(companionPath);
+        const principal = await tx.get(principalPath);
+        const usedKeys = await Promise.all(publicKeyPaths.map((path) => tx.get(path)));
+        const now = clock();
+        requireProvisioning(current?.confirmedAtMs === null && current.fingerprint === fingerprint
+          && current.challengeHash === record.challengeHash && current.expiresAtMs === expiresAtMs && time(now)
+          && current.createdAtMs <= now && now < expiresAtMs && !pair && !companion && !principal && usedKeys.every((entry) => !entry));
+        tx.set(pairPath, { ...selection, ownerId, generation: 1, companionGeneration: 1 });
+        tx.set(principalPath, { requesterSessionId });
+        tx.set(publicKeyPaths[0], { role: 'requester', sessionId: requesterSessionId });
+        tx.set(publicKeyPaths[1], { role: 'companion', sessionId: companionSessionId });
+        tx.set(companionPath, { companionSessionId, requesterSessionId, publicKey: selection.companionPublicKey, generation: 1 });
+        tx.set(intentPath, { ...current, confirmedAtMs: now });
+        return { requesterId, requesterSessionId, companionSessionId, generation: 1 };
+      });
+    },
+  };
+}

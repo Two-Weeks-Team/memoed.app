@@ -1,0 +1,87 @@
+{
+  "algorithm": "ES256",
+  "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnf1BGXUFgA2uebSS_mOhdd216-XNpzVT-PntGVjXFDS7CE84eH9RmbB1oEib6dZ2uQpIzvJS9ttwuTRSmgxMtQ",
+  "verificationCases": [
+    {
+      "name": "accepted",
+      "nowMs": 1200,
+      "subject": {
+        "ownerId": "owner-fixture",
+        "workspaceId": "workspace-fixture",
+        "requesterId": "device-fixture",
+        "requesterSessionId": "session-fixture",
+        "origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "context": "chrome_extension",
+        "companionOrigin": "https://companion.memoed.test",
+        "companionSessionId": "companion-fixture"
+      },
+      "expected": true
+    },
+    {
+      "name": "different workspace",
+      "nowMs": 1200,
+      "subject": {
+        "ownerId": "owner-fixture",
+        "workspaceId": "another-workspace",
+        "requesterId": "device-fixture",
+        "requesterSessionId": "session-fixture",
+        "origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "context": "chrome_extension",
+        "companionOrigin": "https://companion.memoed.test",
+        "companionSessionId": "companion-fixture"
+      },
+      "expected": false
+    },
+    {
+      "name": "expiry exclusive",
+      "nowMs": 20000,
+      "subject": {
+        "ownerId": "owner-fixture",
+        "workspaceId": "workspace-fixture",
+        "requesterId": "device-fixture",
+        "requesterSessionId": "session-fixture",
+        "origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "context": "chrome_extension",
+        "companionOrigin": "https://companion.memoed.test",
+        "companionSessionId": "companion-fixture"
+      },
+      "expected": false
+    }
+  ],
+  "capability": {
+    "ownerId": "owner-fixture",
+    "workspaceId": "workspace-fixture",
+    "requesterId": "device-fixture",
+    "requesterSessionId": "session-fixture",
+    "origin": "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "context": "chrome_extension",
+    "companionOrigin": "https://companion.memoed.test",
+    "companionSessionId": "companion-fixture",
+    "version": 2,
+    "keyId": "fixture-p256",
+    "authorizationId": "measurement-fixture",
+    "runId": "run-fixture",
+    "effectId": "run-fixture:2",
+    "reservationId": "unreserved",
+    "sdkVersion": "13.3.0",
+    "transportId": "chrome-document-companion-v1",
+    "surface": "firebase_web",
+    "modelProfileId": "synthetic-text-profile",
+    "modelConfigDigest": "synthetic-minimal-v1",
+    "leaseGeneration": 1,
+    "epoch": 1,
+    "sourceRevision": 1,
+    "issuedAtMs": 1000,
+    "expiresAtMs": 20000,
+    "deadlineMs": 46000,
+    "kind": "measure_input",
+    "requestedMode": "only_in_cloud",
+    "nonce": "1111111111111111111111111111111111111111111",
+    "policyDigest": "823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812",
+    "effectSha256": "dcb576426a17b7df13907007cb02a1f1dfc12fc6c69f603717abca59d03b888e",
+    "payloadSha256": "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
+    "scopeDigest": "5f161c9149882e0e10124bc5dd5c11f0fbe8ec452edd52bcec76b01e9252cb33",
+    "modelProfileSha256": "b0a5195d93a685dfa124863be2a565ed1a452b8fa83105f0e056bd450937297c",
+    "signature": "U3D3-J1fglgX5L6CXv80tMXZcuh6Xc8ArHH0r7HwsNWettMv7pw79JbR7eoFxglnnZGVc80qRJaCPM4MYPkQbg"
+  }
+}

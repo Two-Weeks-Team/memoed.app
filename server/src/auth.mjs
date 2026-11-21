@@ -30,49 +30,74 @@ function requiredString(value, maxLength) {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
-function createAuthenticator({ adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost, verifyDevice, verifyAppCheck, clock }) {
-  const tokenCurrent = (claims) => {
+function createAuthenticators({
+  adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost, verifyDevice, verifyAppCheck, clock,
+}) {
+  function requireCurrent(claims) {
+    if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
     const nowMs = clock();
-    return claims?.aud === projectId && requiredString(claims.uid, 128) && Number.isSafeInteger(claims.exp)
-      && Number.isSafeInteger(nowMs) && nowMs >= 0 && nowMs < claims.exp * 1000;
-  };
+    if (claims?.aud !== projectId || !requiredString(claims.uid, 128) || !Number.isSafeInteger(claims.exp)
+      || !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs >= claims.exp * 1000) {
+      throw failure('authentication_required');
+    }
+  }
 
-  return async function authenticate({ authorization, appCheckToken, proof, bodySha256 }) {
+  async function identify({ authorization, appCheckToken }) {
     if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
     if (!requiredString(authorization, 8_192) || !/^Bearer [A-Za-z0-9_.-]+$/u.test(authorization)) {
       throw failure('authentication_required');
     }
     let claims;
-    try {
-      claims = await adminAuth.verifyIdToken(authorization.slice(7), true);
-    } catch {
-      throw failure('authentication_required');
-    }
-    if (!tokenCurrent(claims)) throw failure('authentication_required');
+    try { claims = await adminAuth.verifyIdToken(authorization.slice(7), true); }
+    catch { throw failure('authentication_required'); }
+    requireCurrent(claims);
 
-    let evidence;
+    let verified;
     try {
-      if (requiredString(appCheckToken, 8_192) && requiredString(proof, 8_192)
-        && await verifyAppCheck(appCheckToken, { ownerId: claims.uid }) === true) {
-        evidence = await verifyDevice({ ownerId: claims.uid, bodySha256, proof });
-      }
-    } catch {
-      throw failure('authority_denied');
-    }
-    if (!requiredString(evidence?.requesterId, 128)) throw failure('authority_denied');
-    if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
-    if (!tokenCurrent(claims)) throw failure('authentication_required');
-    return { ownerId: claims.uid, requesterId: evidence.requesterId, explicitRequest: evidence.explicitRequest === true };
+      verified = requiredString(appCheckToken, 8_192) && await verifyAppCheck(appCheckToken, { ownerId: claims.uid }) === true;
+    } catch { throw failure('authority_denied'); }
+    if (!verified) throw failure('authority_denied');
+    requireCurrent(claims);
+    return claims;
+  }
+
+  return {
+    // Only the fixed provisioning and device-challenge operations use this port.
+    async authenticateOwner(request) {
+      const claims = await identify(request);
+      return { ownerId: claims.uid };
+    },
+    async authenticate(request) {
+      const claims = await identify(request);
+      let evidence;
+      try {
+        if (requiredString(request.proof, 8_192)) {
+          evidence = await verifyDevice({ ownerId: claims.uid, bodySha256: request.bodySha256, proof: request.proof });
+        }
+      } catch { throw failure('authority_denied'); }
+      if (!requiredString(evidence?.requesterId, 128)) throw failure('authority_denied');
+      requireCurrent(claims);
+      const actor = { ownerId: claims.uid, requesterId: evidence.requesterId, explicitRequest: evidence.explicitRequest === true };
+      if (evidence.role === undefined) return actor;
+      if (evidence.ownerId !== claims.uid || !['requester', 'companion'].includes(evidence.role)) throw failure('authority_denied');
+      return {
+        ...actor, role: evidence.role, workspaceId: evidence.workspaceId, generation: evidence.generation,
+        ...(evidence.role === 'requester'
+          ? { requesterSessionId: evidence.requesterSessionId }
+          : { companionSessionId: evidence.companionSessionId }),
+      };
+    },
   };
 }
 
 export async function createDemoFirebasePorts({
   projectId, authEmulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST,
-  firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST, verifyDevice, verifyAppCheck, clock = Date.now,
+  firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST, verifyDevice, createDeviceVerifier, verifyAppCheck, clock = Date.now,
 }) {
   if (!demoProject(projectId) || !loopbackEndpoint(authEmulatorHost) || !loopbackEndpoint(firestoreEmulatorHost)
     || !emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)
-    || typeof verifyDevice !== 'function' || typeof verifyAppCheck !== 'function') {
+    || !(typeof verifyDevice === 'function' || typeof createDeviceVerifier === 'function')
+    || typeof verifyAppCheck !== 'function') {
     throw failure('invalid_emulator_config');
   }
 
@@ -84,11 +109,14 @@ export async function createDemoFirebasePorts({
     const adminAuth = getAuth(app);
     database = getFirestore(app);
     database.settings({ host: firestoreEmulatorHost, ssl: false });
-    const authenticate = createAuthenticator({ adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost,
-      verifyDevice, verifyAppCheck, clock });
+    const store = createFirestoreAuthorityStore(database);
+    const deviceVerifier = createDeviceVerifier ? createDeviceVerifier(store) : verifyDevice;
+    if (typeof deviceVerifier !== 'function') throw failure('invalid_emulator_config');
+    const authenticators = createAuthenticators({ adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost,
+      verifyDevice: deviceVerifier, verifyAppCheck, clock });
     return {
-      authenticate,
-      store: createFirestoreAuthorityStore(database),
+      ...authenticators,
+      store,
       async close() {
         try { await database.terminate(); }
         finally { await deleteApp(app); }
