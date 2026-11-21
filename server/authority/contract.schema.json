@@ -5,7 +5,8 @@
   "oneOf": [
     { "$ref": "#/$defs/snapshot" },
     { "$ref": "#/$defs/reservation_request" },
-    { "$ref": "#/$defs/permit" }
+    { "$ref": "#/$defs/permit" },
+    { "$ref": "#/$defs/capture_grant" }
   ],
   "$defs": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}(?![\\s\\S])" },
@@ -64,7 +65,7 @@
       "required": [
         "workspaceId", "scopeId", "requestKey", "requesterId", "runId", "effectId",
         "stepIndex", "leaseGeneration", "scopeDigest", "epoch", "sourceRevision",
-        "serverSequence", "payloadSha256", "deadlineMs"
+        "serverSequence", "policyDigest", "payloadSha256", "deadlineMs"
       ],
       "properties": {
         "workspaceId": { "$ref": "#/$defs/id" },
@@ -79,6 +80,7 @@
         "epoch": { "$ref": "#/$defs/counter" },
         "sourceRevision": { "$ref": "#/$defs/counter" },
         "serverSequence": { "$ref": "#/$defs/counter" },
+        "policyDigest": { "$ref": "#/$defs/digest" },
         "payloadSha256": { "$ref": "#/$defs/digest" },
         "deadlineMs": { "$ref": "#/$defs/counter" }
       },
@@ -86,14 +88,55 @@
     },
     "reservation_request": {
       "type": "object",
-      "required": ["binding", "sourceVersions", "policyId", "attempts", "cloudAttempts", "permitExpiresAtMs"],
+      "required": ["binding", "coreReservationId", "sourceVersions", "policyId", "attempts", "cloudAttempts", "permitExpiresAtMs"],
       "properties": {
         "binding": { "$ref": "#/$defs/effect_binding" },
         "sourceVersions": { "type": "array", "items": { "$ref": "#/$defs/source_version" } },
+        "coreReservationId": { "$ref": "#/$defs/effect_id" },
         "policyId": { "$ref": "#/$defs/id" },
+        "capture": { "$ref": "#/$defs/capture_input" },
         "attempts": { "type": "integer", "minimum": 1, "maximum": 14 },
         "cloudAttempts": { "type": "integer", "minimum": 0, "maximum": 14 },
         "permitExpiresAtMs": { "$ref": "#/$defs/counter" }
+      },
+      "additionalProperties": false
+    },
+    "capture_grant": {
+      "type": "object",
+      "required": ["grantId", "contextSetId", "policyId", "issuedAtMs", "expiresAtMs", "audioMs", "audioChunks", "images", "attempts"],
+      "properties": {
+        "grantId": { "$ref": "#/$defs/id" },
+        "contextSetId": { "$ref": "#/$defs/id" },
+        "policyId": { "$ref": "#/$defs/id" },
+        "issuedAtMs": { "$ref": "#/$defs/counter" },
+        "expiresAtMs": { "$ref": "#/$defs/counter" },
+        "audioMs": { "type": "integer", "minimum": 0, "maximum": 120000 },
+        "audioChunks": { "type": "integer", "minimum": 0, "maximum": 12 },
+        "images": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "attempts": { "type": "integer", "minimum": 1, "maximum": 14 }
+      },
+      "additionalProperties": false
+    },
+    "capture_input": {
+      "type": "object",
+      "required": ["grantId", "mediaSha256", "members"],
+      "properties": {
+        "grantId": { "$ref": "#/$defs/id" },
+        "mediaSha256": { "$ref": "#/$defs/digest" },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 15,
+          "items": {
+            "type": "object",
+            "required": ["kind", "sha256"],
+            "properties": {
+              "kind": { "enum": ["audio_chunk", "image"] },
+              "sha256": { "$ref": "#/$defs/digest" }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
@@ -103,7 +146,7 @@
       "properties": {
         "binding": { "$ref": "#/$defs/effect_binding" },
         "ownerId": { "$ref": "#/$defs/id" },
-        "reservationId": { "$ref": "#/$defs/id" },
+        "reservationId": { "$ref": "#/$defs/effect_id" },
         "receiptId": { "$ref": "#/$defs/id" },
         "issuedAtMs": { "$ref": "#/$defs/counter" },
         "expiresAtMs": { "$ref": "#/$defs/counter" }

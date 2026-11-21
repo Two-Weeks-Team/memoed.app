@@ -93,7 +93,8 @@
           "sourceRevision": 6,
           "serverSequence": 7,
           "payloadSha256": "2222222222222222222222222222222222222222222222222222222222222222",
-          "deadlineMs": 61000
+          "deadlineMs": 61000,
+          "policyDigest": "5555555555555555555555555555555555555555555555555555555555555555"
         },
         "sourceVersions": [
           {
@@ -108,7 +109,8 @@
         "policyId": "policy.fixture",
         "attempts": 1,
         "cloudAttempts": 1,
-        "permitExpiresAtMs": 31000
+        "permitExpiresAtMs": 31000,
+        "coreReservationId": "run.fixture:7"
       }
     },
     {
@@ -128,13 +130,75 @@
           "sourceRevision": 6,
           "serverSequence": 7,
           "payloadSha256": "2222222222222222222222222222222222222222222222222222222222222222",
-          "deadlineMs": 61000
+          "deadlineMs": 61000,
+          "policyDigest": "5555555555555555555555555555555555555555555555555555555555555555"
         },
         "ownerId": "owner.fixture",
-        "reservationId": "reservation.fixture",
+        "reservationId": "run.fixture:7",
         "receiptId": "receipt.fixture",
         "issuedAtMs": 1000,
         "expiresAtMs": 31000
+      }
+    },
+    {
+      "id": "capture-grant",
+      "message": {
+        "grantId": "grant.fixture",
+        "contextSetId": "context.fixture",
+        "policyId": "policy.fixture",
+        "issuedAtMs": 1000,
+        "expiresAtMs": 301000,
+        "audioMs": 120000,
+        "audioChunks": 12,
+        "images": 3,
+        "attempts": 14
+      }
+    },
+    {
+      "id": "capture-reserve",
+      "message": {
+        "binding": {
+          "workspaceId": "workspace.fixture",
+          "scopeId": "scope.fixture",
+          "requestKey": "request.fixture",
+          "requesterId": "device.fixture",
+          "runId": "run.fixture",
+          "effectId": "effect.fixture",
+          "stepIndex": 0,
+          "leaseGeneration": 1,
+          "scopeDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "epoch": 2,
+          "sourceRevision": 6,
+          "serverSequence": 7,
+          "payloadSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "deadlineMs": 61000,
+          "policyDigest": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        "sourceVersions": [
+          {
+            "sourceId": "source.fixture",
+            "contentRevision": 4,
+            "rowRevision": 6,
+            "contentDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+            "tombstoneGeneration": 0,
+            "accessEpoch": 2
+          }
+        ],
+        "policyId": "policy.fixture",
+        "attempts": 1,
+        "cloudAttempts": 1,
+        "permitExpiresAtMs": 31000,
+        "coreReservationId": "run.fixture:7",
+        "capture": {
+          "grantId": "grant.fixture",
+          "mediaSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "members": [
+            {
+              "kind": "image",
+              "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+            }
+          ]
+        }
       }
     }
   ],
@@ -232,6 +296,55 @@
         "runId"
       ],
       "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "missing-core-reservation-id",
+      "example": "reserve",
+      "path": [
+        "coreReservationId"
+      ]
+    },
+    {
+      "id": "capture-grant-image-cap",
+      "example": "capture-grant",
+      "path": [
+        "images"
+      ],
+      "value": 4
+    },
+    {
+      "id": "capture-grant-audio-duration-cap",
+      "example": "capture-grant",
+      "path": [
+        "audioMs"
+      ],
+      "value": 120001
+    },
+    {
+      "id": "capture-grant-chunk-cap",
+      "example": "capture-grant",
+      "path": [
+        "audioChunks"
+      ],
+      "value": 13
+    },
+    {
+      "id": "capture-member-hash-missing",
+      "example": "capture-reserve",
+      "path": [
+        "capture",
+        "members",
+        0,
+        "sha256"
+      ]
+    },
+    {
+      "id": "permit-versioned-policy-missing",
+      "example": "permit",
+      "path": [
+        "binding",
+        "policyDigest"
+      ]
     }
   ],
   "transactionCases": [
@@ -299,6 +412,61 @@
       "id": "capability-replay",
       "input": "다른 requester가 먼저 호출하거나 인증한 requester가 nonce 재사용",
       "expected": "요청자 바인딩 거부 또는 기존 상태 반환, SDK 호출 증가 0"
+    },
+    {
+      "id": "measurement-precedes-generation-reservation",
+      "input": "허용한 countTokens claim의 응답 유실 뒤 동일 측정 재전달",
+      "expected": "측정 전송은 1회, 기록된 결과 또는 UNKNOWN, 생성 예약·dispatch 증가 0"
+    },
+    {
+      "id": "measurement-veto",
+      "input": "countTokens 직전 동의 철회 또는 epoch/revision 변경",
+      "expected": "AI 목적지 전송 0"
+    },
+    {
+      "id": "reservation-and-invoke-have-distinct-effect-ids",
+      "input": "Core가 예약 receipt 뒤 별도 invoke_sdk effect를 생성",
+      "expected": "동일 Core reservation ID·receipt와 전체 effect digest로 최초 invoke만 결속, 변경·재전달 시 신규 dispatch 0"
+    },
+    {
+      "id": "expired-or-mismatched-capture-grant",
+      "input": "CaptureGrant 발급 5분 경과 또는 다른 ContextSet·완성 chunk/crop hash로 요청",
+      "expected": "측정 전송 및 생성 예약·claim 0"
+    },
+    {
+      "id": "same-uid-different-device-proof",
+      "input": "정상 owner 토큰과 다른 등록 기기의 requester ID를 보내되 그 키의 소유 증명은 제공하지 않음",
+      "expected": "scope mutation·lease·예약·claim·capability 0"
+    },
+    {
+      "id": "duplicate-step-with-new-idempotency-key",
+      "input": "동일 run·세대·단계에서 첫 예약 대기 중에 mutation key만 바꿔 concurrent reserve",
+      "expected": "잠긴 step 슬롯 1개, W 1회 차감, claim 1회 이하"
+    },
+    {
+      "id": "claimed-request-policy-mismatch",
+      "input": "예약한 payload digest를 그대로 두고 mode·task·model·SDK·transport 또는 media manifest를 변경",
+      "expected": "서버 claim 또는 companion 검증에서 거부, SDK 전송 0"
+    },
+    {
+      "id": "expires-after-claim-and-before-io",
+      "input": "서버 permit을 Core hint보다 이르게 제한하고 I/O 전에 await로 만료",
+      "expected": "동일 만료 시각부터 SDK 전송 0. 이미 관측한 소비는 보존하고 미사용 판정에 증거 필요"
+    },
+    {
+      "id": "unbounded-server-clock-skew",
+      "input": "서버 응답 지연이나 시계 역행으로 freshness·만료를 판정할 수 없음",
+      "expected": "클라이언트 시각으로 freshness를 재작성하지 않고 원격 실행 보류"
+    },
+    {
+      "id": "ptt-rebind-current-query",
+      "input": "source 없는 ASR 뒤 같은 범위의 편집 질의와 이전 digest가 경합",
+      "expected": "최신 query digest로 다음 step만 진행, 이전 digest dispatch 0, 기존 Goal 예산 유지"
+    },
+    {
+      "id": "ptt-edit-expands-scope",
+      "input": "ASR 뒤 편집에서 새 자료·목적·수신 범위를 추가",
+      "expected": "새 범위 동의 전 측정 및 생성 전송 0"
     }
   ]
 }

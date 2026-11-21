@@ -1,14 +1,16 @@
 # M1-03 서버 권한 계약 v0
 
-[제품 명세 §11.2·§11.4·§11.5·§12.1](../../docs/product/plan.md)와 [추론 계약](../../docs/execution/v5.5/inference-contract.md)을 연결한다. [JSON Schema](contract.schema.json)는 서버가 내보내는 Core `Authority` snapshot, 예약 요청, 발급된 permit의 제어 필드를 정의한다. 두 단계 이상의 상태 검사는 트랜잭션에서 수행한다.
+[제품 명세 §11.2·§11.4·§11.5·§12.1](../../docs/product/plan.md)와 [추론 계약](../../docs/execution/v5.5/inference-contract.md)을 연결한다. [JSON Schema](contract.schema.json)는 서버가 내보내는 Core `Authority` snapshot, 예약 요청, 발급된 permit, CaptureGrant의 제어 필드를 정의한다. 두 단계 이상의 상태 검사는 트랜잭션에서 수행한다.
 
 ## 인증과 저장 단위
 
-- 서버가 Firebase ID token을 검증한 뒤 UID로 owner를 결정한다. 요청 body의 owner 주장은 거부한다. 등록 기기와 requester binding은 인증된 owner의 등록 기록과 대조한다. capability 발급·사용에는 등록 키 소유 증명과 확인된 requester·companion 세션이 필요하다. App Check 실제 증명은 후속 검증 대상이다.
+- 서버가 Firebase ID token을 검증한 뒤 UID로 owner를 결정한다. 요청 body의 owner 주장은 거부한다. 인증된 UID는 계정 권한을 정한다. 모든 requester 동작은 같은 owner의 등록 키 소유 증명과 요청에 묶인 일회성 challenge 또는 검증된 등록 세션을 요구한다. 같은 UID의 다른 기기 ID를 제시하는 것만으로 그 기기를 대표할 수 없다. capability 발급·사용은 확인된 requester·companion 세션도 요구한다. App Check 실제 증명은 후속 검증 대상이다.
 - Firestore 정본은 `authorities/{workspaceKey}` 아래에 둔다. 문서 키는 서버가 인증 UID와 workspace ID를 결합해 만든다. 사용자 입력을 Firestore 경로에 삽입하지 않는다. workspace 문서는 현재 권한 `serverSequence`와 owner를 관리한다.
 - `scopes`에는 동의 epoch, 용도, 허용 digest, snapshot과 원본별 revision·접근·tombstone을 둔다. source 없는 PTT에도 scope가 필요하다. 콘텐츠 없이 상태와 최소 제어 식별자만 저장한다. 임시 제어 데이터는 24시간 뒤 삭제 대상으로 표시하고 접근 만료를 즉시 적용한다.
 - `goals`는 단일 활성 lease와 기기, run, 세대, 기한, 장부를 소유한다. `reservations`와 `requests`는 해당 Goal에 속한다. `nonces`는 capability 수명 동안 발급·사용 여부를 보존한다. 저장 방식은 서버가 확인한 revision과 tombstone의 전역 순서를 유지해야 한다.
 - `serverSequence`는 동의·snapshot·revision·tombstone 등 권한 상태의 실제 변경에 대해 서버에서 증가한다. 예약·claim 같은 장부 상태 전이는 같은 권한 snapshot의 값을 유지하고 각각 예약 문서에 대한 transaction CAS로 직렬화한다. lease 세대와 scope epoch는 각각 대조한다.
+
+source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의 범위에서 나온 전사 또는 사용자가 편집한 질의는 현재 query digest를 다음 단계의 승인 입력에 결속한다. 최신 query digest를 등록할 때 이전 digest의 신규 예약·claim을 차단하고 동일 Goal·lease·기한·소비를 유지한다. 새 자료, 목적, 수신 범위를 추가하는 변경은 새로운 범위에 대한 동의가 필요하다.
 
 ## 제어 동작
 
@@ -19,15 +21,23 @@
 | scope 등록 | owner·등록 기기·동의 범위·목적·지원 정책·snapshot을 확인한다. 현재 원본 revision과 tombstone을 결속한다. | scope ID와 권한 snapshot. source 없는 PTT도 원본 행을 생성하지 않는다. |
 | snapshot 조회 | owner와 scope를 다시 확인한다. 필요한 경우 현재 memo target revision을 포함한다. | Core에 직접 전달할 수 있는 `Authority` JSON. 읽기 시각은 서버 관측값이다. |
 | lease 획득 | 검증한 owner·requester·Goal·요청 identity에 결속한다. 경쟁 기기는 같은 활성 lease를 소유할 수 없다. | run ID와 단일 lease 세대·만료·기한. lease가 끝나도 동일 실행의 UNKNOWN과 소비를 보존한다. |
-| 예약 | 등록 scope·현재 seq·epoch·모든 revision·기한·활성 lease·requester·단계와 digest를 같은 transaction에서 검사한다. 서버가 승인한 SDK·모델·모드·task·transport의 W와 요청값을 비교한다. | 허용된 예산을 차감하고 한 예약·receipt를 만든다. permit 만료는 서버 시각 +30초, 요청 상한, lease 만료, run 기한 중 가장 이른 시각이다. |
-| dispatch claim | permit과 예약·requester·기한을 결속하고 직전 scope·revision·epoch·seq·lease를 검사한다. 한 번만 reserved → claimed로 바꾼다. | 처음 commit한 호출만 dispatch를 시작할 수 있다. 응답 유실·재전달은 원래 상태를 조회하고 소비를 대사한다. |
+| 예약 | 등록 scope·현재 seq·epoch·모든 revision·기한·활성 lease·requester·단계와 digest를 같은 transaction에서 검사한다. 서버가 승인한 버전 고정 정책에서 SDK·모델 설정·모드·task·transport별 W를 읽어 요청값과 비교한다. | 허용된 예산을 차감하고 Core 예약 ID에 receipt 하나를 결속한다. permit 만료는 서버 시각 +30초, 요청 상한, lease 만료, run 기한, 해당 CaptureGrant 만료 중 가장 이른 시각이다. |
+| dispatch claim | permit·Core 예약 ID·receipt·requester로 별도의 `invoke_sdk` effect를 결속한다. 실제 effect의 정책·input/media identity와 직전 scope·revision·epoch·seq·lease·기한을 확인한 후 한 번만 reserved → claimed로 바꾼다. | 처음 commit한 호출만 dispatch를 시작할 수 있다. 응답 유실·재전달은 원래 상태를 조회하고 소비를 대사한다. |
 | 해제·대사 | 동일 owner·예약·기존 실행을 확인한다. 미사용 반환에는 서버가 검증한 미전송 증거가 필요하다. | `verified_unused`에 해당하는 수량만 되돌린다. `unknown_consumption`과 이미 시작한 소비는 장부에 남고, 늦은 결과는 현재 제품 상태를 덮을 수 없다. |
 | 철회 | scope epoch와 권한 sequence를 올려 기존 snapshot·capability·예약의 새 dispatch를 차단한다. | 승인 경합에서 앞선 transaction을 존중한다. 이미 claim한 외부 실행은 가능한 취소 시도와 UNKNOWN/소비를 기록한다. |
-| provisioning·capability | 확정한 requester와 지정 companion origin/session·등록 기기·run/effect/digest·lease 세대·예약·단발 nonce를 서명에 묶는다. Chrome이 확인한 message origin/context와 대조한다. | companion은 공개 검증 키와 key ID를 받는다. 검증은 폐기 키·만료·nonce 재사용·다른 requester를 거부한다. 발급 만료는 permit과 실행 기한을 넘길 수 없다. |
+| provisioning·capability | 확정한 requester와 지정 companion origin/session·등록 기기·run/effect/digest·lease 세대·예약·단발 nonce를 서명에 묶는다. Chrome이 확인한 message origin/context와 대조한다. | companion은 공개 검증 키와 key ID를 받는다. 검증은 폐기 키·만료·nonce 재사용·다른 requester를 거부한다. 발급 만료는 해당 동작의 permit 또는 측정 승인 만료와 실행 기한을 넘길 수 없다. |
 
-서버는 run의 `requestKey`를 owner·workspace에 묶고, 별도로 각 mutation의 idempotency key와 canonical 요청 fingerprint를 저장한다. 동일 키·동일 fingerprint의 성공 응답을 재전달해도 lease·예약·차감·dispatch를 다시 만들지 않는다. 같은 키의 다른 fingerprint는 conflict로 거부한다. 비교에는 owner·requester·run·effect·종류·단계·lease·예약(발급 후)·payload digest와 나머지 명령 필드가 포함된다.
+호스트와 Core는 서버 시각에 맞춘 유한한 freshness 구간을 사용한다. 호스트는 응답 시각과 왕복 시간을 monotonic clock으로 제한하고, 동기화 오차를 제한할 수 없거나 서버 시간 역행·만료 경계를 판단할 수 없으면 원격 실행을 보류한다. `Authority.observedAtMs`에는 서버 관측값을 유지한다. `ReservationCommitted`에는 만료가 없으므로 호스트·companion은 서버가 클램프한 만료를 보관하고, await나 대기 이후 실제 SDK I/O 바로 앞에서 현재 tombstone과 만료를 확인한다. permit 또는 capability의 만료 시각과 같아지는 순간부터 신규 전송을 거부한다.
 
-장부는 logical SDK 호출·확인된 dispatch·W 예약·UNKNOWN·확인된 미사용을 따로 기록한다. 텍스트 2, PTT 3, 캡처 14와 캡처 안의 ASR 12·OCR 1·메모 1을 적용한다. W가 불명확하거나 단계·Goal·cloud 잔액을 넘으면 보류한다. 모델·업로드는 Firestore transaction과 재실행 가능한 콜백 밖에 둔다. 취소/철회와 외부 네트워크 실행 경계에서 확인한 결과와 UNKNOWN을 구분한다.
+Core의 `measure_input`은 `reservationId: "unreserved"`로 생성 예약보다 앞선다. cloud `countTokens`는 생성 없이도 AI 목적지에 입력을 보낸다. 서버는 측정 effect·전체 digest·requester에 결속한 별도의 단발 승인을 발급하고, 같은 scope·등록 기기·lease·현재 revision·epoch와 기한을 전송 직전 검사한다. expiry는 서버 시각 +30초, lease 만료, run 기한, 해당 CaptureGrant 만료 중 가장 이른 시각을 넘기지 않는다. 동일 측정 claim의 응답을 잃으면 결과를 조회하거나 측정 UNKNOWN으로 남긴다. 측정 전송 상태는 생성 W와 별도로 기록한다. cloud 측정이 승인되지 않으면 전송을 보류한다. 로컬 측정은 원격 승인 없이 M1-02A 경계를 따른다.
+
+`ReserveAttempts`의 effect ID는 예약 명령에 속한다. 호스트는 같은 Core 상태의 예약 ID를 `coreReservationId`로 보내고, 받은 receipt를 `ReservationCommitted {effectId, receiptId}`로 되돌린다. 이때 Core가 다른 ID의 `invoke_sdk` effect를 생성한다. 호스트는 기존 Core 예약 ID와 receipt, 최초 invoke ID 및 전체 effect digest를 서버 claim에 넘긴다. 서버는 기록한 측정·예약 의도와 실제 invoke의 run/step/lease, 정책 버전과 SDK·모델 설정·mode·task·transport, scope·revision, payload/media digest를 일치시킨다. 예약/호출 ID가 다르다는 이유로 새 예약을 만들지 않는다. 해제와 대사도 같은 Core 예약 ID와 receipt를 사용한다.
+
+CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. manifest hash가 다른 입력, grant 범위를 벗어난 입력과 만료된 grant는 새 전송·예약을 얻을 수 없다.
+
+서버는 run의 `requestKey`를 owner·workspace에 묶고, 별도로 각 mutation의 idempotency key와 canonical 요청 fingerprint를 저장한다. 동일 키·동일 fingerprint의 성공 응답을 재전달해도 lease·예약·차감·dispatch를 다시 만들지 않는다. 같은 키의 다른 fingerprint는 conflict로 거부한다. Goal의 (run, lease 세대, step) 예약 슬롯도 같은 transaction으로 확인한다. mutation key나 effect ID를 새로 만들어도 동일한 단계는 예산과 실행권을 한 번만 소비한다. 비교에는 owner·requester·run·effect·종류·단계·lease·예약(발급 후)·payload digest와 나머지 명령 필드가 포함된다.
+
+장부는 logical SDK 호출·확인된 dispatch·W 예약·UNKNOWN·확인된 미사용을 따로 기록한다. 텍스트 Goal·Prepare 2, PTT 3, 캡처 14, Extract 1과 캡처 안의 ASR 12·OCR 1·메모 1을 적용한다. W가 불명확하거나 단계·Goal·cloud 잔액을 넘으면 보류한다. 모델·업로드는 Firestore transaction과 재실행 가능한 콜백 밖에 둔다. 취소/철회와 외부 네트워크 실행 경계에서 확인한 결과와 UNKNOWN을 구분한다.
 
 CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 같은 기기 local 실행은 M1-02A의 경로를 따른다. 암호화한 packet/result mailbox, 5분 접근·삭제 및 payload 복귀는 M2-05에서 위의 signed capability를 소비한다. 사용자 본문과 token은 URL과 로그에 넣지 않는다.
 
@@ -39,7 +49,7 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 | PR-1 | 순수 트랜잭션 결정과 메모리 어댑터를 `node:test`로 검증한다. |
 | PR-2 | Firestore Admin SDK를 demo emulator에 연결한다. 독립 SDK 인스턴스의 경합, 트랜잭션 재시도, client SDK의 Rules 거부를 확인한다. Rules는 `server/firestore.rules`에 둔다. |
 | PR-3 | Auth emulator와 loopback HTTP를 통해 정상·만료·교차 사용자·권한 미확인 경로를 검증한다. |
-| PR-4 | 서버 서명 capability와 companion 검증을 붙이고 서명, 결속, 재사용, 키 회전·폐기 사례를 확인한다. |
+| PR-4 | 서버 서명 capability와 companion 검증을 주입 가능한 진입점에 연결하고 서명, 결속, 재사용, 키 회전·폐기 사례를 확인한다. 실제 requester의 provisioning 연결은 M2에서 검증한다. |
 | PR-5 | 실제 Core와 Web authority port를 demo 서버에 연결해 중복·철회·만료·응답 유실·UNKNOWN 대사를 검증하고 보고한다. |
 
 2026-11-21 공식 배포 메타데이터 기준 Node **26.13.1** LTS에 npm **11.20.0**이 포함된다. 독립 배포 npm은 12.2.3이며 프로젝트는 기존 pin을 사용한다. Firebase Admin **14.5.1**을 유지한다. PR-2에 `firebase-tools` **15.37.0**을 exact devDependency로 고정하고 lock·의존성 영수증을 갱신한다. 이 CLI가 지정하는 Firestore emulator는 **1.22.0**, JDK 최저 버전은 **21**이다. Linux CI의 JDK 후보는 Temurin **21.0.13.1+2**다. 이 브랜치의 런타임 지원 여부는 PR-2에서 실행으로 검증한다. [Node 배포 목록](https://nodejs.org/dist/index.json), [npm 배포 메타데이터](https://registry.npmjs.org/npm/12.2.3), [Admin SDK](https://registry.npmjs.org/firebase-admin/14.5.1), [Firebase CLI](https://registry.npmjs.org/firebase-tools/15.37.0), [Firestore artifact 메타데이터](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/downloadableEmulatorInfo.json), [CLI JDK 검사](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/commandUtils.ts), [Temurin 배포](https://github.com/adoptium/temurin21-binaries/releases/latest)
