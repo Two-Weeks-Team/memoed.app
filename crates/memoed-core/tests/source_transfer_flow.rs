@@ -1439,8 +1439,17 @@ fn sync_receiver_consumes_only_the_authority_bound_server_commit() {
     let mut mismatched = sync_receiver_request();
     mismatched["input"]["publication"]["receiptId"] = json!("other-receipt");
     let response = call(mismatched);
-    assert_eq!(response["ok"], false, "{response}");
-    assert_eq!(response["error"]["code"], "stale_revision", "{response}");
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["result"]["state"], "publication_rejected",
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["rejectionCode"], "stale_revision",
+        "{response}"
+    );
+    assert_eq!(response["result"]["observedWatermark"]["sequence"], 4);
+    assert!(response["result"]["plan"].is_null());
 }
 
 #[test]
@@ -1545,10 +1554,9 @@ fn sync_sender_preserves_a_commit_from_a_legacy_journal() {
     );
     assert_eq!(recorded["ok"], true, "{recorded}");
     let mut legacy = recorded["result"].clone();
-    legacy["state"]
-        .as_object_mut()
-        .unwrap()
-        .remove("syncCommitSequence");
+    let legacy_state = legacy["state"].as_object_mut().unwrap();
+    legacy_state.remove("syncCommitSequence");
+    legacy_state.remove("syncDispatchSequence");
     let mut fresh = snapshot;
     fresh["serverSequence"] = json!(3);
     let replayed = op(
@@ -1753,4 +1761,27 @@ fn sync_receiver_can_purge_a_retired_scope_without_retrieving_old_content() {
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["result"]["state"], "apply_required", "{result}");
     assert_eq!(result["result"]["plan"]["collections"], json!([]));
+}
+
+#[test]
+fn sync_receiver_fences_old_reads_even_when_a_new_snapshot_has_a_stale_publication() {
+    let mut previous = sync_receiver_request();
+    let prepared = call(previous.clone());
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    apply_sync_plan(&mut previous, &prepared["result"]["plan"]);
+    let mut changed = previous.clone();
+    changed["input"]["authority"]["sequence"] = json!(5);
+    changed["input"]["authority"]["consentEpoch"] = json!(8);
+    changed["input"]["authority"]["sources"][0]["source"]["version"]["rowRevision"] = json!(2);
+    let rejected = call(changed);
+    assert_eq!(rejected["ok"], true, "{rejected}");
+    assert_eq!(
+        rejected["result"]["state"], "publication_rejected",
+        "{rejected}"
+    );
+    let barrier = &rejected["result"]["observedWatermark"];
+    assert_eq!(barrier["sequence"], 5, "{rejected}");
+    previous["input"]["watermark"] = barrier.clone();
+    let replay = call(previous);
+    assert_eq!(replay["error"]["code"], "stale_revision", "{replay}");
 }

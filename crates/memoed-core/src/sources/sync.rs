@@ -108,6 +108,7 @@ enum ReceiverState {
     Offline,
     RefreshingAuthority,
     AwaitingPublication,
+    PublicationRejected,
     ApplyRequired,
     Unavailable,
     Current,
@@ -154,6 +155,8 @@ pub struct SyncDecision {
     verified_at_ms: Option<u64>,
     observed_watermark: Option<Watermark>,
     plan: Option<ApplyPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejection_code: Option<ErrorCode>,
 }
 
 fn withheld(state: ReceiverState) -> SyncDecision {
@@ -162,6 +165,7 @@ fn withheld(state: ReceiverState) -> SyncDecision {
         verified_at_ms: None,
         observed_watermark: None,
         plan: None,
+        rejection_code: None,
     }
 }
 
@@ -449,7 +453,16 @@ pub fn receive_sync(input: SyncInput) -> CoreResult<SyncDecision> {
     let projection = if scope_unavailable {
         Projection::default()
     } else if let (Some(commit), Some(publication)) = (&authority.commit, input.publication) {
-        project(&publication, commit, &authority, &controls)?
+        match project(&publication, commit, &authority, &controls) {
+            Ok(projected) => projected,
+            Err(error) => {
+                return Ok(SyncDecision {
+                    observed_watermark: Some(watermark),
+                    rejection_code: Some(error.code),
+                    ..withheld(ReceiverState::PublicationRejected)
+                });
+            }
+        }
     } else {
         return Ok(SyncDecision {
             observed_watermark: Some(watermark),
@@ -475,6 +488,7 @@ pub fn receive_sync(input: SyncInput) -> CoreResult<SyncDecision> {
             verified_at_ms: Some(authority.observed_at_ms),
             observed_watermark: Some(watermark),
             plan: None,
+            rejection_code: None,
         });
     }
     Ok(SyncDecision {
@@ -486,5 +500,6 @@ pub fn receive_sync(input: SyncInput) -> CoreResult<SyncDecision> {
             receipt,
             projection,
         }),
+        rejection_code: None,
     })
 }

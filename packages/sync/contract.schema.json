@@ -539,6 +539,7 @@
             "offline",
             "refreshing_authority",
             "awaiting_publication",
+            "publication_rejected",
             "apply_required",
             "unavailable",
             "current"
@@ -572,6 +573,18 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "rejectionCode": {
+          "enum": [
+            "stale_revision",
+            "invalid_json",
+            "invalid_field",
+            "duplicate_source",
+            "original_mismatch",
+            "output_too_large",
+            "unknown_source",
+            "internal_error"
           ]
         }
       },
