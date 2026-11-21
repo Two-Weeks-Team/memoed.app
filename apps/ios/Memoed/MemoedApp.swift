@@ -228,6 +228,25 @@ final class MemoryModel {
     private(set) var reconnectFixtureComplete = false
     private(set) var applyingReconnectFixture = false
     private var fixtureReply: AsyncStream<Bool>.Continuation?
+    let purposeFixtureEnabled =
+        UserDefaults.standard.bool(forKey: "MemoedUITestPurpose") &&
+        UserDefaults.standard.string(forKey: "MemoedUITestStore").flatMap(UUID.init(uuidString:)) != nil
+    private(set) var purposeFixtureRunning = false
+    private(set) var purposeFixtureReport: AppServices.PurposeFixtureReport?
+    private(set) var purposeFixtureFailed = false
+
+    func runPurposeFixture() async {
+        guard purposeFixtureEnabled, let services, ready, !purposeFixtureRunning else { return }
+        purposeFixtureRunning = true
+        purposeFixtureFailed = false
+        purposeFixtureReport = nil
+        defer { purposeFixtureRunning = false }
+        do {
+            purposeFixtureReport = try await services.runPurposeFixture()
+        } catch {
+            purposeFixtureFailed = true
+        }
+    }
 
     func deliverReconnectFixture(confirmed: Bool) {
         guard connection == .checking, !applyingReconnectFixture, let fixtureReply else { return }
