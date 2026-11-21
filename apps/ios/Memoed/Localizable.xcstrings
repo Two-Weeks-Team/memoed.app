@@ -11,6 +11,26 @@
         }
       }
     },
+    "Audio": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성"
+          }
+        }
+      }
+    },
+    "Audio could not be saved. The recording is available to retry.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 저장하지 못했습니다. 보관된 녹음으로 다시 시도할 수 있습니다."
+          }
+        }
+      }
+    },
     "Awaiting analysis": {
       "localizations": {
         "ko": {
@@ -27,6 +47,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "취소"
+          }
+        }
+      }
+    },
+    "Choose a photo or video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 또는 영상 선택"
           }
         }
       }
@@ -81,6 +111,36 @@
         }
       }
     },
+    "Discard selection": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택 취소"
+          }
+        }
+      }
+    },
+    "Discard temporary recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 녹음 폐기"
+          }
+        }
+      }
+    },
+    "Discard this temporary recording?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 임시 녹음을 폐기할까요?"
+          }
+        }
+      }
+    },
     "Done": {
       "localizations": {
         "ko": {
@@ -111,12 +171,32 @@
         }
       }
     },
+    "Media saved. Analysis is pending.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미디어를 저장했습니다. 분석 대기 중입니다."
+          }
+        }
+      }
+    },
     "Memories": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "기억"
+          }
+        }
+      }
+    },
+    "Microphone access is off. You can write a note or enable it in Settings.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마이크 접근이 꺼져 있습니다. 메모를 쓰거나 설정에서 마이크를 켤 수 있습니다."
           }
         }
       }
@@ -171,6 +251,26 @@
         }
       }
     },
+    "Open video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 열기"
+          }
+        }
+      }
+    },
+    "Opening selected media": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어 여는 중"
+          }
+        }
+      }
+    },
     "Original": {
       "localizations": {
         "ko": {
@@ -181,12 +281,42 @@
         }
       }
     },
+    "Photo": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진"
+          }
+        }
+      }
+    },
+    "Photo original": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 원본"
+          }
+        }
+      }
+    },
     "Plan": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "계획"
+          }
+        }
+      }
+    },
+    "Play recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 재생"
           }
         }
       }
@@ -207,6 +337,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "기록"
+          }
+        }
+      }
+    },
+    "Record audio": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 기록"
+          }
+        }
+      }
+    },
+    "Recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기록 중"
+          }
+        }
+      }
+    },
+    "Recording could not start.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기록을 시작하지 못했습니다."
+          }
+        }
+      }
+    },
+    "Recording saved. Analysis is pending.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 저장했습니다. 분석 대기 중입니다."
+          }
+        }
+      }
+    },
+    "Recording saved. The temporary copy could not be removed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 저장했습니다. 임시 사본은 제거하지 못했습니다."
           }
         }
       }
@@ -237,6 +417,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "참고 글 저장"
+          }
+        }
+      }
+    },
+    "Save pending recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관된 녹음 저장"
+          }
+        }
+      }
+    },
+    "Save selected media": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어 저장"
           }
         }
       }
@@ -321,12 +521,92 @@
         }
       }
     },
+    "Stop and save": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정지하고 저장"
+          }
+        }
+      }
+    },
+    "Stop playback": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "재생 정지"
+          }
+        }
+      }
+    },
+    "The original could not be displayed or played.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본을 표시하거나 재생하지 못했습니다."
+          }
+        }
+      }
+    },
     "The original could not be opened.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "원본을 열지 못했습니다."
+          }
+        }
+      }
+    },
+    "The selected media could not be opened. Try a compatible file under 16 MB.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 열지 못했습니다. 16 MiB 이하의 지원 파일로 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "The selected media could not be saved. Choose it again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 저장하지 못했습니다. 다시 선택해 주세요."
+          }
+        }
+      }
+    },
+    "The selected media could not be saved. Try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 저장하지 못했습니다. 다시 시도해 주세요."
+          }
+        }
+      }
+    },
+    "The selected media is ready to save.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 미디어를 저장할 수 있습니다."
+          }
+        }
+      }
+    },
+    "The temporary recording could not be removed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 녹음을 제거하지 못했습니다."
           }
         }
       }
@@ -351,6 +631,16 @@
         }
       }
     },
+    "This temporary recording could not be used. Discard it to record again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 임시 녹음을 사용할 수 없습니다. 다시 녹음하려면 임시 녹음을 삭제하세요."
+          }
+        }
+      }
+    },
     "Try opening memories again": {
       "localizations": {
         "ko": {
@@ -367,6 +657,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "준비에 쓰기"
+          }
+        }
+      }
+    },
+    "Video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상"
           }
         }
       }

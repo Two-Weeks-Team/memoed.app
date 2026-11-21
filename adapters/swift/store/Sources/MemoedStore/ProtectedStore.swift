@@ -177,7 +177,11 @@ public final class ProtectedStore: @unchecked Sendable {
     private func protectExistingFiles() throws {
         for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             let name = url.lastPathComponent
-            try Self.protectListedFile(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal") || name.hasSuffix(".tmp"))
+            if name == captureStagingRoot.lastPathComponent {
+                try Self.protectListedFile(url, cache: true, media: true)
+            } else {
+                try Self.protectListedFile(url, cache: name == "coordinator.lock" || name.hasPrefix("cache.sqlite") || name.hasSuffix("-wal") || name.hasSuffix("-shm") || name.hasSuffix("-journal") || name.hasSuffix(".tmp"))
+            }
         }
         for url in try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Media"), includingPropertiesForKeys: nil) { try Self.protectListedFile(url, cache:url.pathExtension == "tmp", media:true) }
     }
@@ -677,6 +681,21 @@ public final class ProtectedStore: @unchecked Sendable {
             }
         }
     }
+    private var captureStagingRoot: URL { root.appendingPathComponent("CaptureStaging", isDirectory: true) }
+
+    /// A generation-specific, backup-excluded staging path for the foreground audio writer.
+    public func recordingStaging() throws -> (directory: URL, generation: Int64) {
+        try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            let directory = captureStagingRoot.appendingPathComponent(String(generation), isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Self.protect(captureStagingRoot, cache: true, media: true)
+            try Self.protect(directory, cache: true, media: true)
+            return (directory, generation)
+        }
+    }
+
     public struct LocalSourceCursor: Sendable {
         fileprivate let recordedAtMs: Int64
         fileprivate let sourceID: String
@@ -715,8 +734,10 @@ public final class ProtectedStore: @unchecked Sendable {
     }
 
     /// Reveal a selected personal original only while its library row is current.
-    public func localLibraryOriginal(sourceID: String, generation: Int64, expectedVersion: Data) throws -> Data {
+    public func localLibraryOriginal(sourceID: String, generation: Int64, expectedVersion: Data,
+                                     maximumBytes: Int = 64 * 1_024 * 1_024) throws -> Data {
         try opaque(sourceID)
+        guard maximumBytes > 0 && maximumBytes <= StorePayloadLimit.standard.bytes else { throw StoreError.invalidInput }
         let expected = try json(expectedVersion)
         return try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
@@ -725,7 +746,11 @@ public final class ProtectedStore: @unchecked Sendable {
                   metadata.row.generation == generation, metadata.value["status"] as? String == "active",
                   metadata.value["isSample"] as? Bool == false, metadata.value["origin"] as? String != "shared",
                   same(version(metadata.value), expected) else { throw StoreError.conflict }
-            return try originalLocked(sourceID, source: metadata.value, generation: generation)
+            guard let original = metadata.value["original"] as? Object,
+                  let count = original["bytes"] as? Int, count > 0, count <= maximumBytes else {
+                throw StoreError.missingOriginal
+            }
+            return try originalLocked(sourceID, source: metadata.value, generation: generation, boundedBytes: count)
         }
     }
 
@@ -936,6 +961,9 @@ public final class ProtectedStore: @unchecked Sendable {
         }
         try write(allowDeleting:true) {
             for url in try FileManager.default.contentsOfDirectory(at:root.appendingPathComponent("Media"),includingPropertiesForKeys:nil) { try FileManager.default.removeItem(at:url) }
+            if FileManager.default.fileExists(atPath: captureStagingRoot.path) {
+                try FileManager.default.removeItem(at: captureStagingRoot)
+            }
             try sql("DELETE FROM cache.records"); try sql("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')")
         }
         for schema in ["main","cache"] {

@@ -17,6 +17,7 @@
 		898686B30DD59CB6183FD08D /* MemoedFirebase in Frameworks */ = {isa = PBXBuildFile; productRef = 7AFFBB2095C24734286A31D7 /* MemoedFirebase */; };
 		A6C7F7864136939328942610 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7675947594BB201891EE0FB /* AppServices.swift */; };
 		B6F8E7A8570C594E52A86FEC /* OriginalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D7356584E8C22D528904CE8 /* OriginalView.swift */; };
+		C2FDAD52ED9CDC5A2CF3103A /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */; };
 		CB8C3B31D7D903DFBC461F87 /* PreparationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */; };
 		D2BAC0020D33660B1DD95D1A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 52E90511545E1B8AAC8A4F44 /* Localizable.xcstrings */; };
 		D696A75A688C070F7965298E /* MemoedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */; };
@@ -57,6 +58,7 @@
 		A7675947594BB201891EE0FB /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
 		AC69F23E507231727607B987 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		D5FBDC345A80390DDB30CC33 /* StoreRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreRuntime.swift; sourceTree = "<group>"; };
+		D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureCoordinator.swift; sourceTree = "<group>"; };
 		DF2AB0C82DD1BABD24685827 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		E082B1863CEBB8B0AF507D72 /* Memoed.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Memoed.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstValueTests.swift; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				A7675947594BB201891EE0FB /* AppServices.swift */,
+				D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */,
 				8AC924E8528B73A93F6945D5 /* CorrectionView.swift */,
 				8A3A0A7DA3B35323D844F191 /* InfoPlist.strings */,
 				52E90511545E1B8AAC8A4F44 /* Localizable.xcstrings */,
@@ -275,6 +278,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A6C7F7864136939328942610 /* AppServices.swift in Sources */,
+				C2FDAD52ED9CDC5A2CF3103A /* CaptureCoordinator.swift in Sources */,
 				1E7E5498EE4230C9DD72B03C /* CorrectionView.swift in Sources */,
 				D696A75A688C070F7965298E /* MemoedApp.swift in Sources */,
 				1226E44F40AFCC51996E78E7 /* MemoedNative.swift in Sources */,
