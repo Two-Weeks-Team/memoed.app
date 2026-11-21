@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import { createAuthority } from '../src/authority.mjs';
@@ -388,15 +389,23 @@ const grant = { scopeId: 'scope-a', grantId: 'grant-a', contextSetId: 'context-a
 const captureLease = {
   ...lease(), workflow: 'capture', grantId: 'grant-a', audioChunks: 1, includeVision: false, deadlineMs: 360_000,
 };
+const captureMedia = {
+  acquisitionEndMs: 9_000, acquisitionStartMs: 0,
+  audioSegments: [{ endMs: 9_000, id: audioMember.memberId, mimeType: 'audio/wav',
+    serializedBytes: 1000, sha256: audioMember.sha256, startMs: 0 }],
+  clockDomain: 'clock-a', contextRef: grant.contextSetId, frames: [],
+};
+const hashManifest = (media) => createHash('sha256').update(JSON.stringify(media)).digest('hex');
+const captureMediaSha256 = hashManifest(captureMedia);
 const captureReserve = reservationOverrides({
   policyId: 'capture-asr', permitExpiresAtMs: 360_000,
-  capture: { grantId: 'grant-a', mediaSha256: '9'.repeat(64), members: [audioMember] },
+  capture: { grantId: 'grant-a', mediaSha256: captureMediaSha256, members: [audioMember], manifest: captureMedia },
   binding: { deadlineMs: 360_000 },
 });
 
 async function captureHarness(grantInput = grant, catalog = capturePolicies) {
   const h = harness(catalog);
-  await h.execute(owner, register('scope-a', { policyIds: ['capture-asr', 'capture-memo'] }));
+  await h.execute(owner, register('scope-a', { policyIds: catalog.map((policy) => policy.id) }));
   const issued = await h.registerCaptureGrant(owner, grantInput);
   assert.equal(issued.policyId, 'capture-v1');
   assert.equal(issued.attempts, 2);
@@ -413,6 +422,38 @@ test('capture grant rejects oversized or modified completed audio members', asyn
     ...captureReserve, capture: { ...captureReserve.capture, members: [{ ...audioMember, sha256: 'a'.repeat(64) }] },
   }), { code: 'capture_binding_mismatch' });
   assert.equal((await h.execute(owner, captureReserve)).reservationId, 'run-a:7');
+});
+
+test('Capture does not authorize a manifest for a different member or ContextSet', async () => {
+  const h = await captureHarness();
+  await h.execute(owner, captureLease);
+  const differentAudio = { ...captureMedia, audioSegments: [{ ...captureMedia.audioSegments[0], sha256: '5'.repeat(64) }] };
+  for (const manifest of [differentAudio, { ...captureMedia, contextRef: 'other-context' }]) {
+    await assert.rejects(h.execute(owner, {
+      ...captureReserve, capture: { ...captureReserve.capture, manifest, mediaSha256: hashManifest(manifest) },
+    }), { code: 'capture_binding_mismatch' });
+  }
+  await assert.rejects(h.execute(owner, {
+    ...captureReserve, capture: { ...captureReserve.capture, mediaSha256: '5'.repeat(64) },
+  }), { code: 'capture_binding_mismatch' });
+  assert.equal((await h.execute(owner, captureReserve)).reservationId, 'run-a:7');
+});
+
+test('Capture Vision approves only images in the registered ContextSet', async () => {
+  const vision = { ...capturePolicies[0], id: 'capture-vision', task: 'vision', digest: '4'.repeat(64) };
+  const crop = { memberId: 'crop-a', kind: 'image', sha256: '6'.repeat(64) };
+  const h = await captureHarness({ ...grant, members: [crop] }, [vision, capturePolicies[1]]);
+  await h.execute(owner, { ...captureLease, audioChunks: 0, includeVision: true });
+  const manifest = { ...captureMedia, audioSegments: [],
+    frames: [{ acquiredEndMs: 1_010, acquiredStartMs: 990, id: crop.memberId, mimeType: 'image/png',
+      serializedBytes: 500, sha256: crop.sha256 }] };
+  const command = { ...captureReserve, policyId: vision.id, binding: { ...captureReserve.binding, policyDigest: vision.digest },
+    capture: { ...captureReserve.capture, members: [crop], manifest, mediaSha256: hashManifest(manifest) } };
+  const extraAudio = { ...manifest, audioSegments: captureMedia.audioSegments };
+  await assert.rejects(h.execute(owner, {
+    ...command, capture: { ...command.capture, manifest: extraAudio, mediaSha256: hashManifest(extraAudio) },
+  }), { code: 'capture_binding_mismatch' });
+  assert.equal((await h.execute(owner, command)).reservationId, 'run-a:7');
 });
 
 test('capture admission accepts media metadata only through the approved grant input', async () => {
@@ -450,7 +491,7 @@ test('capture grant expiry is a hard upper bound on the issued permit', async ()
   const permit = await h.execute(owner, captureReserve);
   assert.equal(permit.expiresAtMs, 301_000);
   h.setTime(301_000);
-  await assert.rejects(h.execute(owner, claimFor(permit, { mediaSha256: '9'.repeat(64) })), { code: 'expired' });
+  await assert.rejects(h.execute(owner, claimFor(permit, { mediaSha256: captureMediaSha256 })), { code: 'expired' });
   await assert.rejects(h.registerCaptureGrant(owner, { ...grant, grantId: 'grant-b' }), { code: 'capture_grant_conflict' });
 });
 
@@ -493,7 +534,7 @@ test('capture claim requires the media digest recorded at reservation', async ()
   const permit = await h.execute(owner, captureReserve);
   const claim = claimFor(permit, { mediaSha256: 'a'.repeat(64) });
   await assert.rejects(h.execute(owner, claim), { code: 'binding_mismatch' });
-  assert.equal((await h.execute(owner, { ...claim, mediaSha256: '9'.repeat(64) })).dispatch, true);
+  assert.equal((await h.execute(owner, { ...claim, mediaSha256: captureMediaSha256 })).dispatch, true);
 });
 
 test('a duplicate measurement binds the new idempotency key to the same identity', async () => {

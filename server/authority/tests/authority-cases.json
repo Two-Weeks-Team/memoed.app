@@ -191,20 +191,32 @@
         "coreReservationId": "run.fixture:7",
         "capture": {
           "grantId": "grant.fixture",
-          "mediaSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "mediaSha256": "9df187c1fc95b2addfbd8434d8f47a7348aa28834bb39e0ec4b4f27abdee6b96",
           "members": [
-            {
-              "kind": "image",
-              "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
-              "memberId": "crop.fixture"
-            },
             {
               "memberId": "segment.fixture",
               "kind": "audio_chunk",
               "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
               "durationMs": 9000
             }
-          ]
+          ],
+          "manifest": {
+            "contextRef": "context.fixture",
+            "clockDomain": "test.clock",
+            "acquisitionStartMs": 0,
+            "acquisitionEndMs": 9000,
+            "audioSegments": [
+              {
+                "id": "segment.fixture",
+                "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+                "mimeType": "audio/wav",
+                "startMs": 0,
+                "endMs": 9000,
+                "serializedBytes": 1000
+              }
+            ],
+            "frames": []
+          }
         }
       }
     }
@@ -359,7 +371,7 @@
       "path": [
         "capture",
         "members",
-        1,
+        0,
         "durationMs"
       ]
     },
@@ -369,10 +381,18 @@
       "path": [
         "capture",
         "members",
-        1,
+        0,
         "durationMs"
       ],
       "value": 10001
+    },
+    {
+      "id": "capture-missing-stage-manifest",
+      "example": "capture-reserve",
+      "path": [
+        "capture",
+        "manifest"
+      ]
     }
   ],
   "transactionCases": [

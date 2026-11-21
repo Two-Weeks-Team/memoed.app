@@ -217,6 +217,32 @@ async function registerCaptureGrant(tx, key, scope, input, clock, policies) {
   return publicGrant;
 }
 
+function captureManifestMembers(manifest, contextSetId) {
+  const mismatch = 'capture_binding_mismatch';
+  const { contextRef, clockDomain, acquisitionStartMs, acquisitionEndMs, audioSegments, frames } = manifest ?? {};
+  requireAuthority(manifest && Object.keys(manifest).length === 6 && contextRef === contextSetId && validId(clockDomain)
+    && counter(acquisitionStartMs) && counter(acquisitionEndMs) && acquisitionStartMs < acquisitionEndMs
+    && acquisitionEndMs - acquisitionStartMs <= 120_000 && Array.isArray(audioSegments) && audioSegments.length <= 1
+    && Array.isArray(frames) && frames.length <= 3, mismatch);
+  const audio = audioSegments.map((segment) => {
+    const { id, sha256, mimeType, startMs, endMs, serializedBytes } = segment ?? {};
+    requireAuthority(segment && Object.keys(segment).length === 6 && typeof mimeType === 'string'
+      && ['audio/wav', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/flac', 'audio/webm'].includes(mimeType)
+      && counter(startMs) && counter(endMs) && acquisitionStartMs <= startMs && endMs <= acquisitionEndMs
+      && counter(serializedBytes) && serializedBytes > 0 && serializedBytes <= 10 * 1024 * 1024, mismatch);
+    return { memberId: id, kind: 'audio_chunk', sha256, durationMs: endMs - startMs };
+  });
+  const images = frames.map((frame) => {
+    const { id, sha256, mimeType, acquiredStartMs, acquiredEndMs, serializedBytes } = frame ?? {};
+    requireAuthority(frame && Object.keys(frame).length === 6 && ['image/jpeg', 'image/png'].includes(mimeType)
+      && counter(acquiredStartMs) && counter(acquiredEndMs) && acquisitionStartMs <= acquiredStartMs
+      && acquiredStartMs <= acquiredEndMs && acquiredEndMs < acquisitionEndMs
+      && counter(serializedBytes) && serializedBytes > 0 && serializedBytes <= 10 * 1024 * 1024, mismatch);
+    return { memberId: id, kind: 'image', sha256 };
+  });
+  return captureMembers([...audio, ...images]);
+}
+
 async function checkCaptureInput(tx, key, scope, run, command, now) {
   if (run.workflow !== 'capture') {
     requireAuthority(command.capture === undefined);
@@ -236,9 +262,12 @@ async function checkCaptureInput(tx, key, scope, run, command, now) {
     requireAuthority(command.capture === undefined, 'capture_binding_mismatch');
   } else {
     const expected = task === 'capture_asr' ? [grant.audio[command.binding.stepIndex]] : grant.images;
-    const { grantId, mediaSha256, members } = command.capture ?? {};
+    const { grantId, mediaSha256, members, manifest } = command.capture ?? {};
     requireAuthority(grantId === run.grantId && digest(mediaSha256) && Array.isArray(members), 'capture_binding_mismatch');
-    requireAuthority(canonical(captureMembers(members)) === canonical(expected), 'capture_binding_mismatch');
+    const approved = canonical(expected);
+    requireAuthority(canonical(captureMembers(members)) === approved
+      && canonical(captureManifestMembers(manifest, grant.publicGrant.contextSetId)) === approved
+      && hash(manifest) === mediaSha256, 'capture_binding_mismatch');
   }
   return grant.publicGrant.expiresAtMs;
 }

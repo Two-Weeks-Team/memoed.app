@@ -121,10 +121,11 @@
     },
     "capture_input": {
       "type": "object",
-      "required": ["grantId", "mediaSha256", "members"],
+      "required": ["grantId", "mediaSha256", "members", "manifest"],
       "properties": {
         "grantId": { "$ref": "#/$defs/id" },
         "mediaSha256": { "$ref": "#/$defs/digest" },
+        "manifest": { "$ref": "#/$defs/capture_media_manifest" },
         "members": {
           "type": "array",
           "minItems": 1,
@@ -145,6 +146,53 @@
           }
         }
       },
+      "additionalProperties": false
+    },
+    "capture_media_manifest": {
+      "type": "object",
+      "required": ["contextRef", "clockDomain", "acquisitionStartMs", "acquisitionEndMs", "audioSegments", "frames"],
+      "properties": {
+        "contextRef": { "$ref": "#/$defs/id" },
+        "clockDomain": { "$ref": "#/$defs/id" },
+        "acquisitionStartMs": { "$ref": "#/$defs/counter" },
+        "acquisitionEndMs": { "$ref": "#/$defs/counter" },
+        "audioSegments": {
+          "type": "array", "maxItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "sha256", "mimeType", "startMs", "endMs", "serializedBytes"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "sha256": { "$ref": "#/$defs/digest" },
+              "mimeType": { "enum": ["audio/wav", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/flac", "audio/webm"] },
+              "startMs": { "$ref": "#/$defs/counter" },
+              "endMs": { "$ref": "#/$defs/counter" },
+              "serializedBytes": { "type": "integer", "minimum": 1, "maximum": 10485760 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "frames": {
+          "type": "array", "maxItems": 3,
+          "items": {
+            "type": "object",
+            "required": ["id", "sha256", "mimeType", "acquiredStartMs", "acquiredEndMs", "serializedBytes"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "sha256": { "$ref": "#/$defs/digest" },
+              "mimeType": { "enum": ["image/jpeg", "image/png"] },
+              "acquiredStartMs": { "$ref": "#/$defs/counter" },
+              "acquiredEndMs": { "$ref": "#/$defs/counter" },
+              "serializedBytes": { "type": "integer", "minimum": 1, "maximum": 10485760 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "oneOf": [
+        { "properties": { "audioSegments": { "minItems": 1 }, "frames": { "maxItems": 0 } } },
+        { "properties": { "audioSegments": { "maxItems": 0 }, "frames": { "minItems": 1 } } }
+      ],
       "additionalProperties": false
     },
     "permit": {
