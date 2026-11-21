@@ -548,3 +548,16 @@ test('measurement or lease expiry during a reservation read forbids a new permit
   h.advanceReadClock('measurements', 61_000);
   await assert.rejects(h.execute(owner, reservationOverrides()), { code: 'measurement_required' });
 });
+
+test('a settled or unused expired run can yield the Goal only to a verified new request', async () => {
+  const h = harness();
+  await h.execute(owner, register());
+  await h.execute(peer, register('scope-b'));
+  await h.execute(owner, lease());
+  h.setTime(61_000);
+  const newLease = { ...lease('scope-b', 'run-b', 'request-b'), deadlineMs: 120_000 };
+  await assert.rejects(h.execute(peer, newLease), { code: 'explicit_request_required' });
+  const granted = await h.execute({ ...peer, explicitRequest: true }, newLease);
+  assert.equal(granted.generation, 2);
+  assert.equal(granted.runId, 'run-b');
+});

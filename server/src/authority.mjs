@@ -232,7 +232,18 @@ async function requirePriorStep(tx, key, run, stepIndex) {
   requireAuthority(reservation?.status === 'reconciled', 'step_not_ready');
 }
 
-async function acquireLease(tx, key, scope, command, clock) {
+async function runHasUnsettledEffects(tx, key, run) {
+  const steps = await Promise.all(run.steps.map(async (_, index) => {
+    const step = await tx.get(key('steps', [run.runId, index]));
+    const measurement = await tx.get(key('measurements', [run.runId, index]));
+    const reservation = step ? await tx.get(key('reservations', [run.runId, step.reservationId])) : null;
+    return (measurement && measurement.confirmedAtMs === undefined)
+      || (step && (!reservation || ['claimed', 'unknown_consumption'].includes(reservation.status)));
+  }));
+  return steps.some(Boolean);
+}
+
+async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
   const { goalId, runId, requestKey, scopeId, deadlineMs, workflow, grantId } = command;
   requireAuthority([goalId, runId, requestKey].every((value) => validId(value)) && counter(deadlineMs));
   const steps = stepsFor(command);
@@ -243,6 +254,7 @@ async function acquireLease(tx, key, scope, command, clock) {
   requireAuthority(workflow === 'capture' ? validId(grantId) : grantId === undefined);
   const grantKey = grantId === undefined ? null : key('capture_grants', grantId);
   const grant = grantKey ? await tx.get(grantKey) : null;
+  const unsettled = goal && (!activeRun || await runHasUnsettledEffects(tx, key, activeRun));
   if (grantKey) {
     requireAuthority(grant && grant.scopeId === scopeId && grant.requesterId === scope.requesterId, 'authority_denied');
     requireAuthority(grant.audio.length === (command.audioChunks ?? 0)
@@ -260,7 +272,8 @@ async function acquireLease(tx, key, scope, command, clock) {
   requireAuthority(!priorRun, 'request_conflict');
   if (goal) {
     requireAuthority(now >= goal.expiresAtMs || activeRun?.complete === true, 'lease_conflict');
-    requireAuthority(activeRun?.complete === true, 'unresolved_run');
+    requireAuthority(!unsettled, 'unresolved_run');
+    requireAuthority(explicitRequest, 'explicit_request_required');
   }
   requireAuthority(!grant?.runId, 'capture_grant_conflict');
   const expiresAtMs = Math.min(deadlineMs, scope.expiresAtMs, grant?.publicGrant.expiresAtMs ?? deadlineMs);
@@ -532,6 +545,7 @@ function workspaceKey(actor, workspaceId) {
 }
 
 // The HTTP layer must establish actor.ownerId and prove actor.requesterId before calling this port.
+// Actor.explicitRequest is an attestation of a new user request from that layer, never a body field.
 export function createAuthority({ store, policies, clock = Date.now, newId = randomUUID }) {
   const catalog = new Map(policies.map((policy) => {
     const { id, digest: policyDigest, attempts, cloudAttempts, task, workflow } = policy;
@@ -562,7 +576,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
               records.filter(Boolean).map((source) => source.version), records.some((source) => !source || source.deleted));
           }
           case 'acquire_lease':
-            return acquireLease(tx, key, scope, command, clock);
+            return acquireLease(tx, key, scope, command, clock, actor.explicitRequest === true);
           case 'claim_measurement':
             return claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
           case 'reserve':
