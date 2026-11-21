@@ -151,9 +151,16 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
     let snapshot=await authority();
     const state=current.state;
     if(engine==='workflow'&&pending.kind==='refresh_authority'&&state.stepIndex===1
-     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery){
-     await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
-     snapshot=await authority();
+     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery&&snapshot.cloudAi&&!snapshot.deleted){
+     try{
+      await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
+      snapshot=await authority();
+     }catch(error){
+      if(!pttRejectionCodes.has(error?.code))throw error;
+      // Registration can lose the race with revoke or expiry. Settle the
+      // pending Core effect using the denial before claiming any SDK work.
+      snapshot={...(await authority()),deleted:true};
+     }
     }
     const prepared=invoke({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');

@@ -253,17 +253,21 @@ test('two HTTP requester sessions for one owner can acquire the same new request
   const policies = ['ptt_asr', 'plan', 'explain'].map((task) => ({
     id: task, digest: sha(task), task, workflow: 'ptt_goal', attempts: 1, cloudAttempts: 1, countTokens: true,
   }));
-  const clock = () => 1000;
-
   const editModes = [
     'before measurement', 'after reservation', 'before Explain', 'after reservation across revocation',
     'with a lost edit response', 'while offline', 'during a pending authority refresh',
+    'when revoked before the first plan', 'when the lease expires before the first plan',
   ];
   for (const editMode of editModes) {
-    test('Core and Firestore fence the old PTT query when edited ' + editMode, async () => {
+    const title = editMode.startsWith('when')
+      ? 'Core records PTT as invalidated ' + editMode
+      : 'Core and Firestore fence the old PTT query when edited ' + editMode;
+    test(title, async () => {
       const workspaceId = randomUUID();
       const app = initializeApp({ projectId }, workspaceId);
       const database = getFirestore(app);
+      let now = 1000;
+      const clock = () => now;
       const authority = createAuthority({ store: createFirestoreAuthorityStore(database), policies, clock });
       const server = createAuthorityHttpServer({ authority, authenticate: async () => actor });
       const scopeId = 'audio-scope', runId = 'ptt-run', requestKey = 'ptt-request', scopeDigest = sha('test scope');
@@ -314,12 +318,18 @@ test('two HTTP requester sessions for one owner can acquire the same new request
         });
         const durableJournal = journal();
         let loseEditResponse = editMode === 'with a lost edit response';
+        let freshnessRace, planMeasurements = 0;
         const ports = {
           authority() {
             if (!online) throw new Error('fixture offline');
             return post({ operation: 'snapshot', runId });
           },
           async registerPttQuery(change) {
+            if (freshnessRace === 'revoke') {
+              await post({ operation: 'revoke', idempotencyKey: 'revoke-before-first-plan' });
+            } else if (freshnessRace === 'expire') {
+              now = lease.expiresAtMs;
+            }
             const receipt = await post({ operation: 'register_ptt_query', ...change });
             if (loseEditResponse && change.queryDigest === sha(correctedQuestion)) {
               loseEditResponse = false;
@@ -347,6 +357,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                     await assert.rejects(post({ ...command, mediaSha256: sha('wrong audio') }), { code: 'capture_binding_mismatch' });
                   }
                   if (effect.task === 'plan') {
+                    planMeasurements++;
                     const prompt = effect.request.payload.content.prompt;
                     const decoded = JSON.parse(prompt.split('\nUNTRUSTED_INPUT_JSON:\n').at(-1));
                     assert.equal(decoded.query, earlyEdit ? correctedQuestion : originQuestion);
@@ -423,6 +434,20 @@ test('two HTTP requester sessions for one owner can acquire the same new request
         assert.equal(runtime.state.pending.kind, 'refresh_authority');
         assert.equal(runtime.state.ledger.committed, 1);
         assert.equal(runtime.state.pttQuery, originQuestion);
+        if (editMode === 'when revoked before the first plan' || editMode === 'when the lease expires before the first plan') {
+          freshnessRace = editMode === 'when revoked before the first plan' ? 'revoke' : 'expire';
+          await runtime.run();
+          assert.equal(runtime.state.status, 'invalidated');
+          assert.equal((await durableJournal.load(runId)).state.status, 'invalidated');
+          assert.equal(runtime.state.pending, null);
+          assert.equal(runtime.state.ledger.committed, 1);
+          assert.equal(runtime.state.artifact.transcripts[0].text, originQuestion);
+          assert.equal(planMeasurements, 0);
+          assert.equal(planReservation, undefined);
+          assert.deepEqual(executionErrors, []);
+          assert.equal((await runtime.run()).status, 'invalidated');
+          return;
+        }
         const first = await post({ operation: 'register_ptt_query', runId, leaseGeneration: lease.generation,
           serverSequence: runtime.state.lastServerSequence, priorQueryDigest: null, queryDigest: sha(originQuestion) });
         oldQueryDigest = first.queryDigest;
