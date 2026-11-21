@@ -1,6 +1,6 @@
 {
   "algorithm": "ES256",
-  "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiYzUd6TlrCvUcWviLUPWOSTDVhBvf-B1yJklKw8Cl5tpvKsW65lVVraMhHVMFY1DsOYjo9Wc92d1kUJxvVfdng",
+  "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnf1BGXUFgA2uebSS_mOhdd216-XNpzVT-PntGVjXFDS7CE84eH9RmbB1oEib6dZ2uQpIzvJS9ttwuTRSmgxMtQ",
   "verificationCases": [
     {
       "name": "accepted",
@@ -81,6 +81,7 @@
     "effectSha256": "dcb576426a17b7df13907007cb02a1f1dfc12fc6c69f603717abca59d03b888e",
     "payloadSha256": "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5",
     "scopeDigest": "5f161c9149882e0e10124bc5dd5c11f0fbe8ec452edd52bcec76b01e9252cb33",
-    "signature": "4I9O8svrbosqZMasYhlcnTSqGQtBYHFZiZuyoLtmwtTOJYVEQlhoCvc35plfbuf4pQnezRz3yc5oi585_bBwLg"
+    "modelProfileSha256": "b0a5195d93a685dfa124863be2a565ed1a452b8fa83105f0e056bd450937297c",
+    "signature": "U3D3-J1fglgX5L6CXv80tMXZcuh6Xc8ArHH0r7HwsNWettMv7pw79JbR7eoFxglnnZGVc80qRJaCPM4MYPkQbg"
   }
 }

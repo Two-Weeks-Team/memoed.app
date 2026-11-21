@@ -3,7 +3,7 @@ const identityFields = [
   'runId', 'effectId', 'reservationId', 'authorizationId', 'sdkVersion', 'transportId', 'surface',
   'modelProfileId', 'modelConfigDigest',
 ];
-const digestFields = ['policyDigest', 'effectSha256', 'payloadSha256', 'scopeDigest'];
+const digestFields = ['policyDigest', 'effectSha256', 'payloadSha256', 'scopeDigest', 'modelProfileSha256'];
 const integerFields = ['version', 'leaseGeneration', 'epoch', 'sourceRevision', 'issuedAtMs', 'expiresAtMs', 'deadlineMs'];
 const subjectFields = [
   'ownerId', 'workspaceId', 'requesterId', 'requesterSessionId', 'origin', 'context', 'companionOrigin', 'companionSessionId',

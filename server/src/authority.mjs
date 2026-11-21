@@ -640,7 +640,7 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
     deadlineMs: binding.deadlineMs,
     surface: policy?.relay?.surface, sdkVersion: policy?.relay?.sdkVersion, transportId: policy?.relay?.transportId,
     requestedMode: policy?.relay?.requestedMode, modelProfileId: policy?.relay?.modelProfileId,
-    modelConfigDigest: policy?.relay?.modelConfigDigest,
+    modelConfigDigest: policy?.relay?.modelConfigDigest, modelProfileSha256: policy?.relay?.modelProfileSha256,
   };
   requireAuthority(validSignedFields(capability), 'policy_denied');
   tx.set(nonceKey, {
@@ -684,7 +684,7 @@ async function consumeRelay(tx, key, actor, signed, clock) {
   const now = readTime(clock);
   if (now < issuedAtMs || now >= expiresAtMs || now >= run.expiresAtMs || now >= scope.expiresAtMs) return false;
   tx.set(nonceKey, { ...record, usedAtMs: now });
-  return true;
+  return { dispatch: true, observedAtMs: now, nonce };
 }
 
 // The HTTP layer must establish actor.ownerId and prove actor.requesterId before calling this port.

@@ -23,7 +23,7 @@ const cloudPolicy = {
   id: 'plan-capability', digest: policyDigest, workflow: 'text_goal', task: 'plan',
   attempts: 1, cloudAttempts: 1, countTokens: true,
   relay: { surface: 'firebase_web', sdkVersion: '13.3.0', transportId: 'chrome-document-companion-v1', requestedMode: 'only_in_cloud',
-      modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1' },
+      modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1', modelProfileSha256: digest('fixture-model-profile') },
 };
 
 async function withinWorkspace(run) {
@@ -99,7 +99,7 @@ async function withinWorkspace(run) {
     };
     async function invokeAfterMeasurement() {
       const capability = await first.issue(requester, measurement);
-      assert.equal(await first.consume(companion, workspaceId, capability), true);
+      assert.deepEqual(await first.consume(companion, workspaceId, capability), { dispatch: true, observedAtMs: nowMs, nonce: capability.nonce });
       await admin.confirmMeasurement(requester, { ...measurement, scopeId, observedAtMs: nowMs });
       const reserve = await execute({
         operation: 'reserve', idempotencyKey: 'reserve-3', coreReservationId: 'test-run:3', attempts: 1, cloudAttempts: 1,
@@ -132,7 +132,7 @@ test('a measurement is unreserved and an authenticated companion consumes its no
       first.consume(companion, workspaceId, capability),
       second.consume(companion, workspaceId, capability),
     ]);
-    assert.equal(consumed.filter(Boolean).length, 1);
+    assert.deepEqual(consumed.filter(Boolean), [{ dispatch: true, observedAtMs: capability.issuedAtMs, nonce: capability.nonce }]);
     assert.equal(await first.consume(companion, workspaceId, capability), false);
     assert.equal(await first.issue(requester, measurement), null);
   });

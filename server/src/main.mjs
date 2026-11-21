@@ -155,8 +155,7 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
     } }],
     ['consume_capability', { async execute(actor, command) {
       if (actor.role !== 'companion' || actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
-      const dispatch = await relay.consume(actor, command.workspaceId, command.capability);
-      return { dispatch };
+      return await relay.consume(actor, command.workspaceId, command.capability) || { dispatch: false };
     } }],
   ]);
 }

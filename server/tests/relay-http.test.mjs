@@ -31,7 +31,7 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     policies: [{
       id: policyId, digest: policyDigest, workflow: 'text_goal', task: 'plan', attempts: 1, cloudAttempts: 1, countTokens: true,
       relay: { surface: 'firebase_web', sdkVersion: '13.3.0', transportId: 'chrome-document-companion-v1', requestedMode: 'only_in_cloud',
-      modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1' },
+      modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1', modelProfileSha256: sha256('fixture-model-profile') },
     }],
     relay: {
       signer: { keyId, privateKey: signer.privateKey }, keys: new Map([[keyId, signer.publicKey]]),
@@ -153,6 +153,10 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     assert.deepEqual(await invoke(consume), { status: 403, error: 'authority_denied' });
     const [first, second] = await Promise.all([invoke(consume, 'companion'), invoke(consume, 'companion')]);
     assert.deepEqual([first.result.dispatch, second.result.dispatch].sort(), [false, true]);
+    const accepted = first.result.dispatch ? first.result : second.result;
+    assert.equal(accepted.nonce, capability.nonce);
+    assert.ok(Number.isSafeInteger(accepted.observedAtMs) && accepted.observedAtMs >= capability.issuedAtMs
+      && accepted.observedAtMs < capability.expiresAtMs);
     const { body, proof } = await signedRequest(consume, 'companion');
     assert.deepEqual(await send(body, owner, proof), { status: 200, result: { dispatch: false } });
     assert.deepEqual(await send(body, owner, proof), { status: 403, error: 'authority_denied' });
