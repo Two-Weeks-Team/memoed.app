@@ -266,9 +266,10 @@ test('a pre-index scope cannot publish or serve when another scope owns its effe
     const path = workspacePaths(sender.ownerId, scope.workspaceId);
     await databases[0].doc(path('selectedSyncEffects', [sender.requesterId, publish.effectId])).delete();
     const alternative = {...scope, scopeId: 'alternate-scope'};
-    await second.approve(sender, {...approve, ...alternative, recipientDeviceId: unrelated.requesterId});
+    const newScope = await second.approve(sender, {...approve, ...alternative, recipientDeviceId: unrelated.requesterId});
     await assert.rejects(first.publish(sender, publish), {code: 'stale_authority'});
     const retired = await first.receive(recipient, scope);
+    assert.equal(retired.authority.sequence, newScope.serverSequence + 1);
     assert.equal(retired.authority.sync, false);
     assert.equal(retired.publication, null);
     assert.equal(retired.authority.sources[0].original, 'purging');
@@ -308,4 +309,27 @@ test('the real Core sender manifest makes one authorized round trip through demo
     assert.equal(recorded.view.delivered, false);
     assert.equal(receiveCore(current).plan.excerpts[0].body, '합성');
   }, preview.payloadJson);
+});
+
+test('an unindexed committed scope can retain its exact historical receipt and finish purge', async () => {
+  await fixture(async ({first, second, scope, publish, databases}) => {
+    const receipt = await first.publish(sender, publish);
+    const original = {...scope, sourceId: source.sourceId};
+    await first.recordUpload(sender, {...original, sha256: sha(bytes), bytes: bytes.length});
+    await first.activateOriginal(sender, original);
+    const previous = await second.receive(recipient, scope);
+    const path = workspacePaths(sender.ownerId, scope.workspaceId);
+    await databases[0].doc(path('selectedSyncEffects', [sender.requesterId, publish.effectId])).delete();
+
+    const retired = await first.receive(recipient, scope);
+    assert.equal(retired.authority.sequence, previous.authority.sequence + 1);
+    assert.equal(retired.authority.sync, false);
+    assert.equal(retired.publication, null);
+    assert.equal(retired.authority.sources[0].original, 'purging');
+    assert.deepEqual(await second.receive(recipient, scope), retired);
+    assert.deepEqual(await first.publish(sender, publish), receipt);
+    assert.deepEqual(await second.confirmPurge(sender, original), {phase: 'removed'});
+    assert.equal((await first.receive(recipient, scope)).authority.sources[0].original, 'removed');
+    assert.deepEqual(await second.publish(sender, publish), receipt);
+  });
 });
