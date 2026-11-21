@@ -11,3 +11,10 @@
 5. 똑같은 scope/순서라도 S는 파일 staging과 manifest commit을 따로 대사한다. `pending`·`uploaded` 파일은 사용할 수 없다. `local`이 있는 적용 계획은 Store가 정확한 원본 사본의 byte 수와 prepared SHA-256을 직접 검증한 뒤 적용해야 한다. S의 중지·제거는 q 범위를 유지할 수 있다. q의 철회는 해당 발췌와 그 발췌가 선택된 C를 내린다. 정정·삭제로 바뀐 source revision/epoch는 이전 C/q/S에 재사용되지 않는다.
 
 [수신 schema](contract.schema.json)는 JSON 모양을 검사한다. Core가 UTF-8 바이트 한도, 동결 digest, 수신 기기, snapshot 및 Store 적용 영수증 불변조건을 검사한다. 실제 서버 발급 및 Store 증명의 신뢰성은 각 어댑터가 확인한다. 합성 [재접속 행렬](tests/reconnect-cases.json)은 Core의 송신·수신·오프라인·부분 업로드 96개 조합을 구동한다.
+
+## demo 제어 정본과 Web Store
+
+- [서버 제어 포트](../../server/src/sync.mjs)는 이미 검증된 owner·등록 기기·명시 승인에만 사용하는 내부 함수다. Firebase Admin emulator transaction은 두 기기의 정확한 선택과 Core effect ID를 기록하고, workspace sequence와 동일한 Source revision을 사용한다. 등록 기기 증명과 이용자 동의의 실제 연결은 앱 쪽 소유다.
+- 실제 파일은 제어 DB transaction 밖에서 처리한다. 검증한 파일의 digest·byte 수를 기록한 뒤에만 별도 활성화를 허용한다. 중지·권한 철회 때는 먼저 읽기를 차단하고, blob port의 제거 증거로 `removed`를 기록한다. 이 모듈은 실제 클라우드 파일의 물리 삭제를 수행하지 않는다.
+- 발췌 철회는 공유본에서 발췌와 의존 C를 제외한다. 별도 승인한 S는 유지할 수 있다. 변경한 수신 manifest와 seq를 발급하되 송신의 이전 영수증은 그대로 대사한다. 정정·삭제로 종전 선택이 오래되면 수신 전에 원문과 파생 접근을 닫고 수신 가능한 payload를 제거한다.
+- [Web 수신 포트](../../adapters/web/store/protected-store.mjs)는 늘 보호 Store 안의 watermark와 receipt를 읽는다. 높은 seq의 진행을 먼저 내구화하고, 현재 scope의 이전 ciphertext를 삭제한다. 원본 검증과 보호 Store publication은 그 다음이다. 두 단계 사이에 실패해도 이전 snapshot을 열 수 없다. 수신 원문과 영수증은 같은 IndexedDB transaction에 쓰며, 파일 열기 시 다시 digest를 확인한다.

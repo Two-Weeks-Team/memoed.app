@@ -15,6 +15,7 @@ const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
 const resolveOriginal=Symbol('resolveOriginal');
 const storeContext=Symbol('storeContext');
+const syncReceiver=Symbol('syncReceiver');
 const contextImageMaxBytes=100*1024*1024;
 async function photoTarget(bytes,rect){
  // The supported standalone format is JPEG. Decode the authenticated bytes
@@ -131,6 +132,32 @@ export function createProtectedCollectionStorePorts({store,wasm,contextId,genera
  }};
 }
 
+/**
+ * The authenticated Shell supplies server authority and any staged originals.
+ * The returned reader accepts no caller-supplied Store watermark or receipt.
+ */
+export function createProtectedSyncReceiver({store, wasm, scope, clock=Date.now}) {
+ const target = structuredClone(scope);
+ assert(target?.ownerId === store.ownerId, 'FOREIGN_SYNC_OWNER');
+ const core = createMemoedCore(wasm);
+ return ({authority, publication, connectedAtMs, sourceId, originals=[]}) => {
+  assert(Array.isArray(originals) && originals.length <= 8, 'INVALID_SYNC_ORIGINALS');
+  if (sourceId !== undefined) opaque(sourceId);
+  const staged = new Map();
+  let size = 0;
+  for (const item of originals) {
+   const id = opaque(item?.sourceId);
+   const bytes = item.bytes;
+   assert(bytes instanceof Uint8Array && !staged.has(id), 'INVALID_SYNC_ORIGINALS');
+   size += bytes.byteLength;
+   assert(size <= contextImageMaxBytes, 'PAYLOAD_TOO_LARGE');
+   staged.set(id, ownedBytes(bytes));
+  }
+  const input = {scope: target, ...structuredClone({authority, publication, connectedAtMs})};
+  return store[syncReceiver](input, core, clock, staged, sourceId);
+ };
+}
+
 class ProtectedStore {
  #db;#database;#owner;#closed=false;#recovering=true;
  constructor(db,database,owner){this.#db=db;this.#database=database;this.#owner=owner;db.onversionchange=()=>this.close();}
@@ -234,6 +261,80 @@ class ProtectedStore {
    for(const [kind,id] of deletions)t.objectStore('records').delete(this.#recordKey(kind,id));
    for(const r of rows)t.objectStore('records').put(r,this.#recordKey(r.kind,r.id));
    for(const r of cacheRows)t.objectStore('cache').put(r,this.#recordKey(r.kind,r.id));
+  });
+ }
+ async [syncReceiver](input, core, clock, staged, requestedSource) {
+  return this.#lock(async () => {
+   const {generation} = await this.#available();
+   const id = await digest(utf8.encode(canonical(input.scope)));
+   const originalId = sourceId => digest(utf8.encode(canonical([id, sourceId])));
+   const row = await this.#read('sync_state', id);
+   assert(!row || row.generation === generation && row.sourceId === id, 'SYNC_STORE_BINDING_FAILED');
+   let saved = row ? JSON.parse(decode.decode(row.bytes)) : null;
+
+   const decide = () => {
+    const response = core({schemaVersion: 1, operation: 'source_sync_receive', input: {
+     ...input, nowMs: clock(), watermark: saved?.watermark ?? null, applied: saved?.receipt ?? null,
+    }});
+    assert(response.ok, response.error?.code ?? 'SYNC_CORE_REJECTED');
+    return response.result;
+   };
+   const persist = (state, sequence) => this.#seal(
+    'sync_state', id, sequence, generation, utf8.encode(JSON.stringify(state)), id,
+   );
+
+   let decision = decide();
+   const mark = decision.observedWatermark;
+   if (mark && !equal(mark, saved?.watermark ?? null)) {
+    // Publish the fresh barrier first. A corrupt or missing download cannot
+    // leave the previous generation readable from another document.
+    const records = await this.#recordKeys(IDBKeyRange.only([this.#owner, id]), SOURCE_INDEX);
+    const retired = records.filter(record => record[1] === 'sync_original').map(record => record.slice(1));
+    const barrier = {watermark: mark, receipt: null, projection: null};
+    await this.#write([await persist(barrier, mark.sequence)], retired);
+    saved = barrier;
+   }
+
+   if (decision.state === 'apply_required') {
+    const {authorityWatermark: watermark, receipt, collections, excerpts, originals} = decision.plan;
+    const active = originals.filter(original => original.availability === 'local');
+    const validated = [];
+    for (const original of active) {
+     const bytes = staged.get(original.sourceId);
+     if (!bytes) return {state: 'awaiting_original'};
+     assert(bytes.byteLength === original.prepared.bytes && await digest(bytes) === original.prepared.sha256,
+      'SYNC_ORIGINAL_MISMATCH');
+     validated.push({id: await originalId(original.sourceId), bytes});
+    }
+    const rows = [];
+    for (const item of validated) {
+     rows.push(await this.#seal('sync_original', item.id, watermark.sequence,
+      generation, item.bytes, id, contextImageMaxBytes));
+    }
+    const applied = {watermark, receipt, projection: {collections, excerpts, originals}};
+    rows.push(await persist(applied, watermark.sequence));
+    await this.#write(rows);
+    saved = applied;
+    decision = decide();
+   }
+
+   const {state, verifiedAtMs, rejectionCode} = decision;
+   if (state !== 'current') return {state, verifiedAtMs, rejectionCode};
+   const projection = saved.projection;
+   let originalBytes;
+   const original = projection.originals.find(item => item.sourceId === requestedSource && item.availability === 'local');
+   if (original) {
+    const record = await this.#read('sync_original', await originalId(original.sourceId));
+    assert(record?.sourceId === id && record.generation === generation &&
+     record.rowRevision === saved.watermark.sequence, 'SYNC_STORE_BINDING_FAILED');
+    assert(record.bytes.byteLength === original.prepared.bytes &&
+     await digest(record.bytes) === original.prepared.sha256, 'SYNC_ORIGINAL_MISMATCH');
+    originalBytes = record.bytes;
+   }
+   assert(!this.#closed, 'STORE_CLOSED');
+   const final = decide();
+   if (final.state !== 'current') return {state: final.state, verifiedAtMs: final.verifiedAtMs};
+   return {state, verifiedAtMs, ...projection, originalBytes};
   });
  }
  async generation(){return this.#lock(async()=>(await this.#meta()).generation);}
