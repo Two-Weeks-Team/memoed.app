@@ -46,6 +46,9 @@ final class FirstValueJourneyTests: XCTestCase {
         app.buttons["memory.result.original"].tap()
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertEqual(original.label, "lighthouse parking")
+        app.buttons["memory.original.done"].tap()
+        app.buttons["memory.search.clear"].tap()
+        XCTAssertTrue(app.staticTexts["On this device"].waitForExistence(timeout: 5))
     }
 
     @MainActor

@@ -13,6 +13,10 @@ struct MemoryView: View {
                 Button("Search", systemImage: "magnifyingglass") { Task { await model.search() } }
                     .disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.ready)
                     .accessibilityIdentifier("memory.search.submit")
+                if model.lookup != nil || !model.query.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle") { model.clearSearch() }
+                        .accessibilityIdentifier("memory.search.clear")
+                }
             }
             if let lookup = model.lookup {
                 results(lookup)
@@ -38,6 +42,10 @@ struct MemoryView: View {
                             }
                         }
                     }
+                    if model.nextLibraryPage != nil {
+                        Button("Show older memories") { Task { await model.loadOlderMemories() } }
+                            .disabled(model.loadingOlder || model.saving)
+                    }
                 }
             }
             if let message = model.message { Text(message).foregroundStyle(.secondary) }
@@ -58,7 +66,7 @@ struct MemoryView: View {
                         model.editor = .init(purpose: .reference)
                     }
                 }
-                .disabled(!model.ready)
+                .disabled(!model.ready || model.saving)
                 .accessibilityIdentifier("memory.capture")
             }
         }

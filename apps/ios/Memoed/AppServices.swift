@@ -33,6 +33,15 @@ actor AppServices {
         let purpose: Purpose
         let body: String?
         let recordedAt: Date
+        fileprivate let version: Version
+        fileprivate let generation: Int64
+    }
+
+    typealias LibraryCursor = ProtectedStore.LocalSourceCursor
+
+    struct LibraryPage: Sendable {
+        let entries: [Record]
+        let next: LibraryCursor?
     }
 
     struct Evidence: Identifiable, Sendable {
@@ -82,49 +91,61 @@ actor AppServices {
         try store.close()
     }
 
-    func library() throws -> [Record] {
-        try store.localSourceWindow().ids.compactMap { id in
+    func library(after cursor: LibraryCursor? = nil) throws -> LibraryPage {
+        let page = try store.localSourceWindow(after: cursor)
+        let records = try page.ids.compactMap { id -> Record? in
             guard let data = try store.source(id) else { return nil }
             let source = try Self.object(data)
             guard source["status"] as? String == "active" || source["status"] as? String == "origin_missing",
+                  source["origin"] as? String != "shared", source["isSample"] as? Bool == false,
                   let kind = Kind(rawValue: source["kind"] as? String ?? ""),
                   let time = source["recordedAtMs"] as? Double else { return nil }
             return Record(id: id, kind: kind, purpose: Self.purpose(source), body: Self.body(source),
-                          recordedAt: Date(timeIntervalSince1970: time / 1_000))
+                          recordedAt: Date(timeIntervalSince1970: time / 1_000), version: try Self.decode(Version.self, source),
+                          generation: page.generation)
         }
+        return LibraryPage(entries: records, next: page.next)
     }
 
-    func saveNote(_ body: String, purpose: Purpose = .record) async throws -> String {
+    func saveNote(_ body: String, purpose: Purpose = .record, draftID: UUID = UUID()) async throws -> String {
         try Self.validateText(body)
-        let type: Kind = purpose == .reference ? .web : .note
-        return try await ingest(Data(body.utf8), kind: type, purpose: purpose, text: body)
-    }
-
-    private func ingest(_ original: Data, kind: Kind, purpose: Purpose, text: String? = nil,
-                        ownCapture: Bool = false) async throws -> String {
-        let id = UUID().uuidString
-        let timestamp = Self.wallTime()
+        let id = draftID.uuidString
+        let kind: Kind = purpose == .reference ? .web : .note
+        let original = Data(body.utf8)
         let sha = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
-        var content: Object?
-        if let text {
-            content = [
-                "schemaVersion": 1, "contentRevision": 1, "purpose": purpose.rawValue,
-                "originalSha256": sha, "body": text, "method": "original_text", "methodVersion": "utf8-v1",
-                "anchor": ["kind": "text", "startByte": 0, "endByte": original.count],
-            ]
-        }
-        let ownNote = kind == .note && purpose != .reference
+        if try noteSaved(id: id, kind: kind, purpose: purpose, sha: sha) { return id }
+
+        let timestamp = Self.wallTime()
+        let content: Object = [
+            "schemaVersion": 1, "contentRevision": 1, "purpose": purpose.rawValue,
+            "originalSha256": sha, "body": body, "method": "original_text", "methodVersion": "utf8-v1",
+            "anchor": ["kind": "text", "startByte": 0, "endByte": original.count],
+        ]
         let source: Object = [
             "schemaVersion": 1, "id": id, "ownerId": Self.ownerID, "kind": kind.rawValue,
-            "origin": ownNote || ownCapture ? "own_capture" : "unknown_import",
+            "origin": purpose == .reference ? "unknown_import" : "own_capture",
             "isSample": false, "status": "active", "uploadStatus": "pending",
             "rowRevision": 1, "contentRevision": 1, "sourceEpoch": UInt64(1),
             "original": ["sha256": sha, "bytes": original.count, "availability": "local", "handle": id],
-            "content": content as Any? ?? NSNull(), "correction": NSNull(), "sourceDeclaredAt": NSNull(),
+            "content": content, "correction": NSNull(), "sourceDeclaredAt": NSNull(),
             "firstObservedAtMs": timestamp, "recordedAtMs": timestamp,
         ]
-        try await mutate(source, type: "ingest", original: original)
+        do {
+            try await mutate(source, type: "ingest", original: original)
+        } catch {
+            // The Source transaction may commit before the runtime sees its receipt.
+            guard (try? noteSaved(id: id, kind: kind, purpose: purpose, sha: sha)) == true else { throw error }
+        }
         return id
+    }
+
+    private func noteSaved(id: String, kind: Kind, purpose: Purpose, sha: String) throws -> Bool {
+        guard let data = try store.source(id) else { return false }
+        let saved = try Self.object(data)
+        guard saved["status"] as? String == "active", saved["kind"] as? String == kind.rawValue,
+              Self.purpose(saved) == purpose, let original = saved["original"] as? Object,
+              original["sha256"] as? String == sha else { throw Error.staleEvidence }
+        return true
     }
 
     func search(_ query: String) throws -> Lookup {
@@ -149,7 +170,7 @@ actor AppServices {
                             access: accessBytes, generation: generation)
         }
         return Lookup(cards: evidence, checked: scope.ids.count, withoutText: withoutText,
-                      truncated: scope.truncated || body["truncated"] as? Bool == true)
+                      truncated: scope.next != nil || body["truncated"] as? Bool == true)
     }
 
     func openOriginalText(_ evidence: Evidence) throws -> String {
@@ -161,15 +182,31 @@ actor AppServices {
         return quote
     }
 
-    func originalMedia(_ record: Record) throws -> Data {
-        try store.original(sourceID: record.id)
+    func original(_ record: Record) throws -> Data {
+        try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
+                                       expectedVersion: Self.encode(record.version.wire))
     }
 
     func correct(_ evidence: Evidence, body: String) async throws {
         try Self.validateText(body)
         let source = try current(evidence)
         let timestamp = max(Self.wallTime(), source["recordedAtMs"] as? Int64 ?? 0)
-        try await mutate(source, type: "correct_text", changes: ["body": body, "recordedAtMs": timestamp])
+        do {
+            try await mutate(source, type: "correct_text", changes: ["body": body, "recordedAtMs": timestamp])
+        } catch {
+            guard (try? correctionSaved(evidence, body: body)) == true else { throw error }
+        }
+    }
+
+    private func correctionSaved(_ evidence: Evidence, body: String) throws -> Bool {
+        guard evidence.generation == (try store.generation()), let data = try store.source(evidence.sourceID) else {
+            return false
+        }
+        let current = try Self.object(data)
+        let version = try Self.decode(Version.self, current)
+        return current["status"] as? String == "active" && version.rowRevision == evidence.version.rowRevision + 1 &&
+            version.contentRevision == evidence.version.contentRevision && version.sourceEpoch == evidence.version.sourceEpoch &&
+            (current["correction"] as? Object)?["body"] as? String == body
     }
 
     func prepare(_ evidence: Evidence) throws -> Preparation {

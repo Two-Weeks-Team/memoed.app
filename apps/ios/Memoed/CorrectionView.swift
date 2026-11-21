@@ -15,8 +15,9 @@ struct CorrectionView: View {
                 }
                 TextField(placeholder, text: $text, axis: .vertical)
                     .lineLimit(5...14)
+                    .disabled(model.saving)
                     .accessibilityIdentifier("memory.editor.text")
-                if let message = model.message { Text(message).foregroundStyle(.secondary) }
+                if let message = model.editorMessage { Text(message).foregroundStyle(.secondary) }
             }
             .navigationTitle(editor.evidence == nil ? Text("New memory") : Text("Correct memory"))
             .navigationBarTitleDisplayMode(.inline)
@@ -31,5 +32,6 @@ struct CorrectionView: View {
                 }
             }
         }
+        .interactiveDismissDisabled(model.saving)
     }
 }

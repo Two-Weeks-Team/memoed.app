@@ -37,9 +37,16 @@ final class MemoryModel {
 
     var tab = Tab.memory
     var query = ""
-    var editor: Editor?
+    var editor: Editor? {
+        didSet {
+            if editor?.id != oldValue?.id { editorMessage = nil }
+        }
+    }
+    private(set) var editorMessage: LocalizedStringKey?
     var opened: Opened?
     private(set) var entries: [AppServices.Record] = []
+    private(set) var nextLibraryPage: AppServices.LibraryCursor?
+    private(set) var loadingOlder = false
     private(set) var lookup: AppServices.Lookup?
     private(set) var preparation: [AppServices.Preparation] = []
     private(set) var message: LocalizedStringKey?
@@ -47,6 +54,7 @@ final class MemoryModel {
     private(set) var ready = false
     private(set) var loading = false
     private var searchToken = UUID()
+    private var libraryViewEpoch = UUID()
     private var services: AppServices?
 
     func load() async {
@@ -84,9 +92,17 @@ final class MemoryModel {
         }
     }
 
+    func clearSearch() {
+        query = ""
+        searchToken = UUID()
+        lookup = nil
+        message = nil
+    }
+
     func save(_ text: String, editor: Editor) async {
-        guard let services, !saving else { return }
+        guard let services, self.editor?.id == editor.id, !saving else { return }
         saving = true
+        editorMessage = nil
         defer { saving = false }
         do {
             if let evidence = editor.evidence {
@@ -94,14 +110,21 @@ final class MemoryModel {
                 lookup = nil
                 try await services.correct(evidence, body: text)
             } else {
-                _ = try await services.saveNote(text, purpose: editor.purpose)
+                _ = try await services.saveNote(text, purpose: editor.purpose, draftID: editor.id)
             }
+        } catch {
+            if self.editor?.id == editor.id {
+                editorMessage = "Could not save this change. Check the text or reopen the latest memory."
+            }
+            return
+        }
+        if self.editor?.id == editor.id { self.editor = nil }
+        do {
             try await refresh(services)
-            self.editor = nil
             await search()
             message = "Saved on this device."
         } catch {
-            message = "Could not save this change. Check the text or reopen the latest memory."
+            message = "Saved on this device. The library could not be refreshed."
         }
     }
 
@@ -117,7 +140,7 @@ final class MemoryModel {
     func open(_ record: AppServices.Record) async {
         guard let services else { return }
         do {
-            let bytes = try await services.originalMedia(record)
+            let bytes = try await services.original(record)
             guard let text = String(data: bytes, encoding: .utf8), record.kind == .note || record.kind == .web else {
                 throw AppServices.Error.missingOriginal
             }
@@ -149,8 +172,27 @@ final class MemoryModel {
         return base.appendingPathComponent("Memoed", isDirectory: true)
     }
 
+    func loadOlderMemories() async {
+        guard let services, let cursor = nextLibraryPage, !loadingOlder, !saving else { return }
+        loadingOlder = true
+        let epoch = libraryViewEpoch
+        defer { loadingOlder = false }
+        do {
+            let page = try await services.library(after: cursor)
+            guard epoch == libraryViewEpoch else { return }
+            let visible = Set(entries.map(\.id))
+            entries.append(contentsOf: page.entries.filter { !visible.contains($0.id) })
+            nextLibraryPage = page.next
+        } catch {
+            if epoch == libraryViewEpoch { message = "Older memories could not be opened. Try again." }
+        }
+    }
+
     private func refresh(_ services: AppServices) async throws {
-        entries = try await services.library()
+        libraryViewEpoch = UUID()
+        let page = try await services.library()
+        entries = page.entries
+        nextLibraryPage = page.next
         preparation = try await services.preparations()
     }
 }

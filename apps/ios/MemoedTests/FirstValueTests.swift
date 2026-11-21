@@ -1,4 +1,5 @@
 import Foundation
+import MemoedStore
 import Testing
 @testable import Memoed
 
@@ -46,9 +47,100 @@ struct FirstValueTests {
         _ = try await app.saveNote("첫 합성 기록")
         let lookup = try await app.search("합성")
         let old = try #require(lookup.cards.first)
+        let library = try await app.library()
+        let selected = try #require(library.entries.first)
+        #expect(try await app.original(selected) == Data("첫 합성 기록".utf8))
         try await app.correct(old, body: "새 표현")
+        await #expect(throws: StoreError.conflict) { try await app.original(selected) }
+        let fresh = try await app.library()
+        let current = try #require(fresh.entries.first)
+        #expect(try await app.original(current) == Data("첫 합성 기록".utf8))
         await #expect(throws: AppServices.Error.self) { try await app.prepare(old) }
         await #expect(throws: AppServices.Error.self) { try await app.correct(old, body: "늦은 정정") }
         try await app.close()
+    }
+
+    @Test func testLibraryCannotOpenARecordHiddenAfterSelection() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let id = try await app.saveNote("synthetic lighthouse")
+        let page = try await app.library()
+        let selected = try #require(page.entries.first)
+
+        let writer = try ProtectedStore(root: root, ownerID: "device-local")
+        defer { try? writer.close() }
+        try writer.recover(authority: JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": writer.ownerID, "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ]))
+        let stored = try writer.source(id)
+        let descriptor = try #require(stored)
+        let decoded = try JSONSerialization.jsonObject(with: descriptor)
+        let source = try #require(decoded as? [String: Any])
+        let generation = try writer.generation()
+        let run = UUID().uuidString
+        let clock: @Sendable () -> UInt64 = { 25 }
+        let runtime = MemoedRuntime(core: MemoedNative.process,
+            ports: MemoedSourceStorePorts(store: writer, sourceID: id, generation: generation, missingSourceEpoch: 1,
+                                         clock: clock, original: { _ in nil }),
+            journal: try writer.journal(runID: run, sourceID: id, generation: generation),
+            engine: .source, clockDomain: "fixture-clock", clock: clock)
+        _ = try await runtime.start(spec: JSONSerialization.data(withJSONObject: [
+            "runId": run, "clockDomain": "fixture-clock", "startedAtMs": 20, "stopAtMs": 1_000,
+            "mutation": ["type": "set_hidden", "source": source, "hidden": true,
+                         "recordedAtMs": try #require(source["recordedAtMs"] as? Int64)],
+        ]))
+        _ = try await runtime.run()
+        #expect(try await app.library().entries.isEmpty)
+        await #expect(throws: StoreError.conflict) { try await app.original(selected) }
+        try await app.close()
+    }
+
+    @Test func testOlderMemoriesRemainReachableAfterSearchLimit() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let oldest = try await app.saveNote("oldest lighthouse")
+        for index in 1...128 {
+            _ = try await app.saveNote("synthetic memory \(index)")
+        }
+        let recent = try await app.library()
+        #expect(recent.entries.count == 128)
+        #expect(!recent.entries.contains { $0.id == oldest })
+        let cursor = try #require(recent.next)
+        let previous = try await app.library(after: cursor)
+        #expect(previous.entries.map(\.id) == [oldest])
+        #expect(previous.next == nil)
+        let row = try #require(previous.entries.first)
+        #expect(try await app.original(row) == Data("oldest lighthouse".utf8))
+        let lookup = try await app.search("lighthouse")
+        #expect(lookup.truncated && lookup.cards.isEmpty)
+        try await app.close()
+    }
+
+    @Test func testSaveRetryReusesDraftAfterReopening() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let draft = UUID()
+        let first = try AppServices(root: root)
+        let recorded = try await first.saveNote("lighthouse route", draftID: draft)
+        try await first.close()
+
+        let reopened = try AppServices(root: root)
+        let retry = try await reopened.saveNote("lighthouse route", draftID: draft)
+        #expect(retry == recorded)
+        let library = try await reopened.library()
+        #expect(library.entries.map(\.id) == [recorded])
+        await #expect(throws: AppServices.Error.staleEvidence) {
+            try await reopened.saveNote("different text", draftID: draft)
+        }
+        try await reopened.close()
     }
 }

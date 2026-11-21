@@ -1,6 +1,6 @@
 # Memoed for iOS
 
-Memoed stores a new note or a selected text reference on this device. A search returns current excerpts from the protected store. Open the original before using a result in Preparation. A correction keeps the original and removes the previous revision from current search and preparation.
+Memoed stores a new note or a selected text reference on this device. A search returns current excerpts from the protected store. Open the original before using a result in Preparation. A correction keeps the original and removes the previous revision from current search and preparation. Clear a search to return to the library and choose Show older memories to open earlier entries.
 
 ## Build for an iOS simulator
 
