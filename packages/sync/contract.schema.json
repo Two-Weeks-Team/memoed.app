@@ -1,0 +1,587 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.local/contracts/selected-sync-v1",
+  "title": "Selected Sync receiver request and decision",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/decision"
+    }
+  ],
+  "$defs": {
+    "opaque": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "scopeId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "senderDeviceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "recipientDeviceId": {
+          "$ref": "#/$defs/opaque"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "scopeId",
+        "senderDeviceId",
+        "recipientDeviceId"
+      ],
+      "additionalProperties": false
+    },
+    "version": {
+      "type": "object",
+      "properties": {
+        "rowRevision": {
+          "$ref": "#/$defs/positive"
+        },
+        "contentRevision": {
+          "$ref": "#/$defs/positive"
+        },
+        "sourceEpoch": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "rowRevision",
+        "contentRevision",
+        "sourceEpoch"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "required": [
+        "sourceId",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "originalPhase": {
+      "enum": [
+        "unselected",
+        "pending",
+        "uploaded",
+        "active",
+        "purging",
+        "removed"
+      ]
+    },
+    "commit": {
+      "type": "object",
+      "properties": {
+        "receiptId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "sequence": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "receiptId",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "publication": {
+      "type": "object",
+      "properties": {
+        "receiptId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "sequence": {
+          "$ref": "#/$defs/positive"
+        },
+        "consentEpoch": {
+          "$ref": "#/$defs/positive"
+        },
+        "payloadJson": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 262144
+        }
+      },
+      "required": [
+        "receiptId",
+        "sequence",
+        "consentEpoch",
+        "payloadJson"
+      ],
+      "additionalProperties": false
+    },
+    "sourceAuthority": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "hidden",
+            "access_revoked",
+            "deleted"
+          ]
+        },
+        "excerptAllowed": {
+          "type": "boolean"
+        },
+        "original": {
+          "$ref": "#/$defs/originalPhase"
+        }
+      },
+      "required": [
+        "source",
+        "status",
+        "excerptAllowed",
+        "original"
+      ],
+      "additionalProperties": false
+    },
+    "authority": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "sequence": {
+          "$ref": "#/$defs/positive"
+        },
+        "observedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "consentEpoch": {
+          "$ref": "#/$defs/positive"
+        },
+        "payloadSha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "sync": {
+          "type": "boolean"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/commit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/sourceAuthority"
+          }
+        }
+      },
+      "required": [
+        "scope",
+        "sequence",
+        "observedAtMs",
+        "consentEpoch",
+        "payloadSha256",
+        "sync",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "watermark": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "sequence": {
+          "$ref": "#/$defs/positive"
+        },
+        "snapshotSha256": {
+          "$ref": "#/$defs/hash"
+        }
+      },
+      "required": [
+        "scope",
+        "sequence",
+        "snapshotSha256"
+      ],
+      "additionalProperties": false
+    },
+    "applyReceipt": {
+      "type": "object",
+      "properties": {
+        "authorityWatermark": {
+          "$ref": "#/$defs/watermark"
+        },
+        "projectionSha256": {
+          "$ref": "#/$defs/hash"
+        }
+      },
+      "required": [
+        "authorityWatermark",
+        "projectionSha256"
+      ],
+      "additionalProperties": false
+    },
+    "range": {
+      "type": "object",
+      "properties": {
+        "startByte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32768
+        },
+        "endByte": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        }
+      },
+      "required": [
+        "startByte",
+        "endByte"
+      ],
+      "additionalProperties": false
+    },
+    "collection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/opaque"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "excerpt": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 33088
+        },
+        "bodySha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "originalSha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "originalRange": {
+          "$ref": "#/$defs/range"
+        },
+        "redactions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "userCorrected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "body",
+        "bodySha256",
+        "originalSha256",
+        "originalRange",
+        "redactions",
+        "userCorrected"
+      ],
+      "additionalProperties": false
+    },
+    "preparedOriginal": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 104857600
+        },
+        "mime": {
+          "enum": [
+            "text/plain",
+            "application/pdf",
+            "application/json",
+            "image/png",
+            "image/jpeg",
+            "audio/wav",
+            "audio/mp4",
+            "video/mp4"
+          ]
+        },
+        "metadataPolicy": {
+          "const": "memoed-export@1"
+        }
+      },
+      "required": [
+        "sha256",
+        "bytes",
+        "mime",
+        "metadataPolicy"
+      ],
+      "additionalProperties": false
+    },
+    "original": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "availability": {
+          "enum": [
+            "origin_missing",
+            "pending",
+            "local"
+          ]
+        },
+        "prepared": {
+          "$ref": "#/$defs/preparedOriginal"
+        }
+      },
+      "required": [
+        "sourceId",
+        "availability"
+      ],
+      "additionalProperties": false
+    },
+    "applyPlan": {
+      "type": "object",
+      "properties": {
+        "authorityWatermark": {
+          "$ref": "#/$defs/watermark"
+        },
+        "receipt": {
+          "$ref": "#/$defs/applyReceipt"
+        },
+        "collections": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/collection"
+          }
+        },
+        "excerpts": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/excerpt"
+          }
+        },
+        "originals": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/original"
+          }
+        }
+      },
+      "required": [
+        "authorityWatermark",
+        "receipt",
+        "collections",
+        "excerpts",
+        "originals"
+      ],
+      "additionalProperties": false
+    },
+    "receiveInput": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "nowMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "connectedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "authority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/authority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/publication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "watermark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/watermark"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/applyReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "scope",
+        "nowMs",
+        "connectedAtMs"
+      ],
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "operation": {
+          "const": "source_sync_receive"
+        },
+        "input": {
+          "$ref": "#/$defs/receiveInput"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "operation",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "offline",
+            "refreshing_authority",
+            "awaiting_publication",
+            "apply_required",
+            "unavailable",
+            "current"
+          ]
+        },
+        "verifiedAtMs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedWatermark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/watermark"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/applyPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "verifiedAtMs",
+        "observedWatermark",
+        "plan"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
