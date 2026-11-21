@@ -238,14 +238,16 @@ final class MemoryModel {
         do {
             let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
             guard let id else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
-            let values = try url.resourceValues(forKeys: [.creationDateKey])
             let audio = try CaptureCoordinator.readMedia(url)
+            let recordedAt = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
             guard let player = try? AVAudioPlayer(data: audio), player.duration > 0 else {
                 throw CaptureCoordinator.CaptureError.unsupportedMedia
             }
             _ = try await services.saveMedia(audio, kind: .audio, ownRecording: true, captureID: id,
-                                             recordedAt: values.creationDate, stagedGeneration: generation)
-        } catch CaptureCoordinator.CaptureError.unsupportedMedia, CaptureCoordinator.CaptureError.tooLarge {
+                                             recordedAt: recordedAt, stagedGeneration: generation)
+        } catch CaptureCoordinator.CaptureError.unsupportedMedia,
+                CaptureCoordinator.CaptureError.tooLarge,
+                StoreError.staleGeneration {
             message = "This temporary recording could not be used. Discard it to record again."
             return
         } catch {
