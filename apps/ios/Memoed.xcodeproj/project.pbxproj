@@ -1,0 +1,620 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1226E44F40AFCC51996E78E7 /* MemoedNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56BC13ADAD917AF5A2F995BC /* MemoedNative.swift */; };
+		1E7E5498EE4230C9DD72B03C /* CorrectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AC924E8528B73A93F6945D5 /* CorrectionView.swift */; };
+		21BC27FB7BFEC0BF5C788139 /* FirstValueJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5891A0F0E229155B67E8B221 /* FirstValueJourneyTests.swift */; };
+		2C9E079DBDF5B48DA97459F3 /* FirstValueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */; };
+		2CFF4EF9064C7AB12DB1BF9F /* StoreRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FBDC345A80390DDB30CC33 /* StoreRuntime.swift */; };
+		381594548877F81562EBCC87 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 8A3A0A7DA3B35323D844F191 /* InfoPlist.strings */; };
+		7E275BF45DAB9E014AA08511 /* MemoedRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 827873BE63DFBE42591D1E99 /* MemoedRuntime.swift */; };
+		898686B30DD59CB6183FD08D /* MemoedFirebase in Frameworks */ = {isa = PBXBuildFile; productRef = 7AFFBB2095C24734286A31D7 /* MemoedFirebase */; };
+		A6C7F7864136939328942610 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7675947594BB201891EE0FB /* AppServices.swift */; };
+		B6F8E7A8570C594E52A86FEC /* OriginalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D7356584E8C22D528904CE8 /* OriginalView.swift */; };
+		CB8C3B31D7D903DFBC461F87 /* PreparationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */; };
+		D2BAC0020D33660B1DD95D1A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 52E90511545E1B8AAC8A4F44 /* Localizable.xcstrings */; };
+		D696A75A688C070F7965298E /* MemoedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */; };
+		D9CB1D1DE498DA7AF9C735F4 /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02902081FBA06F1CFC2FC59E /* MemoryView.swift */; };
+		F08141EBF39AC4B6DCF1F173 /* MemoedStore in Frameworks */ = {isa = PBXBuildFile; productRef = BC21ABC6916A98627B47509A /* MemoedStore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		225F02A4C149C3A256BAD71B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B906CAC449E0D8A31D23BC24 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E04E2D20F50CA0CED3CF0E25;
+			remoteInfo = Memoed;
+		};
+		3F4359F7405BD9D502FEE17E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B906CAC449E0D8A31D23BC24 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E04E2D20F50CA0CED3CF0E25;
+			remoteInfo = Memoed;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		02902081FBA06F1CFC2FC59E /* MemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryView.swift; sourceTree = "<group>"; };
+		0A6491082DB8AB30F9C5FC86 /* MemoedUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MemoedUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		0D7356584E8C22D528904CE8 /* OriginalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalView.swift; sourceTree = "<group>"; };
+		1881D9D2C64E93E517F1F30C /* sdk */ = {isa = PBXFileReference; lastKnownFileType = folder; name = sdk; path = ../../adapters/swift/sdk; sourceTree = SOURCE_ROOT; };
+		52E90511545E1B8AAC8A4F44 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		56BC13ADAD917AF5A2F995BC /* MemoedNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoedNative.swift; sourceTree = "<group>"; };
+		5891A0F0E229155B67E8B221 /* FirstValueJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstValueJourneyTests.swift; sourceTree = "<group>"; };
+		62DEFA10CB89B47D2DFD13B5 /* MemoedTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MemoedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6A7AD298BF8082DBFB198593 /* store */ = {isa = PBXFileReference; lastKnownFileType = folder; name = store; path = ../../adapters/swift/store; sourceTree = SOURCE_ROOT; };
+		827873BE63DFBE42591D1E99 /* MemoedRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoedRuntime.swift; sourceTree = "<group>"; };
+		8AC924E8528B73A93F6945D5 /* CorrectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionView.swift; sourceTree = "<group>"; };
+		9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreparationView.swift; sourceTree = "<group>"; };
+		A7675947594BB201891EE0FB /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
+		AC69F23E507231727607B987 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		D5FBDC345A80390DDB30CC33 /* StoreRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreRuntime.swift; sourceTree = "<group>"; };
+		DF2AB0C82DD1BABD24685827 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		E082B1863CEBB8B0AF507D72 /* Memoed.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Memoed.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstValueTests.swift; sourceTree = "<group>"; };
+		EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoedApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C87CB1A8F3D171480E2F493A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F08141EBF39AC4B6DCF1F173 /* MemoedStore in Frameworks */,
+				898686B30DD59CB6183FD08D /* MemoedFirebase in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3A3CA948A483F2FAAE60E4C6 = {
+			isa = PBXGroup;
+			children = (
+				3C1CDD0BE679A6D4BFA9615A /* Memoed */,
+				94EE419EBF4CB6F4E6E3D08F /* MemoedTests */,
+				6D259B66BB3E1142C054B88C /* MemoedUITests */,
+				D4E27A6F8806C499962A1E24 /* Packages */,
+				67A27E0BA031935F61E879CD /* swift */,
+				AFA9CC0A43E9DE69E286C1AF /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3C1CDD0BE679A6D4BFA9615A /* Memoed */ = {
+			isa = PBXGroup;
+			children = (
+				A7675947594BB201891EE0FB /* AppServices.swift */,
+				8AC924E8528B73A93F6945D5 /* CorrectionView.swift */,
+				8A3A0A7DA3B35323D844F191 /* InfoPlist.strings */,
+				52E90511545E1B8AAC8A4F44 /* Localizable.xcstrings */,
+				EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */,
+				02902081FBA06F1CFC2FC59E /* MemoryView.swift */,
+				0D7356584E8C22D528904CE8 /* OriginalView.swift */,
+				9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */,
+			);
+			path = Memoed;
+			sourceTree = "<group>";
+		};
+		67A27E0BA031935F61E879CD /* swift */ = {
+			isa = PBXGroup;
+			children = (
+				56BC13ADAD917AF5A2F995BC /* MemoedNative.swift */,
+				827873BE63DFBE42591D1E99 /* MemoedRuntime.swift */,
+				D5FBDC345A80390DDB30CC33 /* StoreRuntime.swift */,
+			);
+			name = swift;
+			path = ../../adapters/swift;
+			sourceTree = "<group>";
+		};
+		6D259B66BB3E1142C054B88C /* MemoedUITests */ = {
+			isa = PBXGroup;
+			children = (
+				5891A0F0E229155B67E8B221 /* FirstValueJourneyTests.swift */,
+			);
+			path = MemoedUITests;
+			sourceTree = "<group>";
+		};
+		94EE419EBF4CB6F4E6E3D08F /* MemoedTests */ = {
+			isa = PBXGroup;
+			children = (
+				E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */,
+			);
+			path = MemoedTests;
+			sourceTree = "<group>";
+		};
+		AFA9CC0A43E9DE69E286C1AF /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E082B1863CEBB8B0AF507D72 /* Memoed.app */,
+				62DEFA10CB89B47D2DFD13B5 /* MemoedTests.xctest */,
+				0A6491082DB8AB30F9C5FC86 /* MemoedUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D4E27A6F8806C499962A1E24 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				1881D9D2C64E93E517F1F30C /* sdk */,
+				6A7AD298BF8082DBFB198593 /* store */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1DCE714CA3C8512D50EE4C3B /* MemoedTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2B1ADEBA5FCF195C7D19C797 /* Build configuration list for PBXNativeTarget "MemoedTests" */;
+			buildPhases = (
+				754D9FFE5876B5691D8DCF86 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				9F8B7A7775D30FCAA6ABE4B0 /* PBXTargetDependency */,
+			);
+			name = MemoedTests;
+			packageProductDependencies = (
+			);
+			productName = MemoedTests;
+			productReference = 62DEFA10CB89B47D2DFD13B5 /* MemoedTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		25B120C4C30702B1D34871C7 /* MemoedUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BDF8E66D490CAAD3339081B3 /* Build configuration list for PBXNativeTarget "MemoedUITests" */;
+			buildPhases = (
+				CAFEF59AF7B54D83CB5683CF /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				03D97FF7274A698A32A94925 /* PBXTargetDependency */,
+			);
+			name = MemoedUITests;
+			packageProductDependencies = (
+			);
+			productName = MemoedUITests;
+			productReference = 0A6491082DB8AB30F9C5FC86 /* MemoedUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		E04E2D20F50CA0CED3CF0E25 /* Memoed */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0E43E49357147BC16B7E92A2 /* Build configuration list for PBXNativeTarget "Memoed" */;
+			buildPhases = (
+				A69D02C1BB8FDE6E631291E6 /* Sources */,
+				390BBD2D780F825DA07E25DA /* Resources */,
+				C87CB1A8F3D171480E2F493A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Memoed;
+			packageProductDependencies = (
+				BC21ABC6916A98627B47509A /* MemoedStore */,
+				7AFFBB2095C24734286A31D7 /* MemoedFirebase */,
+			);
+			productName = Memoed;
+			productReference = E082B1863CEBB8B0AF507D72 /* Memoed.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B906CAC449E0D8A31D23BC24 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					25B120C4C30702B1D34871C7 = {
+						TestTargetID = E04E2D20F50CA0CED3CF0E25;
+					};
+				};
+			};
+			buildConfigurationList = B4E9F5236B8EA3412B614897 /* Build configuration list for PBXProject "Memoed" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+				ko,
+			);
+			mainGroup = 3A3CA948A483F2FAAE60E4C6;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E2CE5469474FE87B920CF661 /* XCLocalSwiftPackageReference "../../adapters/swift/sdk" */,
+				1259A70C3779D3E59C1C432B /* XCLocalSwiftPackageReference "../../adapters/swift/store" */,
+			);
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E04E2D20F50CA0CED3CF0E25 /* Memoed */,
+				1DCE714CA3C8512D50EE4C3B /* MemoedTests */,
+				25B120C4C30702B1D34871C7 /* MemoedUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		390BBD2D780F825DA07E25DA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				381594548877F81562EBCC87 /* InfoPlist.strings in Resources */,
+				D2BAC0020D33660B1DD95D1A /* Localizable.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		754D9FFE5876B5691D8DCF86 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2C9E079DBDF5B48DA97459F3 /* FirstValueTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A69D02C1BB8FDE6E631291E6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A6C7F7864136939328942610 /* AppServices.swift in Sources */,
+				1E7E5498EE4230C9DD72B03C /* CorrectionView.swift in Sources */,
+				D696A75A688C070F7965298E /* MemoedApp.swift in Sources */,
+				1226E44F40AFCC51996E78E7 /* MemoedNative.swift in Sources */,
+				7E275BF45DAB9E014AA08511 /* MemoedRuntime.swift in Sources */,
+				D9CB1D1DE498DA7AF9C735F4 /* MemoryView.swift in Sources */,
+				B6F8E7A8570C594E52A86FEC /* OriginalView.swift in Sources */,
+				CB8C3B31D7D903DFBC461F87 /* PreparationView.swift in Sources */,
+				2CFF4EF9064C7AB12DB1BF9F /* StoreRuntime.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAFEF59AF7B54D83CB5683CF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				21BC27FB7BFEC0BF5C788139 /* FirstValueJourneyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		03D97FF7274A698A32A94925 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E04E2D20F50CA0CED3CF0E25 /* Memoed */;
+			targetProxy = 225F02A4C149C3A256BAD71B /* PBXContainerItemProxy */;
+		};
+		9F8B7A7775D30FCAA6ABE4B0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E04E2D20F50CA0CED3CF0E25 /* Memoed */;
+			targetProxy = 3F4359F7405BD9D502FEE17E /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXVariantGroup section */
+		8A3A0A7DA3B35323D844F191 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				AC69F23E507231727607B987 /* en */,
+				DF2AB0C82DD1BABD24685827 /* ko */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin XCBuildConfiguration section */
+		287F1F21E1957CF5ED32D2F6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		3957989E5FE15685B6CF92C4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Memoed/Memoed.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Memoed/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"MEMOED_RUST_TARGET[sdk=iphoneos*]" = "aarch64-apple-ios";
+				"MEMOED_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
+				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-01/rust/$(MEMOED_RUST_TARGET)/debug/libmemoed_native.a\"";
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		60C50042C67DD3BBB603616B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.tests;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Memoed.app/Memoed";
+			};
+			name = Release;
+		};
+		64E03895BA7EE7AD0446E00E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Memoed;
+			};
+			name = Release;
+		};
+		8975D7540450D647F202C1E9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.tests;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Memoed.app/Memoed";
+			};
+			name = Debug;
+		};
+		8C2FC752BAD69222B92AABF7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Memoed/Memoed.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Memoed/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"MEMOED_RUST_TARGET[sdk=iphoneos*]" = "aarch64-apple-ios";
+				"MEMOED_RUST_TARGET[sdk=iphonesimulator*]" = "aarch64-apple-ios-sim";
+				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-01/rust/$(MEMOED_RUST_TARGET)/debug/libmemoed_native.a\"";
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent;
+				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		EBB924CEF01DC50F06B18595 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Memoed;
+			};
+			name = Debug;
+		};
+		FCD909F285B1680E71CB8E51 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0E43E49357147BC16B7E92A2 /* Build configuration list for PBXNativeTarget "Memoed" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8C2FC752BAD69222B92AABF7 /* Debug */,
+				3957989E5FE15685B6CF92C4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		2B1ADEBA5FCF195C7D19C797 /* Build configuration list for PBXNativeTarget "MemoedTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8975D7540450D647F202C1E9 /* Debug */,
+				60C50042C67DD3BBB603616B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B4E9F5236B8EA3412B614897 /* Build configuration list for PBXProject "Memoed" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				287F1F21E1957CF5ED32D2F6 /* Debug */,
+				FCD909F285B1680E71CB8E51 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BDF8E66D490CAAD3339081B3 /* Build configuration list for PBXNativeTarget "MemoedUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EBB924CEF01DC50F06B18595 /* Debug */,
+				64E03895BA7EE7AD0446E00E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		1259A70C3779D3E59C1C432B /* XCLocalSwiftPackageReference "../../adapters/swift/store" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../adapters/swift/store;
+		};
+		E2CE5469474FE87B920CF661 /* XCLocalSwiftPackageReference "../../adapters/swift/sdk" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../adapters/swift/sdk;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7AFFBB2095C24734286A31D7 /* MemoedFirebase */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MemoedFirebase;
+		};
+		BC21ABC6916A98627B47509A /* MemoedStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MemoedStore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B906CAC449E0D8A31D23BC24 /* Project object */;
+}

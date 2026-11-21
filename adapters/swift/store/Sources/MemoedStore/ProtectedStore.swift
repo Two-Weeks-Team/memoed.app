@@ -677,6 +677,90 @@ public final class ProtectedStore: @unchecked Sendable {
             }
         }
     }
+    public struct LocalSourceCursor: Sendable {
+        fileprivate let recordedAtMs: Int64
+        fileprivate let sourceID: String
+        fileprivate let generation: Int64
+    }
+
+    /// A page of current owner-local Sources, including originals awaiting analysis.
+    public func localSourceWindow(after cursor: LocalSourceCursor? = nil) throws
+        -> (ids: [String], generation: Int64, next: LocalSourceCursor?) {
+        try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            if let cursor { try checkGeneration(cursor.generation) }
+            let current: [(id: String, time: Int64)] = try rows("SELECT id FROM records WHERE kind='source'").compactMap { item in
+                let id = try text(item[0])
+                guard try tombstoneLocked(id) == nil, let source = try sourceMetadataLocked(id),
+                      source.row.generation == generation, source.value["isSample"] as? Bool == false,
+                      source.value["origin"] as? String != "shared",
+                      ["active", "origin_missing"].contains(source.value["status"] as? String ?? "") else { return nil }
+                let time = try integer(source.value["recordedAtMs"], zero: true)
+                if let cursor, time > cursor.recordedAtMs || (time == cursor.recordedAtMs && id <= cursor.sourceID) {
+                    return nil
+                }
+                return (id, time)
+            }
+            let ordered = current.sorted { left, right in
+                if left.time == right.time { return left.id < right.id }
+                return left.time > right.time
+            }
+            let page = ordered.prefix(128)
+            let next = ordered.count > page.count ? page.last.map {
+                LocalSourceCursor(recordedAtMs: $0.time, sourceID: $0.id, generation: generation)
+            } : nil
+            return (page.map(\.id), generation, next)
+        }
+    }
+
+    /// Reveal a selected personal original only while its library row is current.
+    public func localLibraryOriginal(sourceID: String, generation: Int64, expectedVersion: Data) throws -> Data {
+        try opaque(sourceID)
+        let expected = try json(expectedVersion)
+        return try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard try tombstoneLocked(sourceID) == nil, let metadata = try sourceMetadataLocked(sourceID),
+                  metadata.row.generation == generation, metadata.value["status"] as? String == "active",
+                  metadata.value["isSample"] as? Bool == false, metadata.value["origin"] as? String != "shared",
+                  same(version(metadata.value), expected) else { throw StoreError.conflict }
+            return try originalLocked(sourceID, source: metadata.value, generation: generation)
+        }
+    }
+
+    /// Persist the explicit selection and its exact revision. The body remains in the Source.
+    public func recordLocalPreparation(sourceID: String, generation: Int64, expectedVersion: Data) throws {
+        try opaque(sourceID)
+        let expected = try json(expectedVersion)
+        try write(reserving: 1) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let source = try searchableSourceLocked(sourceID),
+                  source["status"] as? String == "active",
+                  same(version(source), expected) else { throw StoreError.conflict }
+            let revision = try integer(expected["rowRevision"])
+            try put("local_preparation", sourceID, source: sourceID, revision: revision, payload: bytes(expected))
+        }
+    }
+
+    public func localPreparationSources() throws -> [Data] {
+        try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            return try rows("SELECT id FROM records WHERE kind='local_preparation' ORDER BY id").compactMap { item in
+                let id = try text(item[0])
+                guard let saved = try stored("local_preparation", id) else { return nil }
+                guard saved.source == id, saved.generation == generation else { throw StoreError.authentication }
+                let expected = try json(unseal(saved))
+                guard saved.revision == (try integer(expected["rowRevision"])) else { throw StoreError.authentication }
+                guard let source = try searchableSourceLocked(id), source["status"] as? String == "active",
+                      same(version(source), expected) else { return nil }
+                return try bytes(source)
+            }
+        }
+    }
+
     func withSearchSnapshot<T>(scope: [String], _ evaluate: ([Object], [Object], Int64) throws -> T) throws -> T {
         try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
