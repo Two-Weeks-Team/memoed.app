@@ -12,6 +12,7 @@ const signedFields = [
   ...identityFields, ...digestFields, ...integerFields, 'origin', 'context', 'companionOrigin',
   'kind', 'requestedMode', 'nonce',
 ].sort();
+const optionalDigestFields = ['queryDigest', 'mediaSha256'];
 const modes = new Set(['only_on_device', 'only_in_cloud', 'prefer_on_device', 'prefer_in_cloud']);
 const signatureAlgorithm = { name: 'ECDSA', hash: 'SHA-256' };
 
@@ -41,7 +42,9 @@ function serializedRequester(origin, context) {
 }
 
 export function validSignedFields(value) {
-  return exact(value, signedFields) && value.version === 2
+  const optional = optionalDigestFields.filter((name) => value && Object.hasOwn(value, name));
+  return exact(value, [...signedFields, ...optional]) && value.version === 2
+    && optional.every((name) => digest(value[name]))
     && identityFields.every((name) => token(value[name], name === 'effectId' || name === 'reservationId' ? 149 : 128))
     && digestFields.every((name) => digest(value[name])) && integerFields.every((name) => integer(value[name]))
     && value.leaseGeneration > 0 && value.sourceRevision > 0
@@ -61,7 +64,8 @@ function keyIs(key, type, usage) {
 }
 
 export function capabilityBytes(value) {
-  return new TextEncoder().encode(JSON.stringify(Object.fromEntries(signedFields.map((name) => [name, value[name]]))));
+  const fields = [...signedFields, ...optionalDigestFields].sort();
+  return new TextEncoder().encode(JSON.stringify(Object.fromEntries(fields.map((name) => [name, value[name]]))));
 }
 
 function base64url(value) {

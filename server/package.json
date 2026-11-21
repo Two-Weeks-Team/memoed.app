@@ -21,6 +21,6 @@
   },
   "scripts": {
     "test": "node --test tests/authority.test.mjs",
-    "test:emulator": "firebase --non-interactive --project demo-memoed-authority emulators:exec --only firestore,auth \"node --test --test-timeout=30000 tests/authority.emulator.test.mjs tests/relay.test.mjs tests/provisioning.test.mjs tests/relay-http.test.mjs\""
+    "test:emulator": "firebase --non-interactive --project demo-memoed-authority emulators:exec --only firestore,auth \"node --test --test-timeout=30000 tests/authority.emulator.test.mjs tests/relay.test.mjs tests/provisioning.test.mjs tests/relay-http.test.mjs tests/core-integration.test.mjs\""
   }
 }

@@ -55,6 +55,8 @@ export interface ServerCapability extends CapabilityFields {
   modelProfileId: string;
   modelConfigDigest: string;
   modelProfileSha256: string;
+  queryDigest?: string;
+  mediaSha256?: string;
   issuedAtMs: number;
   leaseGeneration: number;
 }
@@ -199,7 +201,21 @@ export function createServerCapabilityVerifier({ subject, keys }: {
         || capability.modelConfigDigest !== effect?.request?.modelProfile?.configDigest) return 'binding_mismatch';
       const authorizationId = effect.kind === 'measure_input' ? effect.id : effect.reservationReceipt;
       if (capability.authorizationId !== authorizationId) return 'binding_mismatch';
-      if (await sha256Hex(canonicalJson(effect.request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
+      const request = effect.request;
+      if (await sha256Hex(canonicalJson(request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
+      if ((request.media ? await sha256Hex(canonicalJson(request.media)) : undefined) !== capability.mediaSha256
+        || request.queryDigest !== capability.queryDigest) return 'binding_mismatch';
+      if (capability.queryDigest !== undefined) {
+        let query;
+        try {
+          const prompt = request.payload.content.prompt;
+          const marker = '\nUNTRUSTED_INPUT_JSON:\n';
+          const boundary = prompt.lastIndexOf(marker);
+          if (boundary === -1) return 'binding_mismatch';
+          query = JSON.parse(prompt.slice(boundary + marker.length)).query;
+        } catch { return 'binding_mismatch'; }
+        if (typeof query !== 'string' || await sha256Hex(query) !== capability.queryDigest) return 'binding_mismatch';
+      }
       return verifyEffectBinding(capability, effect, nowMs);
     },
     async verifyCancel(message, sender, nowMs) {

@@ -301,6 +301,10 @@ pub enum RuntimeEvent {
         receipt_id: String,
         records: Vec<Record>,
     },
+    PttQueryEdited {
+        effect_id: String,
+        query: String,
+    },
     AuthorityRefreshed {
         effect_id: String,
     },
@@ -371,6 +375,9 @@ pub enum SdkFailure {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunState {
     pub spec: RunSpec,
+    /// The current PTT query leaves the original run request and ASR record intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ptt_query: Option<String>,
     pub revision: u64,
     pub last_now_ms: u64,
     pub status: RunStatus,
@@ -487,6 +494,8 @@ pub struct RequestIdentity {
     pub media: Option<MediaInputs>,
     pub reservation_id: String,
     pub payload: BoundPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_digest: Option<String>,
     pub envelope: InputEnvelope,
     #[serde(default, skip_serializing_if = "is_false")]
     pub local_api_unavailable: bool,
@@ -535,6 +544,8 @@ pub struct ReservationIntent {
     pub model_config_digest: String,
     pub transport_id: String,
     pub payload_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_digest: Option<String>,
     pub media_sha256: Option<String>,
     pub deadline_ms: u64,
     pub envelope: InputEnvelope,
@@ -624,6 +635,8 @@ pub struct TraceRequest {
     pub model_profile_id: String,
     pub model_config_digest: String,
     pub payload_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_digest: Option<String>,
     pub dispatched_at_ms: u64,
     pub deadline_ms: u64,
     pub media: Option<MediaInputs>,
@@ -651,6 +664,7 @@ impl From<&RequestIdentity> for TraceRequest {
             model_profile_id: r.model_profile.id.clone(),
             model_config_digest: r.model_profile.config_digest.clone(),
             payload_sha256: r.payload.sha256.clone(),
+            query_digest: r.query_digest.clone(),
             dispatched_at_ms: r.dispatched_at_ms,
             deadline_ms: r.deadline_ms,
             media: r.media.clone(),

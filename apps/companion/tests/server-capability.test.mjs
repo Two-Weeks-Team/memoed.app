@@ -85,6 +85,38 @@ test('the actual Core measurement is verified with the provisioning pair and ECD
   assert.equal(await verifier.verify({ effect, capability }, sender, 1200), 'capability_forged');
 });
 
+test('signed PTT query binding checks the digest of the prompt sent to the SDK', async () => {
+  const effect = coreEffect();
+  const content = effect.request.payload.content;
+  const query = 'An edited PTT question.';
+  const marker = '\nUNTRUSTED_INPUT_JSON:\n';
+  content.prompt = 'Plan the request.' + marker + JSON.stringify({ query });
+  effect.request.payload.sha256 = await sha256Hex(canonicalJson(content));
+  effect.request.queryDigest = await sha256Hex(query);
+
+  const verifier = createServerCapabilityVerifier({ subject, keys: new Map([['signer-a', keys.publicKey]]) });
+  const capability = await signServerCapability(keys.privateKey, { ...await fields(effect), queryDigest: effect.request.queryDigest });
+  assert.equal(await verifier.verify({ effect, capability }, sender, 1200), null);
+
+  content.prompt = 'Plan the request.' + marker + JSON.stringify({ query: 'A different question.' });
+  effect.request.payload.sha256 = await sha256Hex(canonicalJson(content));
+  const inconsistent = await signServerCapability(keys.privateKey, { ...await fields(effect), queryDigest: effect.request.queryDigest });
+  assert.equal(await verifier.verify({ effect, capability: inconsistent }, sender, 1200), 'binding_mismatch');
+});
+
+test('signed media binding checks the manifest in the effect', async () => {
+  const effect = coreEffect();
+  effect.request.media = { contextRef: 'audio-fixture', acquisitionStartMs: 0, acquisitionEndMs: 1000 };
+  const mediaSha256 = await sha256Hex(canonicalJson(effect.request.media));
+  const verifier = createServerCapabilityVerifier({ subject, keys: new Map([['signer-a', keys.publicKey]]) });
+  const capability = await signServerCapability(keys.privateKey, { ...await fields(effect), mediaSha256 });
+  assert.equal(await verifier.verify({ effect, capability }, sender, 1200), null);
+
+  effect.request.media.acquisitionEndMs = 2000;
+  const inconsistent = await signServerCapability(keys.privateKey, { ...await fields(effect), mediaSha256 });
+  assert.equal(await verifier.verify({ effect, capability: inconsistent }, sender, 1200), 'binding_mismatch');
+});
+
 test('the same effect still accepts an independently verified local capability', async () => {
   const effect = coreEffect();
   const { workspaceId, requesterId, requesterSessionId, companionSessionId, companionOrigin, keyId, authorizationId,

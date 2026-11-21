@@ -81,6 +81,7 @@
         "sourceRevision": { "$ref": "#/$defs/counter" },
         "serverSequence": { "$ref": "#/$defs/counter" },
         "policyDigest": { "$ref": "#/$defs/digest" },
+        "queryDigest": { "$ref": "#/$defs/digest" },
         "payloadSha256": { "$ref": "#/$defs/digest" },
         "deadlineMs": { "$ref": "#/$defs/counter" }
       },
@@ -94,6 +95,7 @@
         "sourceVersions": { "type": "array", "items": { "$ref": "#/$defs/source_version" } },
         "coreReservationId": { "$ref": "#/$defs/effect_id" },
         "policyId": { "$ref": "#/$defs/id" },
+        "mediaSha256": { "$ref": "#/$defs/digest" },
         "capture": { "$ref": "#/$defs/capture_input" },
         "attempts": { "type": "integer", "minimum": 1, "maximum": 14 },
         "cloudAttempts": { "type": "integer", "minimum": 0, "maximum": 14 },
