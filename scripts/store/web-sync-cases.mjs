@@ -206,6 +206,34 @@ async function syncFences({ownerId, scope, active, publication, original}) {
     }
   });
 
+
+  await test('a partial backup cannot pair an older protected projection with the current receipt', async ({database, receive, request}) => {
+    check((await receive(request)).state === 'current', 'setup did not publish');
+    const backup = (await recordsFor(database)).find(row => row.kind === 'sync_projection');
+    check(backup, 'backup fixture did not find a projection');
+    const newer = structuredClone(active);
+    newer.sequence = 5;
+    newer.sources[0].original = 'purging';
+    check((await receive({...request, authority: newer})).state === 'current', 'updated projection unavailable');
+
+    const connection = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(database);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const restore = connection.transaction('records', 'readwrite');
+        restore.oncomplete = resolve;
+        restore.onabort = () => reject(restore.error);
+        restore.objectStore('records').put(backup, [backup.ownerId, backup.kind, backup.id]);
+      });
+    } finally {
+      connection.close();
+    }
+    await rejects(() => receive({...request, authority: newer, sourceId: undefined}), 'SYNC_STORE_BINDING_FAILED');
+  });
+
   return {passed: results.filter(result => result.passed).length,
     failed: results.filter(result => !result.passed).length, cases: results};
 }

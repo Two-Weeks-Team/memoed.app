@@ -282,9 +282,22 @@ class ProtectedStore {
    assert(!await this.#tombstone(id), 'SYNC_SCOPE_REMOVED');
    const workspaceId = await digest(utf8.encode(canonical(['sync', this.#owner, input.scope.workspaceId])));
    const memberId = source => digest(utf8.encode(canonical([id, source])));
-   const workspace = await this.#scoped('sync_workspace', workspaceId, workspaceId);
-   let saved = await this.#scoped('sync_state', id, id);
-   let projection = await this.#scoped('sync_projection', id, id);
+   const syncRow = async (kind, key) => {
+    const row = await this.#read(kind, key);
+    assert(!row || row.sourceId === key && row.generation === generation, 'SYNC_STORE_BINDING_FAILED');
+    return row;
+   };
+   const workspaceRow = await syncRow('sync_workspace', workspaceId);
+   const stateRow = await syncRow('sync_state', id);
+   const projectionRow = await syncRow('sync_projection', id);
+   const workspace = workspaceRow ? JSON.parse(decode.decode(workspaceRow.bytes)) : null;
+   let saved = stateRow ? JSON.parse(decode.decode(stateRow.bytes)) : null;
+   assert(!workspaceRow || workspace?.sequence === workspaceRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
+   assert(!stateRow || saved?.watermark?.sequence === stateRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
+   assert(!projectionRow || (saved?.receipt && projectionRow.rowRevision === stateRow.rowRevision &&
+    equal(saved.receipt.authorityWatermark, saved.watermark) &&
+    await digest(projectionRow.bytes) === saved.receipt.projectionSha256), 'SYNC_STORE_BINDING_FAILED');
+   let projection = projectionRow ? JSON.parse(decode.decode(projectionRow.bytes)) : null;
 
    const decide = publication => {
     const response = core({schemaVersion: 1, operation: 'source_sync_receive', input: {
