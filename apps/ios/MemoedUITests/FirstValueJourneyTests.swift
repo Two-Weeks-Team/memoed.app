@@ -140,6 +140,29 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testPurposePermissionsRemainIndependent() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MemoedUITestStore", UUID().uuidString, "-AppleLanguages", "(en)",
+            "-MemoedUITestPurpose", "YES",
+        ]
+        app.launch()
+        let run = app.buttons["purpose.fixture.run"]
+        XCTAssertTrue(run.waitForExistence(timeout: 12))
+        run.tap()
+        let matrix = app.staticTexts["purpose.fixture.matrix"]
+        XCTAssertTrue(matrix.waitForExistence(timeout: 12))
+        let rows = Set(matrix.label.split(separator: "\n").map(String.init))
+        XCTAssertEqual(rows, Set([
+            "000 → 000", "001 → 001", "010 → 010", "011 → 011",
+            "100 → 100", "101 → 101", "110 → 110", "111 → 111",
+        ]))
+        let protection = app.staticTexts["purpose.fixture.protection"]
+        bringOnscreen(protection, in: app)
+        XCTAssertEqual(protection.label, "Revocations: 3/3\nUnreviewed Share: blocked")
+    }
+
+    @MainActor
     func testKoreanEmptyStateAndNavigation() {
         let app = launch(language: "ko")
         XCTAssertTrue(app.staticTexts["첫 기억을 남겨 보세요"].waitForExistence(timeout: 12))

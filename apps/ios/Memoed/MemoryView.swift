@@ -11,6 +11,24 @@ struct MemoryView: View {
 
     var body: some View {
         List {
+            #if DEBUG
+            if model.purposeFixtureEnabled {
+                Section("Sync / Cloud AI / Share") {
+                    Button("Run purpose checks") { Task { await model.runPurposeFixture() } }
+                        .disabled(!model.ready || model.purposeFixtureRunning)
+                        .accessibilityIdentifier("purpose.fixture.run")
+                    if let report = model.purposeFixtureReport {
+                        Text(report.matrix).monospacedDigit()
+                            .accessibilityIdentifier("purpose.fixture.matrix")
+                        Text(report.protection)
+                            .accessibilityIdentifier("purpose.fixture.protection")
+                    } else if model.purposeFixtureFailed {
+                        Text("Purpose checks failed")
+                            .accessibilityIdentifier("purpose.fixture.error")
+                    }
+                }
+            }
+            #endif
             if importingMedia { ProgressView("Opening selected media") }
             if let message = model.message { Text(message).foregroundStyle(.secondary) }
             if model.capture.pending != nil {

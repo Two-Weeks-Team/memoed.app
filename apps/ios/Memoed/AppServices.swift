@@ -404,6 +404,15 @@ extension AppServices {
 extension AppServices {
     static let questionTextByteLimit = 1_024
 
+    private struct PurposePermissions: Sendable {
+        let sync: Bool
+        let cloudAi: Bool
+        let share: Bool
+
+        static let localOnly = Self(sync: false, cloudAi: false, share: false)
+        var fields: Object { ["sync": sync, "cloudAi": cloudAi, "share": share] }
+    }
+
     enum QuestionLocale: String, Sendable {
         case en, ko
 
@@ -459,14 +468,9 @@ extension AppServices {
 
         func authority() async throws -> Data {
             guard try store.generation() == generation else { throw StoreError.staleGeneration }
-            var value = AppServices.questionScope(key)
-            value.removeValue(forKey: "sources")
-            value["scopeDigest"] = value.removeValue(forKey: "digest")
-            value["ownerId"] = AppServices.ownerID
-            value["observedAtMs"] = AppServices.wallTime()
-            value["leaseGeneration"] = generation
-            value["deleted"] = false
-            return try AppServices.encode(value)
+            return try AppServices.encode(AppServices.questionAuthority(
+                key: key, generation: generation, observedAt: AppServices.wallTime(), permissions: .localOnly
+            ))
         }
 
         func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
@@ -485,12 +489,8 @@ extension AppServices {
         let key = UUID()
         let runID = UUID().uuidString
         let now = Self.wallTime()
-        var spec: Object = [
-            "runId": runID, "requestKey": key.uuidString, "ownerId": Self.ownerID,
-            "scope": Self.questionScope(key), "lease": ["generation": location.generation, "expiresAtMs": now + 90_000],
-            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
-            "inputRef": key.uuidString, "records": [],
-        ]
+        var spec = Self.questionSpec(key: key, runID: runID, generation: location.generation,
+                                     locale: locale, now: now, permissions: .localOnly)
         let kind: QuestionKind
         switch input {
         case .text(let text):
@@ -564,11 +564,36 @@ extension AppServices {
         return nil
     }
 
-    private static func questionScope(_ key: UUID) -> Object {
+    private static func questionSpec(key: UUID, runID: String, generation: Int64, locale: QuestionLocale,
+                                     now: Int64, permissions: PurposePermissions) -> Object {
         [
-            "digest": key.uuidString, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
-            "cloudAi": false, "sync": false, "share": false, "sourceVersions": [], "sources": [],
+            "runId": runID, "requestKey": key.uuidString, "ownerId": ownerID,
+            "scope": questionScope(key, permissions: permissions),
+            "lease": ["generation": generation, "expiresAtMs": now + 90_000],
+            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            "inputRef": key.uuidString, "records": [],
         ]
+    }
+
+    private static func questionScope(_ key: UUID, permissions: PurposePermissions) -> Object {
+        var scope: Object = [
+            "digest": key.uuidString, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
+            "sourceVersions": [], "sources": [],
+        ]
+        for (purpose, allowed) in permissions.fields { scope[purpose] = allowed }
+        return scope
+    }
+
+    private static func questionAuthority(key: UUID, generation: Int64, observedAt: Int64,
+                                          permissions: PurposePermissions) -> Object {
+        var value = questionScope(key, permissions: permissions)
+        value.removeValue(forKey: "sources")
+        value["scopeDigest"] = value.removeValue(forKey: "digest")
+        value["ownerId"] = ownerID
+        value["observedAtMs"] = observedAt
+        value["leaseGeneration"] = generation
+        value["deleted"] = false
+        return value
     }
 
     private func questionRuntime(key: UUID, runID: String, generation: Int64) throws -> MemoedRuntime {
@@ -614,3 +639,241 @@ extension AppServices {
         ] as Object)
     }
 }
+
+#if DEBUG
+extension AppServices {
+    struct PurposeFixtureReport: Sendable {
+        let matrix: String
+        let protection: String
+    }
+
+    private enum TransferPurpose: String {
+        case sync, share
+    }
+
+    private struct PlannedEffect {
+        let before: Object
+        let after: Object
+        let authority: Object
+
+        var effect: Object? { after["effect"] as? Object }
+    }
+
+    func runPurposeFixture() async throws -> PurposeFixtureReport {
+        let id = try await saveNote("Synthetic ferry boarding reference", purpose: .reference)
+        guard let evidence = try search("ferry").cards.first(where: { $0.sourceID == id }) else {
+            throw Error.missingOriginal
+        }
+        let source = try current(evidence)
+        let generation = try store.generation()
+        var rows: [String] = []
+        var revocations = 0
+        for mask in 0..<8 {
+            let permissions = PurposePermissions(sync: mask & 4 != 0, cloudAi: mask & 2 != 0, share: mask & 1 != 0)
+            let sync = try Self.planFixtureTransfer(.sync, source: source, permissions: permissions)
+            let measurement = try Self.planFixtureCloud(generation: generation, permissions: permissions)
+            let inference = try Self.planFixtureInference(measurement)
+            let share = try Self.planFixtureTransfer(.share, source: source, permissions: permissions)
+            let input = [permissions.sync, permissions.cloudAi, permissions.share]
+            let effects = [
+                sync.effect?["kind"] as? String == "dispatch_transfer",
+                Self.isModelPayload(measurement.after) || inference != nil,
+                share.effect?["kind"] as? String == "dispatch_transfer",
+            ]
+            rows.append("\(input.map { $0 ? "1" : "0" }.joined()) → \(effects.map { $0 ? "1" : "0" }.joined())")
+            let withheld: Bool
+            switch mask {
+            case 1: withheld = try Self.transferRevocationWithholds(share, purpose: .share)
+            case 2:
+                if let inference {
+                    withheld = try Self.cloudRevocationWithholds(measurement: measurement, inference: inference)
+                } else {
+                    withheld = false
+                }
+            case 4: withheld = try Self.transferRevocationWithholds(sync, purpose: .sync)
+            default: withheld = false
+            }
+            if withheld { revocations += 1 }
+        }
+        let unreviewed = try Self.planFixtureTransfer(.share, source: source,
+            permissions: PurposePermissions(sync: true, cloudAi: true, share: true), reviewed: false)
+        let reviewBlocked = unreviewed.effect == nil &&
+            (unreviewed.after["view"] as? Object)?["phase"] as? String == "awaiting_review"
+        return PurposeFixtureReport(matrix: rows.joined(separator: "\n"),
+            protection: "Revocations: \(revocations)/3\nUnreviewed Share: \(reviewBlocked ? "blocked" : "unexpected")")
+    }
+
+    private static func planFixtureTransfer(_ purpose: TransferPurpose, source: Object,
+                                            permissions: PurposePermissions, reviewed: Bool = true) throws -> PlannedEffect {
+        guard let id = source["id"] as? String else { throw Error.runtimeRejected }
+        let version = source.filter { ["rowRevision", "contentRevision", "sourceEpoch"].contains($0.key) }
+        let reference: Object = ["sourceId": id, "version": version]
+        var selection = reference
+        selection["excerpt"] = NSNull()
+        selection["includeOriginal"] = false
+        let intent: Object = [
+            "ownerId": ownerID, "purpose": purpose.rawValue, "selections": [selection],
+            "collections": [["id": "purpose-fixture", "body": "Synthetic ferry selection", "sources": [reference]]],
+        ]
+        let preview = try fixtureCore("source_transfer_preview", ["intent": intent, "sources": [source]])
+        guard let digest = preview["payloadSha256"] as? String,
+              let payload = preview["payload"] as? Object, let sources = payload["sources"] else {
+            throw Error.runtimeRejected
+        }
+        var authority: Object = [
+            "ownerId": ownerID, "scopeDigest": digest, "consentEpoch": 1, "sourceVersions": sources,
+            "revoked": false, "observedAtMs": 1_100, "serverSequence": 0,
+        ]
+        for (purpose, allowed) in permissions.fields { authority[purpose] = allowed }
+        let before = try fixtureCore("source_transfer_begin", ["spec": [
+            "runId": UUID().uuidString, "clockDomain": "ios-purpose-fixture", "startedAtMs": 1_000,
+            "stopAtMs": 2_000, "consentEpoch": 1, "intent": intent, "sources": [source],
+            "reviewedSha256": reviewed ? digest as Any : NSNull(),
+        ] as Object])
+        let after = try fixtureStep("source_transfer_prepare_effect", before, authority: authority,
+                                    clock: "ios-purpose-fixture")
+        if let effect = after["effect"] as? Object {
+            guard effect["kind"] as? String == "dispatch_transfer",
+                  effect["purpose"] as? String == purpose.rawValue,
+                  effect["payloadSha256"] as? String == digest,
+                  let payloadJSON = effect["payloadJson"] as? String,
+                  payloadJSON.utf8.count == preview["payloadBytes"] as? Int,
+                  SHA256.hash(data: Data(payloadJSON.utf8)).map({ String(format: "%02x", $0) }).joined() == digest,
+                  let attachments = effect["attachments"] as? [Object], attachments.isEmpty else {
+                throw Error.runtimeRejected
+            }
+        }
+        return PlannedEffect(before: before, after: after, authority: authority)
+    }
+
+    private static func planFixtureCloud(generation: Int64, permissions: PurposePermissions) throws -> PlannedEffect {
+        let key = UUID()
+        var spec = questionSpec(key: key, runID: UUID().uuidString, generation: generation, locale: .en,
+                                now: 1_000, permissions: permissions)
+        spec["kind"] = "text_goal"
+        spec["inputText"] = "What time is the ferry?"
+        let authority = questionAuthority(key: key, generation: generation, observedAt: 1_100, permissions: permissions)
+        var config = try object(questionConfiguration())
+        guard var host = config["host"] as? Object, let profile = config["modelProfile"] as? Object,
+              let digest = profile["configDigest"] as? String else { throw Error.runtimeRejected }
+        // Simulated prerequisites exercise Core's policy without attaching a provider.
+        host["cloudApi"] = true
+        host["appCheckReady"] = true
+        config["host"] = host
+        config["bounds"] = [["mode": "only_in_cloud", "maximum": 1, "cloudMaximum": 1,
+                             "evidenceId": "ios-synthetic-purpose-bound", "configDigest": digest]]
+        let started = try fixtureCore("runtime_begin", ["spec": spec, "configuration": config])
+        guard let effect = started["effect"] as? Object, let id = effect["id"] as? String else {
+            throw Error.runtimeRejected
+        }
+        let before = try fixtureStep("runtime_advance", started, authority: authority,
+                                     event: ["type": "authority_refreshed", "effectId": id])
+        let after = try fixtureStep("runtime_prepare_effect", before, authority: authority)
+        return PlannedEffect(before: before, after: after, authority: authority)
+    }
+
+    private static func planFixtureInference(_ measurement: PlannedEffect) throws -> PlannedEffect? {
+        guard let effect = measurement.effect else { return nil }
+        guard effect["kind"] as? String == "measure_input", let id = effect["id"],
+              let request = effect["request"] as? Object, let sdkVersion = request["sdkVersion"],
+              let profile = request["modelProfile"] as? Object, let modelID = profile["cloudModel"],
+              let configDigest = profile["configDigest"], let payload = request["payload"] as? Object,
+              let payloadSHA256 = payload["sha256"] else { throw Error.runtimeRejected }
+        let observed: Object = [
+            "method": "firebase_cloud_count_tokens", "sdkVersion": sdkVersion, "modelId": modelID,
+            "modelConfigDigest": configDigest, "payloadSha256": payloadSHA256, "mediaSha256": NSNull(),
+            "totalTokens": 1, "startedAtMs": 1_100, "finishedAtMs": 1_100, "completeEnvelope": true,
+            "responseSha256": String(repeating: "a", count: 64),
+        ]
+        let measured = try fixtureStep("runtime_advance", measurement.after, authority: measurement.authority,
+            event: ["type": "input_measured", "effectId": id, "measurements": [observed]])
+        let reservation = try fixtureStep("runtime_prepare_effect", measured, authority: measurement.authority)
+        guard let command = reservation["effect"] as? Object, command["kind"] as? String == "reserve_attempts",
+              let reservationID = command["id"] else { throw Error.runtimeRejected }
+        let before = try fixtureStep("runtime_advance", reservation, authority: measurement.authority,
+            event: ["type": "reservation_committed", "effectId": reservationID, "receiptId": "synthetic-budget"])
+        let after = try fixtureStep("runtime_prepare_effect", before, authority: measurement.authority)
+        guard (after["effect"] as? Object)?["kind"] as? String == "invoke_sdk" else { throw Error.runtimeRejected }
+        return PlannedEffect(before: before, after: after, authority: measurement.authority)
+    }
+
+    private static func transferRevocationWithholds(_ plan: PlannedEffect, purpose: TransferPurpose) throws -> Bool {
+        guard let effect = plan.effect, effect["kind"] as? String == "dispatch_transfer",
+              let id = effect["id"], let digest = effect["payloadSha256"] else { return false }
+        var authority = plan.authority
+        authority[purpose.rawValue] = false
+        let beforeDispatch = try fixtureStep("source_transfer_prepare_effect", plan.before, authority: authority,
+                                              clock: "ios-purpose-fixture")
+        let receiptID = "synthetic-late-receipt"
+        var response: Object = ["type": purpose == .sync ? "sync_committed" : "handoff_accepted",
+                                "effectId": id, "payloadSha256": digest, "receiptId": receiptID]
+        if purpose == .sync { response["serverSequence"] = 1 }
+        let control = try fixtureStep("source_transfer_advance", plan.after, authority: plan.authority,
+                                      clock: "ios-purpose-fixture", event: response)
+        let late = try fixtureStep("source_transfer_advance", plan.after, authority: authority,
+                                   clock: "ios-purpose-fixture", event: response)
+        let view = late["view"] as? Object
+        let state = late["state"] as? Object
+        return beforeDispatch["effect"] is NSNull &&
+            (late["effect"] as? Object)?["kind"] as? String != "dispatch_transfer" &&
+            (control["view"] as? Object)?["current"] as? Bool == true &&
+            view?["current"] as? Bool == false && state?["receiptId"] as? String == receiptID &&
+            view?["phase"] as? String == (purpose == .sync ? "synced" : "handed_off") &&
+            (purpose != .sync || state?["syncCommitSequence"] as? Int == 1)
+    }
+
+    private static func cloudRevocationWithholds(measurement: PlannedEffect, inference: PlannedEffect) throws -> Bool {
+        guard let effect = inference.effect, effect["kind"] as? String == "invoke_sdk",
+              let id = effect["id"], let request = effect["request"] as? Object,
+              let sdkVersion = request["sdkVersion"], let dispatchedAt = request["dispatchedAtMs"],
+              let profile = request["modelProfile"] as? Object, let modelID = profile["cloudModel"] else {
+            return false
+        }
+        var authority = inference.authority
+        authority["cloudAi"] = false
+        let beforeMeasurement = try fixtureStep("runtime_prepare_effect", measurement.before, authority: authority)
+        let beforeSDK = try fixtureStep("runtime_prepare_effect", inference.before, authority: authority)
+        let observation: Object = [
+            "sdkVersion": sdkVersion, "modelId": modelID, "startedAtMs": dispatchedAt,
+            "finishedAtMs": 1_100, "traceId": id, "usage": NSNull(),
+        ]
+        let response: Object = [
+            "type": "sdk_completed", "effectId": id, "request": request, "provenance": "in_cloud",
+            "observedLocal": 0, "observedCloud": 1, "verifiedUnused": 0, "finishReason": "stop",
+            "output": ["type": "plan", "steps": []] as Object, "observation": observation,
+        ]
+        let control = try fixtureStep("runtime_advance", inference.after, authority: inference.authority, event: response)
+        let late = try fixtureStep("runtime_advance", inference.after, authority: authority, event: response)
+        let view = late["view"] as? Object
+        let ledger = view?["ledger"] as? Object
+        return !isModelPayload(beforeMeasurement) && !isModelPayload(beforeSDK) &&
+            (beforeSDK["effect"] as? Object)?["kind"] as? String == "cancel_operation" &&
+            (control["effect"] as? Object)?["kind"] as? String == "refresh_authority" &&
+            late["effect"] is NSNull && view?["status"] as? String == "invalidated" &&
+            view?["artifact"] is NSNull && ledger?["observedCloud"] as? Int == 1
+    }
+
+    private static func isModelPayload(_ result: Object) -> Bool {
+        guard let kind = (result["effect"] as? Object)?["kind"] as? String else { return false }
+        return kind == "measure_input" || kind == "invoke_sdk"
+    }
+
+    private static func fixtureStep(_ operation: String, _ previous: Object, authority: Object,
+                                    clock: String? = nil, event: Object? = nil) throws -> Object {
+        guard let state = previous["state"] as? Object, let revision = state["revision"] else {
+            throw Error.runtimeRejected
+        }
+        var body: Object = ["state": state, "expectedRevision": revision, "nowMs": 1_100, "authority": authority]
+        body["clockDomain"] = clock
+        body["event"] = event
+        return try fixtureCore(operation, body)
+    }
+
+    private static func fixtureCore(_ operation: String, _ fields: Object) throws -> Object {
+        var body = fields
+        body["schemaVersion"] = 1
+        body["operation"] = operation
+        return try coreResult(MemoedNative.process(encode(body)))
+    }
+}
+#endif
