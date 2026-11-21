@@ -4,7 +4,7 @@ import { workspacePaths } from './authority.mjs';
 const lifetimeMs = 120_000;
 const retentionMs = 24 * 60 * 60_000;
 const ecdsa = { name: 'ECDSA', hash: 'SHA-256' };
-const ids = ['workspaceId', 'requesterId', 'requesterSessionId', 'companionSessionId'];
+const ids = ['workspaceId', 'requesterSessionId', 'companionSessionId'];
 const fields = [...ids, 'origin', 'context', 'companionOrigin', 'requesterPublicKey', 'companionPublicKey'];
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id = (text) => typeof text === 'string' && text.length > 0 && text.length <= 128 && !/[^A-Za-z0-9._:-]/u.test(text);
@@ -24,7 +24,7 @@ function decode(value, max) {
 async function publicKey(spki) {
   try {
     return await crypto.subtle.importKey(
-      'spki', decode(spki, 160), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],
+      'spki', decode(spki, 160), { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify'],
     );
   } catch { requireProvisioning(false); }
 }
@@ -57,11 +57,16 @@ export function createProvisioning({ store, verifyConfirmation, clock = Date.now
         && fields.every((name) => Object.hasOwn(selection, name)) && ids.every((name) => id(selection[name]))
         && requesterOrigin(selection.origin, selection.context) && httpsOrigin(selection.companionOrigin)
         && selection.requesterPublicKey !== selection.companionPublicKey);
-      await Promise.all([publicKey(selection.requesterPublicKey), publicKey(selection.companionPublicKey)]);
+      const spki = [selection.requesterPublicKey, selection.companionPublicKey];
+      const keys = await Promise.all(spki.map(publicKey));
+      const canonical = await Promise.all(keys.map(async (key) =>
+        Buffer.from(await crypto.subtle.exportKey('spki', key)).toString('base64url')));
+      requireProvisioning(spki.every((entry, index) => entry === canonical[index]));
       const makeKey = workspacePaths(ownerId, selection.workspaceId);
       const intentId = randomUUID();
+      const requesterId = 'device-' + randomUUID();
       const challenge = randomBytes(32).toString('base64url');
-      const fingerprint = hash([ownerId, ...fields.map((name) => selection[name])]);
+      const fingerprint = hash([ownerId, requesterId, ...fields.map((name) => selection[name])]);
       const path = makeKey('provisioning', intentId);
       return store.runTransaction(async (tx) => {
         if (await tx.get(path)) requireProvisioning(false);
@@ -69,7 +74,7 @@ export function createProvisioning({ store, verifyConfirmation, clock = Date.now
         requireProvisioning(time(now));
         const expiresAtMs = now + lifetimeMs;
         tx.set(path, {
-          fingerprint, selection, challengeHash: hash(challenge), createdAtMs: now, expiresAtMs,
+          fingerprint, selection: { ...selection, requesterId }, challengeHash: hash(challenge), createdAtMs: now, expiresAtMs,
           confirmedAtMs: null, deleteAfterMs: now + retentionMs,
         });
         return { intentId, challenge, fingerprint, expiresAtMs };
@@ -96,21 +101,29 @@ export function createProvisioning({ store, verifyConfirmation, clock = Date.now
       requireProvisioning(requesterOwnsKey && companionOwnsKey
         && await verifyConfirmation({ ownerId, workspaceId, intentId, fingerprint, confirmation }) === true);
 
-      const { requesterSessionId, companionSessionId } = selection;
+      const { requesterId, requesterSessionId, companionSessionId } = selection;
       const pairPath = makeKey('relayPairs', requesterSessionId);
       const companionPath = makeKey('companionSessions', companionSessionId);
+      const principalPath = makeKey('requesterPrincipals', requesterId);
+      const publicKeyPaths = [selection.requesterPublicKey, selection.companionPublicKey]
+        .map((spki) => makeKey('deviceKeys', spki));
       return store.runTransaction(async (tx) => {
         const current = await tx.get(intentPath);
         const pair = await tx.get(pairPath);
         const companion = await tx.get(companionPath);
+        const principal = await tx.get(principalPath);
+        const usedKeys = await Promise.all(publicKeyPaths.map((path) => tx.get(path)));
         const now = clock();
         requireProvisioning(current?.confirmedAtMs === null && current.fingerprint === fingerprint
           && current.challengeHash === record.challengeHash && current.expiresAtMs === expiresAtMs && time(now)
-          && current.createdAtMs <= now && now < expiresAtMs && !pair && !companion);
+          && current.createdAtMs <= now && now < expiresAtMs && !pair && !companion && !principal && usedKeys.every((entry) => !entry));
         tx.set(pairPath, { ...selection, ownerId, generation: 1, companionGeneration: 1 });
+        tx.set(principalPath, { requesterSessionId });
+        tx.set(publicKeyPaths[0], { role: 'requester', sessionId: requesterSessionId });
+        tx.set(publicKeyPaths[1], { role: 'companion', sessionId: companionSessionId });
         tx.set(companionPath, { companionSessionId, requesterSessionId, publicKey: selection.companionPublicKey, generation: 1 });
         tx.set(intentPath, { ...current, confirmedAtMs: now });
-        return { requesterSessionId, companionSessionId, generation: 1 };
+        return { requesterId, requesterSessionId, companionSessionId, generation: 1 };
       });
     },
   };

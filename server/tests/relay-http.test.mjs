@@ -71,7 +71,7 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
       crypto.subtle.generateKey(p256, true, ['sign', 'verify']),
     ]);
     const selection = {
-      workspaceId, requesterId: 'requester-a', requesterSessionId: 'requester-session-a',
+      workspaceId, requesterSessionId: 'requester-session-a',
       origin: 'chrome-extension://' + 'a'.repeat(32), context: 'chrome_extension',
       companionSessionId: 'companion-session-a', companionOrigin: 'https://companion.memoed.test',
       requesterPublicKey: encode(await crypto.subtle.exportKey('spki', requesterKey.publicKey)),
@@ -79,6 +79,10 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     };
     const begin = JSON.stringify({ operation: 'begin_provisioning', selection });
     assert.deepEqual(await send(begin), { status: 401, error: 'authentication_required' });
+    const claimedPrincipal = JSON.stringify({ operation: 'begin_provisioning', selection: { ...selection, requesterId: 'claimed-device-id' } });
+    const invalid = await send(claimedPrincipal, owner);
+    assert.equal(invalid.status, 403);
+    assert.equal(invalid.error, 'provisioning_denied');
     const opened = await send(begin, owner);
     assert.equal(opened.status, 200);
     const intent = opened.result;
@@ -92,6 +96,8 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     const enrolled = await send(confirm, owner);
     assert.equal(enrolled.status, 200);
     assert.equal(enrolled.result.requesterSessionId, selection.requesterSessionId);
+    const { requesterId } = enrolled.result;
+    assert.match(requesterId, /^device-[0-9a-f-]{36}$/u);
     const verificationKeys = await Promise.all(enrolled.result.verificationKeys.map(async ({ keyId: id, spki }) => [
       id, await crypto.subtle.importKey('spki', Buffer.from(spki, 'base64url'), p256, false, ['verify']),
     ]));
@@ -132,15 +138,16 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     assert.equal(lease.status, 200);
     const claim = { operation: 'claim_measurement', policyId, idempotencyKey: 'measure-a',
       sourceVersions: [], effectSha256: sha256('synthetic measure effect'), binding: {
-        workspaceId, scopeId, requestKey, requesterId: selection.requesterId, runId, effectId: 'run-a:2', stepIndex: 0,
+        workspaceId, scopeId, requestKey, requesterId, runId, effectId: 'run-a:2', stepIndex: 0,
         leaseGeneration: lease.result.generation, scopeDigest, epoch: scope.result.epoch, sourceRevision: scope.result.sourceRevision,
         serverSequence: scope.result.serverSequence, payloadSha256: sha256('synthetic payload'), policyDigest, deadlineMs,
       } };
+    assert.deepEqual(await invoke(claim), { status: 403, error: 'policy_denied' });
     const issued = await invoke({ operation: 'issue_capability', claim });
     assert.equal(issued.status, 200);
     const { capability } = issued.result;
     assert.equal(capability.reservationId, 'unreserved');
-    assert.equal(await verifyServerCapability(capability, new Map(verificationKeys), { ...selection, ownerId: owner.ownerId }, Date.now()), true);
+    assert.equal(await verifyServerCapability(capability, new Map(verificationKeys), { ...selection, requesterId, ownerId: owner.ownerId }, Date.now()), true);
 
     const consume = { operation: 'consume_capability', capability };
     assert.deepEqual(await invoke(consume), { status: 403, error: 'authority_denied' });
@@ -149,6 +156,8 @@ test('Auth Emulator and HTTP bind provisioned requester and companion to one ser
     const { body, proof } = await signedRequest(consume, 'companion');
     assert.deepEqual(await send(body, owner, proof), { status: 200, result: { dispatch: false } });
     assert.deepEqual(await send(body, owner, proof), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await send(JSON.stringify({ operation: 'issue_device_challenge', workspaceId,
+      sessionId: 'missing-session', role: 'requester' }), owner), { status: 403, error: 'invalid_proof_scope' });
   } finally {
     await server.close();
     await Promise.all(apps.map(deleteApp));

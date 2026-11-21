@@ -46,7 +46,7 @@ async function withinWorkspace(run) {
   ]);
   const first = createCapabilityRelay({ authority: admin, signer: { keyId: keyA, privateKey: signerA.privateKey }, keys, clock });
   const second = createCapabilityRelay({ authority: receiver, signer: { keyId: keyB, privateKey: signerB.privateKey }, keys, clock });
-  const requester = { ownerId, workspaceId, role: 'requester', requesterId: 'requester-a', requesterSessionId: 'requester-session-a', generation: 1 };
+  const requester = { ownerId, workspaceId, role: 'requester', requesterSessionId: 'requester-session-a', generation: 1 };
   const companion = { ownerId, workspaceId, role: 'companion', companionSessionId: 'companion-session-a', generation: 1 };
   const pair = {
     workspaceId, ...requester, origin: 'chrome-extension://' + 'a'.repeat(32), context: 'chrome_extension',
@@ -71,16 +71,17 @@ async function withinWorkspace(run) {
       crypto.subtle.generateKey(p256, true, ['sign', 'verify']),
       crypto.subtle.generateKey(p256, true, ['sign', 'verify']),
     ]);
-    const { requesterId, requesterSessionId, origin, context, companionOrigin, companionSessionId } = pair;
+    const { requesterSessionId, origin, context, companionOrigin, companionSessionId } = pair;
     const intent = await enrollment.begin(requester, {
-      workspaceId, requesterId, requesterSessionId, origin, context, companionOrigin, companionSessionId,
+      workspaceId, requesterSessionId, origin, context, companionOrigin, companionSessionId,
       requesterPublicKey: base64(await crypto.subtle.exportKey('spki', requesterKey.publicKey)),
       companionPublicKey: base64(await crypto.subtle.exportKey('spki', companionKey.publicKey)),
     });
     const requesterSignature = base64(await crypto.subtle.sign(algorithm, requesterKey.privateKey, registrationProofBytes(intent, 'requester')));
     const companionSignature = base64(await crypto.subtle.sign(algorithm, companionKey.privateKey, registrationProofBytes(intent, 'companion')));
-    await enrollment.confirm(requester, { workspaceId, intentId: intent.intentId, challenge: intent.challenge,
+    const registration = await enrollment.confirm(requester, { workspaceId, intentId: intent.intentId, challenge: intent.challenge,
       requesterSignature, companionSignature, confirmation: 'confirmation:' + intent.fingerprint });
+    requester.requesterId = registration.requesterId;
     await admin.allowRelaySigner(keyA);
     await admin.allowRelaySigner(keyB);
     const scope = await execute({ operation: 'register_scope', scopeId, scopeDigest, sourceRevision: 1, sourceVersions: [],
@@ -138,8 +139,9 @@ test('a measurement is unreserved and an authenticated companion consumes its no
 });
 
 test('the server clamps a signed invocation to its permit and checks revocation at consumption', async () => {
-  await withinWorkspace(async ({ first, requester, companion, workspaceId, invokeAfterMeasurement, revokeScope }) => {
+  await withinWorkspace(async ({ first, requester, companion, workspaceId, invokeAfterMeasurement, revokeScope, admin }) => {
     const invoke = await invokeAfterMeasurement();
+    await assert.rejects(admin.execute(requester, invoke), { code: 'policy_denied' });
     const capability = await first.issue(requester, invoke);
     assert.equal(capability.reservationId, invoke.reservationId);
     assert.equal(capability.expiresAtMs, 20_000);

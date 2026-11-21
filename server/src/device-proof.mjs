@@ -14,6 +14,10 @@ const id = (value) => typeof value === 'string' && value.length > 0 && value.len
 const digest = (value) => typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/u.test(value);
 const time = (value) => Number.isSafeInteger(value) && value >= 0;
 
+function proofScopeDenied() {
+  return Object.assign(new Error('invalid_proof_scope'), { code: 'invalid_proof_scope' });
+}
+
 function decode(value, max) {
   if (typeof value !== 'string' || value.length === 0 || value.length > max || /[^A-Za-z0-9_-]/u.test(value)) return null;
   const result = Buffer.from(value, 'base64url');
@@ -48,14 +52,14 @@ function sessionMatches(session, proof) {
 export function createPairProofStore({ store, clock = Date.now }) {
   return {
     async challenge({ ownerId, workspaceId, sessionId, role }) {
-      if (!roles.has(role) || !id(sessionId)) throw new Error('invalid_proof_scope');
+      if (!roles.has(role) || !id(sessionId)) throw proofScopeDenied();
       const paths = workspacePaths(ownerId, workspaceId);
       const nonce = randomBytes(32).toString('base64url');
       const path = paths('deviceNonces', [role, sessionId, nonce]);
       return store.runTransaction(async (tx) => {
         const session = await loadSession(tx, paths, role, sessionId);
         const prior = await tx.get(path);
-        if (!session || prior) throw new Error('invalid_proof_scope');
+        if (!session || prior) throw proofScopeDenied();
         const issuedAtMs = clock();
         if (!time(issuedAtMs)) throw new Error('invalid_clock');
         const expiresAtMs = issuedAtMs + maxAgeMs;

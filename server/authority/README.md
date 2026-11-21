@@ -68,11 +68,11 @@ emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 �
 
 ## 서명 capability와 등록
 
-Demo 서비스에 P-256 발급 키, public 검증 키들과 사용자 확인 검증기를 구성하면 같은 loopback HTTP 서비스가 등록과 capability 동작을 연다. `begin_provisioning`은 Firebase UID의 workspace 안에 대기 등록을 만든다. `confirm_provisioning`은 요청자와 companion의 별도 공개 키에 대한 서명, 같은 제안 fingerprint의 사용자 확인, 만료와 미사용 여부를 검증해 두 세션을 원자적으로 등록한다. 응답에는 현재 검증용 공개키만 포함한다.
+Demo 서비스에 P-256 발급 키, public 검증 키들과 사용자 확인 검증기를 구성하면 같은 loopback HTTP 서비스가 등록과 capability 동작을 연다. `begin_provisioning`은 Firebase UID의 workspace 안에 대기 등록을 만든다. `confirm_provisioning`은 요청자와 companion의 별도 공개 키에 대한 서명, 같은 제안 fingerprint의 사용자 확인, 만료와 미사용 여부를 검증해 두 세션을 원자적으로 등록한다. 서버가 발급한 요청자 ID를 새 등록에 결속하고 반환한다. 폐기한 등록의 ID와 등록한 공개 키는 다른 세션에 다시 할당하지 않는다. 응답의 키 정보에는 현재 검증용 공개키만 포함한다.
 
 `issue_device_challenge`는 현재 등록된 역할과 세션에 단발 challenge를 발급한다. 권한 명령은 정확한 HTTP body의 SHA-256, UID, workspace, 역할, 세션, 키와 세대에 대한 P-256 증명을 요구한다. 기기 증명 조회 이후에도 Firestore 권한 트랜잭션에서 현재 등록 상태를 확인한다. companion 역할은 capability 소비 경로를 사용한다.
 
-`issue_capability`는 현재 scope, lease, 측정 또는 예약의 권한 상태와 발급 nonce를 같은 Firestore 트랜잭션에 기록한다. 서버는 그 결과에 서명한다. 서명은 두 등록 세션, 요청자 origin/context, companion origin, 전체 effect와 payload 해시, 모델 설정, 기한과 승인 identity를 포함한다. [공개키 서명 사례](tests/capability-vectors.json)
+`issue_capability`는 현재 scope, lease, 측정 또는 예약의 권한 상태와 발급 nonce를 같은 Firestore 트랜잭션에 기록한다. 서버는 그 결과에 서명한다. Relay transport가 지정된 정책은 직접 claim 경로에서 거부한다. 서명은 두 등록 세션, 요청자 origin/context, companion origin, 전체 effect와 payload 해시, 모델 설정, 기한과 승인 identity를 포함한다. [공개키 서명 사례](tests/capability-vectors.json)
 
 `consume_capability`는 등록된 companion의 개별 proof와 서명을 확인하고, 활성 서명 키·등록 세션·동의·현재 lease·권한 sequence·기한·effect와 단발 nonce를 다시 확인한다. 첫 소비만 SDK 전송 승인을 얻는다. 이미 승인된 요청의 응답이 유실되거나 만료된 경우, 같은 effect는 서버 승인으로 한 번 더 전송할 수 없다. Firestore 안에서는 권한과 제어 상태를 처리한다.
 

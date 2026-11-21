@@ -343,12 +343,14 @@ function lookupPolicy(policies, policyId, scope, run, binding) {
   return policy;
 }
 
-async function claimMeasurement(tx, key, scope, workspace, command, policies, clock) {
+async function claimMeasurement(tx, key, scope, workspace, command, policies, clock, relay = false) {
   const { binding, idempotencyKey, policyId, effectSha256 } = command;
   validateBinding(binding);
   requireAuthority(validId(idempotencyKey) && digest(effectSha256));
   const run = await loadRun(tx, key, scope, binding.runId);
   requireRunBinding(binding, scope, run, command.workspaceId);
+  const policy = lookupPolicy(policies, policyId, scope, run, binding);
+  requireAuthority(policy.countTokens === true && Boolean(policy.relay) === relay, 'policy_denied');
   const versions = sourceVersions(command.sourceVersions);
   const identity = hash({ binding, versions, policyId, effectSha256, capture: command.capture ?? null });
   const mutationKey = key('mutations', ['measure', scope.requesterId, idempotencyKey]);
@@ -363,8 +365,6 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   const records = await currentSources(tx, key, scope.sourceVersions);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
-  const policy = lookupPolicy(policies, policyId, scope, run, binding);
-  requireAuthority(policy.countTokens === true, 'policy_denied');
   await requirePriorStep(tx, key, run, binding.stepIndex);
   const captureExpiresAt = await checkCaptureInput(tx, key, run, command, readTime(clock));
   const now = readTime(clock);
@@ -448,7 +448,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   const permit = { binding, ownerId: scope.ownerId, reservationId: coreReservationId, receiptId, issuedAtMs: now, expiresAtMs };
   tx.set(stepKey, { reservationId: coreReservationId });
   tx.set(reservationKey, {
-    permit, attempts, cloudAttempts, task: policy.task, mediaSha256: command.capture?.mediaSha256 ?? null, status: 'reserved',
+    permit, policyId, relay: Boolean(policy.relay), attempts, cloudAttempts, task: policy.task, mediaSha256: command.capture?.mediaSha256 ?? null, status: 'reserved',
   });
   tx.set(key('runs', binding.runId), {
     ...run, charged: run.charged + attempts, cloudCharged: run.cloudCharged + cloudAttempts,
@@ -479,9 +479,24 @@ async function rememberMutation(tx, key, scope, command, fields) {
   };
 }
 
-async function claimDispatch(tx, key, scope, workspace, command, clock) {
+function reservationPolicy(policies, reservation, run) {
+  const { binding } = reservation.permit;
+  if (reservation.policyId) {
+    const policy = policies.get(reservation.policyId);
+    requireAuthority(policy?.digest === binding.policyDigest && policy.workflow === run.workflow && policy.task === reservation.task, 'policy_denied');
+    return policy;
+  }
+  const matching = [...policies.values()].filter((policy) => policy.digest === binding.policyDigest
+    && policy.workflow === run.workflow && policy.task === reservation.task);
+  requireAuthority(matching.length === 1, 'policy_denied');
+  return matching[0];
+}
+
+async function claimDispatch(tx, key, scope, workspace, command, policies, clock, relay = false) {
   const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, command);
   const { permit, status } = reservation;
+  const usesRelay = Boolean(reservationPolicy(policies, reservation, run).relay);
+  requireAuthority(usesRelay === relay && (reservation.relay === undefined || reservation.relay === usesRelay), 'policy_denied');
   const { effectId, effectSha256, payloadSha256, policyDigest, mediaSha256 = null } = command;
   const saveMutation = await rememberMutation(tx, key, scope, command, [
     scope.scopeId, command.runId, command.reservationId, command.receiptId, effectId,
@@ -600,16 +615,13 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
   if (measuring) {
     binding = command.binding;
     policy = catalog.get(command.policyId);
-    result = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
+    result = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock, true);
   } else {
     requireAuthority(command.operation === 'claim_dispatch');
     const { reservation, run } = await loadReservation(tx, key, scope, command);
     binding = reservation.permit.binding;
-    const matching = [...catalog.values()].filter((candidate) => candidate.digest === binding.policyDigest
-      && candidate.workflow === run.workflow && candidate.task === reservation.task);
-    requireAuthority(matching.length === 1, 'policy_denied');
-    [policy] = matching;
-    result = await claimDispatch(tx, key, scope, workspace, command, clock);
+    policy = reservationPolicy(catalog, reservation, run);
+    result = await claimDispatch(tx, key, scope, workspace, command, catalog, clock, true);
   }
   if (!result.dispatch) return null;
 
@@ -715,7 +727,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           case 'reserve':
             return reserve(tx, key, scope, workspace, command, receiptId, catalog, clock);
           case 'claim_dispatch':
-            return claimDispatch(tx, key, scope, workspace, command, clock);
+            return claimDispatch(tx, key, scope, workspace, command, catalog, clock);
           case 'release':
             return release(tx, key, scope, command);
           case 'revoke': {
