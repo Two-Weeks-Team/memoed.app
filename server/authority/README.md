@@ -57,4 +57,10 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 운영 자격증명을 사용하지 않는다. `scripts/firebase-live/*.rules`는 기존 실험용으로 유지한다. Admin SDK의 transaction과 client SDK의 Rules 거부는 각각 실행한다. emulator CAS와 client Rules 결과는 로컬 통합 증거다. 운영 Firebase, 실제 App Check, 외부 배포 및 비용 상한은 이번 수용 범위에서 **NOT_RUN** 또는 **BLOCKED**로 남는다. [Firebase demo 프로젝트](https://firebase.google.com/docs/emulator-suite/connect_firestore)
 
 
-`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. Auth emulator를 함께 시작한다. 실제 ID token과 loopback HTTP 연결은 PR-3의 검증 분모다.
+`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. 같은 실행에서 Auth Emulator가 발급한 ID token으로 loopback HTTP와 Firestore 권한 경계를 확인한다.
+
+## Demo HTTP 서비스
+
+`createDemoAuthorityService`는 `demo-*` 프로젝트와 Auth·Firestore의 `127.0.0.1` 접속 설정을 확인한 자리에서 독립된 Admin 앱과 두 SDK 클라이언트를 생성한다. 이 서비스가 여는 HTTP 주소도 `127.0.0.1`에 한정한다. `POST /v0/authority`는 Firebase ID token의 UID를 owner로 사용하고, 정확한 요청 바이트의 SHA-256과 검증한 requester를 권한 명령에 결속한다. 요청 본문에서 owner를 지정할 수 없다. Node HTTP timeout은 헤더·본문 수신에 적용한다.
+
+실제 Auth Emulator에서 계정 상태를 검증한 뒤 주입된 App Check와 기기 증명 검증기를 통과해야 한다. 증명 확인 뒤 ID token 만료를 다시 검사한다. 합성 사례는 다른 UID와 동일 UID의 다른 requester 거부, 만료·비활성화, 헤더·본문 경계, 오류 응답을 검사한다. Firebase 계정 비활성화 시험의 시점은 각 HTTP 요청의 ID token 확인이다. Demo 시험은 App Check와 기기 증명에 시험 대역을 사용한다. 실제 App Check 증명과 운영 Firebase 검증은 후속 범위다. [Emulator 지원 제품](https://firebase.google.com/docs/emulator-suite#which_firebase_features_and_platforms_are_supported) · [App Check Admin 검증](https://firebase.google.com/docs/app-check/custom-resource-backend)

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { deleteApp as deleteAdminApp, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import { deleteApp, initializeApp } from 'firebase/app';
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
 import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, setDoc, terminate } from 'firebase/firestore';
 
 import { createAuthority } from '../src/authority.mjs';
+import { createAuthorityHttpServer, createDemoAuthorityService } from '../src/main.mjs';
 import { createFirestoreAuthorityStore } from '../src/firestore-store.mjs';
 
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
@@ -191,5 +194,216 @@ test('the real SDK reevaluates authority after a fault injected between decision
     const committed = await admin.collectionGroup('reservations')
       .where('permit.binding.workspaceId', '==', workspaceId).get();
     assert.equal(committed.empty, true);
+  });
+});
+
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+assert.match(authHost ?? '', /^127\.0\.0\.1:\d+$/u);
+
+const workspaceId = 'workspace-fixture';
+const scopeId = 'scope-fixture';
+const policy = { id: 'plan-v1', digest: '2'.repeat(64), workflow: 'text_goal', task: 'plan', attempts: 1, cloudAttempts: 1 };
+const register = { operation: 'register_scope', workspaceId, scopeId, scopeDigest: '1'.repeat(64),
+  sourceRevision: 1, sourceVersions: [], cloudAi: true, sync: false, share: false, policyIds: ['plan-v1'] };
+const snapshot = { operation: 'snapshot', workspaceId, scopeId };
+
+async function withServer(run, { clock = Date.now, checkDevice = () => true } = {}) {
+  const suffix = randomUUID();
+  const adminApp = initializeAdminApp({ projectId }, 'admin-' + suffix);
+  const db = getAdminFirestore(adminApp);
+  const auth = getAdminAuth(adminApp);
+  const verifyDevice = async ({ proof, ownerId, bodySha256 }) => {
+    const devices = new Map([
+      [`fixture-proof-${ownerId}`, 'demo-device'],
+      [`fixture-proof-${ownerId}-peer`, 'peer-device'],
+    ]);
+    if (!devices.has(proof) || !/^[0-9a-f]{64}$/u.test(bodySha256)) return null;
+    return await checkDevice({ bodySha256, ownerId }) ? { requesterId: devices.get(proof), explicitRequest: false } : null;
+  };
+  const verifyAppCheck = async (token) => token === 'test-app-check';
+  const server = await createDemoAuthorityService({
+    projectId, authEmulatorHost: authHost, verifyDevice, verifyAppCheck, clock, policies: [policy],
+  });
+  const clients = [];
+  try {
+    const origin = await server.listen();
+    const newIdentity = async () => {
+      const id = randomUUID();
+      const app = initializeApp({ projectId, apiKey: 'demo-only' }, 'client-' + id);
+      clients.push(app);
+      const auth = getAuth(app);
+      connectAuthEmulator(auth, 'http://' + authHost, { disableWarnings: true });
+      const { user } = await createUserWithEmailAndPassword(auth, id + '@example.test', 'SyntheticOnly-12345');
+      return { token: await user.getIdToken(), uid: user.uid };
+    };
+    const post = (command, identity, overrides = {}) => {
+      const { path = '/v0/authority', appCheck = 'test-app-check', deviceProof = identity && 'fixture-proof-' + identity.uid, body, method = 'POST' } = overrides;
+      return fetch(origin + path, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(identity ? { authorization: 'Bearer ' + identity.token } : {}),
+          ...(appCheck ? { 'x-firebase-appcheck': appCheck } : {}),
+          ...(deviceProof ? { 'x-memoed-requester-proof': deviceProof } : {}),
+        },
+        body: method === 'POST' ? (body ?? JSON.stringify(command)) : undefined,
+      });
+    };
+    await run({
+      newIdentity, post, origin,
+      disableIdentity: (identity) => auth.updateUser(identity.uid, { disabled: true }),
+    });
+  } finally {
+    await server.close();
+    await Promise.all(clients.map(deleteApp));
+    await deleteAdminApp(adminApp);
+  }
+}
+
+test('emulator service rejects non-demo projects, missing verifiers and non-loopback configuration', async () => {
+  const options = { projectId, authEmulatorHost: authHost, policies: [policy], verifyDevice() {}, verifyAppCheck() {} };
+  for (const override of [
+    { projectId: 'production-fixture' },
+    { authEmulatorHost: 'example.test:9099' },
+    { firestoreEmulatorHost: 'example.test:8080' },
+    { verifyAppCheck: undefined },
+  ]) {
+    await assert.rejects(createDemoAuthorityService({ ...options, ...override }), { code: 'invalid_emulator_config' });
+  }
+});
+
+test('loopback authority uses verified Firebase UID and refuses a cross-account snapshot', async () => {
+  await withServer(async ({ newIdentity, post, origin }) => {
+    assert.equal(new URL(origin).hostname, '127.0.0.1');
+    const [owner, other] = await Promise.all([newIdentity(), newIdentity()]);
+    const created = await post(register, owner);
+    assert.equal(created.status, 200);
+    assert.equal((await created.json()).result.ownerId, owner.uid);
+    const denied = await post(snapshot, other);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { error: 'authority_denied' });
+    const impersonation = await post({ ...snapshot, ownerId: owner.uid }, other);
+    assert.equal(impersonation.status, 400);
+    await impersonation.json();
+  });
+});
+
+test('missing authorization and missing or wrong App Check and requester proof fail before registration', async () => {
+  await withServer(async ({ newIdentity, post }) => {
+    const identity = await newIdentity();
+    const anonymous = await post(register);
+    assert.equal(anonymous.status, 401);
+    await anonymous.json();
+    for (const overrides of [
+      { appCheck: '' }, { appCheck: 'invalid-app-check' }, { deviceProof: '' }, { deviceProof: 'other-device' },
+    ]) {
+      const response = await post(register, identity, overrides);
+      assert.equal(response.status, 403);
+      await response.json();
+    }
+    const unchanged = await post(snapshot, identity);
+    assert.equal(unchanged.status, 403);
+    await unchanged.json();
+  });
+});
+
+test('a valid emulator token past the authority clock expiry returns a bounded 401', async () => {
+  await withServer(async ({ newIdentity, post }) => {
+    const identity = await newIdentity();
+    const response = await post(register, identity);
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: 'authentication_required' });
+  }, { clock: () => Date.now() + 2 * 60 * 60 * 1000 });
+});
+
+test('method, route and body size guards reject before using identity', async () => {
+  await withServer(async ({ post }) => {
+    for (const [attributes, status] of [
+      [{ method: 'GET' }, 405],
+      [{ path: '/v0/authority?scope=unexpected' }, 404],
+      [{ body: JSON.stringify({ padding: 'x'.repeat(70_000) }) }, 413],
+      [{ body: 'invalid fixture JSON' }, 400],
+    ]) {
+      const response = await post(register, undefined, attributes);
+      assert.equal(response.status, status);
+      await response.json();
+    }
+  });
+});
+
+test('unexpected storage errors do not escape through the HTTP response', async () => {
+  const server = createAuthorityHttpServer({
+    authenticate: async () => ({ ownerId: 'owner-fixture', requesterId: 'device-fixture' }),
+    authority: { execute() {
+      throw Object.assign(new Error('synthetic storage error'), { statusCode: 503, code: 'storage_fixture' });
+    } },
+  });
+  try {
+    const origin = await server.listen();
+    const response = await fetch(origin + '/v0/authority', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(snapshot),
+    });
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: 'internal_error' });
+  } finally {
+    await server.close();
+  }
+});
+
+test('the Auth Emulator denies an issued token after the account is disabled', async () => {
+  await withServer(async ({ newIdentity, disableIdentity, post }) => {
+    const identity = await newIdentity();
+    const registered = await post(register, identity);
+    assert.equal(registered.status, 200);
+    await registered.json();
+    await disableIdentity(identity);
+    const response = await post(snapshot, identity);
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: 'authentication_required' });
+  });
+});
+
+test('the authenticator rejects a token that expires while requester proof is verified', async () => {
+  let offset = 0;
+  await withServer(async ({ newIdentity, post }) => {
+    const identity = await newIdentity();
+    const response = await post(register, identity);
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { error: 'authentication_required' });
+  }, {
+    clock: () => Date.now() + offset,
+    checkDevice: () => { offset = 2 * 60 * 60 * 1000; return true; },
+  });
+});
+
+test('requester proof receives the exact HTTP body digest', async () => {
+  const body = JSON.stringify(register, null, 2);
+  const digest = createHash('sha256').update(body).digest('hex');
+  await withServer(async ({ newIdentity, post }) => {
+    const identity = await newIdentity();
+    const rejected = await post(register, identity);
+    assert.equal(rejected.status, 403);
+    await rejected.json();
+    const accepted = await post(register, identity, { body });
+    assert.equal(accepted.status, 200);
+    await accepted.json();
+  }, { checkDevice: ({ bodySha256 }) => bodySha256 === digest });
+});
+
+test('a different verified device under the same UID cannot read or revoke the registered scope', async () => {
+  await withServer(async ({ newIdentity, post }) => {
+    const identity = await newIdentity();
+    const registered = await post(register, identity);
+    assert.equal(registered.status, 200);
+    await registered.json();
+    const peer = { deviceProof: 'fixture-proof-' + identity.uid + '-peer' };
+    for (const command of [snapshot, { ...snapshot, operation: 'revoke', idempotencyKey: 'peer-call' }]) {
+      const response = await post(command, identity, peer);
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { error: 'authority_denied' });
+    }
+    const unchanged = await post(snapshot, identity);
+    assert.equal(unchanged.status, 200);
+    assert.equal((await unchanged.json()).result.cloudAi, true);
   });
 });
