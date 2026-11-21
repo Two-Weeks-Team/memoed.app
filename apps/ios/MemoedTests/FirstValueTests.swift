@@ -41,6 +41,39 @@ struct FirstValueTests {
         try await reopened.close()
     }
 
+    @Test func testCorrectionOnlyInvalidatesPreparationForTheCorrectedSource() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-preparation-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let firstID = try await app.saveNote("등대 주차 안내")
+        let secondID = try await app.saveNote("숲길 안전 안내", purpose: .reference)
+        let lighthouse = try await app.search("등대")
+        let trail = try await app.search("숲길")
+        let first = try #require(lighthouse.cards.first)
+        let second = try #require(trail.cards.first)
+        #expect(first.sourceID == firstID)
+        #expect(second.sourceID == secondID)
+        _ = try await app.prepare(first)
+        _ = try await app.prepare(second)
+        #expect(Set(try await app.preparations().map(\.sourceID)) == Set([firstID, secondID]))
+
+        try await app.correct(first, body: "해변 셔틀 안내")
+        #expect(try await app.preparations().map(\.sourceID) == [secondID])
+        try await app.close()
+
+        let reopened = try AppServices(root: root)
+        let remaining = try await reopened.preparations()
+        #expect(remaining.map(\.sourceID) == [secondID])
+        let library = try await reopened.library()
+        for (id, original) in [(firstID, "등대 주차 안내"), (secondID, "숲길 안전 안내")] {
+            let record = try #require(library.entries.first { $0.id == id })
+            #expect(try await reopened.original(record) == Data(original.utf8))
+        }
+        try await reopened.close()
+    }
+
     @Test func testNativeWorkflowRetriesRestoreTheOriginalRun() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-native-workflow-" + UUID().uuidString)
