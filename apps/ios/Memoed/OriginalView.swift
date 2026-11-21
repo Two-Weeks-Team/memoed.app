@@ -11,7 +11,7 @@ struct OriginalView: View {
     let item: MemoryModel.Opened
     @State private var audioPlayer: AVAudioPlayer?
     @State private var videoPlayer: AVPlayer?
-    @State private var videoPlaying = false
+    @State private var videoStatus: AVPlayer.TimeControlStatus = .paused
     @State private var playbackFile: URL?
     @State private var playbackSessionActive = false
     @State private var photo: UIImage?
@@ -82,10 +82,9 @@ struct OriginalView: View {
                     }
                     .onReceive(videoPlayer.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
                         guard item === self.videoPlayer?.currentItem else { return }
-                        videoPlaying = status == .playing
+                        videoStatus = status
                     }
-                let title: LocalizedStringKey = videoPlaying ? "Pause video" : "Play video"
-                Button(title, systemImage: videoPlaying ? "pause.circle" : "play.circle") {
+                Button(videoActionTitle, systemImage: videoStatus == .paused ? "play.circle" : "pause.circle") {
                     toggleVideoPlayback(videoPlayer, item: item)
                 }
                 .accessibilityIdentifier("memory.original.video.toggle")
@@ -158,8 +157,18 @@ struct OriginalView: View {
         playbackSessionActive = true
     }
 
+    private var videoActionTitle: LocalizedStringKey {
+        switch videoStatus {
+        case .paused: "Play video"
+        case .waitingToPlayAtSpecifiedRate: "Cancel video playback"
+        case .playing: "Pause video"
+        @unknown default: "Pause video"
+        }
+    }
+
     private func toggleVideoPlayback(_ player: AVPlayer, item: AVPlayerItem) {
-        if videoPlaying {
+        guard self.videoPlayer === player, player.currentItem === item else { return }
+        if player.timeControlStatus != .paused {
             player.pause()
             return
         }
@@ -196,7 +205,7 @@ struct OriginalView: View {
         videoPlayer?.pause()
         videoPlayer?.replaceCurrentItem(with: nil)
         videoPlayer = nil
-        videoPlaying = false
+        videoStatus = .paused
         if playbackSessionActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             playbackSessionActive = false

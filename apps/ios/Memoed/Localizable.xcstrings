@@ -51,6 +51,16 @@
         }
       }
     },
+    "Cancel video playback": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 재생 취소"
+          }
+        }
+      }
+    },
     "Choose a photo or video": {
       "localizations": {
         "ko": {
