@@ -681,13 +681,14 @@ export async function createCompanionSession({
         || !Number.isSafeInteger(decision.observedAtMs) || decision.observedAtMs < capability.issuedAtMs) {
         throw new Error('CAPABILITY_DISPATCH_DENIED');
       }
+      const observedAtMs = decision.observedAtMs;
       await gate();
       // Count the entire round trip as time elapsed since the server observation.
       const checkedAt = monotonicClock();
       const elapsedMs = checkedAt - startedAt;
       if (!Number.isFinite(receivedAt) || !Number.isFinite(checkedAt) || receivedAt < startedAt || checkedAt < receivedAt
         || elapsedMs > MAX_AUTHORITY_ROUND_TRIP_MS
-        || decision.observedAtMs + Math.ceil(elapsedMs) >= Math.min(capability.expiresAtMs, effect.request.deadlineMs)) {
+        || observedAtMs + Math.ceil(elapsedMs) >= Math.min(capability.expiresAtMs, effect.request.deadlineMs)) {
         throw new Error('CAPABILITY_DISPATCH_EXPIRED');
       }
     };
