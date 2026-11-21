@@ -100,7 +100,9 @@ export function createReturnChannel({ session, store, target, requesters, expect
     const now = clock();
     if (now >= capability.expiresAtMs || now >= effect.request.deadlineMs) return { status: 'rejected', reason: 'expired' };
     let cancelled: boolean;
-    try { cancelled = await store.cancelled(effect.id, await requesterKey(sender)); } catch { return { status: 'failed', reason: 'cancel_state_unreadable' }; }
+    try { cancelled = await store.cancelled(effect.id, await requesterKey(sender, capability)); } catch { return { status: 'failed', reason: 'cancel_state_unreadable' }; }
+    const returnedAt = clock();
+    if (returnedAt >= capability.expiresAtMs || returnedAt >= effect.request.deadlineMs) return { status: 'rejected', reason: 'expired' };
     return cancelled ? { status: 'rejected', reason: 'cancelled' } : result;
   }
   async function handle(event: ChannelEvent) {

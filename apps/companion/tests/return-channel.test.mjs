@@ -229,3 +229,28 @@ test('per-origin capability keys: a requester cannot sign a capability for anoth
  assert.throws(()=>createOriginHmacAuthenticator({[REQUESTER]:'not-a-key'}),/INVALID_CAPABILITY_KEY/);
  store.close();
 });
+
+test('the outcome stays withheld if expiry is reached during the final cancellation read', async () => {
+  const docs = documents(), opener = requesterWindow();
+  let now = NOW;
+  const doc = await companionDocument(docs, { opener, now: () => now });
+  const effect = flight().result.effect;
+  const message = await bound(effect, { expiresAtMs: NOW + 100 });
+  const deliver = doc.session.execute;
+  doc.session.execute = async (...args) => {
+    const result = await deliver(...args);
+    const readCancelled = doc.store.cancelled;
+    doc.store.cancelled = async (...check) => {
+      const cancelled = await readCancelled(...check);
+      now = message.capability.expiresAtMs;
+      return cancelled;
+    };
+    return result;
+  };
+  try {
+    assert.deepEqual((await ask(doc, opener, execute(message))).result, { status: 'rejected', reason: 'expired' });
+    assert.equal(rows(docs, 'outcomes').size, 1);
+  } finally {
+    doc.end();
+  }
+});

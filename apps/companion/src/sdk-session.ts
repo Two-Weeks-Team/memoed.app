@@ -9,12 +9,12 @@
  * effect twice. A claim without an outcome is answered as UNKNOWN only when its
  * claimant document is gone (Web Locks); without Web Locks it stays pending.
  *
- * Limits (also in the contract): the capability verifier is a local, injected
- * one (D4); a server-signed capability is NOT_RUN and belongs to M1-03. This
- * origin-local IndexedDB store is not one atomic store with the requester
- * journal (extension storage or the Windows protected Store).
+ * Provisioned server capabilities use a signed requester and companion session
+ * binding. Before SDK dispatch they also require a fresh server nonce claim.
+ * IndexedDB holds the companion's own effect claims and outcomes.
  */
 import * as firebasePort from '../../../adapters/web/firebase-port.mjs';
+import { verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
 
 export const TRANSPORT_ID = 'chrome-document-companion-v1';
 export const SDK_VERSION = '13.3.0';
@@ -29,17 +29,36 @@ export const CAPABILITY_FIELDS: readonly string[] = Object.freeze([
   'context', 'deadlineMs', 'effectId', 'effectSha256', 'epoch', 'expiresAtMs', 'kind', 'nonce', 'origin', 'ownerId',
   'payloadSha256', 'requestedMode', 'runId', 'scopeDigest', 'sdkVersion', 'sourceRevision', 'surface', 'transportId', 'version',
 ]);
+const MAX_AUTHORITY_ROUND_TRIP_MS = 5_000;
 const INTEGER_FIELDS = new Set(['deadlineMs', 'epoch', 'expiresAtMs', 'sourceRevision', 'version']);
 const NONCE = /^[A-Za-z0-9_-]{22,128}$/;
 const IDENTITY = /^[A-Za-z0-9._:-]{1,256}$/;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Dict = Record<string, any>;
-export interface Capability {
-  version: 1; ownerId: string; runId: string; effectId: string; kind: string; scopeDigest: string; sourceRevision: number;
+interface CapabilityFields { ownerId: string; runId: string; effectId: string; kind: string; scopeDigest: string; sourceRevision: number;
   epoch: number; nonce: string; expiresAtMs: number; origin: string; context: string; surface: string; sdkVersion: string;
   transportId: string; payloadSha256: string; effectSha256: string; deadlineMs: number; requestedMode: string; signature: string;
 }
+export interface LocalCapability extends CapabilityFields { version: 1 }
+export interface ServerCapability extends CapabilityFields {
+  version: 2;
+  workspaceId: string;
+  requesterId: string;
+  requesterSessionId: string;
+  companionOrigin: string;
+  companionSessionId: string;
+  keyId: string;
+  authorizationId: string;
+  reservationId: string;
+  policyDigest: string;
+  modelProfileId: string;
+  modelConfigDigest: string;
+  modelProfileSha256: string;
+  issuedAtMs: number;
+  leaseGeneration: number;
+}
+export type Capability = LocalCapability | ServerCapability;
 /** A Core `measure_input`/`invoke_sdk` effect exactly as the requester got it. */
 export interface BoundEffect { kind: string; id: string; request: Dict; [key: string]: unknown }
 /** Supplied by the channel from the actual message source, never by the body. */
@@ -76,7 +95,7 @@ export interface CapabilityVerifier {
   /** A cancellation needs the same authentic capability from the same sender. */
   verifyCancel(message: CancelMessage, sender: Sender, nowMs: number): Promise<string | null>;
 }
-function capabilityShape(capability: unknown): capability is Capability {
+function capabilityShape(capability: unknown): capability is LocalCapability {
   if (!exactKeys(capability, [...CAPABILITY_FIELDS, 'signature'])) return false;
   for (const field of [...CAPABILITY_FIELDS, 'signature']) {
     const value = capability[field];
@@ -109,35 +128,7 @@ export function createLocalCapabilityVerifier({ ownerId, allowedOrigins, allowed
       const capability = message?.capability, effect = message?.effect;
       const failure = await authentic(capability, sender);
       if (failure) return failure;
-      const c = capability as Capability, r = effect?.request;
-      if (!isRecord(effect) || !isRecord(r) || !isRecord(r.payload)) return 'effect_shape';
-      if (c.runId !== r.runId) return 'run';
-      if (c.effectId !== effect.id || r.effectId !== effect.id) return 'effect_id';
-      if (c.kind !== effect.kind || !EFFECT_KINDS.includes(c.kind)) return 'effect_kind';
-      // Per-effect preconditions: a measurement is unreserved; an SDK call
-      // carries Core's verified input and its reservation receipt.
-      if (c.kind === 'measure_input' ? r.reservationId !== 'unreserved'
-        : effect.inputVerified !== true || typeof effect.reservationReceipt !== 'string' || !effect.reservationReceipt
-          || typeof r.reservationId !== 'string' || !r.reservationId || r.reservationId === 'unreserved') return 'effect_precondition';
-      if (c.scopeDigest !== r.scopeDigest) return 'scope_digest';
-      if (c.sourceRevision !== r.sourceRevision) return 'source_revision';
-      if (c.epoch !== r.epoch) return 'consent_epoch';
-      if (!NONCE.test(c.nonce)) return 'nonce';
-      if (nowMs >= c.expiresAtMs) return 'expired';
-      if (c.surface !== SURFACE || r.surface !== SURFACE) return 'surface';
-      if (c.sdkVersion !== SDK_VERSION || r.sdkVersion !== SDK_VERSION) return 'sdk_version';
-      if (c.transportId !== TRANSPORT_ID || r.transportId !== TRANSPORT_ID) return 'transport';
-      // The hashed content is what the SDK receives; a body edited after
-      // binding (an injected instruction) never reaches a claim.
-      if (c.payloadSha256 !== r.payload.sha256 || await sha256Hex(canonicalJson(r.payload.content)) !== r.payload.sha256) return 'payload_hash';
-      // Unhashed request fields (mode, model profile, envelope, media) too.
-      if (await sha256Hex(canonicalJson(effect)) !== c.effectSha256) return 'effect_hash';
-      if (c.deadlineMs !== r.deadlineMs || nowMs >= r.deadlineMs) return 'deadline';
-      // The receipt's requestedMode: Core only narrows PREFER to ONLY.
-      const routes = firebasePort.ROUTE_ORIGINS as Record<string, string>;
-      // Own keys only: an inherited name ('constructor') is not a mode (#109).
-      if (!Object.hasOwn(routes, c.requestedMode) || !Object.hasOwn(routes, r.mode) || (c.requestedMode !== r.mode && !(c.requestedMode.startsWith('prefer_') && r.mode.startsWith('only_')))) return 'requested_mode';
-      return null;
+      return verifyEffectBinding(capability as LocalCapability, effect, nowMs);
     },
     async verifyCancel(message, sender, nowMs) {
       const failure = await authentic(message?.capability, sender);
@@ -147,6 +138,78 @@ export function createLocalCapabilityVerifier({ ownerId, allowedOrigins, allowed
     },
   };
 }
+async function verifyEffectBinding(c: Capability, effect: BoundEffect, nowMs: number): Promise<string | null> {
+  const r = effect?.request;
+  if (!isRecord(effect) || !isRecord(r) || !isRecord(r.payload)) return 'effect_shape';
+  if (c.runId !== r.runId) return 'run';
+  if (c.effectId !== effect.id || r.effectId !== effect.id) return 'effect_id';
+  if (c.kind !== effect.kind || !EFFECT_KINDS.includes(c.kind)) return 'effect_kind';
+  // Per-effect preconditions: a measurement is unreserved; an SDK call
+  // carries Core's verified input and its reservation receipt.
+  if (c.kind === 'measure_input' ? r.reservationId !== 'unreserved'
+    : effect.inputVerified !== true || typeof effect.reservationReceipt !== 'string' || !effect.reservationReceipt
+      || typeof r.reservationId !== 'string' || !r.reservationId || r.reservationId === 'unreserved') return 'effect_precondition';
+  if (c.scopeDigest !== r.scopeDigest) return 'scope_digest';
+  if (c.sourceRevision !== r.sourceRevision) return 'source_revision';
+  if (c.epoch !== r.epoch) return 'consent_epoch';
+  if (!NONCE.test(c.nonce)) return 'nonce';
+  if (nowMs >= c.expiresAtMs) return 'expired';
+  if (c.surface !== SURFACE || r.surface !== SURFACE) return 'surface';
+  if (c.sdkVersion !== SDK_VERSION || r.sdkVersion !== SDK_VERSION) return 'sdk_version';
+  if (c.transportId !== TRANSPORT_ID || r.transportId !== TRANSPORT_ID) return 'transport';
+  // The hashed content is what the SDK receives; a body edited after
+  // binding (an injected instruction) never reaches a claim.
+  if (c.payloadSha256 !== r.payload.sha256 || await sha256Hex(canonicalJson(r.payload.content)) !== r.payload.sha256) return 'payload_hash';
+  // Unhashed request fields (mode, model profile, envelope, media) too.
+  if (await sha256Hex(canonicalJson(effect)) !== c.effectSha256) return 'effect_hash';
+  if (c.deadlineMs !== r.deadlineMs || nowMs >= r.deadlineMs) return 'deadline';
+  // The receipt's requestedMode: Core only narrows PREFER to ONLY.
+  const routes = firebasePort.ROUTE_ORIGINS as Record<string, string>;
+  // Own keys only: an inherited name ('constructor') is not a mode (#109).
+  if (!Object.hasOwn(routes, c.requestedMode) || !Object.hasOwn(routes, r.mode) || (c.requestedMode !== r.mode && !(c.requestedMode.startsWith('prefer_') && r.mode.startsWith('only_')))) return 'requested_mode';
+  return null;
+}
+
+interface ServerSubject extends Sender {
+  ownerId: string;
+  workspaceId: string;
+  requesterId: string;
+  requesterSessionId: string;
+  companionOrigin: string;
+  companionSessionId: string;
+}
+export function createServerCapabilityVerifier({ subject, keys }: {
+  subject: ServerSubject; keys: ReadonlyMap<string, CryptoKey>;
+}): CapabilityVerifier {
+  const expected = Object.freeze({ ...subject });
+  async function authentic(capability: Capability, sender: Sender, nowMs: number) {
+    if (sender?.origin !== expected.origin) return 'sender_origin';
+    if (sender?.context !== expected.context) return 'sender_context';
+    return await verifyServerCapability(capability, keys, expected, nowMs) ? null : 'capability_forged';
+  }
+
+  return {
+    async verify(message, sender, nowMs) {
+      const { capability, effect } = message;
+      const failure = await authentic(capability, sender, nowMs);
+      if (failure) return failure;
+      if (capability.version !== 2 || capability.reservationId !== effect?.request?.reservationId
+        || capability.leaseGeneration !== effect?.request?.leaseGeneration
+        || capability.modelProfileId !== effect?.request?.modelProfile?.id
+        || capability.modelConfigDigest !== effect?.request?.modelProfile?.configDigest) return 'binding_mismatch';
+      const authorizationId = effect.kind === 'measure_input' ? effect.id : effect.reservationReceipt;
+      if (capability.authorizationId !== authorizationId) return 'binding_mismatch';
+      if (await sha256Hex(canonicalJson(effect.request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
+      return verifyEffectBinding(capability, effect, nowMs);
+    },
+    async verifyCancel(message, sender, nowMs) {
+      const failure = await authentic(message.capability, sender, nowMs);
+      if (failure) return failure;
+      return message.capability.effectId === message.effectId ? null : 'effect_id';
+    },
+  };
+}
+
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 function fromBase64url(text: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]{43}$/.test(text)) return null;
@@ -174,7 +237,7 @@ export function createOriginHmacAuthenticator(keys: Readonly<Record<string, Cryp
   return capability => { const verify = byOrigin.get(capability?.origin); return verify ? verify(capability) : false; };
 }
 /** The signature a requester holding the same local key attaches. */
-export async function signCapability(key: CryptoKey, fields: Omit<Capability, 'signature'>): Promise<Capability> {
+export async function signCapability(key: CryptoKey, fields: Omit<LocalCapability, 'signature'>): Promise<LocalCapability> {
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(canonicalJson(fields))));
   return { ...fields, signature: base64url(mac) };
 }
@@ -549,14 +612,27 @@ export interface CompanionSession {
 }
 export type CancelResult = { status: 'cancelled'; inFlight: boolean } | { status: 'rejected' | 'failed'; reason: string };
 /** The requester identity a claim and a tombstone are bound to. */
-export const requesterKey = (sender: Sender): Promise<string> => sha256Hex(canonicalJson({ origin: sender.origin, context: sender.context }));
+export const requesterKey = (sender: Sender, capability?: Capability): Promise<string> => sha256Hex(canonicalJson({
+  origin: sender.origin, context: sender.context,
+  ...(capability?.version === 2 ? {
+    requesterId: capability.requesterId, requesterSessionId: capability.requesterSessionId,
+    companionSessionId: capability.companionSessionId, workspaceId: capability.workspaceId,
+  } : {}),
+}));
 const unknownEvent = (effect: BoundEffect): CoreEvent => effect.kind === 'measure_input'
   ? { type: 'input_measurement_failed', effectId: effect.id, error: 'unknown' }
   : { type: 'sdk_failed', effectId: effect.id, error: 'unknown', noDispatchVerified: false };
 
-export async function createCompanionSession({ ownerId, firebaseAi, createAi, sdkVersion, verifier, store, clock = Date.now, environment, port = {} }: {
+export type ServerDispatchDecision = { dispatch: false } | { dispatch: true; observedAtMs: number; nonce: string };
+
+export async function createCompanionSession({
+  ownerId, firebaseAi, createAi, sdkVersion, verifier, store, clock = Date.now, environment, port = {},
+  authorizeServerDispatch, monotonicClock = () => performance.now(),
+}: {
   ownerId: string; firebaseAi: Dict; createAi: (request: Dict) => unknown; sdkVersion: string; verifier: CapabilityVerifier;
   store: CompanionStore; clock?: () => number; environment?: CompanionEnvironment; port?: PortHooks;
+  authorizeServerDispatch?: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<ServerDispatchDecision>;
+  monotonicClock?: () => number;
 }): Promise<CompanionSession> {
   if (!IDENTITY.test(ownerId) || typeof verifier?.verify !== 'function' || typeof store?.admit !== 'function') throw new TypeError('INVALID_COMPANION_SESSION');
   const env = environment ?? globalThis as CompanionEnvironment;
@@ -582,7 +658,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
   /** The port for one claimed effect: every SDK dispatch (local measurement,
    * cloud countTokens, generateContent) first re-reads the durable
    * cancellation tombstone, which another document may have written. */
-  function portFor(effect: BoundEffect, entry: Entry): PortExecute {
+  function portFor(effect: BoundEffect, capability: Capability, entry: Entry): PortExecute {
     const gate = async () => {
       let cancelled: boolean;
       try { cancelled = entry.cancelled || await store.cancelled(effect.id, entry.requester); }
@@ -591,9 +667,34 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       catch { throw new Error('CANCEL_STATE_UNREADABLE'); }
       if (cancelled) { entry.cancelled = true; entry.controller.abort(); throw new Error('CANCELLED_BEFORE_DISPATCH'); }
     };
+    const permitGate = async () => {
+      await gate();
+      if (capability.version !== 2) return;
+      if (!authorizeServerDispatch) throw new Error('CAPABILITY_DISPATCH_DENIED');
+      const startedAt = monotonicClock();
+      if (!Number.isFinite(startedAt) || startedAt < 0) throw new Error('CAPABILITY_CLOCK_UNAVAILABLE');
+      const decision = await authorizeServerDispatch({
+        capability: structuredClone(capability), effect: structuredClone(effect),
+      });
+      const receivedAt = monotonicClock();
+      if (decision?.dispatch !== true || decision.nonce !== capability.nonce
+        || !Number.isSafeInteger(decision.observedAtMs) || decision.observedAtMs < capability.issuedAtMs) {
+        throw new Error('CAPABILITY_DISPATCH_DENIED');
+      }
+      const observedAtMs = decision.observedAtMs;
+      await gate();
+      // Count the entire round trip as time elapsed since the server observation.
+      const checkedAt = monotonicClock();
+      const elapsedMs = checkedAt - startedAt;
+      if (!Number.isFinite(receivedAt) || !Number.isFinite(checkedAt) || receivedAt < startedAt || checkedAt < receivedAt
+        || elapsedMs > MAX_AUTHORITY_ROUND_TRIP_MS
+        || observedAtMs + Math.ceil(elapsedMs) >= Math.min(capability.expiresAtMs, effect.request.deadlineMs)) {
+        throw new Error('CAPABILITY_DISPATCH_EXPIRED');
+      }
+    };
     const guarded = (model: Dict) => new Proxy(model, {
       get(target, name) {
-        if (name === 'countTokens') return async (...args: unknown[]) => { await gate(); return target.countTokens(...args); };
+        if (name === 'countTokens') return async (...args: unknown[]) => { await permitGate(); return target.countTokens(...args); };
         const value = Reflect.get(target, name, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -604,7 +705,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
       measureLocalInput: async (request: Dict, options: Dict) => { await gate(); return measureLocal(request, options); },
       // After the host's own hook and immediately before generateContent:
       // a tombstone here is a verified non-dispatch.
-      onDispatch: async (dispatched: BoundEffect) => { await port.onDispatch?.(dispatched); await gate(); },
+      onDispatch: async (dispatched: BoundEffect) => { await port.onDispatch?.(dispatched); await permitGate(); },
     });
   }
   /** Contract: Chrome user activation is received in Chrome itself. Host
@@ -650,7 +751,7 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     const event = effect.kind === 'invoke_sdk' && effect.request.mode === 'only_on_device' && !activated()
       // The port's own failure shape for a refused local route.
       ? { type: 'sdk_failed', effectId: effect.id, error: 'unsupported', noDispatchVerified: true }
-      : await portFor(effect, entry)(structuredClone(effect), { signal: entry.controller.signal }).catch((): CoreEvent => unknownEvent(effect));
+      : await portFor(effect, capability, entry)(structuredClone(effect), { signal: entry.controller.signal }).catch((): CoreEvent => unknownEvent(effect));
     const record = await receiptFor(effect, capability, event);
     let late: boolean;
     try {
@@ -677,14 +778,25 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     async execute(message, sender) {
       if (!report.executable) return reject('host_unsupported');
       if (!exactKeys(message, ['capability', 'effect'])) return reject('message_shape');
+      message = structuredClone(message);
+      sender = structuredClone(sender);
       const reason = await verifier.verify(message, sender, clock());
       if (reason) return reject(reason);
       const { effect, capability } = message;
+      if (capability.version === 2) {
+        if (ownerId !== capability.ownerId || report.origin !== capability.companionOrigin) return reject('binding_mismatch');
+        if (typeof authorizeServerDispatch !== 'function') return reject('authority_required');
+      }
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
       // The claim belongs to the requester that made it: a redelivery from
       // another requester is a binding mismatch, never its envelope (C2).
-      const binding = await sha256Hex(canonicalJson({ ownerId, requestedMode: capability.requestedMode, requester: { origin: sender.origin, context: sender.context }, effect }));
-      const entry = { controller: new AbortController(), cancelled: false, requester: await requesterKey(sender) };
+      const requester = await requesterKey(sender, capability);
+      const binding = await sha256Hex(canonicalJson({
+        ownerId, requestedMode: capability.requestedMode,
+        requester: capability.version === 2 ? requester : { origin: sender.origin, context: sender.context },
+        effect,
+      }));
+      const entry = { controller: new AbortController(), cancelled: false, requester };
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
       inFlight.set(effect.id, entry);
       try { return await run(effect, capability, binding, entry); }
@@ -693,11 +805,16 @@ export async function createCompanionSession({ ownerId, firebaseAi, createAi, sd
     },
     async cancel(message, sender) {
       if (!exactKeys(message, ['capability', 'effectId'])) return { status: 'rejected', reason: 'message_shape' };
+      message = structuredClone(message);
+      sender = structuredClone(sender);
       const reason = await verifier.verifyCancel(message, sender, clock());
       if (reason) return { status: 'rejected', reason };
+      if (message.capability.version === 2 && (ownerId !== message.capability.ownerId || report.origin !== message.capability.companionOrigin)) {
+        return { status: 'rejected', reason: 'binding_mismatch' };
+      }
       // The tombstone is the requester's; another requester's claim refuses
       // it. Only once it is durable is a call of that requester aborted.
-      const requester = await requesterKey(sender);
+      const requester = await requesterKey(sender, message.capability);
       let outcome: 'cancelled' | 'not_claimant';
       try { outcome = await store.cancel(message.effectId, clock(), requester); }
       catch { return { status: 'failed', reason: 'cancel_not_durable' }; }
