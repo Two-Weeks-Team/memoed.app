@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 
 struct MemoryView: View {
     @Bindable var model: MemoryModel
@@ -39,6 +40,22 @@ struct MemoryView: View {
                 if model.lookup != nil || !model.query.isEmpty {
                     Button("Clear search", systemImage: "xmark.circle") { model.clearSearch() }
                         .accessibilityIdentifier("memory.search.clear")
+                }
+                Button("Ask a question", systemImage: "questionmark.bubble") {
+                    Task { await model.submitTextQuestion() }
+                }
+                .disabled(!model.ready || model.questionBusy || model.captureActive ||
+                          model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("memory.question.submit")
+                voiceQuestionButton
+                if model.questionBusy { ProgressView("Saving question") }
+                if let status = model.questionMessage {
+                    Text(status)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("memory.question.status")
+                } else if !model.questionBusy {
+                    Text("Question analysis is unavailable on this device.")
+                        .foregroundStyle(.secondary)
                 }
             }
             if let lookup = model.lookup {
@@ -133,6 +150,17 @@ struct MemoryView: View {
 
     }
 
+    private var voiceQuestionButton: some View {
+        VoiceQuestionControl(
+            isRecording: model.voiceQuestionActive,
+            isEnabled: model.canUseVoiceQuestion && !importingMedia,
+            onTap: model.toggleVoiceQuestion,
+            onHold: model.holdVoiceQuestion,
+            onCancelledHold: model.cancelHeldVoiceQuestion
+        )
+        .frame(minHeight: 44, alignment: .leading)
+    }
+
     private func results(_ lookup: AppServices.Lookup) -> some View {
         Section("Search results") {
             if lookup.cards.isEmpty {
@@ -180,5 +208,70 @@ private extension AppServices.Kind {
         case .video: "Video"
         case .note, .web: nil
         }
+    }
+}
+
+
+// The native control lets a recognized hold cancel the button's primary action.
+// Short taps and accessibility activation keep their normal button behavior.
+@MainActor
+private struct VoiceQuestionControl: UIViewRepresentable {
+    let isRecording: Bool
+    let isEnabled: Bool
+    let onTap: () -> Void
+    let onHold: (Bool) -> Void
+    let onCancelledHold: () -> Void
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var control: VoiceQuestionControl
+
+        init(_ control: VoiceQuestionControl) {
+            self.control = control
+        }
+
+        @objc func tap() { control.onTap() }
+
+        @objc func hold(_ press: UILongPressGestureRecognizer) {
+            switch press.state {
+            case .began: control.onHold(true)
+            case .ended: control.onHold(false)
+            case .cancelled: control.onCancelledHold()
+            default: break
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(configuration: .plain())
+        button.contentHorizontalAlignment = .leading
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.addTarget(context.coordinator, action: #selector(Coordinator.tap), for: .primaryActionTriggered)
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
+        hold.minimumPressDuration = 0.35
+        hold.cancelsTouchesInView = true
+        button.addGestureRecognizer(hold)
+        button.accessibilityIdentifier = "memory.question.voice"
+        button.accessibilityHint = String(localized: "Tap to start or stop. You can also press and hold.")
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.control = self
+        var style = UIButton.Configuration.plain()
+        style.title = isRecording ? String(localized: "Stop voice question") : String(localized: "Ask with voice")
+        style.image = UIImage(systemName: isRecording ? "stop.circle" : "mic")
+        style.imagePadding = 8
+        style.titleLineBreakMode = .byWordWrapping
+        style.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = UIFont.preferredFont(forTextStyle: .body)
+            return attributes
+        }
+        button.configuration = style
+        button.isEnabled = isEnabled
     }
 }

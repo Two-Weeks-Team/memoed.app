@@ -11,6 +11,26 @@
         }
       }
     },
+    "Ask a question": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문하기"
+          }
+        }
+      }
+    },
+    "Ask with voice": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성으로 질문하기"
+          }
+        }
+      }
+    },
     "Audio": {
       "localizations": {
         "ko": {
@@ -201,6 +221,16 @@
         }
       }
     },
+    "Microphone access is off. You can search with text.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마이크 접근이 꺼져 있습니다. 텍스트로 검색할 수 있습니다."
+          }
+        }
+      }
+    },
     "Microphone access is off. You can write a note or enable it in Settings.": {
       "localizations": {
         "ko": {
@@ -361,6 +391,16 @@
         }
       }
     },
+    "Question analysis is unavailable on this device.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 질문을 분석할 수 없습니다."
+          }
+        }
+      }
+    },
     "Record": {
       "localizations": {
         "ko": {
@@ -491,6 +531,16 @@
         }
       }
     },
+    "Saving question": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문 저장 중"
+          }
+        }
+      }
+    },
     "Search": {
       "localizations": {
         "ko": {
@@ -571,6 +621,46 @@
         }
       }
     },
+    "Shorten your question and try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문을 줄여서 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "Stop voice question": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 질문 녹음 정지"
+          }
+        }
+      }
+    },
+    "Tap to start or stop. You can also press and hold.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "탭하여 녹음을 시작하거나 정지합니다. 길게 눌러 질문할 수도 있습니다."
+          }
+        }
+      }
+    },
+    "Text question saved. Analysis is unavailable on this device.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트 질문을 저장했습니다. 이 기기에서 분석할 수 없습니다."
+          }
+        }
+      }
+    },
     "The original could not be displayed or played.": {
       "localizations": {
         "ko": {
@@ -587,6 +677,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "원본을 열지 못했습니다."
+          }
+        }
+      }
+    },
+    "The question could not be saved.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문을 저장할 수 없습니다."
+          }
+        }
+      }
+    },
+    "The saved question could not be reopened.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 질문을 다시 열 수 없습니다."
+          }
+        }
+      }
+    },
+    "The saved question is no longer available. You can enter a new one.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 질문을 더 이상 열 수 없습니다. 새 질문을 입력할 수 있습니다."
           }
         }
       }
@@ -641,6 +761,36 @@
         }
       }
     },
+    "The temporary voice recording could not be removed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 음성 녹음을 제거할 수 없습니다."
+          }
+        }
+      }
+    },
+    "The voice question could not be saved.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 질문을 저장할 수 없습니다."
+          }
+        }
+      }
+    },
+    "The voice question was interrupted. You can try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 질문이 중단됐습니다. 다시 시도할 수 있습니다."
+          }
+        }
+      }
+    },
     "This memory changed. Search again before adding it.": {
       "localizations": {
         "ko": {
@@ -657,6 +807,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 원본을 열 수 없습니다. 다시 검색해 최신 기억을 확인하세요."
+          }
+        }
+      }
+    },
+    "This question expired. You can enter a new one.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문이 만료됐습니다. 새 질문을 입력할 수 있습니다."
           }
         }
       }
@@ -707,6 +867,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "원본 보기"
+          }
+        }
+      }
+    },
+    "Voice analysis is unavailable. Search your memories with text.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 분석할 수 없습니다. 텍스트로 기억을 검색할 수 있습니다."
+          }
+        }
+      }
+    },
+    "Voice question recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 질문 녹음 중"
+          }
+        }
+      }
+    },
+    "Voice question recording is unavailable.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 질문을 녹음할 수 없습니다."
           }
         }
       }

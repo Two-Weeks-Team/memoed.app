@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 @Observable
 final class CaptureCoordinator {
     enum CaptureError: Error { case denied, unavailable, unsupportedMedia, tooLarge }
+    nonisolated static let voiceQuestionDuration: TimeInterval = 30
     nonisolated static let maxOriginalBytes = 16 * 1_024 * 1_024
 
     private struct Recording {
@@ -17,6 +18,7 @@ final class CaptureCoordinator {
         let url: URL
     }
 
+    private let maximumDuration: TimeInterval
     private var stagingFolder: URL?
     private(set) var stagingGeneration: Int64?
     private var recording: Recording?
@@ -25,6 +27,10 @@ final class CaptureCoordinator {
     private(set) var startedAt: Date?
     private(set) var pending: URL?
     var isRecording: Bool { recording != nil }
+
+    init(maximumDuration: TimeInterval = 120) {
+        self.maximumDuration = maximumDuration
+    }
 
     func configure(directory: URL, generation: Int64) {
         stagingFolder = directory
@@ -57,7 +63,7 @@ final class CaptureCoordinator {
             AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16,
         ])
-        let duration: TimeInterval = 120
+        let duration = maximumDuration
         guard recorder.record(forDuration: duration) else { throw CaptureError.unavailable }
         started = true
         let id = UUID()
