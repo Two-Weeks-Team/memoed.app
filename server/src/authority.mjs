@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { validSignedFields } from '../authority/capability-wire.mjs';
 
 const DAY_MS = 86_400_000;
 const PERMIT_MS = 30_000;
@@ -557,11 +558,121 @@ async function reconcile(tx, key, scope, evidence) {
   return { status, refunded, replayed: false };
 }
 
-function workspaceKey(actor, workspaceId) {
-  requireAuthority(validId(actor?.ownerId) && validId(actor.requesterId), 'authority_denied');
+export function workspacePaths(ownerId, workspaceId) {
+  requireAuthority(validId(ownerId), 'authority_denied');
   requireAuthority(validId(workspaceId));
-  const prefix = `authorities/${hash([actor.ownerId, workspaceId])}`;
+  const prefix = `authorities/${hash([ownerId, workspaceId])}`;
   return (collection, id) => collection ? `${prefix}/${collection}/${hash(id)}` : prefix;
+}
+
+function workspaceKey(actor, workspaceId) {
+  requireAuthority(validId(actor?.requesterId) && (actor.workspaceId === undefined || actor.workspaceId === workspaceId), 'authority_denied');
+  return workspacePaths(actor.ownerId, workspaceId);
+}
+
+const relayNonce = (value) => typeof value === 'string' && value.length === 43
+  && !/[^A-Za-z0-9_-]/u.test(value);
+const signerPath = (id) => 'relaySigners/' + hash(id);
+
+async function relayPair(tx, key, actor) {
+  requireAuthority(validId(actor.requesterSessionId), 'authority_denied');
+  const pair = await tx.get(key('relayPairs', actor.requesterSessionId));
+  requireAuthority(pair && !pair.revoked && pair.requesterId === actor.requesterId
+    && pair.generation === actor.generation, 'authority_denied');
+  return pair;
+}
+
+async function issueRelay(tx, key, actor, command, request, catalog, clock) {
+  const { keyId, nonce } = request;
+  requireAuthority(actor.role === 'requester' && actor.workspaceId === command.workspaceId, 'authority_denied');
+  requireAuthority(validId(keyId) && relayNonce(nonce));
+  const signingKey = await tx.get(signerPath(keyId));
+  requireAuthority(signingKey?.active === true, 'authority_denied');
+  const pair = await relayPair(tx, key, actor);
+  const workspace = await tx.get(key());
+  const scope = await loadScope(tx, key, actor, command.scopeId ?? command.binding?.scopeId);
+  const nonceKey = key('relayNonces', nonce);
+  requireAuthority(!await tx.get(nonceKey), 'idempotency_conflict');
+  requireAuthority(workspace && counter(workspace.sequence), 'authority_denied');
+
+  const measuring = command.operation === 'claim_measurement';
+  let result, binding, policy;
+  if (measuring) {
+    binding = command.binding;
+    policy = catalog.get(command.policyId);
+    result = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
+  } else {
+    requireAuthority(command.operation === 'claim_dispatch');
+    const { reservation, run } = await loadReservation(tx, key, scope, command);
+    binding = reservation.permit.binding;
+    const matching = [...catalog.values()].filter((candidate) => candidate.digest === binding.policyDigest
+      && candidate.workflow === run.workflow && candidate.task === reservation.task);
+    requireAuthority(matching.length === 1, 'policy_denied');
+    [policy] = matching;
+    result = await claimDispatch(tx, key, scope, workspace, command, clock);
+  }
+  if (!result.dispatch) return null;
+
+  const now = readTime(clock);
+  const capability = {
+    version: 2, ownerId: actor.ownerId, workspaceId: command.workspaceId, requesterId: actor.requesterId,
+    requesterSessionId: pair.requesterSessionId, origin: pair.origin, context: pair.context,
+    companionOrigin: pair.companionOrigin, companionSessionId: pair.companionSessionId, keyId,
+    runId: binding.runId, effectId: measuring ? binding.effectId : command.effectId, effectSha256: command.effectSha256,
+    kind: measuring ? 'measure_input' : 'invoke_sdk',
+    reservationId: measuring ? 'unreserved' : command.reservationId,
+    authorizationId: measuring ? binding.effectId : command.receiptId,
+    scopeDigest: binding.scopeDigest, sourceRevision: binding.sourceRevision, epoch: binding.epoch,
+    leaseGeneration: binding.leaseGeneration, payloadSha256: binding.payloadSha256, policyDigest: binding.policyDigest,
+    nonce, issuedAtMs: now, expiresAtMs: Math.min(result.expiresAtMs, now + PERMIT_MS, binding.deadlineMs),
+    deadlineMs: binding.deadlineMs,
+    surface: policy?.relay?.surface, sdkVersion: policy?.relay?.sdkVersion, transportId: policy?.relay?.transportId,
+    requestedMode: policy?.relay?.requestedMode, modelProfileId: policy?.relay?.modelProfileId,
+    modelConfigDigest: policy?.relay?.modelConfigDigest,
+  };
+  requireAuthority(validSignedFields(capability), 'policy_denied');
+  tx.set(nonceKey, {
+    capabilityHash: hash(capability), scopeId: scope.scopeId, requesterGeneration: pair.generation,
+    companionGeneration: pair.companionGeneration, serverSequence: workspace.sequence,
+    stepIndex: binding.stepIndex, usedAtMs: null, deleteAfterMs: now + DAY_MS,
+  });
+  return capability;
+}
+
+async function consumeRelay(tx, key, actor, signed, clock) {
+  const { signature: _signature, ...fields } = signed;
+  const { nonce, requesterId, requesterSessionId, scopeDigest, sourceRevision, epoch, keyId,
+    runId, leaseGeneration, effectId, effectSha256, authorizationId, reservationId, kind,
+    companionSessionId, issuedAtMs, expiresAtMs } = fields;
+  const nonceKey = key('relayNonces', nonce);
+  const record = await tx.get(nonceKey);
+  if (actor.role !== 'companion' || actor.workspaceId !== fields.workspaceId
+    || !record || record.usedAtMs !== null || record.capabilityHash !== hash(fields)
+    || actor.companionSessionId !== companionSessionId || actor.generation !== record.companionGeneration) return false;
+  const signer = await tx.get(signerPath(keyId));
+  const pair = await tx.get(key('relayPairs', requesterSessionId));
+  if (signer?.active !== true || !pair || pair.revoked || pair.requesterId !== requesterId
+    || pair.generation !== record.requesterGeneration || pair.companionGeneration !== actor.generation
+    || pair.companionSessionId !== companionSessionId) return false;
+  const workspace = await tx.get(key());
+  const scope = await loadScope(tx, key, { ownerId: actor.ownerId, requesterId }, record.scopeId);
+  const run = await loadRun(tx, key, scope, runId);
+  const goal = await tx.get(key('goals', run.goalId));
+  if (goal?.runId !== runId || goal.generation !== leaseGeneration
+    || record.serverSequence !== workspace?.sequence || scope.revoked || !scope.cloudAi
+    || scope.scopeDigest !== scopeDigest || scope.sourceRevision !== sourceRevision || scope.epoch !== epoch) return false;
+  if (kind === 'measure_input') {
+    const measurement = await tx.get(key('measurements', [runId, record.stepIndex]));
+    if (measurement?.effectSha256 !== effectSha256 || measurement.confirmedAtMs !== undefined) return false;
+  } else {
+    const reservation = await tx.get(key('reservations', [runId, reservationId]));
+    if (reservation?.status !== 'claimed' || reservation.permit.receiptId !== authorizationId
+      || reservation.effect.id !== effectId || reservation.effect.sha256 !== effectSha256) return false;
+  }
+  const now = readTime(clock);
+  if (now < issuedAtMs || now >= expiresAtMs || now >= run.expiresAtMs || now >= scope.expiresAtMs) return false;
+  tx.set(nonceKey, { ...record, usedAtMs: now });
+  return true;
 }
 
 // The HTTP layer must establish actor.ownerId and prove actor.requesterId before calling this port.
@@ -583,6 +694,8 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
       requireAuthority(!Object.hasOwn(command, 'ownerId'));
       const receiptId = command.operation === 'reserve' ? newId() : undefined;
       return store.runTransaction(async (tx) => {
+        requireAuthority(actor.role === undefined || actor.role === 'requester', 'authority_denied');
+        if (actor.role === 'requester') await relayPair(tx, key, actor);
         const workspace = await tx.get(key());
         if (command.operation === 'register_scope') return registerScope(tx, key, actor, command, workspace, readTime(clock), catalog);
         const scope = await loadScope(tx, key, actor, command.scopeId ?? command.binding?.scopeId);
@@ -620,6 +733,51 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
             throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
         }
       });
+    },
+    async revokeRelayPair(actor) {
+      requireAuthority(actor.role === 'requester', 'authority_denied');
+      const key = workspaceKey(actor, actor.workspaceId);
+      return store.runTransaction(async (tx) => {
+        const pair = await relayPair(tx, key, actor);
+        tx.set(key('relayPairs', actor.requesterSessionId), { ...pair, revoked: true });
+        return { revoked: true };
+      });
+    },
+    async activeRelaySigners(keyIds) {
+      requireAuthority(keyIds.every((id) => validId(id)));
+      return store.runTransaction(async (tx) => {
+        const flags = await Promise.all(keyIds.map((id) => tx.get(signerPath(id))));
+        return keyIds.filter((_, index) => flags[index]?.active === true);
+      });
+    },
+    async allowRelaySigner(keyId) {
+      requireAuthority(validId(keyId));
+      const path = signerPath(keyId);
+      return store.runTransaction(async (tx) => {
+        const prior = await tx.get(path);
+        requireAuthority(prior?.active !== false, 'authority_denied');
+        if (!prior) tx.set(path, { active: true });
+      });
+    },
+    async revokeRelaySigner(keyId) {
+      requireAuthority(validId(keyId));
+      const path = signerPath(keyId);
+      return store.runTransaction(async (tx) => {
+        await tx.get(path);
+        tx.set(path, { active: false });
+      });
+    },
+    async issueRelayCapability(authenticated, input, request) {
+      const actor = structuredClone(authenticated);
+      const command = structuredClone(input);
+      const key = workspaceKey(actor, command.workspaceId);
+      return store.runTransaction((tx) => issueRelay(tx, key, actor, command, request, catalog, clock));
+    },
+    async consumeRelayCapability(companion, input) {
+      const actor = structuredClone(companion);
+      const capability = structuredClone(input);
+      const key = workspaceKey({ ...actor, requesterId: capability.requesterId }, capability.workspaceId);
+      return store.runTransaction((tx) => consumeRelay(tx, key, actor, capability, clock));
     },
     // The caller authorizes changes to the workspace's source metadata before using this port.
     async recordSource(authenticated, input) {

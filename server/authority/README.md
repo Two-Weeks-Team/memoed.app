@@ -49,7 +49,8 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 | PR-1 | 순수 트랜잭션 결정과 메모리 어댑터를 `node:test`로 검증한다. |
 | PR-2 | Firestore Admin SDK를 demo emulator에 연결한다. 독립 SDK 인스턴스의 경합, 트랜잭션 재시도, client SDK의 Rules 거부를 확인한다. Rules는 `server/firestore.rules`에 둔다. |
 | PR-3 | Auth emulator와 loopback HTTP를 통해 정상·만료·교차 사용자·권한 미확인 경로를 검증한다. |
-| PR-4 | 서버 서명 capability와 companion 검증을 주입 가능한 진입점에 연결하고 서명, 결속, 재사용, 키 회전·폐기 사례를 확인한다. 실제 requester의 provisioning 연결은 M2에서 검증한다. |
+| PR-4a | 서버의 등록, 기기·companion 증명, 서명 capability, 단발 소비를 demo Auth·HTTP·Firestore에 연결한다. |
+| PR-4b | companion의 기존 실행 경로에서 서명과 현재 서버 승인을 확인한다. 실제 기기 provisioning UI와 Chrome host 관측은 후속 마일스톤에서 검증한다. |
 | PR-5 | 실제 Core와 Web authority port를 demo 서버에 연결해 중복·철회·만료·응답 유실·UNKNOWN 대사와 같은 run의 PTT 편집을 검증하고 보고한다. |
 
 2026-11-21 공식 배포 메타데이터 기준 Node **26.13.1** LTS에 npm **11.20.0**이 포함된다. 독립 배포 npm은 12.2.3이며 프로젝트는 기존 pin을 사용한다. Firebase Admin **14.5.1**을 유지한다. PR-2는 `firebase-tools` **15.37.0**과 기존 Firebase client SDK cohort **13.3.0**을 exact devDependency로 고정한다. 전체 lock과 의존성 영수증에 배치 739개를 기록했다. 이 CLI가 지정하는 Firestore emulator는 **1.22.0**, JDK 최저 버전은 **21**이다. Linux CI는 검증된 release SHA-256으로 Temurin **21.0.13.1+2**를 설치한다. 로컬 macOS 사전검사는 Temurin **21.0.6+7**에서 실행했다. CLI의 hosting 전이 의존성 `superstatic` 10.0.0은 Node 26 지원을 선언하지 않는다. Node 26.13.1에서 확인한 범위는 Firestore·Auth emulator 실행 경로다. [Node 배포 목록](https://nodejs.org/dist/index.json), [npm 배포 메타데이터](https://registry.npmjs.org/npm/12.2.3), [Admin SDK](https://registry.npmjs.org/firebase-admin/14.5.1), [Firebase CLI](https://registry.npmjs.org/firebase-tools/15.37.0), [Firestore artifact 메타데이터](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/downloadableEmulatorInfo.json), [CLI JDK 검사](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/commandUtils.ts), [Temurin 배포](https://github.com/adoptium/temurin21-binaries/releases/latest)
@@ -64,3 +65,15 @@ emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 �
 `createDemoAuthorityService`는 `demo-*` 프로젝트와 Auth·Firestore의 `127.0.0.1` 접속 설정을 확인한 자리에서 독립된 Admin 앱과 두 SDK 클라이언트를 생성한다. 이 서비스가 여는 HTTP 주소도 `127.0.0.1`에 한정한다. `POST /v0/authority`는 Firebase ID token의 UID를 owner로 사용하고, 정확한 요청 바이트의 SHA-256과 검증한 requester를 권한 명령에 결속한다. 요청 본문에서 owner를 지정할 수 없다. Node HTTP timeout은 헤더·본문 수신에 적용한다.
 
 실제 Auth Emulator에서 계정 상태를 검증한 뒤 주입된 App Check와 기기 증명 검증기를 통과해야 한다. 증명 확인 뒤 ID token 만료를 다시 검사한다. 합성 사례는 다른 UID와 동일 UID의 다른 requester 거부, 만료·비활성화, 헤더·본문 경계, 오류 응답을 검사한다. Firebase 계정 비활성화 시험의 시점은 각 HTTP 요청의 ID token 확인이다. Demo 시험은 App Check와 기기 증명에 시험 대역을 사용한다. 실제 App Check 증명과 운영 Firebase 검증은 후속 범위다. [Emulator 지원 제품](https://firebase.google.com/docs/emulator-suite#which_firebase_features_and_platforms_are_supported) · [App Check Admin 검증](https://firebase.google.com/docs/app-check/custom-resource-backend)
+
+## 서명 capability와 등록
+
+Demo 서비스에 P-256 발급 키, public 검증 키들과 사용자 확인 검증기를 구성하면 같은 loopback HTTP 서비스가 등록과 capability 동작을 연다. `begin_provisioning`은 Firebase UID의 workspace 안에 대기 등록을 만든다. `confirm_provisioning`은 요청자와 companion의 별도 공개 키에 대한 서명, 같은 제안 fingerprint의 사용자 확인, 만료와 미사용 여부를 검증해 두 세션을 원자적으로 등록한다. 응답에는 현재 검증용 공개키만 포함한다.
+
+`issue_device_challenge`는 현재 등록된 역할과 세션에 단발 challenge를 발급한다. 권한 명령은 정확한 HTTP body의 SHA-256, UID, workspace, 역할, 세션, 키와 세대에 대한 P-256 증명을 요구한다. 기기 증명 조회 이후에도 Firestore 권한 트랜잭션에서 현재 등록 상태를 확인한다. companion 역할은 capability 소비 경로를 사용한다.
+
+`issue_capability`는 현재 scope, lease, 측정 또는 예약의 권한 상태와 발급 nonce를 같은 Firestore 트랜잭션에 기록한다. 서버는 그 결과에 서명한다. 서명은 두 등록 세션, 요청자 origin/context, companion origin, 전체 effect와 payload 해시, 모델 설정, 기한과 승인 identity를 포함한다. [공개키 서명 사례](tests/capability-vectors.json)
+
+`consume_capability`는 등록된 companion의 개별 proof와 서명을 확인하고, 활성 서명 키·등록 세션·동의·현재 lease·권한 sequence·기한·effect와 단발 nonce를 다시 확인한다. 첫 소비만 SDK 전송 승인을 얻는다. 이미 승인된 요청의 응답이 유실되거나 만료된 경우, 같은 effect는 서버 승인으로 한 번 더 전송할 수 없다. Firestore 안에서는 권한과 제어 상태를 처리한다.
+
+통합 시험은 demo Auth token, 실제 P-256 서명과 Firestore CAS로 동작한다. 사용자 확인과 App Check는 검증기를 주입한 합성 시험이다.
