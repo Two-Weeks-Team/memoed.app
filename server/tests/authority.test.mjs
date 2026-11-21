@@ -25,13 +25,20 @@ function harness(catalog = policies) {
   let now = 1_000;
   let sequence = 0;
   let retryNext = false;
+  let advanceOnRead;
   const store = {
     runTransaction(decide) {
       const transaction = tail.then(async () => {
         const attempt = async (commit) => {
           const writes = new Map();
           const result = await decide({
-            get: async (key) => structuredClone(records.get(key) ?? null),
+            get: async (key) => {
+              if (advanceOnRead && key.includes(`/${advanceOnRead.collection}/`)) {
+                now = advanceOnRead.time;
+                advanceOnRead = undefined;
+              }
+              return structuredClone(records.get(key) ?? null);
+            },
             set: (key, value) => writes.set(key, structuredClone(value)),
           });
           if (commit) {
@@ -54,11 +61,13 @@ function harness(catalog = policies) {
 
   return {
     execute,
+    recordSource: async (actor, input) => authority.recordSource(actor, { workspaceId: 'workspace-a', ...input }),
     registerCaptureGrant: async (actor, input) => authority.registerCaptureGrant(actor, { workspaceId: 'workspace-a', ...input }),
     confirmMeasurement: async (actor, input) => authority.confirmMeasurement(actor, { workspaceId: 'workspace-a', ...input }),
     reconcile: async (actor, evidence) => authority.reconcile(actor, { workspaceId: 'workspace-a', ...evidence }),
     setTime: (value) => { now = value; },
     nextTransactionRetries: () => { retryNext = true; },
+    advanceReadClock: (collection, time) => { advanceOnRead = { collection, time }; },
   };
 }
 
@@ -286,7 +295,9 @@ test('a transaction can reconcile verified usage without permitting a new SDK se
   assert.deepEqual(result, { status: 'reconciled', refunded: 0, replayed: false });
   assert.deepEqual(await h.reconcile(owner, evidence), { ...result, replayed: true });
   await assert.rejects(h.reconcile(owner, { ...evidence, observedCloud: 0 }), { code: 'outcome_conflict' });
-  assert.deepEqual(await h.execute(owner, releaseFor(permit)), { status: 'reconciled', refunded: 0 });
+  assert.deepEqual(await h.execute(owner, releaseFor(permit, { disposition: 'unknown_consumption' })), {
+    status: 'reconciled', refunded: 0,
+  });
   assert.deepEqual(await h.execute(owner, claim), { dispatch: false, status: 'reconciled' });
 });
 
@@ -411,7 +422,7 @@ test('capture grant expiry is a hard upper bound on the issued permit', async ()
   const permit = await h.execute(owner, captureReserve);
   assert.equal(permit.expiresAtMs, 301_000);
   h.setTime(301_000);
-  await assert.rejects(h.execute(owner, claimFor(permit)), { code: 'expired' });
+  await assert.rejects(h.execute(owner, claimFor(permit, { mediaSha256: '9'.repeat(64) })), { code: 'expired' });
   await assert.rejects(h.registerCaptureGrant(owner, { ...grant, grantId: 'grant-b' }), { code: 'capture_grant_conflict' });
 });
 
@@ -439,4 +450,101 @@ test('a local-only scope cannot open a remote lease', async () => {
   const h = harness();
   await h.execute(owner, register('scope-a', { cloudAi: false }));
   await assert.rejects(h.execute(owner, lease()), { code: 'authority_denied' });
+});
+
+test('reservation rejects a mismatch between outer scope and binding scope', async () => {
+  const h = await ready();
+  await assert.rejects(h.execute(owner, reservationOverrides({
+    scopeId: 'scope-a', binding: { scopeId: 'unrelated-scope' },
+  })), { code: 'authority_denied' });
+});
+
+test('capture claim requires the media digest recorded at reservation', async () => {
+  const h = await captureHarness();
+  await h.execute(owner, captureLease);
+  const permit = await h.execute(owner, captureReserve);
+  const claim = claimFor(permit, { mediaSha256: 'a'.repeat(64) });
+  await assert.rejects(h.execute(owner, claim), { code: 'binding_mismatch' });
+  assert.equal((await h.execute(owner, { ...claim, mediaSha256: '9'.repeat(64) })).dispatch, true);
+});
+
+test('a duplicate measurement binds the new idempotency key to the same identity', async () => {
+  const h = await ready(measurementPolicies);
+  assert.equal((await h.execute(owner, measurement())).dispatch, true);
+  const replay = measurement({ idempotencyKey: 'another-measurement' });
+  assert.equal((await h.execute(owner, replay)).dispatch, false);
+  await h.execute(owner, { ...lease('scope-a', 'run-b', 'request-b'), goalId: 'goal-b' });
+  await assert.rejects(h.execute(owner, measurement({
+    idempotencyKey: replay.idempotencyKey,
+    binding: { runId: 'run-b', requestKey: 'request-b' },
+  })), { code: 'idempotency_conflict' });
+  await assert.rejects(h.execute(owner, { ...replay, effectSha256: 'd'.repeat(64) }), { code: 'idempotency_conflict' });
+});
+
+test('a new source revision invalidates an older scope and permit even after refreshing serverSequence', async () => {
+  const h = harness();
+  const source = {
+    sourceId: 'source-a', contentRevision: 1, rowRevision: 1, tombstoneGeneration: 0, contentDigest: 'a'.repeat(64),
+  };
+  await h.recordSource(owner, { source, expectedRowRevision: 0, deleted: false });
+  await h.execute(owner, register('scope-a', { sourceVersions: [source] }));
+  await h.execute(owner, lease());
+  const before = await h.execute(owner, snapshot);
+  const permit = await h.execute(owner, reservationOverrides({
+    sourceVersions: [source], binding: { serverSequence: before.serverSequence },
+  }));
+  await h.recordSource(owner, {
+    expectedRowRevision: 1, deleted: false,
+    source: { ...source, rowRevision: 2, contentRevision: 2, contentDigest: 'f'.repeat(64) },
+  });
+  const after = await h.execute(owner, snapshot);
+  assert.equal(after.sourceVersions[0].rowRevision, 2);
+  assert.ok(after.serverSequence > before.serverSequence);
+  await assert.rejects(h.execute(owner, claimFor(permit)), { code: 'stale_authority' });
+  await assert.rejects(h.execute(owner, reservationOverrides({
+    idempotencyKey: 'reserve-new', sourceVersions: [source], binding: { serverSequence: after.serverSequence },
+  })), { code: 'stale_authority' });
+});
+
+test('an expired lease with an unknown claim does not grant new Goal budget to another device', async () => {
+  const h = harness();
+  await h.execute(owner, register());
+  await h.execute(peer, register('scope-b'));
+  await h.execute(owner, lease());
+  const permit = await h.execute(owner, reservationOverrides({ binding: { serverSequence: 2 } }));
+  await h.execute(owner, claimFor(permit));
+  h.setTime(61_000);
+  await assert.rejects(h.execute(peer, {
+    ...lease('scope-b', 'run-b', 'request-b'), deadlineMs: 120_000,
+  }), { code: 'unresolved_run' });
+});
+
+test('a release key cannot change the disposition of a prior mutation', async () => {
+  const h = await ready();
+  const permit = await h.execute(owner, reservationOverrides());
+  await h.execute(owner, releaseFor(permit, { disposition: 'unknown_consumption' }));
+  await assert.rejects(h.execute(owner, releaseFor(permit)), { code: 'idempotency_conflict' });
+  const corrected = releaseFor(permit, { idempotencyKey: 'verified-after-unknown' });
+  assert.deepEqual(await h.execute(owner, corrected), { status: 'verified_unused', refunded: 1 });
+});
+
+test('the same revoke key cannot affect another scope', async () => {
+  const h = await ready();
+  await h.execute(owner, register('scope-b'));
+  const revoke = { operation: 'revoke', scopeId: 'scope-a', idempotencyKey: 'revoke-a' };
+  await h.execute(owner, revoke);
+  await assert.rejects(h.execute(owner, { ...revoke, scopeId: 'scope-b' }), { code: 'idempotency_conflict' });
+  const stillLive = await h.execute(owner, { operation: 'snapshot', scopeId: 'scope-b' });
+  assert.equal(stillLive.cloudAi, true);
+});
+
+test('measurement or lease expiry during a reservation read forbids a new permit', async () => {
+  const h = await ready(measurementPolicies);
+  const measure = measurement();
+  await h.execute(owner, measure);
+  await h.confirmMeasurement(owner, {
+    binding: measure.binding, effectSha256: measure.effectSha256, observedAtMs: 1_000,
+  });
+  h.advanceReadClock('measurements', 61_000);
+  await assert.rejects(h.execute(owner, reservationOverrides()), { code: 'measurement_required' });
 });
