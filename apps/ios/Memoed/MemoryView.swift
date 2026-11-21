@@ -1,10 +1,35 @@
+import PhotosUI
 import SwiftUI
 
 struct MemoryView: View {
     @Bindable var model: MemoryModel
+    @State private var pickerOpen = false
+    @State private var importingMedia = false
+    @State private var discardAudio = false
+    @State private var picked: PhotosPickerItem?
 
     var body: some View {
         List {
+            if importingMedia { ProgressView("Opening selected media") }
+            if let message = model.message { Text(message).foregroundStyle(.secondary) }
+            if let started = model.capture.startedAt {
+                Section {
+                    HStack {
+                        Label("Recording", systemImage: "mic.fill")
+                        Spacer()
+                        Text(started, style: .timer).monospacedDigit()
+                    }
+                    Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
+                        .accessibilityIdentifier("capture.stop")
+                }
+            } else if model.capture.pending != nil {
+                Section {
+                    Button("Save pending recording", systemImage: "waveform") { Task { await model.savePendingAudio() } }
+                        .disabled(model.saving)
+                    Button("Discard temporary recording", role: .destructive) { discardAudio = true }
+                        .disabled(model.saving)
+                }
+            }
             Section {
                 TextField("Find something you remember", text: $model.query)
                     .submitLabel(.search)
@@ -31,15 +56,14 @@ struct MemoryView: View {
                             Text(record.body ?? String(localized: "Awaiting analysis"))
                                 .lineLimit(2)
                             HStack {
-                                Text(record.purpose.label)
+                                Text(record.kind.libraryLabel ?? record.purpose.label)
                                 Text(record.recordedAt, style: .date)
                             }
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            if record.kind == .note || record.kind == .web {
-                                Button("View original", systemImage: "doc.text") { Task { await model.open(record) } }
-                                    .buttonStyle(.borderless)
-                            }
+                            Button("View original", systemImage: "doc.text") { Task { await model.open(record) } }
+                                .buttonStyle(.borderless)
+                                .disabled(model.capture.isRecording)
                         }
                     }
                     if model.nextLibraryPage != nil {
@@ -48,7 +72,6 @@ struct MemoryView: View {
                     }
                 }
             }
-            if let message = model.message { Text(message).foregroundStyle(.secondary) }
             if model.loading {
                 ProgressView()
             } else if !model.ready {
@@ -59,6 +82,12 @@ struct MemoryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu("Record", systemImage: "plus") {
+                    Button("Record audio", systemImage: "mic") { Task { await model.startRecording() } }
+                        .disabled(model.capture.pending != nil)
+                        .accessibilityIdentifier("capture.start")
+                    Button("Choose a photo or video", systemImage: "photo.on.rectangle") {
+                        pickerOpen = true
+                    }
                     Button("Write a note", systemImage: "square.and.pencil") {
                         model.editor = .init(purpose: .record)
                     }
@@ -66,12 +95,42 @@ struct MemoryView: View {
                         model.editor = .init(purpose: .reference)
                     }
                 }
-                .disabled(!model.ready || model.saving)
+                .disabled(!model.ready || model.saving || model.capture.isRecording || model.capture.requestingPermission || importingMedia)
                 .accessibilityIdentifier("memory.capture")
             }
         }
         .sheet(item: $model.editor) { editor in CorrectionView(model: model, editor: editor) }
         .sheet(item: $model.opened) { item in OriginalView(item: item) }
+        .photosPicker(isPresented: $pickerOpen, selection: $picked,
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, selected in
+            guard let selected else { return }
+            importingMedia = true
+            Task {
+                defer {
+                    if picked == selected {
+                        picked = nil
+                        importingMedia = false
+                    }
+                }
+                do {
+                    let media = try await selected.loadTransferable(type: PickedMedia.self)
+                    guard picked == selected else { return }
+                    guard let media else {
+                        model.pickerFailed()
+                        return
+                    }
+                    await model.savePickedMedia(media)
+                } catch {
+                    if picked == selected { model.pickerFailed() }
+                }
+            }
+        }
+        .confirmationDialog("Discard this temporary recording?", isPresented: $discardAudio) {
+            Button("Discard temporary recording", role: .destructive) { model.discardPendingAudio() }
+            Button("Cancel", role: .cancel) { }
+        }
+
     }
 
     private func results(_ lookup: AppServices.Lookup) -> some View {
@@ -108,6 +167,17 @@ extension AppServices.Purpose {
         case .record: "Your record"
         case .reference: "Reference"
         case .plan: "Plan"
+        }
+    }
+}
+
+private extension AppServices.Kind {
+    var libraryLabel: LocalizedStringKey? {
+        switch self {
+        case .audio: "Audio"
+        case .photo: "Photo"
+        case .video: "Video"
+        case .note, .web: nil
         }
     }
 }

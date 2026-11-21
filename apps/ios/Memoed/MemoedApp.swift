@@ -1,8 +1,10 @@
+import AVFoundation
 import SwiftUI
 
 @main
 struct MemoedApp: App {
     @State private var model = MemoryModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -15,6 +17,17 @@ struct MemoedApp: App {
                 }
             }
             .task { await model.load() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active && model.capture.isRecording {
+                    Task { await model.stopRecording() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+                if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue,
+                   model.capture.isRecording {
+                    Task { await model.stopRecording() }
+                }
+            }
         }
     }
 }
@@ -31,9 +44,15 @@ final class MemoryModel {
     }
 
     struct Opened: Identifiable {
+        enum Content {
+            case text(String), audio(Data), photo(Data), video(Data)
+        }
+
         let id = UUID()
-        let text: String
+        let content: Content
     }
+
+    let capture = CaptureCoordinator()
 
     var tab = Tab.memory
     var query = ""
@@ -70,6 +89,13 @@ final class MemoryModel {
             self.services = services
             ready = true
             message = nil
+            do {
+                try capture.configure(under: root)
+                adoptNextPendingAudio()
+            } catch {
+                message = "Recording could not start."
+            }
+            OriginalView.removeAbandonedPlaybackFiles()
         } catch {
             message = "Your protected memories could not be opened. Unlock your device and try again."
         }
@@ -131,7 +157,7 @@ final class MemoryModel {
     func open(_ evidence: AppServices.Evidence) async {
         guard let services else { return }
         do {
-            opened = Opened(text: try await services.openOriginalText(evidence))
+            opened = Opened(content: .text(try await services.openOriginalText(evidence)))
         } catch {
             message = "This original is unavailable. Search again for the latest memory."
         }
@@ -141,12 +167,107 @@ final class MemoryModel {
         guard let services else { return }
         do {
             let bytes = try await services.original(record)
-            guard let text = String(data: bytes, encoding: .utf8), record.kind == .note || record.kind == .web else {
-                throw AppServices.Error.missingOriginal
+            let content: Opened.Content
+            switch record.kind {
+            case .note, .web:
+                guard let text = String(data: bytes, encoding: .utf8) else { throw AppServices.Error.missingOriginal }
+                content = .text(text)
+            case .audio: content = .audio(bytes)
+            case .photo: content = .photo(bytes)
+            case .video: content = .video(bytes)
             }
-            opened = Opened(text: text)
+            opened = Opened(content: content)
         } catch {
             message = "The original could not be opened."
+        }
+    }
+
+    func startRecording() async {
+        guard ready, !saving else { return }
+        do {
+            try await capture.start { [weak self] in
+                Task { await self?.stopRecording() }
+            }
+            message = nil
+        } catch CaptureCoordinator.CaptureError.denied {
+            message = "Microphone access is off. You can write a note or enable it in Settings."
+        } catch {
+            message = "Recording could not start."
+        }
+    }
+
+    func stopRecording() async {
+        capture.stop()
+        await savePendingAudio()
+    }
+
+    func savePendingAudio() async {
+        guard let services, let url = capture.pending, !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
+            guard let id else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
+            let values = try url.resourceValues(forKeys: [.creationDateKey])
+            let audio = try CaptureCoordinator.readMedia(url)
+            guard try AVAudioPlayer(data: audio).duration > 0 else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
+            _ = try await services.saveMedia(audio, kind: .audio, ownRecording: true, captureID: id,
+                                             recordedAt: values.creationDate)
+        } catch {
+            message = "Audio could not be saved. The recording is available to retry."
+            return
+        }
+
+        let status: LocalizedStringKey
+        do {
+            try capture.removePendingFile()
+            adoptNextPendingAudio()
+            status = "Recording saved. Analysis is pending."
+        } catch {
+            status = "Recording saved. The temporary copy could not be removed."
+        }
+        await refreshAfterMediaSave(services, message: status)
+    }
+
+    func discardPendingAudio() {
+        guard !saving else { return }
+        do {
+            try capture.removePendingFile()
+            adoptNextPendingAudio()
+            message = nil
+        } catch {
+            message = "The temporary recording could not be removed."
+        }
+    }
+
+    private func adoptNextPendingAudio() {
+        if let next = try? capture.recoveredFiles().first { capture.adoptRecovered(next) }
+    }
+
+    func savePickedMedia(_ media: PickedMedia) async {
+        guard let services, !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            _ = try await services.saveMedia(media.bytes, kind: media.kind)
+        } catch {
+            message = "The selected media could not be saved."
+            return
+        }
+        await refreshAfterMediaSave(services, message: "Media saved. Analysis is pending.")
+    }
+
+    func pickerFailed() {
+        message = "The selected media could not be opened. Try a compatible file under 16 MB."
+    }
+
+    private func refreshAfterMediaSave(_ services: AppServices, message nextMessage: LocalizedStringKey) async {
+        do {
+            clearSearch()
+            try await refresh(services)
+            message = nextMessage
+        } catch {
+            message = "Saved on this device. The library could not be refreshed."
         }
     }
 

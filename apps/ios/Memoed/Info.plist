@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Memoed uses the microphone when you choose to record a memory or ask a question.</string>
+    <string>Memoed uses the microphone when you choose to record an audio memory.</string>
     <key>UILaunchScreen</key>
     <dict/>
 </dict>

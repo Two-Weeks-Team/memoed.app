@@ -151,6 +151,34 @@ actor AppServices {
         return true
     }
 
+    func saveMedia(_ original: Data, kind: Kind, ownRecording: Bool = false, captureID: UUID = UUID(),
+                   recordedAt: Date? = nil) async throws -> String {
+        guard kind == .audio || kind == .photo || kind == .video, !original.isEmpty,
+              original.count <= CaptureCoordinator.maxOriginalBytes, !ownRecording || kind == .audio else {
+            throw Error.invalidInput
+        }
+        let id = captureID.uuidString
+        let digest = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
+        if try noteSaved(id: id, kind: kind, purpose: .record, sha: digest) { return id }
+
+        let timestamp = recordedAt.map { Int64($0.timeIntervalSince1970 * 1_000) } ?? Self.wallTime()
+        let source: Object = [
+            "schemaVersion": 1, "id": id, "ownerId": Self.ownerID, "kind": kind.rawValue,
+            "origin": ownRecording ? "own_capture" : "unknown_import",
+            "isSample": false, "status": "active", "uploadStatus": "pending",
+            "rowRevision": 1, "contentRevision": 1, "sourceEpoch": UInt64(1),
+            "original": ["sha256": digest, "bytes": original.count, "availability": "local", "handle": id],
+            "content": NSNull(), "correction": NSNull(), "sourceDeclaredAt": NSNull(),
+            "firstObservedAtMs": timestamp, "recordedAtMs": timestamp,
+        ]
+        do {
+            try await mutate(source, type: "ingest", original: original)
+        } catch {
+            guard (try? noteSaved(id: id, kind: kind, purpose: .record, sha: digest)) == true else { throw error }
+        }
+        return id
+    }
+
     func search(_ query: String) throws -> Lookup {
         guard query.utf8.count <= 1_024 else { throw Error.invalidInput }
         let scope = try store.localSourceWindow()

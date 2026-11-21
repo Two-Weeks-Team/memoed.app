@@ -60,6 +60,25 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testMicrophoneDenialLeavesTextRecordingAvailable() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MEMOED_MICROPHONE_DENIED"] == "1",
+                          "Run on an owned simulator with microphone access revoked for this app.")
+        let app = launch(language: "en")
+        XCTAssertTrue(app.staticTexts["Your memories start here"].waitForExistence(timeout: 12))
+        app.buttons["memory.capture"].tap()
+        let recordAudio = app.buttons["capture.start"]
+        XCTAssertTrue(recordAudio.isEnabled)
+        recordAudio.tap()
+
+        let state = app.staticTexts["Microphone access is off. You can write a note or enable it in Settings."]
+        XCTAssertTrue(state.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["capture.stop"].exists)
+        app.buttons["memory.capture"].tap()
+        app.buttons["Write a note"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["memory.editor.text"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     private func launch(language: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MemoedUITestStore", UUID().uuidString, "-AppleLanguages", "(\(language))"]
