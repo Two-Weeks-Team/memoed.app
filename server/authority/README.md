@@ -77,3 +77,5 @@ Demo 서비스에 P-256 발급 키, public 검증 키들과 사용자 확인 검
 `consume_capability`는 등록된 companion의 개별 proof와 서명을 확인하고, 활성 서명 키·등록 세션·동의·현재 lease·권한 sequence·기한·effect와 단발 nonce를 다시 확인한다. 첫 소비만 SDK 전송 승인과 함께 nonce와 트랜잭션 관측 시각을 반환한다. 이미 승인된 요청의 응답이 유실되거나 만료된 경우, 같은 effect는 서버 승인으로 한 번 더 전송할 수 없다. Firestore 안에서는 권한과 제어 상태를 처리한다.
 
 통합 시험은 demo Auth token, 실제 P-256 서명과 Firestore CAS로 동작한다. 사용자 확인과 App Check는 검증기를 주입한 합성 시험이다.
+
+Companion은 등록에서 받은 공개 키, workspace, 두 세션과 origin을 서명과 대조한다. 실제 SDK 포트에서 cloud 측정·생성 바로 앞에 서버 단발 소비를 요청하고, 응답을 기다린 뒤 기한과 로컬 취소를 다시 확인한다. 로컬 HMAC v1을 사용하는 기존 경로도 회귀 시험에서 실행한다. 브라우저 역할은 합성 환경으로 검증한다. 제품에서 실제 extension과 Windows host가 등록을 연결하는 작업은 M2에 남아 있다.
