@@ -29,6 +29,7 @@ export const CAPABILITY_FIELDS: readonly string[] = Object.freeze([
   'context', 'deadlineMs', 'effectId', 'effectSha256', 'epoch', 'expiresAtMs', 'kind', 'nonce', 'origin', 'ownerId',
   'payloadSha256', 'requestedMode', 'runId', 'scopeDigest', 'sdkVersion', 'sourceRevision', 'surface', 'transportId', 'version',
 ]);
+const MAX_AUTHORITY_ROUND_TRIP_MS = 5_000;
 const INTEGER_FIELDS = new Set(['deadlineMs', 'epoch', 'expiresAtMs', 'sourceRevision', 'version']);
 const NONCE = /^[A-Za-z0-9_-]{22,128}$/;
 const IDENTITY = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -53,6 +54,7 @@ export interface ServerCapability extends CapabilityFields {
   policyDigest: string;
   modelProfileId: string;
   modelConfigDigest: string;
+  modelProfileSha256: string;
   issuedAtMs: number;
   leaseGeneration: number;
 }
@@ -195,6 +197,9 @@ export function createServerCapabilityVerifier({ subject, keys }: {
         || capability.leaseGeneration !== effect?.request?.leaseGeneration
         || capability.modelProfileId !== effect?.request?.modelProfile?.id
         || capability.modelConfigDigest !== effect?.request?.modelProfile?.configDigest) return 'binding_mismatch';
+      const authorizationId = effect.kind === 'measure_input' ? effect.id : effect.reservationReceipt;
+      if (capability.authorizationId !== authorizationId) return 'binding_mismatch';
+      if (await sha256Hex(canonicalJson(effect.request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
       return verifyEffectBinding(capability, effect, nowMs);
     },
     async verifyCancel(message, sender, nowMs) {
@@ -618,12 +623,16 @@ const unknownEvent = (effect: BoundEffect): CoreEvent => effect.kind === 'measur
   ? { type: 'input_measurement_failed', effectId: effect.id, error: 'unknown' }
   : { type: 'sdk_failed', effectId: effect.id, error: 'unknown', noDispatchVerified: false };
 
+export type ServerDispatchDecision = { dispatch: false } | { dispatch: true; observedAtMs: number; nonce: string };
+
 export async function createCompanionSession({
-  ownerId, firebaseAi, createAi, sdkVersion, verifier, store, clock = Date.now, environment, port = {}, authorizeServerDispatch,
+  ownerId, firebaseAi, createAi, sdkVersion, verifier, store, clock = Date.now, environment, port = {},
+  authorizeServerDispatch, monotonicClock = () => performance.now(),
 }: {
   ownerId: string; firebaseAi: Dict; createAi: (request: Dict) => unknown; sdkVersion: string; verifier: CapabilityVerifier;
   store: CompanionStore; clock?: () => number; environment?: CompanionEnvironment; port?: PortHooks;
-  authorizeServerDispatch?: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<boolean>;
+  authorizeServerDispatch?: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<ServerDispatchDecision>;
+  monotonicClock?: () => number;
 }): Promise<CompanionSession> {
   if (!IDENTITY.test(ownerId) || typeof verifier?.verify !== 'function' || typeof store?.admit !== 'function') throw new TypeError('INVALID_COMPANION_SESSION');
   const env = environment ?? globalThis as CompanionEnvironment;
@@ -661,18 +670,24 @@ export async function createCompanionSession({
     const permitGate = async () => {
       await gate();
       if (capability.version !== 2) return;
-      const live = () => {
-        const now = clock();
-        return Number.isSafeInteger(now) && capability.issuedAtMs <= now
-          && now < capability.expiresAtMs && now < effect.request.deadlineMs;
-      };
-      if (!live() || !authorizeServerDispatch || await authorizeServerDispatch({
+      if (!authorizeServerDispatch) throw new Error('CAPABILITY_DISPATCH_DENIED');
+      const startedAt = monotonicClock();
+      if (!Number.isFinite(startedAt) || startedAt < 0) throw new Error('CAPABILITY_CLOCK_UNAVAILABLE');
+      const decision = await authorizeServerDispatch({
         capability: structuredClone(capability), effect: structuredClone(effect),
-      }) !== true) {
+      });
+      const receivedAt = monotonicClock();
+      if (decision?.dispatch !== true || decision.nonce !== capability.nonce
+        || !Number.isSafeInteger(decision.observedAtMs) || decision.observedAtMs < capability.issuedAtMs) {
         throw new Error('CAPABILITY_DISPATCH_DENIED');
       }
       await gate();
-      if (!live()) {
+      // Count the entire round trip as time elapsed since the server observation.
+      const checkedAt = monotonicClock();
+      const elapsedMs = checkedAt - startedAt;
+      if (!Number.isFinite(receivedAt) || !Number.isFinite(checkedAt) || receivedAt < startedAt || checkedAt < receivedAt
+        || elapsedMs > MAX_AUTHORITY_ROUND_TRIP_MS
+        || decision.observedAtMs + Math.ceil(elapsedMs) >= Math.min(capability.expiresAtMs, effect.request.deadlineMs)) {
         throw new Error('CAPABILITY_DISPATCH_EXPIRED');
       }
     };
@@ -768,7 +783,7 @@ export async function createCompanionSession({
       if (reason) return reject(reason);
       const { effect, capability } = message;
       if (capability.version === 2) {
-        if (report.origin !== capability.companionOrigin) return reject('binding_mismatch');
+        if (ownerId !== capability.ownerId || report.origin !== capability.companionOrigin) return reject('binding_mismatch');
         if (typeof authorizeServerDispatch !== 'function') return reject('authority_required');
       }
       if (inFlight.has(effect.id)) return { status: 'in_progress', reason: 'claimed_by_this_document' };
@@ -793,7 +808,7 @@ export async function createCompanionSession({
       sender = structuredClone(sender);
       const reason = await verifier.verifyCancel(message, sender, clock());
       if (reason) return { status: 'rejected', reason };
-      if (message.capability.version === 2 && report.origin !== message.capability.companionOrigin) {
+      if (message.capability.version === 2 && (ownerId !== message.capability.ownerId || report.origin !== message.capability.companionOrigin)) {
         return { status: 'rejected', reason: 'binding_mismatch' };
       }
       // The tombstone is the requester's; another requester's claim refuses

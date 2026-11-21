@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import * as ai from 'firebase/ai';
+import { syntheticTokenMeasurement } from '../../../scripts/core/synthetic_token_measurement.mjs';
 import { memoryIndexedDB } from '../../../scripts/core/sdk-smoke/memory-indexeddb.mjs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -24,7 +25,7 @@ const subject = {
 };
 const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
 
-function measureEffect() {
+function coreEffect(stage = 'measure') {
   const input = structuredClone(fixture);
   input.spec.scope.digest = scopeDigest;
   input.configuration.transportId = TRANSPORT_ID;
@@ -32,33 +33,39 @@ function measureEffect() {
   const started = core(input);
   assert.equal(started.ok, true);
   const { state, effect } = started.result;
-  const advanced = core({
-    schemaVersion: 1, operation: 'runtime_advance', state, expectedRevision: state.revision, nowMs: 1100,
-    authority: { ownerId: input.spec.ownerId, scopeDigest, epoch: 1, sourceRevision: 1, sourceVersions: [],
-      cloudAi: true, sync: false, share: false, deleted: false, observedAtMs: 1100, leaseGeneration: 1, serverSequence: 1 },
-    event: { type: 'authority_refreshed', effectId: effect.id },
-  });
-  assert.equal(advanced.ok, true);
-  assert.equal(advanced.result.effect.kind, 'measure_input');
-  return advanced.result.effect;
+  const authority = { ownerId: input.spec.ownerId, scopeDigest, epoch: 1, sourceRevision: 1, sourceVersions: [],
+    cloudAi: true, sync: false, share: false, deleted: false, observedAtMs: 1100, leaseGeneration: 1, serverSequence: 1 };
+  function advance(previous, event) {
+    const next = core({ schemaVersion: 1, operation: 'runtime_advance', state: previous, expectedRevision: previous.revision,
+      nowMs: 1100, authority, event });
+    assert.equal(next.ok, true);
+    return next.result;
+  }
+  const measured = advance(state, { type: 'authority_refreshed', effectId: effect.id });
+  assert.equal(measured.effect.kind, 'measure_input');
+  if (stage === 'measure') return measured.effect;
+  const reserved = advance(measured.state, syntheticTokenMeasurement(measured.effect, 1100));
+  const invoked = advance(reserved.state, { type: 'reservation_committed', effectId: reserved.effect.id, receiptId: 'server-receipt' });
+  assert.equal(invoked.effect.kind, 'invoke_sdk');
+  return invoked.effect;
 }
 
 async function fields(effect) {
   const request = effect.request;
   return {
-    ...subject, version: 2, keyId: 'signer-a', authorizationId: 'authority-measurement',
+    ...subject, version: 2, keyId: 'signer-a', authorizationId: effect.kind === 'measure_input' ? effect.id : effect.reservationReceipt,
     reservationId: request.reservationId, runId: request.runId, effectId: effect.id, sdkVersion: request.sdkVersion,
     transportId: request.transportId, surface: request.surface, kind: effect.kind,
     policyDigest: await sha256Hex('test policy'), effectSha256: await sha256Hex(canonicalJson(effect)),
     payloadSha256: request.payload.sha256, scopeDigest: request.scopeDigest, leaseGeneration: request.leaseGeneration,
     epoch: request.epoch, sourceRevision: request.sourceRevision, issuedAtMs: 1100, expiresAtMs: 1500,
     deadlineMs: request.deadlineMs, requestedMode: request.mode, modelProfileId: request.modelProfile.id,
-    modelConfigDigest: request.modelProfile.configDigest, nonce: 'a'.repeat(24),
+    modelConfigDigest: request.modelProfile.configDigest, modelProfileSha256: await sha256Hex(canonicalJson(request.modelProfile)), nonce: 'a'.repeat(24),
   };
 }
 
 test('the actual Core measurement is verified with the provisioning pair and ECDSA key', async () => {
-  const effect = measureEffect();
+  const effect = coreEffect();
   const capability = await signServerCapability(keys.privateKey, await fields(effect));
   const keyring = new Map([['signer-a', keys.publicKey]]);
   const verifier = createServerCapabilityVerifier({ subject, keys: keyring });
@@ -72,14 +79,16 @@ test('the actual Core measurement is verified with the provisioning pair and ECD
   }
   const wrongConfig = await signServerCapability(keys.privateKey, { ...await fields(effect), modelConfigDigest: 'different-config' });
   assert.equal(await verifier.verify({ effect, capability: wrongConfig }, sender, 1200), 'binding_mismatch');
+  const wrongReceipt = await signServerCapability(keys.privateKey, { ...await fields(effect), authorizationId: 'different' });
+  assert.equal(await verifier.verify({ effect, capability: wrongReceipt }, sender, 1200), 'binding_mismatch');
   keyring.delete('signer-a');
   assert.equal(await verifier.verify({ effect, capability }, sender, 1200), 'capability_forged');
 });
 
 test('the same effect still accepts an independently verified local capability', async () => {
-  const effect = measureEffect();
+  const effect = coreEffect();
   const { workspaceId, requesterId, requesterSessionId, companionSessionId, companionOrigin, keyId, authorizationId,
-    reservationId, policyDigest, modelProfileId, modelConfigDigest, leaseGeneration, issuedAtMs, ...shared } = await fields(effect);
+    reservationId, policyDigest, modelProfileId, modelConfigDigest, modelProfileSha256, leaseGeneration, issuedAtMs, ...shared } = await fields(effect);
   const localKey = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
   const capability = await signCapability(localKey, { ...shared, version: 1 });
   const verifier = createLocalCapabilityVerifier({
@@ -90,16 +99,16 @@ test('the same effect still accepts an independently verified local capability',
 
 globalThis.indexedDB = memoryIndexedDB();
 
-for (const scenario of ['no port', 'denied', 'expires after await', 'authorized']) {
+for (const scenario of ['no port', 'denied', 'expires after await', 'wrong nonce', 'slow round trip', 'clock rollback', 'authorized']) {
   test('signed capability guards the actual SDK port when ' + scenario, async () => {
-    const effect = measureEffect();
+    const effect = coreEffect();
     const capability = await signServerCapability(keys.privateKey, await fields(effect));
     const verifier = createServerCapabilityVerifier({ subject, keys: new Map([['signer-a', keys.publicKey]]) });
     const store = await openCompanionStore({ ownerId: subject.ownerId, database: 'signed-gate-' + scenario });
-    let requests = 0, authorizations = 0, now = 1200;
+    let requests = 0, authorizations = 0, elapsedMs = 100;
     const session = await createCompanionSession({
       ownerId: subject.ownerId, sdkVersion: '13.3.0', store, verifier,
-      clock: () => now,
+      clock: () => 1200, monotonicClock: () => elapsedMs,
       environment: { top: 'window', self: 'window', isSecureContext: true, location: { origin: subject.companionOrigin },
         navigator: { userAgentData: { brands: [{ brand: 'Google Chrome', version: '157' }] } } },
       firebaseAi: { ...ai, getGenerativeModel: () => ({ async countTokens() { requests++; return { totalTokens: 42 }; } }) },
@@ -107,8 +116,15 @@ for (const scenario of ['no port', 'denied', 'expires after await', 'authorized'
       ...(scenario === 'no port' ? {} : { async authorizeServerDispatch({ capability: requested }) {
         authorizations++;
         await Promise.resolve();
-        if (scenario === 'expires after await') now = requested.expiresAtMs;
-        return scenario !== 'denied';
+        if (scenario === 'denied') return { dispatch: false };
+        if (scenario === 'slow round trip') elapsedMs += 6_000;
+        if (scenario === 'clock rollback') elapsedMs--;
+        if (scenario === 'expires after await') elapsedMs += 10;
+        return {
+          dispatch: true,
+          nonce: scenario === 'wrong nonce' ? 'wrong' : requested.nonce,
+          observedAtMs: scenario === 'expires after await' ? requested.expiresAtMs - 5 : 1200,
+        };
       } }),
     });
     try {
@@ -131,5 +147,60 @@ test('standalone public-key vector matches the browser wire verifier', async () 
   const keyring = new Map([[vector.capability.keyId, publicKey]]);
   for (const entry of vector.verificationCases) {
     assert.equal(await verifyServerCapability(vector.capability, keyring, entry.subject, entry.nowMs), entry.expected, entry.name);
+  }
+});
+
+test('generation matches the signed reservation, canonical model profile and Store owner before dispatch', async () => {
+  const effect = coreEffect('invoke');
+  const approved = await fields(effect);
+  const verifier = createServerCapabilityVerifier({ subject, keys: new Map([['signer-a', keys.publicKey]]) });
+
+  const wrongReceipt = await signServerCapability(keys.privateKey, { ...approved, authorizationId: 'different-permit' });
+  assert.equal(await verifier.verify({ effect, capability: wrongReceipt }, sender, 1200), 'binding_mismatch');
+  const edited = structuredClone(effect);
+  edited.request.modelProfile.cloudModel = 'different-model';
+  const wrongModel = await signServerCapability(keys.privateKey, { ...approved, effectSha256: await sha256Hex(canonicalJson(edited)) });
+  assert.equal(await verifier.verify({ effect: edited, capability: wrongModel }, sender, 1200), 'binding_mismatch');
+
+  const capability = await signServerCapability(keys.privateKey, approved);
+  for (const scenario of ['approved', 'cancelled before generation', 'different Store owner']) {
+    const ownerId = scenario === 'different Store owner' ? 'different-owner' : subject.ownerId;
+    const store = await openCompanionStore({ ownerId, database: 'signed-generation-' + scenario });
+    let generations = 0, claims = 0;
+    const session = await createCompanionSession({
+      ownerId, sdkVersion: '13.3.0', store, verifier, clock: () => 1200, monotonicClock: () => 100,
+      environment: { top: 'window', self: 'window', isSecureContext: true, location: { origin: subject.companionOrigin },
+        navigator: { userAgentData: { brands: [{ brand: 'Google Chrome', version: '157' }] } } },
+      firebaseAi: { ...ai, getGenerativeModel: () => ({ async generateContent() {
+        generations++;
+        return { response: { inferenceSource: ai.InferenceSource.IN_CLOUD, modelVersion: 'fixture-stub',
+          candidates: [{ finishReason: 'STOP' }], text: () => '{"type":"plan","steps":[]}' } };
+      } }) },
+      createAi: () => ({}),
+      async authorizeServerDispatch() {
+        claims++;
+        if (scenario === 'cancelled before generation') await session.cancel({ effectId: effect.id, capability }, sender);
+        return { dispatch: true, observedAtMs: 1200, nonce: capability.nonce };
+      },
+    });
+    try {
+      const result = await session.execute({ effect, capability }, sender);
+      if (scenario === 'different Store owner') {
+        assert.deepEqual(result, { status: 'rejected', reason: 'binding_mismatch' });
+        assert.equal(claims, 0);
+      } else if (scenario === 'cancelled before generation') {
+        assert.deepEqual(result, { status: 'rejected', reason: 'cancelled' });
+        assert.equal(claims, 1);
+      } else {
+        assert.equal(result.status, 'executed');
+        const replay = await session.execute({ effect, capability }, sender);
+        assert.equal(replay.status, 'recorded');
+        assert.equal(claims, 1);
+      }
+      assert.equal(generations, scenario === 'approved' ? 1 : 0);
+    } finally {
+      session.dispose();
+      store.close();
+    }
   }
 });

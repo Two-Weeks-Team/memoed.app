@@ -9,7 +9,7 @@ import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION } from 'firebase/app';
 import { createCompanionSession, createLocalCapabilityVerifier, createOriginHmacAuthenticator, createServerCapabilityVerifier, describeSession, openCompanionStore } from './sdk-session.ts';
 import { createReturnChannel } from './return-channel.ts';
-import type { BoundEffect, ServerCapability } from './sdk-session.ts';
+import type { BoundEffect, ServerCapability, ServerDispatchDecision } from './sdk-session.ts';
 import type { ChannelTarget } from './return-channel.ts';
 
 interface Provisioning {
@@ -23,7 +23,7 @@ interface Provisioning {
     | {
       kind: 'server';
       verifier: Parameters<typeof createServerCapabilityVerifier>[0];
-      authorizeDispatch: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<boolean>;
+      authorizeDispatch: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<ServerDispatchDecision>;
     };
 }
 /** No requester, key or Firebase app is distributed to this page yet. */
@@ -36,6 +36,9 @@ try {
   const provided = provisioning();
   if (report.executable && provided) {
     const authority = provided.authority;
+    if (authority.kind === 'server' && authority.verifier.subject.ownerId !== provided.ownerId) {
+      throw new TypeError('INVALID_PROVISIONING_OWNER');
+    }
     const verifier = authority.kind === 'server'
       ? createServerCapabilityVerifier(authority.verifier)
       : createLocalCapabilityVerifier({ ownerId: provided.ownerId, allowedOrigins: Object.keys(provided.requesters),
