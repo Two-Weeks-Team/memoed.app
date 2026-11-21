@@ -39,47 +39,51 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))]
    .map(byte=>byte.toString(16).padStart(2,'0')).join('');
  }
- async function registerQuery(state,snapshot,previous){
-  if(state.spec.kind!=='ptt_goal'||!state.spec.scope.cloudAi||!state.pttQuery)return false;
-  if(typeof ports.registerPttQuery!=='function')throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
-  const queryDigest=await digestQuery(state.pttQuery);
+ async function registerQuery(state,snapshot,change){
+  if(typeof ports.registerPttQuery!=='function'||snapshot.ownerId!==state.spec.ownerId
+   ||snapshot.leaseGeneration!==state.spec.lease.generation||!Number.isSafeInteger(snapshot.serverSequence)){
+   throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+  }
   const receipt=await ports.registerPttQuery({
-   runId:state.spec.runId,leaseGeneration:state.spec.lease.generation,serverSequence:snapshot.serverSequence,
-   priorQueryDigest:await digestQuery(previous),queryDigest,
+   runId:state.spec.runId,
+   leaseGeneration:state.spec.lease.generation,
+   serverSequence:snapshot.serverSequence,
+   ...change,
   });
-  if(receipt?.queryDigest!==queryDigest||!Number.isSafeInteger(receipt.serverSequence)
+  if(receipt?.queryDigest!==change.queryDigest||!Number.isSafeInteger(receipt.serverSequence)
    ||receipt.serverSequence<snapshot.serverSequence)throw new Error('PTT_QUERY_AUTHORITY_MISMATCH');
   return receipt;
  }
+ function applyEvent(state,event,snapshot){
+  return accept(invoke({
+   schemaVersion:1,operation:'runtime_advance',state,expectedRevision:state.revision,nowMs:clock(),authority:snapshot,event,
+  }),state.revision,true);
+ }
+ async function flushPttQuery(){
+  const state=current.state, change=state.pendingPttQuery;
+  if(!change)return;
+  const snapshot=await authority();
+  const receipt=await registerQuery(state,snapshot,change);
+  await applyEvent(state,{
+   type:'ptt_query_registered',queryDigest:receipt.queryDigest,withheld:receipt.withheld===true,
+  },snapshot);
+ }
  async function advance(event){
   if(!current)throw new Error('RUN_NOT_STARTED');
-  const before=current.state,expected=before.revision;
-  const snapshot=await authority();
-  const advanceWith=(candidate,observed=snapshot)=>invoke({
-   schemaVersion:1,operation:'runtime_advance',state:before,expectedRevision:expected,nowMs:clock(),authority:observed,event:candidate,
-  });
-  if(engine!=='workflow'||event.type!=='ptt_query_edited')return accept(advanceWith(event),expected,true);
+  if(engine!=='workflow'||event.type!=='ptt_query_edited')return applyEvent(current.state,event,await authority());
 
+  await flushPttQuery();
+  const before=current.state;
   const pending=before.pending;
-  const pttFollowUp=before.spec.kind==='ptt_goal'&&before.stepIndex>0&&pending&&pending.id===event.effectId
-   &&['refresh_authority','measure_input','reserve_attempts','invoke_sdk'].includes(pending.kind);
-  const validEdit=typeof event.query==='string'&&event.query.trim()&&new TextEncoder().encode(event.query).length<=32_768;
-  const admitted=pttFollowUp&&(before.stepIndex>1||operations.has(pending.id)
-   ||['reserve_attempts','invoke_sdk'].includes(pending.kind));
-  if(admitted&&validEdit&&event.query!==before.pttQuery){
-   const registration=await registerQuery({...before,pttQuery:event.query},snapshot,before.pttQuery);
-   // A late edit fences the earlier query. The Core keeps its request
-   // identity and any settled or unknown consumption for reconciliation.
-   if(registration?.withheld===true)return accept(advanceWith({type:'tick'},await authority()),expected,true);
-   return accept(advanceWith({type:'cancel'}),expected,true);
+  const withhold=pending?.kind==='measure_input'&&operations.has(pending.id);
+  await applyEvent(before,{
+   ...event,registerWithServer:before.spec.scope.cloudAi,withhold,
+  },invalidAuthority());
+  if(pending&&current.state.pttQueryDraft===event.query&&current.state.revision!==before.revision){
+   operations.get(pending.id)?.abort();
   }
-
-  const updated=advanceWith(event);
-  if(updated?.ok&&before.pttQuery!==updated.result.state.pttQuery){
-   const registration=await registerQuery(updated.result.state,snapshot,before.pttQuery);
-   if(registration?.withheld===true)return accept(advanceWith({type:'tick'},await authority()),expected,true);
-  }
-  return accept(updated,expected,true);
+  await flushPttQuery();
+  return copy(current.view);
  }
  const api={
   get state(){return copy(current?.state??null);},
@@ -124,15 +128,21 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
      const recorded=await journal.loadOutcome(ref.effectId,ref.kind);
      if(recorded&&ref.acceptedEventTypes.includes(recorded.type)){await advance(copy(recorded));return {recovered:true};}
     }
-    if(!current?.state.pending)return null;
+    if(!current)return null;
+    await flushPttQuery();
+    if(!current.state.pending)return null;
     const pending=current.state.pending;
     if(operations.has(pending.id))return {claimed:false};
     const recorded=await journal.loadOutcome(pending.id,pending.kind);
     if(recorded){await advance(copy(recorded));return {recovered:true};}
     const expected=current.state.revision;
     let snapshot=await authority();
-    if(engine==='workflow'&&pending.kind==='refresh_authority'&&current.state.stepIndex===1
-     &&await registerQuery(current.state,snapshot,null))snapshot=await authority();
+    const state=current.state;
+    if(engine==='workflow'&&pending.kind==='refresh_authority'&&state.stepIndex===1
+     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery){
+     await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
+     snapshot=await authority();
+    }
     const prepared=invoke({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
     if(prepared.result.state.revision!==expected)await accept(prepared,expected);

@@ -23,6 +23,24 @@ const integer = (value) => Number.isSafeInteger(value) && value >= 0;
 const exact = (object, fields) => object && typeof object === 'object' && !Array.isArray(object)
   && Object.keys(object).length === fields.length && fields.every((name) => Object.hasOwn(object, name));
 
+const audioTypes = new Set(['audio/wav', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/flac', 'audio/webm']);
+
+// These are the same bounded metadata fields Core produced for one PTT capture.
+export function validPttAudioManifest(manifest) {
+  const manifestFields = ['contextRef', 'clockDomain', 'acquisitionStartMs', 'acquisitionEndMs', 'audioSegments', 'frames'];
+  const segmentFields = ['id', 'sha256', 'mimeType', 'startMs', 'endMs', 'serializedBytes'];
+  if (!exact(manifest, manifestFields) || !token(manifest.contextRef) || !token(manifest.clockDomain)
+    || !Array.isArray(manifest.frames) || manifest.frames.length !== 0
+    || !Array.isArray(manifest.audioSegments) || manifest.audioSegments.length !== 1) return false;
+  const { acquisitionStartMs: start, acquisitionEndMs: end } = manifest;
+  const segment = manifest.audioSegments[0];
+  return integer(start) && integer(end) && start < end && end - start <= 30_000
+    && exact(segment, segmentFields) && token(segment.id) && digest(segment.sha256) && audioTypes.has(segment.mimeType)
+    && integer(segment.startMs) && integer(segment.endMs)
+    && start <= segment.startMs && segment.startMs < segment.endMs && segment.endMs <= end
+    && integer(segment.serializedBytes) && segment.serializedBytes > 0 && segment.serializedBytes <= 10 * 1024 * 1024;
+}
+
 function httpsOrigin(value) {
   if (typeof value !== 'string' || value.length > 512) return false;
   try {

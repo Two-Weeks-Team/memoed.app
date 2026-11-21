@@ -993,6 +993,8 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
     let mut state = RunState {
         spec,
         ptt_query: None,
+        ptt_query_draft: None,
+        pending_ptt_query: None,
         revision: 1,
         last_now_ms: now,
         status: RunStatus::AwaitingAuthority,
@@ -1051,6 +1053,30 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
             || s.artifact.transcripts.is_empty()
             || query.trim().is_empty()
             || query.len() > 32_768
+    }) {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if s.ptt_query_draft.as_ref().is_some_and(|query| {
+        s.spec.kind != WorkflowKind::PttGoal
+            || s.ptt_query.is_none()
+            || query.trim().is_empty()
+            || query.len() > 32_768
+    }) || s.pending_ptt_query.as_ref().is_some_and(|update| {
+        let query = if update.withhold {
+            &s.ptt_query_draft
+        } else {
+            &s.ptt_query
+        };
+        !s.spec.scope.cloud_ai
+            || query
+                .as_ref()
+                .is_none_or(|query| crate::content::sha256(query.as_bytes()) != update.query_digest)
+            || update.prior_query_digest.as_deref().is_some_and(|digest| {
+                digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
     }) {
         return Err(ErrorCode::InvalidState.into());
     }
@@ -1321,6 +1347,91 @@ pub fn advance_run(
     if s.policy_superseded() && !s.cleanup_pending() && !s.terminal() {
         // Never execute a superseded outbox; a running cleanup still completes.
         s.supersede();
+        return Ok(s.finish());
+    }
+    // A local edit is durable even when server authority is temporarily
+    // unavailable. Web reconciles the staged digest before claiming an effect.
+    if let RuntimeEvent::PttQueryEdited {
+        effect_id,
+        query,
+        register_with_server,
+        withhold,
+    } = event
+    {
+        let withhold = match (&s.pending, s.current_task()) {
+            (
+                Some(Effect::RefreshAuthority { .. } | Effect::MeasureInput { .. }),
+                Some(Task::Plan),
+            ) => withhold,
+            (
+                Some(Effect::ReserveAttempts { .. } | Effect::InvokeSdk { .. }),
+                Some(Task::Plan | Task::Explain),
+            )
+            | (
+                Some(Effect::RefreshAuthority { .. } | Effect::MeasureInput { .. }),
+                Some(Task::Explain),
+            ) => true,
+            _ => return Err(ErrorCode::InvalidState.into()),
+        };
+        if s.spec.kind != WorkflowKind::PttGoal
+            || s.terminal()
+            || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
+            || s.pending_ptt_query.is_some()
+            || s.artifact.transcripts.is_empty()
+            || query.trim().is_empty()
+            || query.len() > 32_768
+            || (register_with_server && !s.spec.scope.cloud_ai)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if s.ptt_query.as_deref() == Some(query.as_str()) {
+            return Ok(state.clone().finish());
+        }
+        if register_with_server {
+            s.pending_ptt_query = Some(PendingPttQuery {
+                query_digest: crate::content::sha256(query.as_bytes()),
+                prior_query_digest: s.query_digest(Task::Plan),
+                withhold,
+            });
+        }
+        if withhold {
+            s.ptt_query_draft = Some(query);
+            s.stop(RunStatus::Invalidated);
+            s.reason = Some("ptt_query_changed_after_admission".into());
+        } else {
+            s.ptt_query = Some(query);
+            s.selection = None;
+            s.input_request = None;
+            s.input_measurements.clear();
+            s.next_effect();
+        }
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::PttQueryRegistered {
+        query_digest,
+        withheld,
+    } = event
+    {
+        let update = s.pending_ptt_query.take().ok_or(ErrorCode::InvalidState)?;
+        if update.query_digest != query_digest || (update.withhold && !withheld) {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if withheld && !update.withhold && !s.cleanup_pending() && !s.terminal() {
+            s.stop(RunStatus::Invalidated);
+            s.reason = Some("ptt_query_changed_after_admission".into());
+        } else {
+            // No staged effect was eligible for claim before the server ACK.
+            let next_id = s.id();
+            match &mut s.pending {
+                Some(
+                    Effect::RefreshAuthority { id }
+                    | Effect::CancelOperation { id, .. }
+                    | Effect::ReleaseReservation { id, .. },
+                ) => *id = next_id,
+                None => {}
+                Some(_) => return Err(ErrorCode::InvalidState.into()),
+            }
+        }
         return Ok(s.finish());
     }
     let event = match event {
@@ -2236,25 +2347,6 @@ pub fn advance_run(
                 };
             }
         }
-        RuntimeEvent::PttQueryEdited { effect_id, query } => {
-            if s.spec.kind != WorkflowKind::PttGoal
-                || s.current_task() != Some(Task::Plan)
-                || s.artifact.transcripts.is_empty()
-                || !matches!(&s.pending, Some(Effect::RefreshAuthority { id } | Effect::MeasureInput { id, .. }) if id == &effect_id)
-                || query.trim().is_empty()
-                || query.len() > 32_768
-            {
-                return Err(ErrorCode::InvalidState.into());
-            }
-            if s.ptt_query.as_deref() == Some(query.as_str()) {
-                return Ok(state.clone().finish());
-            }
-            s.ptt_query = Some(query);
-            s.selection = None;
-            s.input_request = None;
-            s.input_measurements.clear();
-            s.next_effect();
-        }
         RuntimeEvent::AuthorityRefreshed { effect_id } => {
             if !matches!(&s.pending,Some(Effect::RefreshAuthority{id}) if id==&effect_id) {
                 return Err(ErrorCode::InvalidState.into());
@@ -2736,6 +2828,8 @@ pub fn advance_run(
         RuntimeEvent::Cancel {}
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::PttQueryEdited { .. }
+        | RuntimeEvent::PttQueryRegistered { .. }
         | RuntimeEvent::RetryCleanup {}
         | RuntimeEvent::ContinuePartial {}
         | RuntimeEvent::ReconcileReservation { .. }
@@ -2763,6 +2857,12 @@ pub fn prepare_effect(
     if !valid_number(now) || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
+    if state.pending_ptt_query.is_some() {
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
+    }
+
     if state.policy_superseded() && !state.cleanup_pending() && !state.terminal() {
         let mut s = state.clone();
         s.revision += 1;

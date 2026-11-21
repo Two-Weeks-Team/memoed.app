@@ -130,7 +130,7 @@ function prepareRuntime({ workspaceId, authority, post, snapshot, binding, clock
             const { request } = effect;
             const evidence = { workspaceId, scopeId, binding: binding(effect, request.payload.sha256, request.stepIndex),
               effectSha256: sha256(effect) };
-            const measure = { ...evidence, operation: 'claim_measurement', idempotencyKey: effect.id,
+            const measure = { ...evidence, operation: 'claim_measurement', idempotencyKey: sha256(effect.id),
               policyId, sourceVersions: request.sourceVersions };
             await assert.rejects(post({ ...measure,
               binding: { ...measure.binding, serverSequence: measure.binding.serverSequence + 1 } }),
@@ -146,7 +146,7 @@ function prepareRuntime({ workspaceId, authority, post, snapshot, binding, clock
             }] };
           }
           case 'reserve_attempts':
-            permit = await post({ operation: 'reserve', idempotencyKey: effect.id, coreReservationId: effect.id,
+            permit = await post({ operation: 'reserve', idempotencyKey: sha256(effect.id), coreReservationId: effect.id,
               attempts: effect.attempts, cloudAttempts: effect.cloudAttempts, permitExpiresAtMs: effect.permitExpiresAtMs,
               policyId, sourceVersions: effect.intent.sourceVersions,
               binding: binding(effect, effect.intent.payloadSha256, effect.intent.stepIndex) });
@@ -154,7 +154,7 @@ function prepareRuntime({ workspaceId, authority, post, snapshot, binding, clock
           case 'invoke_sdk': {
             assert.equal(effect.request.reservationId, permit.reservationId);
             assert.equal(effect.reservationReceipt, permit.receiptId);
-            invokeClaim = { operation: 'claim_dispatch', idempotencyKey: effect.id, scopeId, runId,
+            invokeClaim = { operation: 'claim_dispatch', idempotencyKey: sha256(effect.id), scopeId, runId,
               reservationId: permit.reservationId, receiptId: permit.receiptId, effectId: effect.id,
               effectSha256: sha256(effect), payloadSha256: effect.request.payload.sha256, policyDigest };
             const claim = await post(invokeClaim);
@@ -166,7 +166,7 @@ function prepareRuntime({ workspaceId, authority, post, snapshot, binding, clock
           case 'cancel_operation':
             return { type: 'cleanup_finished', effectId: effect.id, success: true };
           case 'release_reservation':
-            release = await post({ operation: 'release', scopeId, runId, idempotencyKey: effect.id,
+            release = await post({ operation: 'release', scopeId, runId, idempotencyKey: sha256(effect.id),
               receiptId: effect.receiptId, reservationId: effect.reservationId, disposition: effect.disposition });
             return { type: 'cleanup_finished', effectId: effect.id, success: true };
           default:
@@ -255,7 +255,11 @@ test('two HTTP requester sessions for one owner can acquire the same new request
   }));
   const clock = () => 1000;
 
-  for (const editMode of ['before measurement', 'after reservation', 'before Explain']) {
+  const editModes = [
+    'before measurement', 'after reservation', 'before Explain',
+    'with a lost edit response', 'while offline', 'during a pending authority refresh',
+  ];
+  for (const editMode of editModes) {
     test('Core and Firestore fence the old PTT query when edited ' + editMode, async () => {
       const workspaceId = randomUUID();
       const app = initializeApp({ projectId }, workspaceId);
@@ -276,10 +280,12 @@ test('two HTTP requester sessions for one owner can acquire the same new request
         const inputRef = 'audio-fixture';
         const media = { contextRef: inputRef, clockDomain: 'synthetic', acquisitionStartMs: 0, acquisitionEndMs: 1000, frames: [],
           audioSegments: [{ id: inputRef, sha256: sha('synthetic audio'), mimeType: 'audio/wav', startMs: 0, endMs: 1000, serializedBytes: 200 }] };
-        const mediaSha256 = sha(JSON.stringify(ordered(media)));
-        const scope = await post({ operation: 'register_scope', scopeDigest, sourceRevision: 1, sourceVersions: [],
-          pttAudio: { mediaSha256, audioMs: 1000 },
-          cloudAi: true, sync: false, share: false, policyIds: ['ptt_asr', 'plan', 'explain'] });
+        const registration = { operation: 'register_scope', scopeDigest, sourceRevision: 1, sourceVersions: [],
+          pttAudio: media, cloudAi: true, sync: false, share: false, policyIds: ['ptt_asr', 'plan', 'explain'] };
+        const longAudio = { ...media, acquisitionEndMs: 30_001,
+          audioSegments: [{ ...media.audioSegments[0], endMs: 30_001 }] };
+        await assert.rejects(post({ ...registration, pttAudio: longAudio }), { code: 'invalid_request' });
+        const scope = await post(registration);
         const lease = await post({ operation: 'acquire_lease', goalId: 'ptt-goal', runId, requestKey, deadlineMs, workflow: 'ptt_goal' });
         const initial = structuredClone(fixture);
         Object.assign(initial.spec, { runId, requestKey, ownerId: actor.ownerId, kind: 'ptt_goal', inputRef, inputText: null,
@@ -291,24 +297,46 @@ test('two HTTP requester sessions for one owner can acquire the same new request
 
         const permits = new Map();
         const executionErrors = [];
-        let oldQueryDigest = null;
+        let planReservation, oldQueryDigest = null, online = true;
+        let enterRefresh, releaseRefresh;
+        const refreshing = new Promise((resolve) => { enterRefresh = resolve; });
+        const refreshReleased = new Promise((resolve) => { releaseRefresh = resolve; });
+        let awaitRefresh = editMode === 'during a pending authority refresh';
+        const earlyEdit = !['after reservation', 'before Explain'].includes(editMode);
         const binding = (effect, payloadSha256, identity) => ({
           workspaceId, scopeId, runId, requestKey, requesterId: actor.requesterId, effectId: effect.id,
           stepIndex: identity.stepIndex, leaseGeneration: lease.generation, scopeDigest, epoch: scope.epoch,
           sourceRevision: scope.sourceRevision, serverSequence: runtime.state.lastServerSequence,
           policyDigest: sha(identity.task), payloadSha256, deadlineMs, ...(identity.queryDigest ? { queryDigest: identity.queryDigest } : {}),
         });
-        const runtime = createMemoedRuntime({ core: runCore, journal: journal(), clock, ports: {
-          authority: () => post({ operation: 'snapshot', runId }),
-          registerPttQuery: (change) => post({ operation: 'register_ptt_query', ...change }),
+        const durableJournal = journal();
+        let loseEditResponse = editMode === 'with a lost edit response';
+        const ports = {
+          authority() {
+            if (!online) throw new Error('fixture offline');
+            return post({ operation: 'snapshot', runId });
+          },
+          async registerPttQuery(change) {
+            const receipt = await post({ operation: 'register_ptt_query', ...change });
+            if (loseEditResponse && change.queryDigest === sha(correctedQuestion)) {
+              loseEditResponse = false;
+              throw new Error('fixture response lost');
+            }
+            return receipt;
+          },
           async execute(effect) {
             const effectSha256 = sha(JSON.stringify(ordered(effect)));
             try {
               switch (effect.kind) {
                 case 'refresh_authority':
+                  if (awaitRefresh && runtime.state.stepIndex === 1) {
+                    awaitRefresh = false;
+                    enterRefresh();
+                    await refreshReleased;
+                  }
                   return { type: 'authority_refreshed', effectId: effect.id };
                 case 'measure_input': {
-                  const command = { operation: 'claim_measurement', effectSha256, idempotencyKey: effect.id,
+                  const command = { operation: 'claim_measurement', effectSha256, idempotencyKey: sha256(effect.id),
                     policyId: effect.task, sourceVersions: [], binding: binding(effect, effect.request.payload.sha256, effect.request),
                     ...(effect.request.media ? { mediaSha256: sha(JSON.stringify(ordered(effect.request.media))) } : {}),
                   };
@@ -318,8 +346,8 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                   if (effect.task === 'plan') {
                     const prompt = effect.request.payload.content.prompt;
                     const decoded = JSON.parse(prompt.split('\nUNTRUSTED_INPUT_JSON:\n').at(-1));
-                    assert.equal(decoded.query, editMode === 'before measurement' ? correctedQuestion : originQuestion);
-                    if (editMode === 'before measurement') {
+                    assert.equal(decoded.query, earlyEdit ? correctedQuestion : originQuestion);
+                    if (earlyEdit) {
                       await assert.rejects(post({ ...command, binding: { ...command.binding, queryDigest: oldQueryDigest } }), { code: 'stale_query' });
                     }
                   }
@@ -334,19 +362,21 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                 }
                 case 'reserve_attempts': {
                   const intent = effect.intent;
-                  const permit = await post({ operation: 'reserve', idempotencyKey: effect.id, coreReservationId: effect.id,
+                  const command = { operation: 'reserve', idempotencyKey: sha(effect.id), coreReservationId: effect.id,
                     policyId: intent.task, attempts: effect.attempts, cloudAttempts: effect.cloudAttempts,
                     permitExpiresAtMs: effect.permitExpiresAtMs, sourceVersions: [],
                     binding: binding(effect, intent.payloadSha256, intent),
                     ...(intent.mediaSha256 ? { mediaSha256: intent.mediaSha256 } : {}),
-                  });
+                  };
+                  const permit = await post(command);
+                  if (intent.task === 'plan') planReservation = command;
                   permits.set(permit.reservationId, permit);
                   return { type: 'reservation_committed', effectId: effect.id, receiptId: permit.receiptId };
                 }
                 case 'invoke_sdk': {
                   const { request } = effect;
                   const permit = permits.get(request.reservationId);
-                  const claim = { operation: 'claim_dispatch', idempotencyKey: effect.id, runId, receiptId: permit.receiptId,
+                  const claim = { operation: 'claim_dispatch', idempotencyKey: sha256(effect.id), runId, receiptId: permit.receiptId,
                     reservationId: permit.reservationId, effectId: effect.id, effectSha256,
                     payloadSha256: request.payload.sha256, policyDigest: sha(effect.task),
                     ...(request.media ? { mediaSha256: sha(JSON.stringify(ordered(request.media))) } : {}),
@@ -368,7 +398,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                 case 'cancel_operation':
                   return { type: 'cleanup_finished', effectId: effect.id, success: true };
                 case 'release_reservation':
-                  await post({ operation: 'release', runId, idempotencyKey: effect.id, receiptId: effect.receiptId,
+                  await post({ operation: 'release', runId, idempotencyKey: sha256(effect.id), receiptId: effect.receiptId,
                     reservationId: effect.reservationId, disposition: effect.disposition });
                   return { type: 'cleanup_finished', effectId: effect.id, success: true };
                 case 'commit_artifact':
@@ -381,7 +411,8 @@ test('two HTTP requester sessions for one owner can acquire the same new request
               throw error;
             }
           },
-        } });
+        };
+        let runtime = createMemoedRuntime({ core: runCore, journal: durableJournal, clock, ports });
         await runtime.start(initial.spec, initial.configuration);
         for (let phase = 0; phase < 4; phase++) assert.ok(await runtime.step(), JSON.stringify({ phase, status: runtime.state.status, reason: runtime.state.reason, executionErrors }));
         assert.equal(runtime.state.pending.kind, 'refresh_authority');
@@ -418,6 +449,8 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           await runtime.send({ type: 'ptt_query_edited', effectId: oldEffect.id, query: correctedQuestion });
           const retired = await post({ operation: 'snapshot', runId });
           assert.equal(retired.deleted, true);
+          assert.deepEqual(await post(planReservation), permit);
+          assert.equal(runtime.state.pttQueryDraft, correctedQuestion);
           const retry = { operation: 'register_ptt_query', runId, leaseGeneration: lease.generation,
             serverSequence: oldSequence, priorQueryDigest: sha(originQuestion), queryDigest: sha(correctedQuestion) };
           assert.deepEqual(await post(retry), {
@@ -426,7 +459,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           });
           await assert.rejects(post({ ...retry, queryDigest: sha('unrelated edit') }), { code: 'stale_query' });
           assert.equal((await post({ operation: 'snapshot', runId })).serverSequence, retired.serverSequence);
-          await assert.rejects(post({ operation: 'claim_dispatch', idempotencyKey: oldEffect.id, runId,
+          await assert.rejects(post({ operation: 'claim_dispatch', idempotencyKey: sha256(oldEffect.id), runId,
             reservationId: permit.reservationId, receiptId: permit.receiptId, effectId: oldEffect.id,
             effectSha256: sha(JSON.stringify(ordered(oldEffect))), payloadSha256: oldEffect.request.payload.sha256,
             policyDigest: sha('plan'),
@@ -437,7 +470,31 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           assert.equal(runtime.state.artifact.transcripts[0].text, originQuestion);
           return;
         }
-        await runtime.send({ type: 'ptt_query_edited', effectId: runtime.state.pending.id, query: correctedQuestion });
+        let earlierRefresh;
+        if (editMode === 'during a pending authority refresh') {
+          earlierRefresh = runtime.step();
+          await refreshing;
+        }
+        const edit = { type: 'ptt_query_edited', effectId: runtime.state.pending.id, query: correctedQuestion };
+        if (editMode === 'with a lost edit response') {
+          await assert.rejects(runtime.send(edit), /fixture response lost/u);
+          assert.equal((await durableJournal.load(runId)).state.pttQuery, correctedQuestion);
+          runtime = createMemoedRuntime({ core: runCore, journal: durableJournal, clock, ports });
+          await runtime.restore(runId);
+        } else if (editMode === 'while offline') {
+          online = false;
+          await assert.rejects(runtime.send(edit), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+          assert.equal((await durableJournal.load(runId)).state.pttQuery, correctedQuestion);
+          await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+          online = true;
+        } else {
+          try {
+            await runtime.send(edit);
+          } finally {
+            releaseRefresh();
+          }
+        }
+        if (earlierRefresh) await earlierRefresh;
         assert.equal(runtime.state.pttQuery, correctedQuestion);
         await runtime.run();
         assert.equal(runtime.state.status, 'completed', JSON.stringify({

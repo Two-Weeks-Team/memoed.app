@@ -10,7 +10,9 @@
 - `goals`는 단일 활성 lease와 기기, run, 세대, 기한, 장부를 소유한다. `reservations`와 `requests`는 해당 Goal에 속한다. `nonces`는 capability 수명 동안 발급·사용 여부를 보존한다. 저장 방식은 서버가 확인한 revision과 tombstone의 전역 순서를 유지해야 한다.
 - `serverSequence`는 동의·snapshot·revision·tombstone 등 권한 상태의 실제 변경에 대해 서버에서 증가한다. 예약·claim 같은 장부 상태 전이는 같은 권한 snapshot의 값을 유지하고 각각 예약 문서에 대한 transaction CAS로 직렬화한다. lease 세대와 scope epoch는 각각 대조한다.
 
-Source 없는 PTT는 등록한 임시 audio scope에 길이 30초 이하의 ASR media manifest 해시를 결속한다. 전사 결과와 편집 질의는 Core에서 별도로 보존한다. Web 호스트는 원문을 저장소에 보내지 않고 현재 질의의 SHA-256을 같은 run·lease의 다음 단계에 등록한다. 기존 동의 범위에 있는 편집은 이전 digest를 폐기하고 같은 기한과 소비를 유지한다. 이미 계획 측정 승인이 기록된 뒤 편집하면 CAS가 이전 digest의 새 전송을 차단하고 그 run을 보류한다. 이미 시작한 SDK 요청의 결과와 소비는 해당 요청에 귀속하고, 계획을 자동 재실행하지 않는다. 새 자료, 목적, 수신 범위에는 해당 범위의 동의가 필요하다. 기본 진행에는 편집 확인을 기다리는 단계가 없다.
+Source 없는 PTT는 한 개의 오디오 구간과 최대 30초의 획득 범위를 포함한 메타데이터 manifest를 제출한다. 서버는 구간·MIME·크기를 확인하고 검증한 manifest의 해시와 구간 길이를 임시 ASR scope에 결속한다. 같은 해시를 SDK 단계의 승인에 사용한다. Companion은 서명에 결속한 manifest와 구간을 검증하고 기존 SDK 포트에서 완료 파일의 해시와 MIME을 확인한다. 실제 녹음과 인코딩된 파일의 재생 길이 검증은 기기 수용의 범위다.
+
+전사와 질의는 Core에서 별도로 보관한다. Web 호스트는 편집 내용을 로컬 저널에 먼저 저장하고 이전·현재 질의의 SHA-256만 서버에 보낸다. 응답 유실이나 오프라인에서 같은 변경을 대사하기 전 새 SDK 효과를 전송하지 않는다. 계획 측정 승인 전에는 새 질의를 같은 run·lease·기한·예산에 결속한다. 계획 측정·예약 이후의 편집은 이전 질의의 새 전송을 차단하고 편집문을 로컬에 남긴다. 이미 승인된 호출의 기록과 소비는 대사하며 계획을 자동 재실행하지 않는다. 새 자료, 목적, 수신 범위에는 해당 범위의 동의가 필요하다. 기본 진행에는 편집 확인을 기다리는 단계가 없다.
 
 ## 제어 동작
 
@@ -59,7 +61,7 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 운영 자격증명을 사용하지 않는다. `scripts/firebase-live/*.rules`는 기존 실험용으로 유지한다. Admin SDK의 transaction과 client SDK의 Rules 거부는 각각 실행한다. emulator CAS와 client Rules 결과는 로컬 통합 증거다. 운영 Firebase, 실제 App Check, 외부 배포 및 비용 상한은 이번 수용 범위에서 **NOT_RUN** 또는 **BLOCKED**로 남는다. [Firebase demo 프로젝트](https://firebase.google.com/docs/emulator-suite/connect_firestore)
 
 
-`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. 같은 실행에서 Auth Emulator가 발급한 ID token으로 loopback HTTP와 Firestore 권한 경계를 확인한다. Core 통합 시험을 실행하기 전에 저장소 루트에서 `cargo +1.100.0 build --locked --package memoed-cli`로 시험용 CLI를 빌드한다. Web pump와 실제 CLI가 loopback HTTP와 Firestore에 접속한다. 이 경로는 요청자 인증과 SDK 응답에 시험 대역을 사용하며 실제 Firebase ID token 검증은 같은 스위트의 별도 사례에서 수행한다.
+`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. 같은 실행에서 Auth Emulator가 발급한 ID token으로 loopback HTTP와 Firestore 권한 경계를 확인한다. Core 통합 시험을 실행하기 전에 저장소 루트에서 `cargo +1.100.0 build --locked --package memoed-cli`로 시험용 CLI를 빌드한다. Web pump와 실제 CLI가 loopback HTTP와 Firestore에 접속한다. Core 통합은 요청자와 SDK 응답에 시험 대역을 사용한다. 신뢰된 시험 어댑터는 측정 확인과 실행 결과 대사를 서버 객체에 직접 전달한다. 일반 HTTP 요청자에게 이 증거 제출 권한을 부여하지 않는다. 실제 Firebase ID token과 기기 서명은 같은 스위트의 별도 사례에서 검증한다.
 
 ## Demo HTTP 서비스
 

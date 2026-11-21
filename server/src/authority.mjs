@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { validSignedFields } from '../authority/capability-wire.mjs';
+import { validPttAudioManifest, validSignedFields } from '../authority/capability-wire.mjs';
 
 const DAY_MS = 86_400_000;
 const PERMIT_MS = 30_000;
@@ -143,12 +143,11 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
   requireAuthority(validId(scopeId) && digest(scopeDigest) && counter(sourceRevision) && sourceRevision > 0);
   requireAuthority([cloudAi, sync, share].every((value) => typeof value === 'boolean'));
   requireAuthority(Array.isArray(policyIds) && policyIds.length <= 8 && policyIds.every((id) => policies.has(id)));
-  if (pttAudio !== undefined) {
-    requireAuthority(pttAudio && Object.keys(pttAudio).length === 2 && digest(pttAudio.mediaSha256)
-      && counter(pttAudio.audioMs) && pttAudio.audioMs > 0 && pttAudio.audioMs <= 30_000);
-  }
+  if (pttAudio !== undefined) requireAuthority(validPttAudioManifest(pttAudio));
   const registration = {
-    ...(pttAudio === undefined ? {} : { pttAudio }),
+    ...(pttAudio === undefined ? {} : { pttAudio: {
+      mediaSha256: hash(pttAudio), audioMs: pttAudio.audioSegments[0].endMs - pttAudio.audioSegments[0].startMs,
+    } }),
     scopeId, ownerId: actor.ownerId, requesterId: actor.requesterId, scopeDigest, sourceRevision,
     sourceVersions: sourceVersions(command.sourceVersions), cloudAi, sync, share,
     policyIds: [...new Set(policyIds)].sort(),
@@ -352,9 +351,9 @@ function requirePttQuery(binding, run) {
 }
 
 async function registerPttQuery(tx, key, scope, workspace, command, clock) {
-  const { runId, leaseGeneration, serverSequence, priorQueryDigest, queryDigest } = command;
+  const { runId, leaseGeneration, serverSequence, priorQueryDigest, queryDigest, withhold = false } = command;
   requireAuthority(digest(queryDigest) && (priorQueryDigest === null || digest(priorQueryDigest))
-    && counter(leaseGeneration) && counter(serverSequence));
+    && counter(leaseGeneration) && counter(serverSequence) && typeof withhold === 'boolean');
   const run = await loadRun(tx, key, scope, runId);
   requireAuthority(run.workflow === 'ptt_goal' && run.generation === leaseGeneration, 'stale_lease');
   await requireCurrentRun(tx, key, run);
@@ -379,7 +378,7 @@ async function registerPttQuery(tx, key, scope, workspace, command, clock) {
   const nextSequence = workspace.sequence + 1;
   requireAuthority(counter(nextSequence));
 
-  if (planReservation || planMeasurement) {
+  if (withhold || planReservation || planMeasurement) {
     // The next SDK phase has started. Fence the old query and retain all
     // consumption rather than opening another plan attempt in this run.
     requireAuthority(old, 'step_conflict');
@@ -417,7 +416,6 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   requireAuthority(validId(idempotencyKey) && digest(effectSha256));
   const run = await loadRun(tx, key, scope, binding.runId);
   requireRunBinding(binding, scope, run, command.workspaceId);
-  requirePttQuery(binding, run);
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
   requireAuthority(policy.countTokens === true && Boolean(policy.relay) === relay, 'policy_denied');
   const versions = sourceVersions(command.sourceVersions);
@@ -426,11 +424,13 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   const mutation = await tx.get(mutationKey);
   const measurementKey = key('measurements', [binding.runId, binding.stepIndex]);
   const measurement = await tx.get(measurementKey);
-  if (mutation || measurement) {
+  if (mutation || measurement?.identity === identity) {
     requireAuthority((mutation ?? measurement).identity === identity, 'idempotency_conflict');
     if (!mutation) tx.set(mutationKey, { identity });
     return { dispatch: false, status: measurement?.confirmedAtMs === undefined ? 'unknown_consumption' : 'confirmed' };
   }
+  requirePttQuery(binding, run);
+  requireAuthority(!measurement, 'idempotency_conflict');
   const records = await currentSources(tx, key, scope.sourceVersions);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -475,7 +475,6 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
     && counter(permitExpiresAtMs));
   const run = await loadRun(tx, key, scope, binding.runId);
   requireRunBinding(binding, scope, run, command.workspaceId);
-  requirePttQuery(binding, run);
   const versions = sourceVersions(command.sourceVersions);
   const identity = hash({ binding, coreReservationId, attempts, cloudAttempts, permitExpiresAtMs, policyId, versions,
     capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }) });
@@ -490,6 +489,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
     return previous.permit;
   }
 
+  requirePttQuery(binding, run);
   const records = await currentSources(tx, key, scope.sourceVersions);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -565,7 +565,7 @@ function reservationPolicy(policies, reservation, run) {
 async function claimDispatch(tx, key, scope, workspace, command, policies, clock, relay = false) {
   const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, command);
   const { permit, status } = reservation;
-  requirePttQuery(permit.binding, run);
+  requireAuthority(command.capture === undefined);
   const usesRelay = Boolean(reservationPolicy(policies, reservation, run).relay);
   requireAuthority(usesRelay === relay && (reservation.relay === undefined || reservation.relay === usesRelay), 'policy_denied');
   const { effectId, effectSha256, payloadSha256, policyDigest, mediaSha256 = null } = command;
@@ -581,6 +581,7 @@ async function claimDispatch(tx, key, scope, workspace, command, policies, clock
     saveMutation();
     return { dispatch: false, status };
   }
+  requirePttQuery(permit.binding, run);
   requireAuthority(status === 'reserved', 'claim_closed');
   await requireCurrentRun(tx, key, run);
   const now = readTime(clock);
@@ -682,15 +683,17 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
   requireAuthority(workspace && counter(workspace.sequence), 'authority_denied');
 
   const measuring = command.operation === 'claim_measurement';
-  let result, binding, policy;
+  let result, binding, policy, mediaSha256;
   if (measuring) {
     binding = command.binding;
     policy = catalog.get(command.policyId);
+    mediaSha256 = command.capture?.mediaSha256 ?? command.mediaSha256;
     result = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock, true);
   } else {
     requireAuthority(command.operation === 'claim_dispatch');
     const { reservation, run } = await loadReservation(tx, key, scope, command);
     binding = reservation.permit.binding;
+    mediaSha256 = reservation.mediaSha256;
     policy = reservationPolicy(catalog, reservation, run);
     result = await claimDispatch(tx, key, scope, workspace, command, catalog, clock, true);
   }
@@ -713,9 +716,7 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
     requestedMode: policy?.relay?.requestedMode, modelProfileId: policy?.relay?.modelProfileId,
     modelConfigDigest: policy?.relay?.modelConfigDigest, modelProfileSha256: policy?.relay?.modelProfileSha256,
     ...(binding.queryDigest === undefined ? {} : { queryDigest: binding.queryDigest }),
-    ...((command.capture?.mediaSha256 ?? command.mediaSha256) ? {
-      mediaSha256: command.capture?.mediaSha256 ?? command.mediaSha256,
-    } : {}),
+    ...(mediaSha256 === undefined || mediaSha256 === null ? {} : { mediaSha256 }),
   };
   requireAuthority(validSignedFields(capability), 'policy_denied');
   tx.set(nonceKey, {

@@ -5585,5 +5585,15 @@ fn ptt_edit_replaces_only_the_pending_plan_without_resetting_goal_identity() {
         json!({"type":"ptt_query_edited","effectId":next["result"]["effect"]["id"],"query":"An edit after authorization."}),
         1360,
     );
-    assert_eq!(sent["error"]["code"], "invalid_state");
+    assert_eq!(
+        sent["result"]["effect"]["kind"], "cancel_operation",
+        "{sent}"
+    );
+    assert_eq!(sent["result"]["state"]["pttQuery"], "Corrected inquiry.");
+    assert_eq!(
+        sent["result"]["state"]["pttQueryDraft"],
+        "An edit after authorization."
+    );
+    assert_eq!(sent["result"]["state"]["ledger"]["committed"], 1);
+    assert_eq!(sent["result"]["state"]["ledger"]["unknown"], 1);
 }

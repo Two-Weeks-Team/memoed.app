@@ -14,7 +14,7 @@
  * IndexedDB holds the companion's own effect claims and outcomes.
  */
 import * as firebasePort from '../../../adapters/web/firebase-port.mjs';
-import { verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
+import { validPttAudioManifest, verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
 
 export const TRANSPORT_ID = 'chrome-document-companion-v1';
 export const SDK_VERSION = '13.3.0';
@@ -203,8 +203,11 @@ export function createServerCapabilityVerifier({ subject, keys }: {
       if (capability.authorizationId !== authorizationId) return 'binding_mismatch';
       const request = effect.request;
       if (await sha256Hex(canonicalJson(request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
-      if ((request.media ? await sha256Hex(canonicalJson(request.media)) : undefined) !== capability.mediaSha256
-        || request.queryDigest !== capability.queryDigest) return 'binding_mismatch';
+      if (request.task === 'ptt_asr'
+        && (capability.mediaSha256 === undefined || !validPttAudioManifest(request.media))) return 'binding_mismatch';
+      if (capability.mediaSha256 !== undefined
+        && (!request.media || await sha256Hex(canonicalJson(request.media)) !== capability.mediaSha256)) return 'binding_mismatch';
+      if (request.queryDigest !== capability.queryDigest) return 'binding_mismatch';
       if (capability.queryDigest !== undefined) {
         let query;
         try {

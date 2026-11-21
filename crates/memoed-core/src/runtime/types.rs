@@ -304,6 +304,14 @@ pub enum RuntimeEvent {
     PttQueryEdited {
         effect_id: String,
         query: String,
+        #[serde(default)]
+        register_with_server: bool,
+        #[serde(default)]
+        withhold: bool,
+    },
+    PttQueryRegistered {
+        query_digest: String,
+        withheld: bool,
     },
     AuthorityRefreshed {
         effect_id: String,
@@ -373,11 +381,22 @@ pub enum SdkFailure {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingPttQuery {
+    pub query_digest: String,
+    pub prior_query_digest: Option<String>,
+    pub withhold: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunState {
     pub spec: RunSpec,
     /// The current PTT query leaves the original run request and ASR record intact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ptt_query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ptt_query_draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_ptt_query: Option<PendingPttQuery>,
     pub revision: u64,
     pub last_now_ms: u64,
     pub status: RunStatus,
