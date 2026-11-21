@@ -631,6 +631,16 @@
         }
       }
     },
+    "This temporary recording could not be used. Discard it to record again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 임시 녹음을 사용할 수 없습니다. 다시 녹음하려면 임시 녹음을 삭제하세요."
+          }
+        }
+      }
+    },
     "Try opening memories again": {
       "localizations": {
         "ko": {

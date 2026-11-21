@@ -75,7 +75,12 @@ final class FirstValueJourneyTests: XCTestCase {
         XCTAssertFalse(app.buttons["capture.stop"].exists)
         app.buttons["memory.capture"].tap()
         app.buttons["Write a note"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["memory.editor.text"].firstMatch.waitForExistence(timeout: 5))
+        let editor = app.descendants(matching: .any)["memory.editor.text"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("lighthouse note after microphone denial")
+        app.buttons["memory.editor.save"].tap()
+        XCTAssertTrue(app.staticTexts["Saved on this device."].waitForExistence(timeout: 12))
     }
 
     @MainActor

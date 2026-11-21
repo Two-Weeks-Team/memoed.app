@@ -105,7 +105,12 @@ final class CaptureCoordinator {
     nonisolated static func readMedia(_ url: URL) throws -> Data {
         guard url.isFileURL else { throw CaptureError.unsupportedMedia }
         let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard descriptor >= 0 else { throw CaptureError.unsupportedMedia }
+        guard descriptor >= 0 else {
+            switch errno {
+            case ELOOP, ENOENT: throw CaptureError.unsupportedMedia
+            default: throw CaptureError.unavailable
+            }
+        }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         var status = stat()

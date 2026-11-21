@@ -240,9 +240,14 @@ final class MemoryModel {
             guard let id else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
             let values = try url.resourceValues(forKeys: [.creationDateKey])
             let audio = try CaptureCoordinator.readMedia(url)
-            guard try AVAudioPlayer(data: audio).duration > 0 else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
+            guard let player = try? AVAudioPlayer(data: audio), player.duration > 0 else {
+                throw CaptureCoordinator.CaptureError.unsupportedMedia
+            }
             _ = try await services.saveMedia(audio, kind: .audio, ownRecording: true, captureID: id,
                                              recordedAt: values.creationDate, stagedGeneration: generation)
+        } catch CaptureCoordinator.CaptureError.unsupportedMedia, CaptureCoordinator.CaptureError.tooLarge {
+            message = "This temporary recording could not be used. Discard it to record again."
+            return
         } catch {
             message = "Audio could not be saved. The recording is available to retry."
             return

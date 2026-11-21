@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import ImageIO
 import SwiftUI
 
@@ -11,6 +12,7 @@ struct OriginalView: View {
     @State private var audioPlayer: AVAudioPlayer?
     @State private var videoPlayer: AVPlayer?
     @State private var playbackFile: URL?
+    @State private var playbackSessionActive = false
     @State private var photo: UIImage?
     @State private var playbackFailed = false
     @State private var mediaRequest = UUID()
@@ -37,10 +39,9 @@ struct OriginalView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { stopPlayback() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
-            guard let failed = event.object as? AVPlayerItem, failed === videoPlayer?.currentItem else { return }
-            stopPlayback()
-            playbackFailed = true
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
+            .receive(on: RunLoop.main)) { event in
+            if let failed = event.object as? AVPlayerItem { videoFailed(failed) }
         }
     }
 
@@ -71,8 +72,12 @@ struct OriginalView: View {
                 Button("Play recording", systemImage: "play.circle") { Task { await openMedia(record) } }
             }
         case .video:
-            if let videoPlayer {
-                VideoPlayer(player: videoPlayer).frame(minHeight: 240)
+            if let videoPlayer, let item = videoPlayer.currentItem {
+                VideoPlayer(player: videoPlayer)
+                    .frame(minHeight: 240)
+                    .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) { status in
+                        if status == .failed { videoFailed(item) }
+                    }
             } else {
                 Button("Open video", systemImage: "film") { Task { await openMedia(record) } }
             }
@@ -120,9 +125,7 @@ struct OriginalView: View {
 
     private func playAudio(_ data: Data) throws {
         let player = try AVAudioPlayer(data: data)
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default)
-        try session.setActive(true)
+        try activatePlaybackSession()
         audioPlayer = player
         guard player.play() else { throw AppServices.Error.missingOriginal }
     }
@@ -133,7 +136,21 @@ struct OriginalView: View {
             .appendingPathExtension("mov")
         playbackFile = file
         try data.write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+        try activatePlaybackSession()
         videoPlayer = AVPlayer(url: file)
+    }
+
+    private func activatePlaybackSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setActive(true)
+        playbackSessionActive = true
+    }
+
+    private func videoFailed(_ item: AVPlayerItem) {
+        guard item === videoPlayer?.currentItem else { return }
+        stopPlayback()
+        playbackFailed = true
     }
 
     static func removeAbandonedPlaybackFiles() {
@@ -152,14 +169,15 @@ struct OriginalView: View {
     private func stopPlayback() {
         mediaRequest = UUID()
         photo = nil
-        if let audioPlayer {
-            audioPlayer.stop()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        audioPlayer?.stop()
         audioPlayer = nil
         videoPlayer?.pause()
         videoPlayer?.replaceCurrentItem(with: nil)
         videoPlayer = nil
+        if playbackSessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            playbackSessionActive = false
+        }
         if let file = playbackFile {
             try? FileManager.default.removeItem(at: file)
             playbackFile = nil
