@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MemoedStore
 import Testing
@@ -120,6 +121,35 @@ struct FirstValueTests {
         #expect(try await app.original(row) == Data("oldest lighthouse".utf8))
         let lookup = try await app.search("lighthouse")
         #expect(lookup.truncated && lookup.cards.isEmpty)
+        try await app.close()
+    }
+
+    @Test func testEditedDraftCanCommitAfterStagingWithoutASource() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let draft = UUID()
+        let id = draft.uuidString
+        let old = Data("draft before the edit".utf8)
+        let digest = SHA256.hash(data: old).map { String(format: "%02x", $0) }.joined()
+        let store = try ProtectedStore(root: root, ownerID: "device-local")
+        let effect = try JSONSerialization.data(withJSONObject: [
+            "kind": "stage_original", "id": "interrupted:stage", "idempotencyKey": "interrupted-stage",
+            "original": ["sha256": digest, "bytes": old.count, "handle": id, "availability": "local"],
+        ])
+        _ = try store.execute(effect: effect, sourceID: id, generation: store.generation(), originalBytes: old)
+        #expect(try store.stagedOriginal(handle: id) == old)
+        #expect(try store.source(id) == nil)
+        try store.close()
+
+        let app = try AppServices(root: root)
+        let edited = "edited lighthouse draft"
+        #expect(try await app.saveNote(edited, draftID: draft) == id)
+        let library = try await app.library()
+        let row = try #require(library.entries.first)
+        #expect(library.entries.count == 1)
+        #expect(try await app.original(row) == Data(edited.utf8))
         try await app.close()
     }
 

@@ -115,6 +115,9 @@ actor AppServices {
         let sha = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
         if try noteSaved(id: id, kind: kind, purpose: purpose, sha: sha) { return id }
 
+        // A previous attempt can leave an encrypted stage without committing
+        // the Source. An edited retry uses a new handle and the same Source CAS.
+        let originalHandle = UUID().uuidString
         let timestamp = Self.wallTime()
         let content: Object = [
             "schemaVersion": 1, "contentRevision": 1, "purpose": purpose.rawValue,
@@ -126,7 +129,7 @@ actor AppServices {
             "origin": purpose == .reference ? "unknown_import" : "own_capture",
             "isSample": false, "status": "active", "uploadStatus": "pending",
             "rowRevision": 1, "contentRevision": 1, "sourceEpoch": UInt64(1),
-            "original": ["sha256": sha, "bytes": original.count, "availability": "local", "handle": id],
+            "original": ["sha256": sha, "bytes": original.count, "availability": "local", "handle": originalHandle],
             "content": content, "correction": NSNull(), "sourceDeclaredAt": NSNull(),
             "firstObservedAtMs": timestamp, "recordedAtMs": timestamp,
         ]
@@ -237,11 +240,12 @@ actor AppServices {
             throw Error.runtimeRejected
         }
         let run = UUID().uuidString
+        let originalHandle = (source["original"] as? Object)?["handle"] as? String
         let generation = try store.generation()
         let runtime = MemoedRuntime(
             core: MemoedNative.process,
             ports: MemoedSourceStorePorts(store: store, sourceID: id, generation: generation, missingSourceEpoch: epoch,
-                                         clock: Self.now, original: { handle in handle == id ? original : nil }),
+                                         clock: Self.now, original: { handle in handle == originalHandle ? original : nil }),
             journal: try store.journal(runID: run, sourceID: id, generation: generation),
             engine: .source, clockDomain: Self.clockDomain, clock: Self.now
         )
