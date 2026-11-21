@@ -15,11 +15,10 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private var showingPreparation = false
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showingPreparation = savedInstanceState?.getBoolean(SELECTED_PREPARATION) == true
+        val navigation = getPreferences(MODE_PRIVATE)
+        val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
 
         val heading = TextView(this).apply {
             id = R.id.screen_heading
@@ -33,12 +32,13 @@ class MainActivity : Activity() {
             addTab(R.id.memory_tab, R.string.memory_tab)
             addTab(R.id.preparation_tab, R.string.preparation_tab)
             setOnCheckedChangeListener { _, tab ->
-                showingPreparation = tab == R.id.preparation_tab
+                val showingPreparation = tab == R.id.preparation_tab
+                navigation.edit().putBoolean(SELECTED_PREPARATION, showingPreparation).apply()
                 heading.setText(
                     if (showingPreparation) R.string.preparation_empty else R.string.memory_empty
                 )
             }
-            check(if (showingPreparation) R.id.preparation_tab else R.id.memory_tab)
+            check(if (savedTab) R.id.preparation_tab else R.id.memory_tab)
         }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -56,11 +56,6 @@ class MainActivity : Activity() {
             }
         }
         setContentView(layout)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean(SELECTED_PREPARATION, showingPreparation)
     }
 
     private fun RadioGroup.addTab(viewId: Int, label: Int) {

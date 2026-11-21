@@ -10,7 +10,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        testInstrumentationRunner = "android.test.InstrumentationTestRunner"
+        testInstrumentationRunner = "co.twoweeks.memoed.NavigationTestRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
