@@ -15,6 +15,7 @@ const equal=(a,b)=>canonical(a)===canonical(b);
 const assert=(condition,code)=>{if(!condition)throw Error(code);};
 const resolveOriginal=Symbol('resolveOriginal');
 const storeContext=Symbol('storeContext');
+const syncReceiver=Symbol('syncReceiver');
 const contextImageMaxBytes=100*1024*1024;
 async function photoTarget(bytes,rect){
  // The supported standalone format is JPEG. Decode the authenticated bytes
@@ -131,6 +132,40 @@ export function createProtectedCollectionStorePorts({store,wasm,contextId,genera
  }};
 }
 
+/**
+ * The authenticated Shell supplies server authority and any staged originals.
+ * The returned reader accepts no caller-supplied Store watermark or receipt.
+ */
+export function createProtectedSyncReceiver({store, wasm, scope, generation, clock=Date.now}) {
+ const target = structuredClone(scope);
+ assert(target?.ownerId === store.ownerId, 'FOREIGN_SYNC_OWNER');
+ revision(generation);
+ const core = createMemoedCore(wasm);
+ return ({authority, publication, connectedAtMs, sourceId, originals=[]}) => {
+  const input = {scope: target, authority: structuredClone(authority), connectedAtMs};
+  const staged = new Map();
+  let payload, inputError;
+  try {
+   payload = structuredClone(publication);
+   assert(Array.isArray(originals) && originals.length <= 8, 'INVALID_SYNC_ORIGINALS');
+   if (sourceId !== undefined) opaque(sourceId);
+   let size = 0;
+   for (const item of originals) {
+    assert(typeof item?.sourceId === 'string', 'INVALID_SYNC_ORIGINALS');
+    const id = opaque(item.sourceId);
+    const bytes = item.bytes;
+    assert(bytes instanceof Uint8Array && !staged.has(id), 'INVALID_SYNC_ORIGINALS');
+    size += bytes.byteLength;
+    assert(size <= contextImageMaxBytes, 'PAYLOAD_TOO_LARGE');
+    staged.set(id, ownedBytes(bytes));
+   }
+  } catch (error) {
+   inputError = error;
+  }
+  return store[syncReceiver](input, generation, core, clock, {payload, inputError, staged, sourceId});
+ };
+}
+
 class ProtectedStore {
  #db;#database;#owner;#closed=false;#recovering=true;
  constructor(db,database,owner){this.#db=db;this.#database=database;this.#owner=owner;db.onversionchange=()=>this.close();}
@@ -234,6 +269,134 @@ class ProtectedStore {
    for(const [kind,id] of deletions)t.objectStore('records').delete(this.#recordKey(kind,id));
    for(const r of rows)t.objectStore('records').put(r,this.#recordKey(r.kind,r.id));
    for(const r of cacheRows)t.objectStore('cache').put(r,this.#recordKey(r.kind,r.id));
+  });
+ }
+ async #syncProjectionKeys(scopeId) {
+  const rows = await this.#recordKeys([this.#owner, scopeId], SOURCE_INDEX);
+  return rows.filter(row => row[1] === 'sync_original' || row[1] === 'sync_projection');
+ }
+ async [syncReceiver](input, generation, core, clock, {payload, inputError, staged, sourceId}) {
+  return this.#lock(async () => {
+   await this.#assertGeneration(generation);
+   const id = await digest(utf8.encode(canonical(input.scope)));
+   assert(!await this.#tombstone(id), 'SYNC_SCOPE_REMOVED');
+   const workspaceId = await digest(utf8.encode(canonical(['sync', this.#owner, input.scope.workspaceId])));
+   const memberId = source => digest(utf8.encode(canonical([id, source])));
+   const syncRow = async (kind, key) => {
+    const row = await this.#read(kind, key);
+    assert(!row || row.sourceId === key && row.generation === generation, 'SYNC_STORE_BINDING_FAILED');
+    return row;
+   };
+   const workspaceRow = await syncRow('sync_workspace', workspaceId);
+   const stateRow = await syncRow('sync_state', id);
+   let projectionRow, projectionDamaged = false;
+   try {
+    projectionRow = await this.#read('sync_projection', id);
+   } catch (error) {
+    if (!['INVALID_ENVELOPE', 'PAYLOAD_AUTHENTICATION_FAILED', 'RECORD_BINDING_FAILED'].includes(error.message)) throw error;
+    projectionDamaged = true;
+   }
+   const workspace = workspaceRow ? JSON.parse(decode.decode(workspaceRow.bytes)) : null;
+   let saved = stateRow ? JSON.parse(decode.decode(stateRow.bytes)) : null;
+   assert(!workspaceRow || workspace?.sequence === workspaceRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
+   assert(!stateRow || saved?.watermark?.sequence === stateRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
+   if (projectionRow) {
+    projectionDamaged = !(saved?.receipt && projectionRow.sourceId === id && projectionRow.generation === generation &&
+     projectionRow.rowRevision === stateRow.rowRevision && equal(saved.receipt.authorityWatermark, saved.watermark) &&
+     await digest(projectionRow.bytes) === saved.receipt.projectionSha256);
+   }
+   if (!projectionRow && saved?.receipt) projectionDamaged = true;
+   let projection = projectionRow && !projectionDamaged ? JSON.parse(decode.decode(projectionRow.bytes)) : null;
+
+   const decide = publication => {
+    const response = core({schemaVersion: 1, operation: 'source_sync_receive', input: {
+     ...input, publication, nowMs: clock(), watermark: saved?.watermark ?? null,
+     applied: projection ? saved?.receipt ?? null : null,
+    }});
+    assert(response.ok, response.error?.code ?? 'SYNC_CORE_REJECTED');
+    return response.result;
+   };
+   const seal = (kind, key, sequence, value, ownerSource=id) => this.#seal(
+    kind, key, sequence, generation, utf8.encode(JSON.stringify(value)), ownerSource,
+   );
+   const view = ({state, verifiedAtMs, rejectionCode}) => ({state, verifiedAtMs, rejectionCode});
+
+   // Rejecting an input's publication before observing its authority would
+   // allow an earlier snapshot to remain usable in this or another scope.
+   const observed = decide(null);
+   const mark = observed.observedWatermark;
+   if (!mark) return view(observed);
+   assert(!workspace || mark.sequence >= workspace.sequence, 'stale_revision');
+   const controlRows = [];
+   if (!workspace || mark.sequence > workspace.sequence) {
+    controlRows.push(await seal('sync_workspace', workspaceId, mark.sequence, {sequence: mark.sequence}, workspaceId));
+   }
+   const replace = projectionDamaged || !equal(mark, saved?.watermark ?? null);
+   const barrier = {watermark: mark, receipt: null};
+   const retired = replace ? await this.#syncProjectionKeys(id) : [];
+   if (replace) controlRows.push(await seal('sync_state', id, mark.sequence, barrier));
+   const removals = retired.map(key => key.slice(1));
+   if (projectionDamaged) removals.push(['sync_projection', id]);
+   if (controlRows.length) await this.#write(controlRows, removals);
+   if (replace) {
+    saved = barrier;
+    projection = null;
+   }
+   for (const control of input.authority.sources) {
+    if (control.status === 'active') {
+     assert(!await this.#tombstone(control.source.sourceId), 'SYNC_SOURCE_REMOVED');
+    }
+   }
+   if (inputError) throw inputError;
+
+   let decision = decide(payload);
+   if (decision.state === 'apply_required') {
+    const {authorityWatermark: watermark, receipt, collections, excerpts, originals} = decision.plan;
+    const validated = [];
+    for (const original of originals.filter(item => item.availability === 'local')) {
+     const bytes = staged.get(original.sourceId);
+     if (!bytes) return {state: 'awaiting_original'};
+     assert(bytes.byteLength === original.prepared.bytes && await digest(bytes) === original.prepared.sha256,
+      'SYNC_ORIGINAL_MISMATCH');
+     validated.push({id: await memberId(original.sourceId), bytes});
+    }
+    const rows = [];
+    for (const item of validated) {
+     rows.push(await this.#seal('sync_original', item.id, watermark.sequence,
+      generation, item.bytes, id, contextImageMaxBytes));
+    }
+    const applied = {watermark, receipt};
+    const snapshot = {collections, excerpts, originals};
+    if (collections.length || excerpts.length || originals.length) {
+     for (const control of input.authority.sources) {
+      const source = control.source.sourceId;
+      rows.push(await seal('sync_dependency', await memberId(source), watermark.sequence, {scopeId: id}, source));
+     }
+    }
+    rows.push(await seal('sync_state', id, watermark.sequence, applied));
+    rows.push(await seal('sync_projection', id, watermark.sequence, snapshot));
+    const ready = decide(payload);
+    if (ready.state !== 'apply_required' || !equal(ready.plan.receipt, receipt)) return view(ready);
+    await this.#write(rows);
+    saved = applied;
+    projection = snapshot;
+    decision = decide(payload);
+   }
+
+   if (decision.state !== 'current') return view(decision);
+   let originalBytes;
+   const original = projection.originals.find(item => item.sourceId === sourceId && item.availability === 'local');
+   if (original) {
+    const record = await this.#read('sync_original', await memberId(original.sourceId));
+    assert(record?.sourceId === id && record.generation === generation &&
+     record.rowRevision === saved.watermark.sequence, 'SYNC_STORE_BINDING_FAILED');
+    assert(record.bytes.byteLength === original.prepared.bytes &&
+     await digest(record.bytes) === original.prepared.sha256, 'SYNC_ORIGINAL_MISMATCH');
+    originalBytes = record.bytes;
+   }
+   assert(!this.#closed, 'STORE_CLOSED');
+   const final = decide(payload);
+   return final.state === 'current' ? {...view(final), ...projection, originalBytes} : view(final);
   });
  }
  async generation(){return this.#lock(async()=>(await this.#meta()).generation);}
@@ -522,6 +685,12 @@ class ProtectedStore {
   // before acknowledging purge; external OS work belongs to the Shell.
   const controlJournals=new Map(),controlClaims=new Set(),controlOutcomes=new Set(),controlReceipts=new Set(),effects=new Map(),receipts=new Map();
   const keys=await this.#recordKeys([this.#owner,sourceId],SOURCE_INDEX);
+  const linkedScopes=new Set();
+  for(const [,kind,id] of keys)if(kind==='sync_dependency'){
+   const dependency=await this.#boundRecord(kind,id,sourceId);
+   linkedScopes.add(opaque(dependency.scopeId));
+  }
+  const linked=await Promise.all([...linkedScopes].map(scopeId=>this.#syncProjectionKeys(scopeId)));
   for(const [,kind,id] of keys)if(kind==='journal'){
    const saved=await this.#boundRecord(kind,id,sourceId);
    if(tombstoneJournal(saved,sourceId)){
@@ -549,6 +718,7 @@ class ProtectedStore {
        kind==='receipt'&&controlReceipts.has(id)||kind==='outcome'&&controlOutcomes.has(id))continue;
     records.delete(key);
    }
+   for(const key of linked.flat())records.delete(key);
    t.objectStore('cache').delete(this.#recordKey('projection',sourceId));
   });
  }
