@@ -26,3 +26,5 @@ The Record menu starts a foreground audio memory or opens the system photo and v
 The optional microphone denial UI test uses an owned simulator where the product app is already installed. Revoke only this app's simulator microphone permission and set `TEST_RUNNER_MEMOED_MICROPHONE_DENIED=1` on the `xcodebuild test` command. Resetting the simulator permission separately exercises the system prompt. The simulator does not verify microphone hardware or recording quality.
 
 To run the system photo picker UI test, add a synthetic image as the newest asset in an owned simulator using `xcrun simctl addmedia`. Set `TEST_RUNNER_MEMOED_SYNTHETIC_PICKER_PHOTO=1` on the `xcodebuild test` command and use English app UI.
+
+The optional video UI test uses a synthetic movie in the owned simulator and `TEST_RUNNER_MEMOED_SYNTHETIC_PICKER_VIDEO=1`. The largest-text UI test uses `TEST_RUNNER_MEMOED_ACCESSIBILITY_TEXT=1` after setting the simulator to `accessibility-extra-extra-extra-large`. Restore the previous size when the test finishes.

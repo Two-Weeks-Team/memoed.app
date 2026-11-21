@@ -91,16 +91,7 @@ final class FirstValueJourneyTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Your memories start here"].waitForExistence(timeout: 12))
         app.buttons["memory.capture"].tap()
         app.buttons["Choose a photo or video"].tap()
-        let photo = app.images
-            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Photo,")).firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 12))
-        // The remote picker publishes the image frame, but the image itself is not hittable through XCTest.
-        let frame = photo.frame
-        let window = app.frame
-        XCTAssertFalse(frame.isEmpty)
-        XCTAssertTrue(window.contains(CGPoint(x: frame.midX, y: frame.midY)))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - window.minX, dy: frame.midY - window.minY)).tap()
+        tapPickerAsset(labeled: "Photo,", in: app)
         XCTAssertTrue(app.staticTexts["Media saved. Analysis is pending."].waitForExistence(timeout: 15))
         app.terminate()
         app.launch()
@@ -108,6 +99,142 @@ final class FirstValueJourneyTests: XCTestCase {
         XCTAssertTrue(original.waitForExistence(timeout: 12))
         original.tap()
         XCTAssertTrue(app.images["Photo original"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testSystemVideoPickerCanCancelAndPlayAnImportedVideo() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MEMOED_SYNTHETIC_PICKER_VIDEO"] == "1",
+                          "Run on an owned simulator with the synthetic movie as the newest video.")
+        let app = launch(language: "en")
+        let empty = app.staticTexts["Your memories start here"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+
+        app.buttons["memory.capture"].tap()
+        app.buttons["Choose a photo or video"].tap()
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close"])).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        close.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+
+        app.buttons["memory.capture"].tap()
+        app.buttons["Choose a photo or video"].tap()
+        tapPickerAsset(labeled: "Video,", in: app)
+        XCTAssertTrue(app.staticTexts["Media saved. Analysis is pending."].waitForExistence(timeout: 15))
+        app.terminate()
+        app.launch()
+        let original = app.buttons["View original"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        let open = app.buttons["Open video"]
+        XCTAssertTrue(open.waitForExistence(timeout: 6))
+        open.tap()
+
+        let player = app.descendants(matching: .any)["memory.original.video"].firstMatch
+        if !player.waitForExistence(timeout: 8) {
+            attachView(app)
+            XCTFail("The saved video never opened in the player.")
+            return
+        }
+        let playback = app.buttons["memory.original.video.toggle"]
+        XCTAssertTrue(playback.waitForExistence(timeout: 5))
+        XCTAssertEqual(playback.label, "Play video")
+        playback.tap()
+        waitForVideoAction("Pause video", button: playback)
+        playback.tap()
+        waitForVideoAction("Play video", button: playback)
+
+        playback.tap()
+        waitForVideoAction("Pause video", button: playback)
+        waitForVideoAction("Play video", button: playback, timeout: 12)
+        playback.tap()
+        waitForVideoAction("Pause video", button: playback)
+        playback.tap()
+    }
+
+    @MainActor
+    private func waitForVideoAction(_ label: String, button: XCUIElement, timeout: TimeInterval = 5,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label),
+                                                    object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, file: file, line: line)
+    }
+
+    @MainActor
+    private func attachView(_ app: XCUIApplication) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Original video player"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "Player accessibility hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+    }
+
+    @MainActor
+    private func tapPickerAsset(labeled prefix: String, in app: XCUIApplication) {
+        let asset = app.images.matching(NSPredicate(format: "label BEGINSWITH[c] %@", prefix)).firstMatch
+        XCTAssertTrue(asset.waitForExistence(timeout: 12))
+        // The remote picker publishes the image frame while the image itself is not hittable through XCTest.
+        let frame = asset.frame
+        let window = app.frame
+        XCTAssertFalse(frame.isEmpty)
+        XCTAssertTrue(window.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - window.minX, dy: frame.midY - window.minY)).tap()
+    }
+
+    @MainActor
+    func testLargestTextPreservesTheFirstValueJourney() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MEMOED_ACCESSIBILITY_TEXT"] == "1",
+                          "Run on an owned simulator set to the largest accessibility text size.")
+        let app = launch(language: "en")
+        let empty = app.staticTexts["Your memories start here"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+
+        app.buttons["memory.capture"].tap()
+        app.buttons["Write a note"].tap()
+        let editor = app.descendants(matching: .any)["memory.editor.text"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("lighthouse ferry")
+        app.buttons["memory.editor.save"].tap()
+        XCTAssertTrue(app.staticTexts["Saved on this device."].waitForExistence(timeout: 10))
+
+        find("lighthouse", in: app)
+        let result = app.staticTexts["memory.result.excerpt"]
+        XCTAssertTrue(result.waitForExistence(timeout: 6))
+        XCTAssertEqual(result.label, "lighthouse ferry")
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let submit = keyboard.buttons["Search"]
+            if submit.exists { submit.tap() }
+        }
+        let original = app.buttons["memory.result.original"]
+        bringOnscreen(original, in: app)
+        original.tap()
+        XCTAssertTrue(app.staticTexts["memory.original.text"].waitForExistence(timeout: 6))
+        app.buttons["memory.original.done"].tap()
+
+        let prepare = app.buttons["memory.result.prepare"]
+        bringOnscreen(prepare, in: app)
+        prepare.tap()
+        XCTAssertTrue(app.staticTexts["preparation.excerpt"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Memories"].tap()
+        let correct = app.buttons["memory.result.correct"]
+        bringOnscreen(correct, in: app)
+        correct.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    private func bringOnscreen(_ element: XCUIElement, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<4 {
+            if element.isHittable { return }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(element.isHittable, "Control should be reachable by scrolling.", file: file, line: line)
     }
 
     @MainActor

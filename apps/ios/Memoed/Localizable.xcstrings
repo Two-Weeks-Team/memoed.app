@@ -51,6 +51,16 @@
         }
       }
     },
+    "Cancel video playback": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 재생 취소"
+          }
+        }
+      }
+    },
     "Choose a photo or video": {
       "localizations": {
         "ko": {
@@ -281,6 +291,16 @@
         }
       }
     },
+    "Pause video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 일시정지"
+          }
+        }
+      }
+    },
     "Photo": {
       "localizations": {
         "ko": {
@@ -317,6 +337,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "음성 재생"
+          }
+        }
+      }
+    },
+    "Play video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 재생"
           }
         }
       }
