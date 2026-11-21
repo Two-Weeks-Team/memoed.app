@@ -4,13 +4,14 @@ import XCTest
 
 final class WorkflowRequesterTests: XCTestCase {
     private func state(owner: String, run: String, request: String?, revision: Int = 1,
-                       sources: [String] = []) throws -> Data {
+                       sources: [String] = [], pending: Object? = nil) throws -> Data {
         var spec: Object = [
             "ownerId": owner, "runId": run, "kind": "text_goal",
             "scope": ["sourceVersions": sources.map { ["sourceId": $0] }],
         ]
         if let request { spec["requestKey"] = request }
-        let state: Object = ["spec": spec, "revision": revision, "artifact": [:] as Object]
+        var state: Object = ["spec": spec, "revision": revision, "artifact": [:] as Object]
+        if let pending { state["pending"] = pending }
         return try bytes(["state": state, "view": [:] as Object])
     }
 
@@ -110,9 +111,18 @@ final class WorkflowRequesterTests: XCTestCase {
         let generation = try store.generation()
         let dependent = try store.workflowJournal(runID: "dependent", generation: generation)
         let other = try store.workflowJournal(runID: "unrelated", generation: generation)
+        let effectID = "dependent:effect"
+        let effect: Object = ["id": effectID, "kind": "refresh_authority"]
+        let outcome: Object = ["type": "authority", "effectId": effectID]
         let addedDependent = try await dependent.commit(expectedRevision: 0, result: state(
-            owner: owner, run: "dependent", request: "spent-request", sources: ["deleted-source", "retained-source"]))
+            owner: owner, run: "dependent", request: "spent-request", sources: ["deleted-source", "retained-source"],
+            pending: effect))
         XCTAssertTrue(addedDependent)
+        let claimed = try await dependent.claim(effectID: effectID, expectedRevision: 1)
+        XCTAssertTrue(claimed)
+        try await dependent.recordOutcome(effect: bytes(effect), event: bytes(outcome))
+        let savedOutcome = try await dependent.loadOutcome(effectID: effectID, kind: "refresh_authority")
+        XCTAssertEqual(savedOutcome, try bytes(outcome))
         let addedOther = try await other.commit(expectedRevision: 0, result: state(
             owner: owner, run: "unrelated", request: "other-request", sources: ["retained-source"]))
         XCTAssertTrue(addedOther)
@@ -123,8 +133,15 @@ final class WorkflowRequesterTests: XCTestCase {
         ]))
         let removed = try await dependent.load(runID: "dependent")
         let retained = try await other.load(runID: "unrelated")
+        let removedOutcome = try await dependent.loadOutcome(effectID: effectID, kind: "refresh_authority")
         XCTAssertNil(removed)
+        XCTAssertNil(removedOutcome)
         XCTAssertNotNil(retained)
+        let rowsLeft = try store.snapshot {
+            try store.count("SELECT count(*) FROM records WHERE id=? AND kind IN ('workflow_claim','workflow_outcome')",
+                            [effectID])
+        }
+        XCTAssertEqual(rowsLeft, 0)
         XCTAssertEqual(try store.workflowRun(requestKey: "spent-request", generation: generation), "dependent")
         let retry = try store.workflowJournal(runID: "retry", generation: generation)
         let reopenedBudget = try await retry.commit(expectedRevision: 0, result: state(
@@ -134,6 +151,63 @@ final class WorkflowRequesterTests: XCTestCase {
             owner: owner, run: "dependent", request: "different-key", sources: ["retained-source"]))
         XCTAssertFalse(recycledRun)
         XCTAssertNil(try store.workflowRun(requestKey: "different-key", generation: generation))
+    }
+
+    @MainActor
+    func testUnrelatedSourceTombstoneDoesNotRetireWorkflow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-requester-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = "synthetic-owner"
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: FixtureKeys())
+        defer { try? store.close() }
+        let generation = try store.generation()
+        let runID = "separate-source-workflow"
+        let run = try store.workflowJournal(runID: runID, generation: generation)
+        let result = try state(owner: owner, run: runID, request: "still-valid")
+        let started = try await run.commit(expectedRevision: 0, result: result)
+        XCTAssertTrue(started)
+
+        let unrelatedSource = "workflow:" + MemoedStore.hash(Data(runID.utf8))
+        try store.recover(authority: bytes([
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": owner, "confirmed": true, "sequence": 1,
+            "tombstones": [["sourceId": unrelatedSource, "sourceEpoch": 2, "rowRevision": 2]],
+        ]))
+
+        let restored = try await run.load(runID: runID)
+        XCTAssertNotNil(restored)
+        XCTAssertEqual(try store.workflowRun(requestKey: "still-valid", generation: generation), runID)
+    }
+
+    @MainActor
+    func testFullEraseLeavesNoSyntheticSourceTombstoneAndFencesOldGeneration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-requester-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = "synthetic-owner"
+        let keys = FixtureKeys()
+        let first = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        let firstGeneration = try first.generation()
+        let runID = "first-then-erased"
+        let request = "request-restored-after-erase"
+        let initial = try first.workflowJournal(runID: runID, generation: firstGeneration)
+        let result = try state(owner: owner, run: runID, request: request)
+        let started = try await initial.commit(expectedRevision: 0, result: result)
+        XCTAssertTrue(started)
+        let freshGeneration = try first.deleteAll()
+        let internalTag = "workflow:" + MemoedStore.hash(Data(runID.utf8))
+        let marker = try first.snapshot { try first.tombstoneLocked(internalTag) }
+        XCTAssertNil(marker)
+        XCTAssertThrowsError(try first.workflowRun(requestKey: request, generation: firstGeneration)) {
+            XCTAssertEqual($0 as? StoreError, .staleGeneration)
+        }
+        try first.close()
+
+        let reopened = try ProtectedStore(root: root, ownerID: owner, keys: keys)
+        defer { try? reopened.close() }
+        XCTAssertGreaterThan(freshGeneration, firstGeneration)
+        XCTAssertNil(try reopened.workflowRun(requestKey: request, generation: freshGeneration))
+        let fresh = try reopened.workflowJournal(runID: runID, generation: freshGeneration)
+        let restarted = try await fresh.commit(expectedRevision: 0, result: result)
+        XCTAssertTrue(restarted)
     }
 
     @MainActor

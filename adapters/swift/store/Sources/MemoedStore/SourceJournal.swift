@@ -191,10 +191,16 @@ extension ProtectedStore {
                           scope: JournalScope = .source) throws -> Any? {
         func owns(_ row: Row) -> Bool { row.source == sourceID && (scope == .source || row.generation == generation) }
         func perform() throws -> Any? {
-            try checkGeneration(generation); let source = try sourceMetadataLocked(sourceID)?.value
+            try checkGeneration(generation)
             if let row = try stored(scope.kind("journal"),runID), !owns(row) { throw StoreError.conflict }
-            let saved = try object(scope.kind("journal"),runID), marker = try tombstoneLocked(sourceID)
-            let dead = marker != nil || source.map(removed) == true
+            let saved = try object(scope.kind("journal"),runID)
+            let dead: Bool
+            if scope == .workflow {
+                dead = false
+            } else {
+                let source = try sourceMetadataLocked(sourceID)?.value
+                dead = try tombstoneLocked(sourceID) != nil || source.map(removed) == true
+            }
             if let saved {
                 guard let state = saved["state"] as? Object, scope.owns(state, owner: ownerID, run: runID, source: sourceID)
                 else { throw StoreError.conflict }

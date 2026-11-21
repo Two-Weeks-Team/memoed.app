@@ -507,6 +507,9 @@ public final class ProtectedStore: @unchecked Sendable {
         default: return try write(perform)
         }
     }
+    // These protected bookkeeping rows use an internal grouping key, not a Source ID.
+    private static let workflowRunKinds = "('workflow_started','workflow_request','workflow_journal','workflow_claim','workflow_outcome')"
+
     func purgeLocked(_ sourceID: String) throws {
         try purgeWorkflowDependenciesLocked(sourceID)
         var controls: [String:Object] = [:], effects: [String:Object] = [:], receipts: [String:Object] = [:], fingerprints: [String:String] = [:]
@@ -537,9 +540,11 @@ public final class ProtectedStore: @unchecked Sendable {
         for row in try rows("SELECT id FROM records WHERE kind='media' AND source=?",[sourceID]) {
             let url = mediaURL(row[0] as! String); if FileManager.default.fileExists(atPath:url.path) { try FileManager.default.removeItem(at:url) }
         }
-        for row in try rows("SELECT kind,id FROM records WHERE source=? AND kind NOT IN ('source','tombstone','sentinel')",[sourceID]) {
+        for row in try rows("""
+            SELECT kind,id FROM records WHERE source=? AND kind NOT IN ('source','tombstone','sentinel')
+            AND kind NOT IN \(Self.workflowRunKinds)
+            """, [sourceID]) {
             let kind = row[0] as! String, id = row[1] as! String
-            if ["workflow_request","workflow_journal","workflow_claim","workflow_outcome"].contains(kind) { continue }
             if kind == "journal" && controls[id] != nil { continue }
             if kind == "claim" && claims.contains(id) { continue }
             if kind == "receipt" && receiptIDs.contains(id) { continue }
@@ -946,7 +951,9 @@ public final class ProtectedStore: @unchecked Sendable {
         let generation = try generationLocked()
         guard let lease else { throw StoreError.closed }; try lease.exclusive()
         defer { try? lease.shared() }
-        let ids = try rows("SELECT DISTINCT source FROM records WHERE kind<>'sentinel'").map { $0[0] as! String }
+        let ids = try rows("""
+            SELECT DISTINCT source FROM records WHERE kind<>'sentinel' AND kind NOT IN \(Self.workflowRunKinds)
+            """).map { $0[0] as! String }
         for id in ids {
             try write(reserving:1,allowDeleting:true) {
                 if try tombstoneLocked(id) == nil {
