@@ -139,13 +139,24 @@ final class FirstValueJourneyTests: XCTestCase {
         XCTAssertTrue(playback.waitForExistence(timeout: 5))
         XCTAssertEqual(playback.label, "Play video")
         playback.tap()
-        let playing = NSPredicate(format: "label == %@", "Pause video")
-        let playingExpectation = XCTNSPredicateExpectation(predicate: playing, object: playback)
-        XCTAssertEqual(XCTWaiter.wait(for: [playingExpectation], timeout: 5), .completed)
+        waitForVideoAction("Pause video", button: playback)
         playback.tap()
-        let paused = NSPredicate(format: "label == %@", "Play video")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: paused, object: playback)], timeout: 4),
-                       .completed)
+        waitForVideoAction("Play video", button: playback)
+
+        playback.tap()
+        waitForVideoAction("Pause video", button: playback)
+        waitForVideoAction("Play video", button: playback, timeout: 12)
+        playback.tap()
+        waitForVideoAction("Pause video", button: playback)
+        playback.tap()
+    }
+
+    @MainActor
+    private func waitForVideoAction(_ label: String, button: XCUIElement, timeout: TimeInterval = 5,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label),
+                                                    object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, file: file, line: line)
     }
 
     @MainActor
