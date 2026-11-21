@@ -245,6 +245,23 @@ fn host_recovery_kind(effect: &Effect) -> Option<RecoveryKind> {
     })
 }
 impl RunState {
+    fn query_digest(&self, task: Task) -> Option<String> {
+        self.ptt_query
+            .as_ref()
+            .filter(|_| matches!(task, Task::Plan | Task::Explain))
+            .map(|query| crate::content::sha256(query.as_bytes()))
+    }
+
+    fn query_spec(&self) -> std::borrow::Cow<'_, RunSpec> {
+        if let Some(query) = &self.ptt_query {
+            let mut spec = self.spec.clone();
+            spec.input_text = Some(query.clone());
+            std::borrow::Cow::Owned(spec)
+        } else {
+            std::borrow::Cow::Borrowed(&self.spec)
+        }
+    }
+
     fn policy_superseded(&self) -> bool {
         self.artifact
             .explain_packet
@@ -418,7 +435,7 @@ impl RunState {
         }
         let task = q.task;
         let rebuilt = super::request::build_pre_a1_payload(
-            &self.spec,
+            self.query_spec().as_ref(),
             &self.artifact,
             task,
             q.step_index,
@@ -434,6 +451,19 @@ impl RunState {
     /// in a run without memo targets.
     fn request_contract_matches(&self, q: &RequestIdentity) -> bool {
         let c = &q.payload.content;
+        if q.query_digest != self.query_digest(q.task) {
+            return false;
+        }
+        if let Some(query) = &self.ptt_query
+            && matches!(q.task, Task::Plan | Task::Explain)
+            && !c
+                .prompt
+                .rsplit_once("\nUNTRUSTED_INPUT_JSON:\n")
+                .and_then(|(_, data)| serde_json::from_str::<serde_json::Value>(data).ok())
+                .is_some_and(|input| input["query"].as_str() == Some(query.as_str()))
+        {
+            return false;
+        }
         if q.schema_id.is_empty() {
             return c.schema_id.is_empty()
                 && c.locale.is_none()
@@ -962,6 +992,9 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
     let last_server_sequence = spec.scope.server_sequence;
     let mut state = RunState {
         spec,
+        ptt_query: None,
+        ptt_query_draft: None,
+        pending_ptt_query: None,
         revision: 1,
         last_now_ms: now,
         status: RunStatus::AwaitingAuthority,
@@ -1014,6 +1047,39 @@ pub fn start_run(spec: RunSpec) -> CoreResult<RuntimeResult> {
 }
 pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
     validate_spec(&s.spec)?;
+    if s.ptt_query.as_ref().is_some_and(|query| {
+        s.spec.kind != WorkflowKind::PttGoal
+            || s.step_index == 0
+            || s.artifact.transcripts.is_empty()
+            || query.trim().is_empty()
+            || query.len() > 32_768
+    }) {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if s.ptt_query_draft.as_ref().is_some_and(|query| {
+        s.spec.kind != WorkflowKind::PttGoal
+            || s.ptt_query.is_none()
+            || query.trim().is_empty()
+            || query.len() > 32_768
+    }) || s.pending_ptt_query.as_ref().is_some_and(|update| {
+        let query = if update.withhold {
+            &s.ptt_query_draft
+        } else {
+            &s.ptt_query
+        };
+        !s.spec.scope.cloud_ai
+            || query
+                .as_ref()
+                .is_none_or(|query| crate::content::sha256(query.as_bytes()) != update.query_digest)
+            || update.prior_query_digest.as_deref().is_some_and(|digest| {
+                digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+    }) {
+        return Err(ErrorCode::InvalidState.into());
+    }
     if s.artifact
         .sources
         .iter()
@@ -1082,7 +1148,9 @@ pub(super) fn validate_state(s: &RunState) -> CoreResult<()> {
             if !s.superseded_packet_bound()? {
                 return Err(ErrorCode::InvalidState.into());
             }
-        } else if super::build_explain_packet(&s.spec, &s.artifact)?.as_ref() != Some(packet) {
+        } else if super::build_explain_packet(s.query_spec().as_ref(), &s.artifact)?.as_ref()
+            != Some(packet)
+        {
             return Err(ErrorCode::InvalidState.into());
         }
         let expected = super::template_lines(packet);
@@ -1279,6 +1347,106 @@ pub fn advance_run(
     if s.policy_superseded() && !s.cleanup_pending() && !s.terminal() {
         // Never execute a superseded outbox; a running cleanup still completes.
         s.supersede();
+        return Ok(s.finish());
+    }
+    // A local edit is durable even when server authority is temporarily
+    // unavailable. Web reconciles the staged digest before claiming an effect.
+    if let RuntimeEvent::PttQueryEdited {
+        effect_id,
+        query,
+        register_with_server,
+        withhold,
+    } = event
+    {
+        let withhold = match (&s.pending, s.current_task()) {
+            (
+                Some(Effect::RefreshAuthority { .. } | Effect::MeasureInput { .. }),
+                Some(Task::Plan),
+            ) => withhold,
+            (
+                Some(Effect::ReserveAttempts { .. } | Effect::InvokeSdk { .. }),
+                Some(Task::Plan | Task::Explain),
+            )
+            | (
+                Some(Effect::RefreshAuthority { .. } | Effect::MeasureInput { .. }),
+                Some(Task::Explain),
+            ) => true,
+            _ => return Err(ErrorCode::InvalidState.into()),
+        };
+        if s.spec.kind != WorkflowKind::PttGoal
+            || s.terminal()
+            || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
+            || s.artifact.transcripts.is_empty()
+            || query.trim().is_empty()
+            || query.len() > 32_768
+            || (register_with_server && !s.spec.scope.cloud_ai)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if let Some(update) = &s.pending_ptt_query {
+            if update.withhold
+                || withhold
+                || !matches!(s.pending, Some(Effect::RefreshAuthority { .. }))
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.ptt_query_draft = (s.ptt_query.as_deref() != Some(query.as_str())).then_some(query);
+            s.pending = Some(Effect::RefreshAuthority { id: s.id() });
+            return Ok(s.finish());
+        }
+        if s.ptt_query.as_deref() == Some(query.as_str()) {
+            return Ok(state.clone().finish());
+        }
+        if register_with_server {
+            s.pending_ptt_query = Some(PendingPttQuery {
+                query_digest: crate::content::sha256(query.as_bytes()),
+                prior_query_digest: s.query_digest(Task::Plan),
+                withhold,
+            });
+        }
+        if withhold {
+            s.ptt_query_draft = Some(query);
+            s.stop(RunStatus::Invalidated);
+            s.reason = Some("ptt_query_changed_after_admission".into());
+        } else {
+            s.ptt_query = Some(query);
+            s.selection = None;
+            s.input_request = None;
+            s.input_measurements.clear();
+            s.next_effect();
+        }
+        return Ok(s.finish());
+    }
+    if let RuntimeEvent::PttQueryRegistrationSettled {
+        query_digest,
+        withheld,
+    } = event
+    {
+        let update = s.pending_ptt_query.take().ok_or(ErrorCode::InvalidState)?;
+        if update.query_digest != query_digest
+            || (update.withhold && !withheld)
+            || s.cleanup_pending()
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if !s.terminal() {
+            if withheld {
+                s.stop(RunStatus::Invalidated);
+                s.reason = Some("ptt_query_changed_after_admission".into());
+            } else if matches!(s.pending, Some(Effect::RefreshAuthority { .. })) {
+                if let Some(query) = s.ptt_query_draft.take() {
+                    s.pending_ptt_query = Some(PendingPttQuery {
+                        query_digest: crate::content::sha256(query.as_bytes()),
+                        prior_query_digest: Some(update.query_digest),
+                        withhold: false,
+                    });
+                    s.ptt_query = Some(query);
+                }
+                s.pending = Some(Effect::RefreshAuthority { id: s.id() });
+            } else {
+                return Err(ErrorCode::InvalidState.into());
+            }
+        }
         return Ok(s.finish());
     }
     let event = match event {
@@ -1970,6 +2138,9 @@ pub fn advance_run(
                     return Ok(s.finish());
                 }
             }
+            if task == Task::PttAsr {
+                s.ptt_query = s.artifact.transcripts.last().map(|item| item.text.clone());
+            }
             s.step_index += 1;
             s.next_effect();
         }
@@ -2200,7 +2371,8 @@ pub fn advance_run(
                 return Ok(s.finish());
             };
             if matches!(task, Task::Explain | Task::Prepare) {
-                s.artifact.explain_packet = super::build_explain_packet(&s.spec, &s.artifact)?;
+                s.artifact.explain_packet =
+                    super::build_explain_packet(s.query_spec().as_ref(), &s.artifact)?;
             }
             // The registered literal policy has no free-form model wording.
             // Returning a Core-approved string to an SDK only to echo it adds
@@ -2365,7 +2537,7 @@ pub fn advance_run(
                 return Ok(s.finish());
             }
             let payload = match super::request::build_payload(
-                &s.spec,
+                s.query_spec().as_ref(),
                 &s.artifact,
                 task,
                 s.step_index,
@@ -2400,6 +2572,7 @@ pub fn advance_run(
                 media: super::media::step_media(&s.spec, task, s.step_index),
                 reservation_id: "unreserved".into(),
                 payload,
+                query_digest: s.query_digest(task),
                 envelope: p.input.clone(),
                 local_api_unavailable: mode == InferenceMode::PreferOnDevice
                     && super::policy::sdk_cloud_fallback(&p),
@@ -2591,8 +2764,9 @@ pub fn advance_run(
                 deadline_ms: s.deadline(),
                 media: super::media::step_media(&s.spec, task, s.step_index),
                 reservation_id,
+                query_digest: s.query_digest(task),
                 payload: build(
-                    &s.spec,
+                    s.query_spec().as_ref(),
                     &s.artifact,
                     task,
                     s.step_index,
@@ -2607,6 +2781,7 @@ pub fn advance_run(
                 base_revisions,
             };
             if request.payload.sha256 != intent.payload_sha256
+                || request.query_digest != intent.query_digest
                 || request.local_api_unavailable != intent.local_api_unavailable
                 || request.step_index != intent.step_index
                 || request.mode != intent.mode
@@ -2668,6 +2843,8 @@ pub fn advance_run(
         RuntimeEvent::Cancel {}
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::PttQueryEdited { .. }
+        | RuntimeEvent::PttQueryRegistrationSettled { .. }
         | RuntimeEvent::RetryCleanup {}
         | RuntimeEvent::ContinuePartial {}
         | RuntimeEvent::ReconcileReservation { .. }
@@ -2695,6 +2872,12 @@ pub fn prepare_effect(
     if !valid_number(now) || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
+    if state.pending_ptt_query.is_some() && !state.cleanup_pending() {
+        let mut result = state.clone().finish();
+        result.effect = None;
+        return Ok(result);
+    }
+
     if state.policy_superseded() && !state.cleanup_pending() && !state.terminal() {
         let mut s = state.clone();
         s.revision += 1;

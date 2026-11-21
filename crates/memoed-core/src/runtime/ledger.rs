@@ -183,6 +183,7 @@ impl RunState {
             model_config_digest: q.model_profile.config_digest.clone(),
             transport_id: q.transport_id.clone(),
             payload_sha256: q.payload.sha256.clone(),
+            query_digest: q.query_digest.clone(),
             media_sha256: super::request::media_digest(&q.media)?,
             deadline_ms: q.deadline_ms,
             envelope: q.envelope.clone(),

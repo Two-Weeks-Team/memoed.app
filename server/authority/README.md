@@ -10,7 +10,9 @@
 - `goals`는 단일 활성 lease와 기기, run, 세대, 기한, 장부를 소유한다. `reservations`와 `requests`는 해당 Goal에 속한다. `nonces`는 capability 수명 동안 발급·사용 여부를 보존한다. 저장 방식은 서버가 확인한 revision과 tombstone의 전역 순서를 유지해야 한다.
 - `serverSequence`는 동의·snapshot·revision·tombstone 등 권한 상태의 실제 변경에 대해 서버에서 증가한다. 예약·claim 같은 장부 상태 전이는 같은 권한 snapshot의 값을 유지하고 각각 예약 문서에 대한 transaction CAS로 직렬화한다. lease 세대와 scope epoch는 각각 대조한다.
 
-source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의 범위에서 나온 전사 또는 사용자가 편집한 질의는 현재 query digest를 다음 단계의 승인 입력에 결속한다. 최신 query digest를 등록할 때 이전 digest의 신규 예약·claim을 차단하고 동일 Goal·lease·기한·소비를 유지한다. 새 자료, 목적, 수신 범위를 추가하는 변경은 새로운 범위에 대한 동의가 필요하다. 현행 Core는 ASR 뒤 바로 다음 effect를 생성하며 편집 event가 없다. PR-5에서 같은 run의 다음 SDK 실행 전 Core 편집 전이를 추가한다. 호스트가 실제 편집 입력으로 다음 effect를 재생성하며 이전 effect를 폐기한다. 이미 dispatch한 단계는 편집으로 재실행하지 않는다. 기본 흐름에는 편집 확인을 기다리는 단계를 추가하지 않는다.
+Source 없는 PTT는 한 개의 오디오 구간과 최대 30초의 획득 범위를 포함한 메타데이터 manifest를 제출한다. 서버는 구간·MIME·크기를 확인하고 검증한 manifest의 해시와 구간 길이를 임시 ASR scope에 결속한다. 같은 해시를 SDK 단계의 승인에 사용한다. Companion은 서명에 결속한 manifest와 구간을 검증하고 기존 SDK 포트에서 완료 파일의 해시와 MIME을 확인한다. 실제 녹음과 인코딩된 파일의 재생 길이 검증은 기기 수용의 범위다.
+
+전사와 질의는 Core에서 별도로 보관한다. Web 호스트는 편집 내용을 로컬 저널에 먼저 저장하고 이전·현재 질의의 SHA-256만 서버에 보낸다. 응답 유실이나 오프라인에서 같은 변경을 대사하기 전 새 SDK 효과를 전송하지 않는다. 계획 측정 승인 전에는 새 질의를 같은 run·lease·기한·예산에 결속한다. 계획 측정·예약 이후의 편집은 이전 질의의 새 전송을 차단하고 편집문을 로컬에 남긴다. 이미 승인된 호출의 기록과 소비는 대사하며 계획을 자동 재실행하지 않는다. 새 자료, 목적, 수신 범위에는 해당 범위의 동의가 필요하다. 기본 진행에는 편집 확인을 기다리는 단계가 없다.
 
 ## 제어 동작
 
@@ -21,6 +23,7 @@ source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의
 | scope 등록 | owner·등록 기기·동의 범위·목적·지원 정책·snapshot을 확인한다. 현재 원본 revision과 tombstone을 결속한다. | scope ID와 권한 snapshot. source 없는 PTT도 원본 행을 생성하지 않는다. |
 | snapshot 조회 | owner와 scope를 다시 확인한다. 필요한 경우 현재 memo target revision을 포함한다. | Core에 직접 전달할 수 있는 `Authority` JSON. 읽기 시각은 서버 관측값이다. |
 | lease 획득 | 검증한 owner·requester·Goal·요청 identity에 결속한다. 경쟁 기기는 같은 활성 lease를 소유할 수 없다. | run ID와 단일 lease 세대·만료·기한. lease가 끝나도 동일 실행의 UNKNOWN과 소비를 보존한다. |
+| PTT 질의 등록 | 같은 scope·lease와 완료 ASR, 현재 server sequence와 이전 질의 해시를 확인한다. | 다음 단계에 새 해시를 결속한다. 계획 측정이나 예약 이후의 편집은 해당 run에 보류를 기록한다. |
 | 예약 | 등록 scope·현재 seq·epoch·모든 revision·기한·활성 lease·requester·단계와 digest를 같은 transaction에서 검사한다. 서버가 승인한 버전 고정 정책에서 SDK·모델 설정·모드·task·transport별 W를 읽어 요청값과 비교한다. | 허용된 예산을 차감하고 Core 예약 ID에 receipt 하나를 결속한다. permit 만료는 서버 시각 +30초, 요청 상한, lease 만료, run 기한, 해당 CaptureGrant 만료 중 가장 이른 시각이다. |
 | dispatch claim | permit·Core 예약 ID·receipt·requester로 별도의 `invoke_sdk` effect를 결속한다. 실제 effect의 정책·input/media identity와 직전 scope·revision·epoch·seq·lease·기한을 확인한 후 한 번만 reserved → claimed로 바꾼다. | 처음 commit한 호출만 dispatch를 시작할 수 있다. 응답 유실·재전달은 원래 상태를 조회하고 소비를 대사한다. |
 | 해제·대사 | 동일 owner·예약·기존 실행을 확인한다. 미사용 반환에는 서버가 검증한 미전송 증거가 필요하다. | `verified_unused`에 해당하는 수량만 되돌린다. `unknown_consumption`과 이미 시작한 소비는 장부에 남고, 늦은 결과는 현재 제품 상태를 덮을 수 없다. |
@@ -33,7 +36,7 @@ Core의 `measure_input`은 `reservationId: "unreserved"`로 생성 예약보다 
 
 `ReserveAttempts`의 effect ID는 예약 명령에 속한다. 초기 permit의 `binding.effectId`도 이 예약 명령 ID다. 호스트는 같은 Core 상태의 예약 ID를 `coreReservationId`로 보내고, 받은 receipt를 `ReservationCommitted {effectId, receiptId}`로 되돌린다. 이때 Core가 다른 ID의 `invoke_sdk` effect를 생성한다. 호스트는 기존 Core 예약 ID와 receipt, 최초 invoke ID 및 전체 effect digest를 서버 claim에 넘긴다. 서버는 기록한 측정·예약 의도와 실제 invoke의 run/step/lease, 정책 버전과 SDK·모델 설정·mode·task·transport, scope·revision, payload/media digest를 일치시킨다. 예약/호출 ID가 다르다는 이유로 새 예약을 만들지 않는다. 해제와 대사도 같은 Core 예약 ID와 receipt를 사용한다.
 
-CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. 서버는 동일 기기의 인증된 완료 manifest에 결속한 member ID·종류·hash 및 audio 구간 길이를 grant 단위로 대조하고 서로 다른 단계의 사용량을 누계한다. audio 청크는 하나당 최대 10초다. 같은 member의 동일 증거를 다시 받으면 중복 가산하지 않는다. 원본 바이트를 갖고 있는 호스트가 완성본과 길이를 검사하고 해시를 계산한다. 서버는 이 metadata의 결속과 누계를 검증한다. 확인된 manifest 없이 hash만 보내거나, 기존 member의 hash·길이가 다르거나, grant의 상한 또는 기한을 넘으면 새 전송·예약을 거부한다.
+CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. 서버는 단계별 완료 manifest의 ContextSet을 확인하고, 그 manifest에서 계산한 해시와 추출한 member ID·종류·hash·구간 길이를 승인한 grant와 대조한다. 측정·예약·서명은 그 해시에 결속한다. audio 청크는 하나당 최대 10초다. 같은 member의 동일 증거를 다시 받으면 중복 가산하지 않는다. 원본 바이트를 갖고 있는 호스트가 완성본과 길이를 검사하고 해시를 계산한다. 서버는 이 metadata의 결속과 누계를 검증한다. 확인된 manifest 없이 hash만 보내거나, 기존 member의 hash·길이가 다르거나, grant의 상한 또는 기한을 넘으면 새 전송·예약을 거부한다.
 
 서버는 run의 `requestKey`를 owner·workspace에 묶고, 별도로 각 mutation의 idempotency key와 canonical 요청 fingerprint를 저장한다. 동일 키·동일 fingerprint의 성공 응답을 재전달해도 lease·예약·차감·dispatch를 다시 만들지 않는다. 같은 키의 다른 fingerprint는 conflict로 거부한다. Goal의 (run, lease 세대, step) 예약 슬롯도 같은 transaction으로 확인한다. mutation key나 effect ID를 새로 만들어도 동일한 단계는 예산과 실행권을 한 번만 소비한다. 비교에는 owner·requester·run·effect·종류·단계·lease·예약(발급 후)·payload digest와 나머지 명령 필드가 포함된다.
 
@@ -58,7 +61,7 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 운영 자격증명을 사용하지 않는다. `scripts/firebase-live/*.rules`는 기존 실험용으로 유지한다. Admin SDK의 transaction과 client SDK의 Rules 거부는 각각 실행한다. emulator CAS와 client Rules 결과는 로컬 통합 증거다. 운영 Firebase, 실제 App Check, 외부 배포 및 비용 상한은 이번 수용 범위에서 **NOT_RUN** 또는 **BLOCKED**로 남는다. [Firebase demo 프로젝트](https://firebase.google.com/docs/emulator-suite/connect_firestore)
 
 
-`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. 같은 실행에서 Auth Emulator가 발급한 ID token으로 loopback HTTP와 Firestore 권한 경계를 확인한다.
+`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. 같은 실행에서 Auth Emulator가 발급한 ID token으로 loopback HTTP와 Firestore 권한 경계를 확인한다. Core 통합 시험을 실행하기 전에 저장소 루트에서 `cargo +1.100.0 build --locked --package memoed-cli`로 시험용 CLI를 빌드한다. Web pump와 실제 CLI가 loopback HTTP와 Firestore에 접속한다. Core 통합은 요청자와 SDK 응답에 시험 대역을 사용한다. 신뢰된 시험 어댑터는 측정 확인과 실행 결과 대사를 서버 객체에 직접 전달한다. 일반 HTTP 요청자에게 이 증거 제출 권한을 부여하지 않는다. 실제 Firebase ID token과 기기 서명은 같은 스위트의 별도 사례에서 검증한다.
 
 ## Demo HTTP 서비스
 

@@ -12,6 +12,7 @@ const signedFields = [
   ...identityFields, ...digestFields, ...integerFields, 'origin', 'context', 'companionOrigin',
   'kind', 'requestedMode', 'nonce',
 ].sort();
+const optionalDigestFields = ['queryDigest', 'mediaSha256'];
 const modes = new Set(['only_on_device', 'only_in_cloud', 'prefer_on_device', 'prefer_in_cloud']);
 const signatureAlgorithm = { name: 'ECDSA', hash: 'SHA-256' };
 
@@ -21,6 +22,24 @@ const digest = (value) => typeof value === 'string' && value.length === 64 && !/
 const integer = (value) => Number.isSafeInteger(value) && value >= 0;
 const exact = (object, fields) => object && typeof object === 'object' && !Array.isArray(object)
   && Object.keys(object).length === fields.length && fields.every((name) => Object.hasOwn(object, name));
+
+const audioTypes = new Set(['audio/wav', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/flac', 'audio/webm']);
+
+// These are the same bounded metadata fields Core produced for one PTT capture.
+export function validPttAudioManifest(manifest) {
+  const manifestFields = ['contextRef', 'clockDomain', 'acquisitionStartMs', 'acquisitionEndMs', 'audioSegments', 'frames'];
+  const segmentFields = ['id', 'sha256', 'mimeType', 'startMs', 'endMs', 'serializedBytes'];
+  if (!exact(manifest, manifestFields) || !token(manifest.contextRef) || !token(manifest.clockDomain)
+    || !Array.isArray(manifest.frames) || manifest.frames.length !== 0
+    || !Array.isArray(manifest.audioSegments) || manifest.audioSegments.length !== 1) return false;
+  const { acquisitionStartMs: start, acquisitionEndMs: end } = manifest;
+  const segment = manifest.audioSegments[0];
+  return integer(start) && integer(end) && start < end && end - start <= 30_000
+    && exact(segment, segmentFields) && token(segment.id) && digest(segment.sha256) && audioTypes.has(segment.mimeType)
+    && integer(segment.startMs) && integer(segment.endMs)
+    && start <= segment.startMs && segment.startMs < segment.endMs && segment.endMs <= end
+    && integer(segment.serializedBytes) && segment.serializedBytes > 0 && segment.serializedBytes <= 10 * 1024 * 1024;
+}
 
 function httpsOrigin(value) {
   if (typeof value !== 'string' || value.length > 512) return false;
@@ -41,8 +60,11 @@ function serializedRequester(origin, context) {
 }
 
 export function validSignedFields(value) {
-  return exact(value, signedFields) && value.version === 2
-    && identityFields.every((name) => token(value[name], name === 'effectId' || name === 'reservationId' ? 149 : 128))
+  const optional = optionalDigestFields.filter((name) => value && Object.hasOwn(value, name));
+  return exact(value, [...signedFields, ...optional]) && value.version === 2
+    && optional.every((name) => (name === 'mediaSha256' && value[name] === null) || digest(value[name]))
+    && identityFields.every((name) => token(value[name], name === 'effectId' || name === 'reservationId'
+      || (name === 'authorizationId' && value.kind === 'measure_input') ? 149 : 128))
     && digestFields.every((name) => digest(value[name])) && integerFields.every((name) => integer(value[name]))
     && value.leaseGeneration > 0 && value.sourceRevision > 0
     && serializedRequester(value.origin, value.context) && httpsOrigin(value.companionOrigin)
@@ -61,7 +83,8 @@ function keyIs(key, type, usage) {
 }
 
 export function capabilityBytes(value) {
-  return new TextEncoder().encode(JSON.stringify(Object.fromEntries(signedFields.map((name) => [name, value[name]]))));
+  const fields = [...signedFields, ...optionalDigestFields].sort();
+  return new TextEncoder().encode(JSON.stringify(Object.fromEntries(fields.map((name) => [name, value[name]]))));
 }
 
 function base64url(value) {

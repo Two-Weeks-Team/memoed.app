@@ -26,7 +26,15 @@ const cloudPolicy = {
       modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1', modelProfileSha256: digest('fixture-model-profile') },
 };
 
-async function withinWorkspace(run) {
+async function withinWorkspace(run, { policy = cloudPolicy, pttAudio, longEffectId = false } = {}) {
+  function orderFields(value) {
+    if (Array.isArray(value)) return value.map(orderFields);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, orderFields(value[key])]));
+    }
+    return value;
+  }
+  const mediaBinding = pttAudio ? { mediaSha256: digest(JSON.stringify(orderFields(pttAudio))) } : {};
   const workspaceId = randomUUID();
   const ownerId = 'owner-' + workspaceId;
   const apps = ['issuer', 'receiver'].map((suffix) => initializeApp({ projectId }, workspaceId + suffix));
@@ -34,7 +42,7 @@ async function withinWorkspace(run) {
   let nowMs = 1_000;
   const clock = () => nowMs;
   const [admin, receiver] = dbs.map((db) => createAuthority({
-    store: createFirestoreAuthorityStore(db), clock, policies: [cloudPolicy],
+    store: createFirestoreAuthorityStore(db), clock, policies: [policy],
   }));
   const signerA = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const signerB = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
@@ -54,7 +62,7 @@ async function withinWorkspace(run) {
   };
   const execute = (op) => admin.execute(requester, { workspaceId, ...op });
   const scopeId = 'test-scope';
-  const runId = 'test-run';
+  const runId = longEffectId ? 'r'.repeat(128) : 'test-run';
   const requestKey = 'new-request';
   const deadlineMs = 60_000;
   try {
@@ -85,30 +93,31 @@ async function withinWorkspace(run) {
     await admin.allowRelaySigner(keyA);
     await admin.allowRelaySigner(keyB);
     const scope = await execute({ operation: 'register_scope', scopeId, scopeDigest, sourceRevision: 1, sourceVersions: [],
-      cloudAi: true, sync: false, share: false, policyIds: [cloudPolicy.id] });
+      cloudAi: true, sync: false, share: false, policyIds: [policy.id], ...(pttAudio ? { pttAudio } : {}) });
     const lease = await execute({ operation: 'acquire_lease', scopeId, runId, requestKey,
-      goalId: 'test-goal', deadlineMs, workflow: 'text_goal' });
+      goalId: 'test-goal', deadlineMs, workflow: policy.workflow });
     const binding = {
-      workspaceId, scopeId, requestKey, requesterId: requester.requesterId, runId, effectId: 'test-run:2',
+      workspaceId, scopeId, requestKey, requesterId: requester.requesterId, runId, effectId: longEffectId ? runId + ':' + '9'.repeat(20) : runId + ':2',
       stepIndex: 0, leaseGeneration: lease.generation, scopeDigest, epoch: scope.epoch,
       sourceRevision: scope.sourceRevision, serverSequence: scope.serverSequence, payloadSha256, policyDigest, deadlineMs,
     };
     const measurement = {
-      workspaceId, operation: 'claim_measurement', policyId: cloudPolicy.id, idempotencyKey: 'measure-2', binding,
-      effectSha256: digest('effect:measure'), sourceVersions: [],
+      workspaceId, operation: 'claim_measurement', policyId: policy.id, idempotencyKey: 'measure-2', binding,
+      effectSha256: digest('effect:measure'), sourceVersions: [], ...mediaBinding,
     };
     async function invokeAfterMeasurement() {
       const capability = await first.issue(requester, measurement);
+      assert.equal(capability.authorizationId, measurement.binding.effectId);
       assert.deepEqual(await first.consume(companion, workspaceId, capability), { dispatch: true, observedAtMs: nowMs, nonce: capability.nonce });
       await admin.confirmMeasurement(requester, { ...measurement, scopeId, observedAtMs: nowMs });
       const reserve = await execute({
-        operation: 'reserve', idempotencyKey: 'reserve-3', coreReservationId: 'test-run:3', attempts: 1, cloudAttempts: 1,
-        permitExpiresAtMs: 20_000, policyId: cloudPolicy.id, binding: { ...binding, effectId: 'test-run:3' }, sourceVersions: [],
+        operation: 'reserve', idempotencyKey: 'reserve-3', coreReservationId: runId + ':3', attempts: 1, cloudAttempts: 1,
+        permitExpiresAtMs: 20_000, policyId: policy.id, binding: { ...binding, effectId: runId + ':3' }, sourceVersions: [], ...mediaBinding,
       });
       return {
         workspaceId, operation: 'claim_dispatch', scopeId, runId, reservationId: reserve.reservationId,
-        receiptId: reserve.receiptId, effectId: 'test-run:4', effectSha256: digest('effect:invoke'),
-        payloadSha256, policyDigest, idempotencyKey: 'invoke-4',
+        receiptId: reserve.receiptId, effectId: runId + ':4', effectSha256: digest('effect:invoke'),
+        payloadSha256, policyDigest, idempotencyKey: 'invoke-4', ...mediaBinding,
       };
     }
     await run({ first, second, requester, companion, pair, measurement, workspaceId, invokeAfterMeasurement, admin, keyA, keyB,
@@ -178,6 +187,23 @@ test('stale provisioning is rejected ahead of the first attempt to claim the aut
     assert.equal(await first.consume(companion, workspaceId, capability), false);
     await assert.rejects(first.issue(requester, measurement), { code: 'authority_denied' });
   });
+});
+
+test('a signed PTT dispatch carries only the admitted audio manifest digest', async () => {
+  const pttAudio = {
+    contextRef: 'ptt', clockDomain: 'monotonic', acquisitionStartMs: 0, acquisitionEndMs: 30_000, frames: [],
+    audioSegments: [{ id: 'ptt-audio', sha256: digest('synthetic audio'), mimeType: 'audio/wav',
+      startMs: 0, endMs: 30_000, serializedBytes: 200 }],
+  };
+  const policy = { ...cloudPolicy, workflow: 'ptt_goal', task: 'ptt_asr' };
+  await withinWorkspace(async ({ first, requester, measurement, invokeAfterMeasurement }) => {
+    const invoke = await invokeAfterMeasurement();
+    assert.equal(invoke.mediaSha256, measurement.mediaSha256);
+    await assert.rejects(first.issue(requester, { ...invoke, capture: { mediaSha256: digest('different metadata') } }),
+      { code: 'invalid_request' });
+    const capability = await first.issue(requester, invoke);
+    assert.equal(capability.mediaSha256, measurement.mediaSha256);
+  }, { policy, pttAudio, longEffectId: true });
 });
 
 test('the public signing vector matches the server wire format', async () => {

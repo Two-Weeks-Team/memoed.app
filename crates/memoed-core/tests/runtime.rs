@@ -5513,3 +5513,87 @@ fn a3_fourteen_dispatches_each_keep_an_applied_and_a_late_outcome() {
         28
     );
 }
+
+#[test]
+fn ptt_edit_replaces_only_the_pending_plan_without_resetting_goal_identity() {
+    let started = run(&ptt_budget_spec());
+    let asr = advance(
+        &started["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":started["result"]["effect"]["id"]}),
+        1100,
+    );
+    let asr = advance(
+        &asr["result"]["state"],
+        json!({"type":"reservation_committed","effectId":asr["result"]["effect"]["id"],"receiptId":"asr"}),
+        1200,
+    );
+    let mut transcribed = success_event(
+        &asr,
+        json!({"type":"transcript","inputRef":"query-1","text":"Original spoken question.","uncertainty":"low","method":"speech_transcription"}),
+    );
+    transcribed["provenance"] = json!("in_cloud");
+    transcribed["observation"]["modelId"] = json!("gemini-3.5-flash-lite");
+    transcribed["observedLocal"] = json!(0);
+    transcribed["observedCloud"] = json!(1);
+    let plan = advance(&asr["result"]["state"], transcribed, 1300);
+    assert_eq!(plan["result"]["effect"]["kind"], "refresh_authority");
+    let edited = advance(
+        &plan["result"]["state"],
+        json!({"type":"ptt_query_edited","effectId":plan["result"]["effect"]["id"],"query":"Corrected inquiry."}),
+        1320,
+    );
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_ne!(
+        edited["result"]["effect"]["id"],
+        plan["result"]["effect"]["id"]
+    );
+    for field in ["spec", "ledger", "reservations", "traces", "stepIndex"] {
+        assert_eq!(
+            edited["result"]["state"][field], plan["result"]["state"][field],
+            "{field}"
+        );
+    }
+    let stale = advance(
+        &edited["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":plan["result"]["effect"]["id"]}),
+        1330,
+    );
+    assert_eq!(stale["error"]["code"], "invalid_state");
+    let pending = advance(
+        &edited["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":edited["result"]["effect"]["id"]}),
+        1340,
+    );
+    let next = advance(
+        &pending["result"]["state"],
+        json!({"type":"reservation_committed","effectId":pending["result"]["effect"]["id"],"receiptId":"plan"}),
+        1350,
+    );
+    assert_eq!(next["result"]["effect"]["kind"], "invoke_sdk", "{next}");
+    let prompt = next["result"]["effect"]["request"]["payload"]["content"]["prompt"]
+        .as_str()
+        .unwrap();
+    let args: Value =
+        serde_json::from_str(prompt.rsplit_once("\nUNTRUSTED_INPUT_JSON:\n").unwrap().1).unwrap();
+    assert_eq!(args["query"], "Corrected inquiry.");
+    assert_eq!(
+        next["result"]["effect"]["context"]["transcripts"][0]["text"],
+        "Original spoken question."
+    );
+    let sent = advance(
+        &next["result"]["state"],
+        json!({"type":"ptt_query_edited","effectId":next["result"]["effect"]["id"],"query":"An edit after authorization."}),
+        1360,
+    );
+    assert_eq!(
+        sent["result"]["effect"]["kind"], "cancel_operation",
+        "{sent}"
+    );
+    assert_eq!(sent["result"]["state"]["pttQuery"], "Corrected inquiry.");
+    assert_eq!(
+        sent["result"]["state"]["pttQueryDraft"],
+        "An edit after authorization."
+    );
+    assert_eq!(sent["result"]["state"]["ledger"]["committed"], 1);
+    assert_eq!(sent["result"]["state"]["ledger"]["unknown"], 1);
+}

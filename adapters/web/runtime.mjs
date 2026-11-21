@@ -33,11 +33,94 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
   if(!(allowUnchanged&&result.state.revision===expected)&&!await journal.commit(expected,copy(result)))throw new Error('STATE_CAS_CONFLICT');
   current=copy(result);onView(copy(current.view));return copy(current.view);
  }
+ async function digestQuery(query){
+  if(typeof query!=='string')return null;
+  const bytes=new TextEncoder().encode(query);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))]
+   .map(byte=>byte.toString(16).padStart(2,'0')).join('');
+ }
+ async function registerQuery(state,snapshot,change,retrySequence=true){
+  if(typeof ports.registerPttQuery!=='function'||snapshot?.ownerId!==state.spec.ownerId
+   ||snapshot.leaseGeneration!==state.spec.lease.generation||!Number.isSafeInteger(snapshot.serverSequence)){
+   throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+  }
+  try{
+   const receipt=await ports.registerPttQuery({
+    runId:state.spec.runId,
+    leaseGeneration:state.spec.lease.generation,
+    serverSequence:snapshot.serverSequence,
+    ...change,
+   });
+   if(receipt?.queryDigest!==change.queryDigest||!Number.isSafeInteger(receipt.serverSequence)
+    ||receipt.serverSequence<snapshot.serverSequence)throw new Error('PTT_QUERY_AUTHORITY_MISMATCH');
+   return receipt;
+  }catch(error){
+   if(error?.code!=='stale_sequence'||!retrySequence)throw error;
+   // Re-read once for an unrelated authenticated workspace change. The
+   // digest, run and lease are unchanged; no SDK effect has been claimed.
+   return registerQuery(state,await authority(),change,false);
+  }
+ }
+ function applyEvent(state,event,snapshot){
+  return accept(invoke({
+   schemaVersion:1,operation:'runtime_advance',state,expectedRevision:state.revision,nowMs:clock(),authority:snapshot,event,
+  }),state.revision,true);
+ }
+ function awaitingFirstPttPlan(state){
+  return engine==='workflow'&&state.pending?.kind==='refresh_authority'&&state.stepIndex===1
+   &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery;
+ }
+ function holdLocalView(result){
+  const hidden=invoke({schemaVersion:1,operation:'runtime_withhold_view',state:result.state});
+  if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
+  current=copy(result);
+  current.view=copy(hidden.result);
+  onView(copy(current.view));
+  return copy(current.view);
+ }
+ const pttRejectionCodes=new Set(['stale_query','stale_lease','stale_authority','expired','authority_denied']);
+ const cleanupPending=state=>['cancel_operation','release_reservation'].includes(state.pending?.kind);
+ async function flushPttQuery(){
+  while(current.state.pendingPttQuery){
+   const state=current.state,change=state.pendingPttQuery;
+   const snapshot=await authority();
+   let withheld;
+   try{
+    const receipt=await registerQuery(state,snapshot,change);
+    withheld=receipt.withheld===true;
+   }catch(error){
+    if(!pttRejectionCodes.has(error?.code))throw error;
+    withheld=true;
+   }
+   // A held cleanup may already be claimed by another document. Advance its
+   // existing identity first, then settle the idempotent registration.
+   if(cleanupPending(state))return;
+   await applyEvent(state,{
+    type:'ptt_query_registration_settled',queryDigest:change.queryDigest,withheld,
+   },snapshot);
+  }
+ }
  async function advance(event){
   if(!current)throw new Error('RUN_NOT_STARTED');
-  const expected=current.state.revision;
-  const snapshot=await authority();
-  return accept(invoke({schemaVersion:1,operation:'runtime_advance',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,event}),expected,true);
+  const before=current.state;
+  if(engine!=='workflow'||event.type!=='ptt_query_edited'){
+   const snapshot=await authority();
+   if(awaitingFirstPttPlan(before)&&!snapshot?.ownerId&&event.type!=='cancel'){
+    throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+   }
+   return applyEvent(before,event,snapshot);
+  }
+
+  const pending=before.pending;
+  const withhold=pending?.kind==='measure_input'&&operations.has(pending.id);
+  await applyEvent(before,{
+   ...event,registerWithServer:before.spec.scope.cloudAi,withhold,
+  },invalidAuthority());
+  if(pending&&current.state.pttQueryDraft===event.query&&current.state.revision!==before.revision){
+   operations.get(pending.id)?.abort();
+  }
+  await flushPttQuery();
+  return copy(current.view);
  }
  const api={
   get state(){return copy(current?.state??null);},
@@ -53,20 +136,27 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
    if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
    const snapshot=await authority(),expected=loaded.state.revision;
+   if(awaitingFirstPttPlan(loaded.state)&&!snapshot?.ownerId)return holdLocalView(loaded);
    return accept(invoke({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
-  async refresh(){await queue(async()=>{
-   if(!current)throw new Error('RUN_NOT_STARTED');
-   const hidden=invoke({schemaVersion:1,operation:'runtime_withhold_view',state:current.state});
-   if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
-   current.view=copy(hidden.result);onView(copy(current.view));
-   const identity=current.state.spec,loaded=await journal.load(identity.runId);
-   if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
-   if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
-   const snapshot=await authority(),expected=loaded.state.revision;
-   const active=engine==='collection'||operations.has(loaded.state.pending?.id);
-   return accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
-  });return api.run();},
+  async refresh(){
+   const paused=await queue(async()=>{
+    if(!current)throw new Error('RUN_NOT_STARTED');
+    holdLocalView(current);
+    const identity=current.state.spec,loaded=await journal.load(identity.runId);
+    if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
+    if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
+    const snapshot=await authority(),expected=loaded.state.revision;
+    if(awaitingFirstPttPlan(loaded.state)&&!snapshot?.ownerId){
+     holdLocalView(loaded);
+     return true;
+    }
+    const active=engine==='collection'||operations.has(loaded.state.pending?.id);
+    await accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
+    return false;
+   });
+   return paused?api.view:api.run();
+  },
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
    const snapshot=await authority(),expected=current.state.revision;
@@ -82,13 +172,31 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
      const recorded=await journal.loadOutcome(ref.effectId,ref.kind);
      if(recorded&&ref.acceptedEventTypes.includes(recorded.type)){await advance(copy(recorded));return {recovered:true};}
     }
-    if(!current?.state.pending)return null;
+    if(!current)return null;
+    if(!cleanupPending(current.state))await flushPttQuery();
+    if(!current.state.pending)return null;
     const pending=current.state.pending;
     if(operations.has(pending.id))return {claimed:false};
     const recorded=await journal.loadOutcome(pending.id,pending.kind);
     if(recorded){await advance(copy(recorded));return {recovered:true};}
     const expected=current.state.revision;
-    const snapshot=await authority();
+    let snapshot=await authority();
+    const state=current.state;
+    if(awaitingFirstPttPlan(state)){
+     if(!snapshot?.ownerId)throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+     if(snapshot.ownerId===state.spec.ownerId&&snapshot.cloudAi&&!snapshot.deleted){
+      try{
+       await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
+       snapshot=await authority();
+       if(!snapshot?.ownerId)throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+      }catch(error){
+       if(!pttRejectionCodes.has(error?.code))throw error;
+       // Registration can lose the race with revoke or expiry. Settle the
+       // pending Core effect using the denial before claiming any SDK work.
+       snapshot={...(await authority()),deleted:true};
+      }
+     }
+    }
     const prepared=invoke({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});
     if(!prepared?.ok)throw new Error(prepared?.error?.code??'INVALID_CORE_RESPONSE');
     if(prepared.result.state.revision!==expected)await accept(prepared,expected);

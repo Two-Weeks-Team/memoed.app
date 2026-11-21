@@ -14,7 +14,7 @@
  * IndexedDB holds the companion's own effect claims and outcomes.
  */
 import * as firebasePort from '../../../adapters/web/firebase-port.mjs';
-import { verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
+import { validPttAudioManifest, verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
 
 export const TRANSPORT_ID = 'chrome-document-companion-v1';
 export const SDK_VERSION = '13.3.0';
@@ -55,6 +55,8 @@ export interface ServerCapability extends CapabilityFields {
   modelProfileId: string;
   modelConfigDigest: string;
   modelProfileSha256: string;
+  queryDigest?: string;
+  mediaSha256?: string | null;
   issuedAtMs: number;
   leaseGeneration: number;
 }
@@ -199,7 +201,29 @@ export function createServerCapabilityVerifier({ subject, keys }: {
         || capability.modelConfigDigest !== effect?.request?.modelProfile?.configDigest) return 'binding_mismatch';
       const authorizationId = effect.kind === 'measure_input' ? effect.id : effect.reservationReceipt;
       if (capability.authorizationId !== authorizationId) return 'binding_mismatch';
-      if (await sha256Hex(canonicalJson(effect.request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
+      const request = effect.request;
+      if (await sha256Hex(canonicalJson(request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
+      if (request.task === 'ptt_asr'
+        && (typeof capability.mediaSha256 !== 'string' || !validPttAudioManifest(request.media))) return 'binding_mismatch';
+      if (capability.mediaSha256 === undefined) {
+        // Existing v2 capture proofs bind media through the whole effect hash.
+        if (request.media && !['capture_asr', 'vision'].includes(request.task)) return 'binding_mismatch';
+      } else {
+        const mediaSha256 = request.media ? await sha256Hex(canonicalJson(request.media)) : null;
+        if (mediaSha256 !== capability.mediaSha256) return 'binding_mismatch';
+      }
+      if (request.queryDigest !== capability.queryDigest) return 'binding_mismatch';
+      if (capability.queryDigest !== undefined) {
+        let query;
+        try {
+          const prompt = request.payload.content.prompt;
+          const marker = '\nUNTRUSTED_INPUT_JSON:\n';
+          const boundary = prompt.lastIndexOf(marker);
+          if (boundary === -1) return 'binding_mismatch';
+          query = JSON.parse(prompt.slice(boundary + marker.length)).query;
+        } catch { return 'binding_mismatch'; }
+        if (typeof query !== 'string' || await sha256Hex(query) !== capability.queryDigest) return 'binding_mismatch';
+      }
       return verifyEffectBinding(capability, effect, nowMs);
     },
     async verifyCancel(message, sender, nowMs) {
