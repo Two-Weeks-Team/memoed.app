@@ -63,6 +63,11 @@ pub enum Request {
         #[serde(default)]
         judgments: Vec<Record>,
     },
+    SourceSyncReceive {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        input: Box<sources::SyncInput>,
+    },
     SourceTransferBegin {
         #[serde(rename = "schemaVersion")]
         schema_version: u32,
@@ -387,6 +392,7 @@ pub enum Request {
 #[serde(untagged)]
 pub enum Decision {
     SourceInferenceSnapshot(sources::InferenceSourceSnapshot),
+    SourceSyncReceive(Box<sources::SyncDecision>),
     SourceTransfer(Box<sources::TransferResult>),
     SourceTransferView(sources::TransferView),
     SourceTransferPreview(sources::TransferPreview),
@@ -446,6 +452,7 @@ pub fn decide(request: Request) -> CoreResult<Decision> {
 fn decide_with_original(request: Request, original_bytes: Option<&[u8]>) -> CoreResult<Decision> {
     let schema = match &request {
         Request::SourceInferenceSnapshot { schema_version, .. }
+        | Request::SourceSyncReceive { schema_version, .. }
         | Request::SourceTransferBegin { schema_version, .. }
         | Request::SourceTransferAdvance { schema_version, .. }
         | Request::SourceTransferPrepareEffect { schema_version, .. }
@@ -496,6 +503,8 @@ fn decide_with_original(request: Request, original_bytes: Option<&[u8]>) -> Core
             ..
         } => sources::inference_snapshot(&owner_id, sources, judgments)
             .map(Decision::SourceInferenceSnapshot),
+        Request::SourceSyncReceive { input, .. } => sources::receive_sync(*input)
+            .map(|result| Decision::SourceSyncReceive(Box::new(result))),
         Request::SourceTransferBegin { spec, .. } => {
             sources::begin_transfer(spec).map(|r| Decision::SourceTransfer(Box::new(r)))
         }

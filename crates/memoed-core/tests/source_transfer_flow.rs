@@ -1329,3 +1329,459 @@ fn an_old_copy_failure_cannot_replace_the_reviewed_dispatch_with_a_receipt_query
         "obsolete failure must not replace the dispatch: {failed}"
     );
 }
+
+fn sync_receiver_request() -> Value {
+    let transfer = begin(input("sync", true));
+    let payload = &transfer["state"]["preview"];
+    let scope = json!({
+        "ownerId": "owner-synthetic",
+        "workspaceId": "workspace1",
+        "scopeId": "collection-scope1",
+        "senderDeviceId": "device1",
+        "recipientDeviceId": "device2"
+    });
+    json!({
+        "schemaVersion": 1,
+        "operation": "source_sync_receive",
+        "input": {
+            "scope": scope,
+            "nowMs": 25,
+            "connectedAtMs": 20,
+            "authority": {
+                "scope": scope,
+                "sequence": 4,
+                "observedAtMs": 22,
+                "consentEpoch": 7,
+                "payloadSha256": payload["payloadSha256"],
+                "sync": true,
+                "commit": {"receiptId": "server-receipt", "sequence": 3},
+                "sources": [{
+                    "source": payload["payload"]["sources"][0],
+                    "status": "active",
+                    "excerptAllowed": true,
+                    "original": "unselected"
+                }]
+            },
+            "publication": {
+                "receiptId": "server-receipt",
+                "sequence": 3,
+                "consentEpoch": 7,
+                "payloadJson": payload["payloadJson"]
+            },
+            "watermark": null,
+            "applied": null
+        }
+    })
+}
+
+#[test]
+fn sync_receiver_waits_for_protected_store_and_marks_an_unselected_original() {
+    let mut request = sync_receiver_request();
+    let pending = call(request.clone());
+    assert_eq!(pending["ok"], true, "{pending}");
+    let result = &pending["result"];
+    assert_eq!(result["state"], "apply_required", "{result}");
+    assert!(result["plan"]["collections"].is_array(), "{result}");
+    assert_eq!(result["plan"]["collections"][0]["id"], "collection1");
+    assert_eq!(
+        result["plan"]["originals"][0]["availability"],
+        "origin_missing"
+    );
+    assert_eq!(
+        result["plan"]["originals"][0]["sourceId"],
+        "source-synthetic"
+    );
+
+    request["input"]["watermark"] = result["plan"]["authorityWatermark"].clone();
+    request["input"]["applied"] = result["plan"]["receipt"].clone();
+    let applied = call(request);
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["result"]["state"], "current", "{applied}");
+    assert!(applied["result"]["plan"].is_null(), "{applied}");
+}
+
+#[test]
+fn sync_receiver_closes_when_authority_is_absent_stale_or_for_a_different_recipient() {
+    let mut offline = sync_receiver_request();
+    offline["input"]["authority"] = Value::Null;
+    let offline = call(offline);
+    assert_eq!(offline["ok"], true, "{offline}");
+    assert_eq!(offline["result"]["state"], "offline", "{offline}");
+    assert!(offline["result"]["plan"].is_null(), "{offline}");
+
+    let mut stale = sync_receiver_request();
+    stale["input"]["connectedAtMs"] = json!(23);
+    let stale = call(stale);
+    assert_eq!(stale["ok"], true, "{stale}");
+    assert_eq!(stale["result"]["state"], "refreshing_authority", "{stale}");
+    assert!(stale["result"]["plan"].is_null(), "{stale}");
+
+    let mut foreign = sync_receiver_request();
+    foreign["input"]["authority"]["scope"]["recipientDeviceId"] = json!("device3");
+    let foreign = call(foreign);
+    assert_eq!(foreign["ok"], false, "{foreign}");
+    assert_eq!(foreign["error"]["code"], "invalid_field", "{foreign}");
+}
+
+#[test]
+fn sync_receiver_consumes_only_the_authority_bound_server_commit() {
+    let mut no_server_commit = sync_receiver_request();
+    no_server_commit["input"]["authority"]["commit"] = Value::Null;
+    let response = call(no_server_commit);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["result"]["state"], "awaiting_publication",
+        "{response}"
+    );
+    assert!(response["result"]["plan"].is_null());
+    assert_eq!(response["result"]["observedWatermark"]["sequence"], 4);
+
+    let mut mismatched = sync_receiver_request();
+    mismatched["input"]["publication"]["receiptId"] = json!("other-receipt");
+    let response = call(mismatched);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["result"]["state"], "publication_rejected",
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["rejectionCode"], "stale_revision",
+        "{response}"
+    );
+    assert_eq!(response["result"]["observedWatermark"]["sequence"], 4);
+    assert!(response["result"]["plan"].is_null());
+}
+
+#[test]
+fn sync_receiver_reconciles_deletion_before_a_delayed_publication_or_backup() {
+    let mut request = sync_receiver_request();
+    let first = call(request.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let initial = &first["result"]["plan"];
+    request["input"]["watermark"] = initial["authorityWatermark"].clone();
+    request["input"]["applied"] = initial["receipt"].clone();
+    let mut old = request.clone();
+    request["input"]["authority"]["sequence"] = json!(5);
+    request["input"]["authority"]["sources"][0]["source"]["version"]["rowRevision"] = json!(2);
+    request["input"]["authority"]["sources"][0]["source"]["version"]["sourceEpoch"] = json!(4);
+    request["input"]["authority"]["sources"][0]["status"] = json!("deleted");
+    let purge = call(request.clone());
+    assert_eq!(purge["ok"], true, "{purge}");
+    assert_eq!(purge["result"]["state"], "apply_required", "{purge}");
+    let plan = &purge["result"]["plan"];
+    for field in ["collections", "excerpts", "originals"] {
+        assert_eq!(plan[field], json!([]), "{purge}");
+    }
+    request["input"]["watermark"] = plan["authorityWatermark"].clone();
+    request["input"]["applied"] = plan["receipt"].clone();
+    let response = call(request.clone());
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["result"]["state"], "unavailable", "{response}");
+
+    old["input"]["watermark"] = plan["authorityWatermark"].clone();
+    old["input"]["applied"] = plan["receipt"].clone();
+    let response = call(old);
+    assert_eq!(response["error"]["code"], "stale_revision", "{response}");
+
+    request["input"]["authority"]["sources"][0]["status"] = json!("active");
+    let response = call(request);
+    assert_eq!(response["error"]["code"], "stale_revision", "{response}");
+}
+
+#[test]
+fn sync_sender_replays_only_its_exact_commit_even_after_unrelated_authority_progress() {
+    let started = begin(input("sync", true));
+    let mut snapshot = authority(&started, true, false, false);
+    snapshot["serverSequence"] = json!(4);
+    let sent = prepare(&started, snapshot.clone());
+    let receipt = json!({
+        "type": "sync_committed",
+        "effectId": sent["effect"]["id"],
+        "payloadSha256": sent["effect"]["payloadSha256"],
+        "receiptId": "committed-once",
+        "serverSequence": 5
+    });
+    snapshot["serverSequence"] = json!(6);
+    let observe = |state: &Value, event: Value| {
+        op(
+            state,
+            "source_transfer_advance",
+            Some(event),
+            snapshot.clone(),
+            20,
+        )
+    };
+    let committed = observe(&sent, receipt.clone());
+    assert_eq!(committed["ok"], true, "{committed}");
+    let committed = &committed["result"];
+    assert_eq!(committed["state"]["lastServerSequence"], 6);
+    assert_eq!(committed["state"]["syncCommitSequence"], 5);
+    assert_eq!(committed["view"]["current"], true);
+    assert_eq!(committed["view"]["delivered"], false);
+
+    let replayed = observe(committed, receipt.clone());
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    assert_eq!(replayed["result"]["state"]["lastServerSequence"], 6);
+    for (key, substitute) in [
+        ("receiptId", json!("other-receipt")),
+        ("serverSequence", json!(7)),
+    ] {
+        let mut wrong = receipt.clone();
+        wrong[key] = substitute;
+        let rejected = observe(committed, wrong);
+        assert_eq!(rejected["error"]["code"], "original_mismatch", "{rejected}");
+    }
+}
+
+#[test]
+fn sync_sender_preserves_a_commit_from_a_legacy_journal() {
+    let started = begin(input("sync", true));
+    let snapshot = authority(&started, true, false, false);
+    let sent = prepare(&started, snapshot.clone());
+    let receipt = json!({
+        "type": "sync_committed",
+        "effectId": sent["effect"]["id"],
+        "payloadSha256": sent["effect"]["payloadSha256"],
+        "receiptId": "legacy-commit",
+        "serverSequence": 3
+    });
+    let recorded = op(
+        &sent,
+        "source_transfer_advance",
+        Some(receipt.clone()),
+        snapshot.clone(),
+        20,
+    );
+    assert_eq!(recorded["ok"], true, "{recorded}");
+    let mut legacy = recorded["result"].clone();
+    let legacy_state = legacy["state"].as_object_mut().unwrap();
+    legacy_state.remove("syncCommitSequence");
+    legacy_state.remove("syncDispatchSequence");
+    let mut fresh = snapshot;
+    fresh["serverSequence"] = json!(3);
+    let replayed = op(
+        &legacy,
+        "source_transfer_advance",
+        Some(receipt.clone()),
+        fresh.clone(),
+        20,
+    );
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let mut wrong = receipt;
+    wrong["serverSequence"] = json!(4);
+    let rejected = op(&legacy, "source_transfer_advance", Some(wrong), fresh, 20);
+    assert_eq!(rejected["error"]["code"], "original_mismatch", "{rejected}");
+}
+
+fn sync_request_with_excerpt_and_original() -> Value {
+    let mut spec = input("sync", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    spec["intent"]["selections"][0]["excerpt"] =
+        json!({"range": {"startByte": 0, "endByte": 6}, "redactions": []});
+    let started = begin(spec);
+    let snapshot = authority(&started, true, false, false);
+    let preparing = prepare(&started, snapshot.clone());
+    let effect = &preparing["effect"];
+    let copy = json!({
+        "source": effect["source"],
+        "originalSha256": effect["originalSha256"],
+        "sha256": effect["originalSha256"],
+        "bytes": effect["originalBytes"],
+        "mime": "text/plain",
+        "metadataPolicy": "memoed-export@1",
+        "handle": "owned-copy"
+    });
+    let prepared = op(
+        &preparing,
+        "source_transfer_advance",
+        Some(json!({"type": "original_copy_prepared", "effectId": effect["id"], "copy": copy})),
+        snapshot,
+        20,
+    );
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    let preview = &prepared["result"]["state"]["preview"];
+    let mut request = sync_receiver_request();
+    request["input"]["authority"]["payloadSha256"] = preview["payloadSha256"].clone();
+    request["input"]["authority"]["sources"][0]["original"] = json!("uploaded");
+    request["input"]["publication"]["payloadJson"] = preview["payloadJson"].clone();
+    request
+}
+
+fn apply_sync_plan(request: &mut Value, plan: &Value) {
+    request["input"]["watermark"] = plan["authorityWatermark"].clone();
+    request["input"]["applied"] = plan["receipt"].clone();
+}
+
+#[test]
+fn sync_original_upload_activation_and_purge_leave_the_selected_excerpt_separate() {
+    let mut request = sync_request_with_excerpt_and_original();
+    let uploaded = call(request.clone());
+    assert_eq!(uploaded["ok"], true, "{uploaded}");
+    let plan = &uploaded["result"]["plan"];
+    assert_eq!(plan["excerpts"][0]["body"], "합성");
+    assert_eq!(plan["originals"][0]["availability"], "pending");
+    assert!(plan["originals"][0]["prepared"].is_null());
+    apply_sync_plan(&mut request, plan);
+
+    request["input"]["authority"]["sequence"] = json!(5);
+    request["input"]["authority"]["sources"][0]["original"] = json!("active");
+    let active = call(request.clone());
+    let plan = &active["result"]["plan"];
+    assert_eq!(active["result"]["state"], "apply_required", "{active}");
+    assert_eq!(plan["originals"][0]["availability"], "local");
+    assert_eq!(plan["originals"][0]["prepared"]["bytes"], 27);
+    apply_sync_plan(&mut request, plan);
+
+    request["input"]["authority"]["sequence"] = json!(6);
+    request["input"]["authority"]["sources"][0]["original"] = json!("purging");
+    let purging = call(request.clone());
+    let plan = &purging["result"]["plan"];
+    assert_eq!(purging["result"]["state"], "apply_required", "{purging}");
+    assert_eq!(plan["excerpts"][0]["body"], "합성");
+    assert_eq!(plan["originals"][0]["availability"], "origin_missing");
+    assert!(plan["originals"][0]["prepared"].is_null());
+    apply_sync_plan(&mut request, plan);
+
+    request["input"]["authority"]["sequence"] = json!(7);
+    request["input"]["authority"]["sources"][0]["original"] = json!("removed");
+    request["input"]["authority"]["sources"][0]["excerptAllowed"] = json!(false);
+    let revoked = call(request);
+    assert_eq!(revoked["result"]["state"], "apply_required", "{revoked}");
+    let plan = &revoked["result"]["plan"];
+    for field in ["collections", "excerpts", "originals"] {
+        assert_eq!(plan[field], json!([]), "{revoked}");
+    }
+}
+
+#[test]
+fn sync_reconnect_matrix_applies_each_purpose_change_and_position() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../packages/sync/tests/reconnect-cases.json"
+    ))
+    .unwrap();
+    let collection = sync_request_with_excerpt_and_original();
+    let mut exercised = 0;
+    for purpose in cases["purposeCombinations"].as_array().unwrap() {
+        let sync = purpose["sync"].as_bool().unwrap();
+        let cloud = purpose["cloudAi"].as_bool().unwrap();
+        let share = purpose["share"].as_bool().unwrap();
+        for change in cases["changes"].as_array().unwrap() {
+            for position in cases["positions"].as_array().unwrap() {
+                let change = change.as_str().unwrap();
+                let position = position.as_str().unwrap();
+                let case = format!("{purpose} {change} {position}");
+                if position == "sender" {
+                    let started = begin(input("sync", true));
+                    let current = authority(&started, sync, share, cloud);
+                    let before = prepare(&started, current);
+                    assert_eq!(!before["effect"].is_null(), sync, "{case}");
+                    let mut changed = authority(&started, sync, share, cloud);
+                    match change {
+                        "correction" => {
+                            changed["sourceVersions"][0]["version"]["rowRevision"] = json!(2)
+                        }
+                        "deletion" => {
+                            changed["sourceVersions"][0]["version"]["sourceEpoch"] = json!(4)
+                        }
+                        "revocation" => changed["revoked"] = json!(true),
+                        _ => panic!("{case}"),
+                    }
+                    let after = prepare(&started, changed);
+                    assert!(after["effect"].is_null(), "{case}");
+                } else {
+                    let mut request = collection.clone();
+                    request["input"]["authority"]["sync"] = json!(sync);
+                    if position != "partial_upload" {
+                        request["input"]["authority"]["sources"][0]["original"] = json!("active");
+                    }
+                    let initial = call(request.clone());
+                    assert_eq!(initial["ok"], true, "{case}: {initial}");
+                    let plan = &initial["result"]["plan"];
+                    if sync {
+                        let availability = if position == "partial_upload" {
+                            "pending"
+                        } else {
+                            "local"
+                        };
+                        assert_eq!(plan["originals"][0]["availability"], availability, "{case}");
+                    } else {
+                        assert_eq!(plan["collections"], json!([]), "{case}");
+                    }
+                    apply_sync_plan(&mut request, plan);
+                    if position == "offline" {
+                        let mut offline = request.clone();
+                        offline["input"]["authority"] = Value::Null;
+                        let response = call(offline);
+                        assert_eq!(response["result"]["state"], "offline", "{case}");
+                        assert!(response["result"]["plan"].is_null(), "{case}");
+                    }
+                    request["input"]["authority"]["sequence"] = json!(5);
+                    match change {
+                        "correction" => {
+                            request["input"]["authority"]["sources"][0]["source"]["version"]["rowRevision"] =
+                                json!(2);
+                            request["input"]["authority"]["sources"][0]["source"]["version"]["contentRevision"] =
+                                json!(2);
+                        }
+                        "deletion" => {
+                            request["input"]["authority"]["sources"][0]["status"] =
+                                json!("deleted");
+                            request["input"]["authority"]["sources"][0]["source"]["version"]["sourceEpoch"] =
+                                json!(4);
+                        }
+                        "revocation" => request["input"]["authority"]["sync"] = json!(false),
+                        _ => panic!("{case}"),
+                    }
+                    let reconciled = call(request);
+                    assert_eq!(
+                        reconciled["result"]["state"], "apply_required",
+                        "{case}: {reconciled}"
+                    );
+                    for field in ["collections", "excerpts", "originals"] {
+                        assert_eq!(reconciled["result"]["plan"][field], json!([]), "{case}");
+                    }
+                }
+                exercised += 1;
+            }
+        }
+    }
+    assert_eq!(exercised, cases["expectedCases"].as_u64().unwrap());
+}
+
+#[test]
+fn sync_receiver_can_purge_a_retired_scope_without_retrieving_old_content() {
+    let mut request = sync_receiver_request();
+    let first = call(request.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    apply_sync_plan(&mut request, &first["result"]["plan"]);
+    request["input"]["publication"] = Value::Null;
+    request["input"]["authority"]["sequence"] = json!(5);
+    request["input"]["authority"]["sources"][0]["status"] = json!("access_revoked");
+    let result = call(request);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["state"], "apply_required", "{result}");
+    assert_eq!(result["result"]["plan"]["collections"], json!([]));
+}
+
+#[test]
+fn sync_receiver_fences_old_reads_even_when_a_new_snapshot_has_a_stale_publication() {
+    let mut previous = sync_receiver_request();
+    let prepared = call(previous.clone());
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    apply_sync_plan(&mut previous, &prepared["result"]["plan"]);
+    let mut changed = previous.clone();
+    changed["input"]["authority"]["sequence"] = json!(5);
+    changed["input"]["authority"]["consentEpoch"] = json!(8);
+    changed["input"]["authority"]["sources"][0]["source"]["version"]["rowRevision"] = json!(2);
+    let rejected = call(changed);
+    assert_eq!(rejected["ok"], true, "{rejected}");
+    assert_eq!(
+        rejected["result"]["state"], "publication_rejected",
+        "{rejected}"
+    );
+    let barrier = &rejected["result"]["observedWatermark"];
+    assert_eq!(barrier["sequence"], 5, "{rejected}");
+    previous["input"]["watermark"] = barrier.clone();
+    let replay = call(previous);
+    assert_eq!(replay["error"]["code"], "stale_revision", "{replay}");
+}

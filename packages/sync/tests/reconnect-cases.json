@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "purposeCombinations": [
+    {"sync": false, "cloudAi": false, "share": false},
+    {"sync": false, "cloudAi": false, "share": true},
+    {"sync": false, "cloudAi": true, "share": false},
+    {"sync": false, "cloudAi": true, "share": true},
+    {"sync": true, "cloudAi": false, "share": false},
+    {"sync": true, "cloudAi": false, "share": true},
+    {"sync": true, "cloudAi": true, "share": false},
+    {"sync": true, "cloudAi": true, "share": true}
+  ],
+  "changes": ["correction", "deletion", "revocation"],
+  "positions": ["sender", "receiver", "offline", "partial_upload"],
+  "expectedCases": 96
+}

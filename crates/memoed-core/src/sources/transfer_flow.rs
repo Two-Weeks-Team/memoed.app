@@ -138,6 +138,10 @@ pub struct TransferState {
     pub dispatched: bool,
     pub receipt_id: Option<String>,
     pub last_server_sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_dispatch_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_commit_sequence: Option<u64>,
     pub publication_veto: bool,
     pub prepared_copies: Vec<PreparedOriginalCopy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -514,6 +518,19 @@ fn validate(s: &TransferState) -> CoreResult<()> {
         || s.last_now_ms < s.spec.started_at_ms
         || s.last_now_ms > MAX_REVISION
         || s.last_server_sequence > MAX_REVISION
+        || s.sync_dispatch_sequence.is_some_and(|sequence| {
+            s.spec.purpose != TransferPurpose::Sync
+                || !s.dispatched
+                || sequence > s.last_server_sequence
+        })
+        || s.sync_commit_sequence.is_some_and(|sequence| {
+            s.spec.purpose != TransferPurpose::Sync
+                || s.receipt_id.is_none()
+                || !s.dispatched
+                || sequence == 0
+                || sequence < s.sync_dispatch_sequence.unwrap_or(0)
+                || sequence > s.last_server_sequence
+        })
         || s.outbox.len() > 24
     {
         return Err(bad());
@@ -723,6 +740,8 @@ pub fn begin_transfer(spec: TransferRunSpec) -> CoreResult<TransferResult> {
         dispatched: false,
         receipt_id: None,
         last_server_sequence: 0,
+        sync_dispatch_sequence: None,
+        sync_commit_sequence: None,
         publication_veto: false,
         prepared_copies: vec![],
         absent_copy_effect_ids: vec![],
@@ -817,6 +836,9 @@ pub fn prepare_transfer_effect(
         }
         command.claimed = true;
         s.dispatched = true;
+        if s.spec.purpose == TransferPurpose::Sync {
+            s.sync_dispatch_sequence = Some(s.last_server_sequence);
+        }
         s.phase = TransferPhase::Sending;
         Some(command.effect.clone())
     } else if s.phase == TransferPhase::Cancelling {
@@ -862,6 +884,7 @@ pub fn advance_transfer(
     event: TransferEvent,
 ) -> CoreResult<TransferResult> {
     check(&s, expected, now, clock)?;
+    let previous_server_sequence = s.last_server_sequence;
     gate(&mut s, now, clock, &a);
     match event {
         TransferEvent::Tick {} => {}
@@ -1120,8 +1143,13 @@ pub fn advance_transfer(
                 || dispatch_command(&s).map(|c| c.effect.id()) != Some(effect_id.as_str())
                 || payload_sha256 != s.preview.payload_sha256
                 || server_sequence == 0
-                || server_sequence < s.last_server_sequence
+                || server_sequence < s.sync_dispatch_sequence.unwrap_or(previous_server_sequence)
                 || server_sequence > MAX_REVISION
+                || s.receipt_id.as_ref().is_some_and(|previous| {
+                    previous != &receipt_id
+                        || s.sync_commit_sequence.unwrap_or(previous_server_sequence)
+                            != server_sequence
+                })
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
@@ -1136,7 +1164,8 @@ pub fn advance_transfer(
                 s.pending = None;
             }
             s.phase = TransferPhase::Synced;
-            s.last_server_sequence = server_sequence;
+            s.sync_commit_sequence = Some(server_sequence);
+            s.last_server_sequence = s.last_server_sequence.max(server_sequence);
             s.reason = None;
         }
         TransferEvent::CleanupRequested {} => {
