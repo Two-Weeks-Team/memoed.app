@@ -716,7 +716,7 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
     requestedMode: policy?.relay?.requestedMode, modelProfileId: policy?.relay?.modelProfileId,
     modelConfigDigest: policy?.relay?.modelConfigDigest, modelProfileSha256: policy?.relay?.modelProfileSha256,
     ...(binding.queryDigest === undefined ? {} : { queryDigest: binding.queryDigest }),
-    ...(mediaSha256 === undefined || mediaSha256 === null ? {} : { mediaSha256 }),
+    mediaSha256: mediaSha256 ?? null,
   };
   requireAuthority(validSignedFields(capability), 'policy_denied');
   tx.set(nonceKey, {

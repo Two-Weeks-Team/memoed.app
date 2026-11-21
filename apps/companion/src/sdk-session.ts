@@ -56,7 +56,7 @@ export interface ServerCapability extends CapabilityFields {
   modelConfigDigest: string;
   modelProfileSha256: string;
   queryDigest?: string;
-  mediaSha256?: string;
+  mediaSha256?: string | null;
   issuedAtMs: number;
   leaseGeneration: number;
 }
@@ -204,9 +204,14 @@ export function createServerCapabilityVerifier({ subject, keys }: {
       const request = effect.request;
       if (await sha256Hex(canonicalJson(request.modelProfile)) !== capability.modelProfileSha256) return 'binding_mismatch';
       if (request.task === 'ptt_asr'
-        && (capability.mediaSha256 === undefined || !validPttAudioManifest(request.media))) return 'binding_mismatch';
-      if (capability.mediaSha256 !== undefined
-        && (!request.media || await sha256Hex(canonicalJson(request.media)) !== capability.mediaSha256)) return 'binding_mismatch';
+        && (typeof capability.mediaSha256 !== 'string' || !validPttAudioManifest(request.media))) return 'binding_mismatch';
+      if (capability.mediaSha256 === undefined) {
+        // Existing v2 capture proofs bind media through the whole effect hash.
+        if (request.media && !['capture_asr', 'vision'].includes(request.task)) return 'binding_mismatch';
+      } else {
+        const mediaSha256 = request.media ? await sha256Hex(canonicalJson(request.media)) : null;
+        if (mediaSha256 !== capability.mediaSha256) return 'binding_mismatch';
+      }
       if (request.queryDigest !== capability.queryDigest) return 'binding_mismatch';
       if (capability.queryDigest !== undefined) {
         let query;

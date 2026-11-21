@@ -256,7 +256,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
   const clock = () => 1000;
 
   const editModes = [
-    'before measurement', 'after reservation', 'before Explain',
+    'before measurement', 'after reservation', 'before Explain', 'after reservation across revocation',
     'with a lost edit response', 'while offline', 'during a pending authority refresh',
   ];
   for (const editMode of editModes) {
@@ -302,7 +302,10 @@ test('two HTTP requester sessions for one owner can acquire the same new request
         const refreshing = new Promise((resolve) => { enterRefresh = resolve; });
         const refreshReleased = new Promise((resolve) => { releaseRefresh = resolve; });
         let awaitRefresh = editMode === 'during a pending authority refresh';
-        const earlyEdit = !['after reservation', 'before Explain'].includes(editMode);
+        const revokedBeforeEdit = editMode === 'after reservation across revocation';
+        const latePlanEdit = editMode === 'after reservation' || revokedBeforeEdit;
+        const earlyEdit = !latePlanEdit && editMode !== 'before Explain';
+        let cleanupCount = 0;
         const binding = (effect, payloadSha256, identity) => ({
           workspaceId, scopeId, runId, requestKey, requesterId: actor.requesterId, effectId: effect.id,
           stepIndex: identity.stepIndex, leaseGeneration: lease.generation, scopeDigest, epoch: scope.epoch,
@@ -396,8 +399,10 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                       startedAtMs: clock(), finishedAtMs: clock(), usage: null, traceId: 'synthetic-' + effect.id } };
                 }
                 case 'cancel_operation':
+                  cleanupCount++;
                   return { type: 'cleanup_finished', effectId: effect.id, success: true };
                 case 'release_reservation':
+                  cleanupCount++;
                   await post({ operation: 'release', runId, idempotencyKey: sha256(effect.id), receiptId: effect.receiptId,
                     reservationId: effect.reservationId, disposition: effect.disposition });
                   return { type: 'cleanup_finished', effectId: effect.id, success: true };
@@ -436,7 +441,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           assert.equal((await post({ operation: 'snapshot', runId })).deleted, true);
           return;
         }
-        if (editMode === 'after reservation') {
+        if (latePlanEdit) {
           for (let phase = 0; phase < 3; phase++) {
             assert.ok(await runtime.step(), JSON.stringify({
               phase, status: runtime.state.status, reason: runtime.state.reason, executionErrors,
@@ -446,26 +451,31 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           assert.equal(oldEffect.kind, 'invoke_sdk');
           const permit = permits.get(oldEffect.request.reservationId);
           const oldSequence = runtime.state.lastServerSequence;
+          if (revokedBeforeEdit) await post({ operation: 'revoke', idempotencyKey: 'before-edit' });
           await runtime.send({ type: 'ptt_query_edited', effectId: oldEffect.id, query: correctedQuestion });
           const retired = await post({ operation: 'snapshot', runId });
           assert.equal(retired.deleted, true);
           assert.deepEqual(await post(planReservation), permit);
           assert.equal(runtime.state.pttQueryDraft, correctedQuestion);
-          const retry = { operation: 'register_ptt_query', runId, leaseGeneration: lease.generation,
-            serverSequence: oldSequence, priorQueryDigest: sha(originQuestion), queryDigest: sha(correctedQuestion) };
-          assert.deepEqual(await post(retry), {
-            queryDigest: sha(correctedQuestion), queryGeneration: first.queryGeneration,
-            serverSequence: retired.serverSequence, withheld: true,
-          });
-          await assert.rejects(post({ ...retry, queryDigest: sha('unrelated edit') }), { code: 'stale_query' });
-          assert.equal((await post({ operation: 'snapshot', runId })).serverSequence, retired.serverSequence);
+          if (!revokedBeforeEdit) {
+            const retry = { operation: 'register_ptt_query', runId, leaseGeneration: lease.generation,
+              serverSequence: oldSequence, priorQueryDigest: sha(originQuestion), queryDigest: sha(correctedQuestion) };
+            assert.deepEqual(await post(retry), {
+              queryDigest: sha(correctedQuestion), queryGeneration: first.queryGeneration,
+              serverSequence: retired.serverSequence, withheld: true,
+            });
+            await assert.rejects(post({ ...retry, queryDigest: sha('unrelated edit') }), { code: 'stale_query' });
+            assert.equal((await post({ operation: 'snapshot', runId })).serverSequence, retired.serverSequence);
+          }
           await assert.rejects(post({ operation: 'claim_dispatch', idempotencyKey: sha256(oldEffect.id), runId,
             reservationId: permit.reservationId, receiptId: permit.receiptId, effectId: oldEffect.id,
             effectSha256: sha(JSON.stringify(ordered(oldEffect))), payloadSha256: oldEffect.request.payload.sha256,
             policyDigest: sha('plan'),
-          }), { code: 'stale_query' });
+          }), { code: revokedBeforeEdit ? 'stale_authority' : 'stale_query' });
           await runtime.run();
           assert.equal(runtime.state.status, 'invalidated');
+          assert.equal(cleanupCount, 2);
+          assert.equal(runtime.state.pendingPttQuery, undefined);
           assert.equal(runtime.state.ledger.committed, 1);
           assert.equal(runtime.state.artifact.transcripts[0].text, originQuestion);
           return;
@@ -483,8 +493,11 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           await runtime.restore(runId);
         } else if (editMode === 'while offline') {
           online = false;
-          await assert.rejects(runtime.send(edit), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
-          assert.equal((await durableJournal.load(runId)).state.pttQuery, correctedQuestion);
+          const firstDraft = 'An earlier offline draft.';
+          await assert.rejects(runtime.send({ ...edit, query: firstDraft }), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+          assert.equal((await durableJournal.load(runId)).state.pttQuery, firstDraft);
+          await assert.rejects(runtime.send({ ...edit, effectId: runtime.state.pending.id }), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+          assert.equal((await durableJournal.load(runId)).state.pttQueryDraft, correctedQuestion);
           await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
           online = true;
         } else {
@@ -495,8 +508,8 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           }
         }
         if (earlierRefresh) await earlierRefresh;
-        assert.equal(runtime.state.pttQuery, correctedQuestion);
         await runtime.run();
+        assert.equal(runtime.state.pttQuery, correctedQuestion);
         assert.equal(runtime.state.status, 'completed', JSON.stringify({
           reason: runtime.state.reason, omissions: runtime.state.artifact.omissions, ledger: runtime.state.ledger, executionErrors,
         }));

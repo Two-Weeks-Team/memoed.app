@@ -1376,13 +1376,23 @@ pub fn advance_run(
         if s.spec.kind != WorkflowKind::PttGoal
             || s.terminal()
             || s.pending.as_ref().map(Effect::id) != Some(effect_id.as_str())
-            || s.pending_ptt_query.is_some()
             || s.artifact.transcripts.is_empty()
             || query.trim().is_empty()
             || query.len() > 32_768
             || (register_with_server && !s.spec.scope.cloud_ai)
         {
             return Err(ErrorCode::InvalidState.into());
+        }
+        if let Some(update) = &s.pending_ptt_query {
+            if update.withhold
+                || withhold
+                || !matches!(s.pending, Some(Effect::RefreshAuthority { .. }))
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            s.ptt_query_draft = (s.ptt_query.as_deref() != Some(query.as_str())).then_some(query);
+            s.pending = Some(Effect::RefreshAuthority { id: s.id() });
+            return Ok(s.finish());
         }
         if s.ptt_query.as_deref() == Some(query.as_str()) {
             return Ok(state.clone().finish());
@@ -1407,29 +1417,34 @@ pub fn advance_run(
         }
         return Ok(s.finish());
     }
-    if let RuntimeEvent::PttQueryRegistered {
+    if let RuntimeEvent::PttQueryRegistrationSettled {
         query_digest,
         withheld,
     } = event
     {
         let update = s.pending_ptt_query.take().ok_or(ErrorCode::InvalidState)?;
-        if update.query_digest != query_digest || (update.withhold && !withheld) {
+        if update.query_digest != query_digest
+            || (update.withhold && !withheld)
+            || s.cleanup_pending()
+        {
             return Err(ErrorCode::InvalidState.into());
         }
-        if withheld && !update.withhold && !s.cleanup_pending() && !s.terminal() {
-            s.stop(RunStatus::Invalidated);
-            s.reason = Some("ptt_query_changed_after_admission".into());
-        } else {
-            // No staged effect was eligible for claim before the server ACK.
-            let next_id = s.id();
-            match &mut s.pending {
-                Some(
-                    Effect::RefreshAuthority { id }
-                    | Effect::CancelOperation { id, .. }
-                    | Effect::ReleaseReservation { id, .. },
-                ) => *id = next_id,
-                None => {}
-                Some(_) => return Err(ErrorCode::InvalidState.into()),
+        if !s.terminal() {
+            if withheld {
+                s.stop(RunStatus::Invalidated);
+                s.reason = Some("ptt_query_changed_after_admission".into());
+            } else if matches!(s.pending, Some(Effect::RefreshAuthority { .. })) {
+                if let Some(query) = s.ptt_query_draft.take() {
+                    s.pending_ptt_query = Some(PendingPttQuery {
+                        query_digest: crate::content::sha256(query.as_bytes()),
+                        prior_query_digest: Some(update.query_digest),
+                        withhold: false,
+                    });
+                    s.ptt_query = Some(query);
+                }
+                s.pending = Some(Effect::RefreshAuthority { id: s.id() });
+            } else {
+                return Err(ErrorCode::InvalidState.into());
             }
         }
         return Ok(s.finish());
@@ -2829,7 +2844,7 @@ pub fn advance_run(
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
         | RuntimeEvent::PttQueryEdited { .. }
-        | RuntimeEvent::PttQueryRegistered { .. }
+        | RuntimeEvent::PttQueryRegistrationSettled { .. }
         | RuntimeEvent::RetryCleanup {}
         | RuntimeEvent::ContinuePartial {}
         | RuntimeEvent::ReconcileReservation { .. }
@@ -2857,7 +2872,7 @@ pub fn prepare_effect(
     if !valid_number(now) || now < state.last_now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
-    if state.pending_ptt_query.is_some() {
+    if state.pending_ptt_query.is_some() && !state.cleanup_pending() {
         let mut result = state.clone().finish();
         result.effect = None;
         return Ok(result);

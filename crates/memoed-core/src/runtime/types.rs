@@ -309,7 +309,7 @@ pub enum RuntimeEvent {
         #[serde(default)]
         withhold: bool,
     },
-    PttQueryRegistered {
+    PttQueryRegistrationSettled {
         query_digest: String,
         withheld: bool,
     },

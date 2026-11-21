@@ -59,20 +59,32 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    schemaVersion:1,operation:'runtime_advance',state,expectedRevision:state.revision,nowMs:clock(),authority:snapshot,event,
   }),state.revision,true);
  }
+ const pttRejectionCodes=new Set(['stale_query','stale_lease','stale_authority','expired','authority_denied']);
+ const cleanupPending=state=>['cancel_operation','release_reservation'].includes(state.pending?.kind);
  async function flushPttQuery(){
-  const state=current.state, change=state.pendingPttQuery;
-  if(!change)return;
-  const snapshot=await authority();
-  const receipt=await registerQuery(state,snapshot,change);
-  await applyEvent(state,{
-   type:'ptt_query_registered',queryDigest:receipt.queryDigest,withheld:receipt.withheld===true,
-  },snapshot);
+  while(current.state.pendingPttQuery){
+   const state=current.state,change=state.pendingPttQuery;
+   const snapshot=await authority();
+   let withheld;
+   try{
+    const receipt=await registerQuery(state,snapshot,change);
+    withheld=receipt.withheld===true;
+   }catch(error){
+    if(!pttRejectionCodes.has(error?.code))throw error;
+    withheld=true;
+   }
+   // A held cleanup may already be claimed by another document. Advance its
+   // existing identity first, then settle the idempotent registration.
+   if(cleanupPending(state))return;
+   await applyEvent(state,{
+    type:'ptt_query_registration_settled',queryDigest:change.queryDigest,withheld,
+   },snapshot);
+  }
  }
  async function advance(event){
   if(!current)throw new Error('RUN_NOT_STARTED');
   if(engine!=='workflow'||event.type!=='ptt_query_edited')return applyEvent(current.state,event,await authority());
 
-  await flushPttQuery();
   const before=current.state;
   const pending=before.pending;
   const withhold=pending?.kind==='measure_input'&&operations.has(pending.id);
@@ -129,7 +141,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
      if(recorded&&ref.acceptedEventTypes.includes(recorded.type)){await advance(copy(recorded));return {recovered:true};}
     }
     if(!current)return null;
-    await flushPttQuery();
+    if(!cleanupPending(current.state))await flushPttQuery();
     if(!current.state.pending)return null;
     const pending=current.state.pending;
     if(operations.has(pending.id))return {claimed:false};

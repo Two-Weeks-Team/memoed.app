@@ -26,7 +26,7 @@ const cloudPolicy = {
       modelProfileId: 'synthetic-text-profile', modelConfigDigest: 'synthetic-minimal-v1', modelProfileSha256: digest('fixture-model-profile') },
 };
 
-async function withinWorkspace(run, { policy = cloudPolicy, pttAudio } = {}) {
+async function withinWorkspace(run, { policy = cloudPolicy, pttAudio, longEffectId = false } = {}) {
   function orderFields(value) {
     if (Array.isArray(value)) return value.map(orderFields);
     if (value && typeof value === 'object') {
@@ -62,7 +62,7 @@ async function withinWorkspace(run, { policy = cloudPolicy, pttAudio } = {}) {
   };
   const execute = (op) => admin.execute(requester, { workspaceId, ...op });
   const scopeId = 'test-scope';
-  const runId = 'test-run';
+  const runId = longEffectId ? 'r'.repeat(128) : 'test-run';
   const requestKey = 'new-request';
   const deadlineMs = 60_000;
   try {
@@ -97,7 +97,7 @@ async function withinWorkspace(run, { policy = cloudPolicy, pttAudio } = {}) {
     const lease = await execute({ operation: 'acquire_lease', scopeId, runId, requestKey,
       goalId: 'test-goal', deadlineMs, workflow: policy.workflow });
     const binding = {
-      workspaceId, scopeId, requestKey, requesterId: requester.requesterId, runId, effectId: 'test-run:2',
+      workspaceId, scopeId, requestKey, requesterId: requester.requesterId, runId, effectId: longEffectId ? runId + ':' + '9'.repeat(20) : runId + ':2',
       stepIndex: 0, leaseGeneration: lease.generation, scopeDigest, epoch: scope.epoch,
       sourceRevision: scope.sourceRevision, serverSequence: scope.serverSequence, payloadSha256, policyDigest, deadlineMs,
     };
@@ -107,15 +107,16 @@ async function withinWorkspace(run, { policy = cloudPolicy, pttAudio } = {}) {
     };
     async function invokeAfterMeasurement() {
       const capability = await first.issue(requester, measurement);
+      assert.equal(capability.authorizationId, measurement.binding.effectId);
       assert.deepEqual(await first.consume(companion, workspaceId, capability), { dispatch: true, observedAtMs: nowMs, nonce: capability.nonce });
       await admin.confirmMeasurement(requester, { ...measurement, scopeId, observedAtMs: nowMs });
       const reserve = await execute({
-        operation: 'reserve', idempotencyKey: 'reserve-3', coreReservationId: 'test-run:3', attempts: 1, cloudAttempts: 1,
-        permitExpiresAtMs: 20_000, policyId: policy.id, binding: { ...binding, effectId: 'test-run:3' }, sourceVersions: [], ...mediaBinding,
+        operation: 'reserve', idempotencyKey: 'reserve-3', coreReservationId: runId + ':3', attempts: 1, cloudAttempts: 1,
+        permitExpiresAtMs: 20_000, policyId: policy.id, binding: { ...binding, effectId: runId + ':3' }, sourceVersions: [], ...mediaBinding,
       });
       return {
         workspaceId, operation: 'claim_dispatch', scopeId, runId, reservationId: reserve.reservationId,
-        receiptId: reserve.receiptId, effectId: 'test-run:4', effectSha256: digest('effect:invoke'),
+        receiptId: reserve.receiptId, effectId: runId + ':4', effectSha256: digest('effect:invoke'),
         payloadSha256, policyDigest, idempotencyKey: 'invoke-4', ...mediaBinding,
       };
     }
@@ -202,7 +203,7 @@ test('a signed PTT dispatch carries only the admitted audio manifest digest', as
       { code: 'invalid_request' });
     const capability = await first.issue(requester, invoke);
     assert.equal(capability.mediaSha256, measurement.mediaSha256);
-  }, { policy, pttAudio });
+  }, { policy, pttAudio, longEffectId: true });
 });
 
 test('the public signing vector matches the server wire format', async () => {

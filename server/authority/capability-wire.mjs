@@ -62,8 +62,9 @@ function serializedRequester(origin, context) {
 export function validSignedFields(value) {
   const optional = optionalDigestFields.filter((name) => value && Object.hasOwn(value, name));
   return exact(value, [...signedFields, ...optional]) && value.version === 2
-    && optional.every((name) => digest(value[name]))
-    && identityFields.every((name) => token(value[name], name === 'effectId' || name === 'reservationId' ? 149 : 128))
+    && optional.every((name) => (name === 'mediaSha256' && value[name] === null) || digest(value[name]))
+    && identityFields.every((name) => token(value[name], name === 'effectId' || name === 'reservationId'
+      || (name === 'authorizationId' && value.kind === 'measure_input') ? 149 : 128))
     && digestFields.every((name) => digest(value[name])) && integerFields.every((name) => integer(value[name]))
     && value.leaseGeneration > 0 && value.sourceRevision > 0
     && serializedRequester(value.origin, value.context) && httpsOrigin(value.companionOrigin)

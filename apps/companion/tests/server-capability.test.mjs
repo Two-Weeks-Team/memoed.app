@@ -110,8 +110,14 @@ test('signed media binding checks the manifest in the effect', async () => {
   const mediaSha256 = await sha256Hex(canonicalJson(effect.request.media));
   const verifier = createServerCapabilityVerifier({ subject, keys: new Map([['signer-a', keys.publicKey]]) });
   const capability = await signServerCapability(keys.privateKey, { ...await fields(effect), mediaSha256 });
-  const existingCaptureCapability = await signServerCapability(keys.privateKey, await fields(effect));
-  assert.equal(await verifier.verify({ effect, capability: existingCaptureCapability }, sender, 1200), null);
+  const missingMedia = await signServerCapability(keys.privateKey, await fields(effect));
+  assert.equal(await verifier.verify({ effect, capability: missingMedia }, sender, 1200), 'binding_mismatch');
+  const textOnly = await signServerCapability(keys.privateKey, { ...await fields(effect), mediaSha256: null });
+  assert.equal(await verifier.verify({ effect, capability: textOnly }, sender, 1200), 'binding_mismatch');
+  const capture = structuredClone(effect);
+  capture.request.task = 'capture_asr';
+  const existingCaptureCapability = await signServerCapability(keys.privateKey, await fields(capture));
+  assert.equal(await verifier.verify({ effect: capture, capability: existingCaptureCapability }, sender, 1200), null);
   assert.equal(await verifier.verify({ effect, capability }, sender, 1200), null);
 
   effect.request.media.acquisitionEndMs = 2000;
