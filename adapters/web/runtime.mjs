@@ -39,20 +39,27 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))]
    .map(byte=>byte.toString(16).padStart(2,'0')).join('');
  }
- async function registerQuery(state,snapshot,change){
-  if(typeof ports.registerPttQuery!=='function'||snapshot.ownerId!==state.spec.ownerId
+ async function registerQuery(state,snapshot,change,retrySequence=true){
+  if(typeof ports.registerPttQuery!=='function'||snapshot?.ownerId!==state.spec.ownerId
    ||snapshot.leaseGeneration!==state.spec.lease.generation||!Number.isSafeInteger(snapshot.serverSequence)){
    throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
   }
-  const receipt=await ports.registerPttQuery({
-   runId:state.spec.runId,
-   leaseGeneration:state.spec.lease.generation,
-   serverSequence:snapshot.serverSequence,
-   ...change,
-  });
-  if(receipt?.queryDigest!==change.queryDigest||!Number.isSafeInteger(receipt.serverSequence)
-   ||receipt.serverSequence<snapshot.serverSequence)throw new Error('PTT_QUERY_AUTHORITY_MISMATCH');
-  return receipt;
+  try{
+   const receipt=await ports.registerPttQuery({
+    runId:state.spec.runId,
+    leaseGeneration:state.spec.lease.generation,
+    serverSequence:snapshot.serverSequence,
+    ...change,
+   });
+   if(receipt?.queryDigest!==change.queryDigest||!Number.isSafeInteger(receipt.serverSequence)
+    ||receipt.serverSequence<snapshot.serverSequence)throw new Error('PTT_QUERY_AUTHORITY_MISMATCH');
+   return receipt;
+  }catch(error){
+   if(error?.code!=='stale_sequence'||!retrySequence)throw error;
+   // Re-read once for an unrelated authenticated workspace change. The
+   // digest, run and lease are unchanged; no SDK effect has been claimed.
+   return registerQuery(state,await authority(),change,false);
+  }
  }
  function applyEvent(state,event,snapshot){
   return accept(invoke({
@@ -151,15 +158,19 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
     let snapshot=await authority();
     const state=current.state;
     if(engine==='workflow'&&pending.kind==='refresh_authority'&&state.stepIndex===1
-     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery&&snapshot.cloudAi&&!snapshot.deleted){
-     try{
-      await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
-      snapshot=await authority();
-     }catch(error){
-      if(!pttRejectionCodes.has(error?.code))throw error;
-      // Registration can lose the race with revoke or expiry. Settle the
-      // pending Core effect using the denial before claiming any SDK work.
-      snapshot={...(await authority()),deleted:true};
+     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery){
+     if(!snapshot?.ownerId)throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+     if(snapshot.ownerId===state.spec.ownerId&&snapshot.cloudAi&&!snapshot.deleted){
+      try{
+       await registerQuery(state,snapshot,{queryDigest:await digestQuery(state.pttQuery),priorQueryDigest:null});
+       snapshot=await authority();
+       if(!snapshot?.ownerId)throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+      }catch(error){
+       if(!pttRejectionCodes.has(error?.code))throw error;
+       // Registration can lose the race with revoke or expiry. Settle the
+       // pending Core effect using the denial before claiming any SDK work.
+       snapshot={...(await authority()),deleted:true};
+      }
      }
     }
     const prepared=invoke({schemaVersion:1,operation:'runtime_prepare_effect',state:current.state,expectedRevision:expected,nowMs:clock(),authority:snapshot});

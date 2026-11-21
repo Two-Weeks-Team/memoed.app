@@ -19,7 +19,7 @@ const publicErrors = new Map([
   ['invalid_content_type', 415], ['body_too_large', 413],
   ['invalid_request', 400], ['invalid_outcome', 400], ['invalid_capture_manifest', 400],
   ['outcome_conflict', 409], ['capture_grant_conflict', 409], ['authority_denied', 403], ['policy_denied', 403],
-  ['stale_authority', 409], ['stale_query', 409], ['stale_lease', 409], ['expired', 409],
+  ['stale_authority', 409], ['stale_query', 409], ['stale_sequence', 409], ['stale_lease', 409], ['expired', 409],
   ['lease_conflict', 409], ['request_conflict', 409], ['scope_conflict', 409],
   ['idempotency_conflict', 409], ['step_conflict', 409], ['step_not_ready', 409],
   ['budget_exhausted', 409], ['binding_mismatch', 409], ['capture_binding_mismatch', 409],

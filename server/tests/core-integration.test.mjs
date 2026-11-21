@@ -257,10 +257,11 @@ test('two HTTP requester sessions for one owner can acquire the same new request
     'before measurement', 'after reservation', 'before Explain', 'after reservation across revocation',
     'with a lost edit response', 'while offline', 'during a pending authority refresh',
     'when revoked before the first plan', 'when the lease expires before the first plan',
+    'when another scope changes the sequence before the first plan', 'when the first-plan authority read is temporarily unavailable',
   ];
   for (const editMode of editModes) {
     const title = editMode.startsWith('when')
-      ? 'Core records PTT as invalidated ' + editMode
+      ? 'Core settles PTT authority ' + editMode
       : 'Core and Firestore fence the old PTT query when edited ' + editMode;
     test(title, async () => {
       const workspaceId = randomUUID();
@@ -329,6 +330,9 @@ test('two HTTP requester sessions for one owner can acquire the same new request
               await post({ operation: 'revoke', idempotencyKey: 'revoke-before-first-plan' });
             } else if (freshnessRace === 'expire') {
               now = lease.expiresAtMs;
+            } else if (freshnessRace === 'sequence') {
+              freshnessRace = undefined;
+              await post({ ...registration, scopeId: 'unrelated-ptt-scope' });
             }
             const receipt = await post({ operation: 'register_ptt_query', ...change });
             if (loseEditResponse && change.queryDigest === sha(correctedQuestion)) {
@@ -446,6 +450,23 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           assert.equal(planReservation, undefined);
           assert.deepEqual(executionErrors, []);
           assert.equal((await runtime.run()).status, 'invalidated');
+          return;
+        }
+        if (editMode === 'when another scope changes the sequence before the first plan'
+          || editMode === 'when the first-plan authority read is temporarily unavailable') {
+          if (editMode === 'when another scope changes the sequence before the first plan') {
+            freshnessRace = 'sequence';
+          } else {
+            online = false;
+            await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+            assert.equal((await durableJournal.load(runId)).state.status, 'awaiting_authority');
+            online = true;
+          }
+          assert.ok(await runtime.step());
+          assert.equal(runtime.state.pending.kind, 'measure_input');
+          assert.equal(runtime.state.pending.request.queryDigest, sha(originQuestion));
+          assert.equal(runtime.state.ledger.committed, 1);
+          assert.equal(planMeasurements, 0);
           return;
         }
         const first = await post({ operation: 'register_ptt_query', runId, leaseGeneration: lease.generation,

@@ -404,7 +404,8 @@ async function registerPttQuery(tx, key, scope, workspace, command, clock) {
   if (old?.digest === queryDigest) {
     return { queryDigest, queryGeneration: old.generation, serverSequence: workspace.sequence };
   }
-  requireAuthority((!old || old.digest === priorQueryDigest) && serverSequence === workspace.sequence, 'stale_query');
+  requireAuthority(!old || old.digest === priorQueryDigest, 'stale_query');
+  requireAuthority(serverSequence === workspace.sequence, 'stale_sequence');
   const nextSequence = workspace.sequence + 1;
   requireAuthority(counter(nextSequence));
 
