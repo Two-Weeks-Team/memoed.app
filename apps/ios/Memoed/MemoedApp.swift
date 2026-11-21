@@ -1,5 +1,6 @@
 import AVFoundation
 import MemoedStore
+import Network
 import SwiftUI
 
 @main
@@ -18,28 +19,37 @@ struct MemoedApp: App {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let started = model.capture.startedAt ?? model.voiceCapture.startedAt {
-                    HStack {
-                        if model.voiceCapture.isRecording {
-                            Label("Voice question recording", systemImage: "mic.fill")
-                        } else {
-                            Label("Recording", systemImage: "mic.fill")
-                        }
-                        Text(started, style: .timer).monospacedDigit()
-                        Spacer()
-                        if model.voiceCapture.isRecording {
-                            Button("Stop voice question", systemImage: "stop.circle", action: model.finishVoiceQuestion)
-                                .accessibilityIdentifier("memory.question.voice.stop")
-                        } else {
-                            Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
-                                .accessibilityIdentifier("capture.stop")
-                        }
+                VStack(spacing: 0) {
+                    connectionBanner
+                    #if DEBUG
+                    if model.reconnectFixtureEnabled && model.ready && !model.reconnectFixtureComplete {
+                        reconnectFixtureControls
                     }
-                    .padding()
-                    .background(.bar)
+                    #endif
+                    if let started = model.capture.startedAt ?? model.voiceCapture.startedAt {
+                        HStack {
+                            if model.voiceCapture.isRecording {
+                                Label("Voice question recording", systemImage: "mic.fill")
+                            } else {
+                                Label("Recording", systemImage: "mic.fill")
+                            }
+                            Text(started, style: .timer).monospacedDigit()
+                            Spacer()
+                            if model.voiceCapture.isRecording {
+                                Button("Stop voice question", systemImage: "stop.circle", action: model.finishVoiceQuestion)
+                                    .accessibilityIdentifier("memory.question.voice.stop")
+                            } else {
+                                Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
+                                    .accessibilityIdentifier("capture.stop")
+                            }
+                        }
+                        .padding()
+                        .background(.bar)
+                    }
                 }
             }
             .task { await model.load() }
+            .task { await monitorConnectivity() }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active && model.capture.isRecording {
                     Task { await model.stopRecording() }
@@ -56,12 +66,68 @@ struct MemoedApp: App {
             }
         }
     }
+
+    @ViewBuilder
+    private var connectionBanner: some View {
+        if let status = model.connectionStatus {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(status).accessibilityIdentifier("connection.status")
+                    if model.isOffline, let checked = model.lastStoreCheck {
+                        Text("Last checked on this device \(checked.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.footnote)
+                            .accessibilityIdentifier("connection.lastChecked")
+                    }
+                }
+                Spacer()
+                if model.connectionNeedsRetry {
+                    Button("Try again", action: model.revalidateAfterReconnect)
+                        .accessibilityIdentifier("connection.retry")
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
+    private func monitorConnectivity() async {
+        #if DEBUG
+        guard !model.reconnectFixtureEnabled else { return }
+        #endif
+        let monitor = NWPathMonitor()
+        let (changes, updates) = AsyncStream<Bool>.makeStream()
+        monitor.pathUpdateHandler = { updates.yield($0.status == .satisfied) }
+        monitor.start(queue: DispatchQueue(label: "memoed.connectivity"))
+        defer { monitor.cancel() }
+        for await connected in changes { model.connectivityChanged(connected) }
+    }
+
+    #if DEBUG
+    private var reconnectFixtureControls: some View {
+        HStack {
+            Button("Disconnect") {
+                if !model.applyingReconnectFixture { model.connectivityChanged(false) }
+            }
+                .disabled(model.applyingReconnectFixture)
+                .accessibilityIdentifier("connection.fixture.disconnect")
+            Button("Reconnect") { model.connectivityChanged(true) }
+                .accessibilityIdentifier("connection.fixture.reconnect")
+            Button("Reject") { model.deliverReconnectFixture(confirmed: false) }
+                .accessibilityIdentifier("connection.fixture.reject")
+            Button("Apply") { model.deliverReconnectFixture(confirmed: true) }
+                .accessibilityIdentifier("connection.fixture.deliver")
+        }
+        .buttonStyle(.bordered)
+    }
+    #endif
 }
 
 @MainActor
 @Observable
 final class MemoryModel {
     enum Tab: Hashable { case memory, preparation }
+    private enum ConnectionPhase { case available, offline, checking, failed }
 
     struct Editor: Identifiable {
         let id = UUID()
@@ -104,10 +170,14 @@ final class MemoryModel {
     var query = ""
     var editor: Editor? {
         didSet {
-            if editor?.id != oldValue?.id { editorMessage = nil }
+            if editor?.id != oldValue?.id {
+                editorMessage = nil
+                editorNeedsCurrentEvidence = false
+            }
         }
     }
     private(set) var editorMessage: LocalizedStringKey?
+    private(set) var editorNeedsCurrentEvidence = false
     var opened: Opened?
     private(set) var entries: [AppServices.Record] = []
     private(set) var nextLibraryPage: AppServices.LibraryCursor?
@@ -115,12 +185,56 @@ final class MemoryModel {
     private(set) var lookup: AppServices.Lookup?
     private(set) var preparation: [AppServices.Preparation] = []
     private(set) var message: LocalizedStringKey?
-    private(set) var saving = false
+    private(set) var saving = false {
+        didSet {
+            if saving {
+                localChangeEpoch = UUID()
+            } else {
+                resumeReconnectAfterLocalWrites()
+            }
+        }
+    }
     private(set) var ready = false
     private(set) var loading = false
     private var searchToken = UUID()
+    private var completedSearch: String?
     private var libraryViewEpoch = UUID()
+    private var localChangeEpoch = UUID()
+    private var pendingPreparations = 0
+    private var reconnectWriteWaiters: [CheckedContinuation<Void, Never>] = []
+    private var localWriteInProgress: Bool { saving || pendingPreparations > 0 }
     private var services: AppServices?
+    private var connection = ConnectionPhase.available
+    private var connected: Bool?
+    private var connectionEpoch = UUID()
+    private var revalidationTask: Task<Void, Never>?
+    private(set) var withholdsResults = false
+    private(set) var lastStoreCheck: Date?
+    var isOffline: Bool { connection == .offline }
+    var connectionNeedsRetry: Bool { connection == .failed }
+    var connectionStatus: LocalizedStringKey? {
+        switch connection {
+        case .available: nil
+        case .offline: "Offline"
+        case .checking: "Checking for changes"
+        case .failed: "Could not check for changes"
+        }
+    }
+
+    #if DEBUG
+    let reconnectFixtureEnabled =
+        UserDefaults.standard.bool(forKey: "MemoedUITestReconnect") &&
+        UserDefaults.standard.string(forKey: "MemoedUITestStore").flatMap(UUID.init(uuidString:)) != nil
+    private(set) var reconnectFixtureComplete = false
+    private(set) var applyingReconnectFixture = false
+    private var fixtureReply: AsyncStream<Bool>.Continuation?
+
+    func deliverReconnectFixture(confirmed: Bool) {
+        guard connection == .checking, !applyingReconnectFixture, let fixtureReply else { return }
+        applyingReconnectFixture = confirmed
+        fixtureReply.yield(confirmed)
+    }
+    #endif
 
     func load() async {
         guard services == nil, !loading else { return }
@@ -132,7 +246,11 @@ final class MemoryModel {
                                                    appropriateFor: nil, create: true)
             let root = Self.libraryRoot(in: base)
             let services = try await Task.detached { try AppServices(root: root) }.value
-            try await refresh(services)
+            #if DEBUG
+            if reconnectFixtureEnabled { try await services.seedReconnectFixture() }
+            #endif
+            apply(try await services.presentation())
+            lastStoreCheck = .now
             self.services = services
             message = nil
             do {
@@ -156,22 +274,118 @@ final class MemoryModel {
                 questionMessage = "The saved question could not be reopened."
             }
             ready = true
+            if withholdsResults { revalidateAfterReconnect() }
         } catch {
             message = "Your protected memories could not be opened. Unlock your device and try again."
         }
     }
 
+    func connectivityChanged(_ available: Bool) {
+        guard connected != available else { return }
+        let wasOffline = connected == false
+        connected = available
+        if !available {
+            if !ready {
+                withholdsResults = false
+            } else if connection == .checking {
+                revalidationTask?.cancel()
+                connectionEpoch = UUID()
+            }
+            connection = .offline
+        } else if wasOffline {
+            if ready { revalidateAfterReconnect() }
+            else { withholdsResults = true }
+        } else {
+            connection = .available
+        }
+    }
+
+    func revalidateAfterReconnect() {
+        guard let services, connected == true, connection != .checking else { return }
+        connection = .checking
+        withholdsResults = true
+        let epoch = UUID()
+        connectionEpoch = epoch
+        searchToken = UUID()
+        let suspendedSearch = searchToken
+        lookup = nil
+        libraryViewEpoch = UUID()
+        opened = nil
+        if editor?.evidence != nil { editorNeedsCurrentEvidence = true }
+        revalidationTask = Task {
+            do {
+                try await revalidateStore(services)
+                while connectionEpoch == epoch && !Task.isCancelled {
+                    if localWriteInProgress {
+                        await withCheckedContinuation { reconnectWriteWaiters.append($0) }
+                        continue
+                    }
+                    let localChanges = localChangeEpoch
+                    let view = try await services.presentation()
+                    let pendingEdit = editor
+                    let editIsCurrent: Bool
+                    if let evidence = pendingEdit?.evidence {
+                        editIsCurrent = await services.canEdit(evidence)
+                    } else {
+                        editIsCurrent = true
+                    }
+                    guard connectionEpoch == epoch, !Task.isCancelled else { return }
+                    if localWriteInProgress || localChanges != localChangeEpoch { continue }
+                    apply(view)
+                    if editor?.id == pendingEdit?.id { editorNeedsCurrentEvidence = !editIsCurrent }
+                    lastStoreCheck = .now
+                    withholdsResults = false
+                    connection = .available
+                    if searchToken == suspendedSearch,
+                       completedSearch == query.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        await search()
+                    }
+                    return
+                }
+            } catch {
+                guard connectionEpoch == epoch, !Task.isCancelled else { return }
+                connection = .failed
+            }
+        }
+    }
+
+    private func revalidateStore(_ services: AppServices) async throws {
+        #if DEBUG
+        if reconnectFixtureEnabled {
+            let epoch = connectionEpoch
+            let (responses, reply) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            fixtureReply = reply
+            defer {
+                reply.finish()
+                if connectionEpoch == epoch {
+                    fixtureReply = nil
+                    applyingReconnectFixture = false
+                }
+            }
+            var iterator = responses.makeAsyncIterator()
+            guard let confirmed = await iterator.next() else { throw CancellationError() }
+            try Task.checkCancellation()
+            try await services.applyReconnectFixture(confirmed: confirmed)
+            reconnectFixtureComplete = true
+            return
+        }
+        #endif
+        try await services.revalidateLocalStore()
+    }
+
     func search() async {
-        guard let services else { return }
+        guard let services, !withholdsResults else { return }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = UUID()
         searchToken = token
         lookup = nil
+        completedSearch = nil
         guard !text.isEmpty else { return }
         do {
             let result = try await services.search(text)
             guard token == searchToken, !Task.isCancelled else { return }
             lookup = result
+            completedSearch = text
             message = nil
         } catch {
             if token == searchToken { message = "Search could not be completed." }
@@ -182,11 +396,25 @@ final class MemoryModel {
         query = ""
         searchToken = UUID()
         lookup = nil
+        completedSearch = nil
         message = nil
+    }
+
+    func edit(_ evidence: AppServices.Evidence) async {
+        guard let services, !withholdsResults, !captureActive else { return }
+        let epoch = connectionEpoch
+        let canEdit = await services.canEdit(evidence)
+        guard !withholdsResults, epoch == connectionEpoch, editor == nil else { return }
+        guard canEdit else {
+            message = "Search again before saving a correction."
+            return
+        }
+        editor = .init(purpose: evidence.purpose, evidence: evidence)
     }
 
     func save(_ text: String, editor: Editor) async {
         guard let services, self.editor?.id == editor.id, !saving else { return }
+        if editor.evidence != nil, withholdsResults || editorNeedsCurrentEvidence { return }
         saving = true
         editorMessage = nil
         defer { saving = false }
@@ -194,6 +422,7 @@ final class MemoryModel {
             if let evidence = editor.evidence {
                 searchToken = UUID()
                 lookup = nil
+                completedSearch = nil
                 try await services.correct(evidence, body: text)
             } else {
                 _ = try await services.saveNote(text, purpose: editor.purpose, draftID: editor.id)
@@ -215,10 +444,11 @@ final class MemoryModel {
     }
 
     func open(_ evidence: AppServices.Evidence) async {
-        guard let services, !captureActive else { return }
+        guard let services, !captureActive, !withholdsResults else { return }
+        let epoch = connectionEpoch
         do {
             let text = try await services.openOriginalText(evidence)
-            guard !captureActive, !Task.isCancelled else { return }
+            guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { return }
             opened = Opened(content: .text(text))
         } catch {
             message = "This original is unavailable. Search again for the latest memory."
@@ -226,11 +456,13 @@ final class MemoryModel {
     }
 
     func open(_ record: AppServices.Record) async {
-        guard !captureActive else { return }
+        guard !captureActive, !withholdsResults else { return }
+        let epoch = connectionEpoch
         switch record.kind {
         case .note, .web:
             do {
                 let bytes = try await readLibraryOriginal(record)
+                guard epoch == connectionEpoch else { return }
                 guard let text = String(data: bytes, encoding: .utf8) else { throw AppServices.Error.missingOriginal }
                 opened = Opened(content: .text(text))
             } catch {
@@ -242,9 +474,10 @@ final class MemoryModel {
     }
 
     func readLibraryOriginal(_ record: AppServices.Record) async throws -> Data {
-        guard let services, !captureActive else { throw AppServices.Error.missingOriginal }
+        guard let services, !captureActive, !withholdsResults else { throw AppServices.Error.missingOriginal }
+        let epoch = connectionEpoch
         let bytes = try await services.original(record)
-        guard !captureActive, !Task.isCancelled else { throw AppServices.Error.missingOriginal }
+        guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { throw AppServices.Error.missingOriginal }
         return bytes
     }
 
@@ -497,10 +730,19 @@ final class MemoryModel {
     }
 
     func prepare(_ evidence: AppServices.Evidence) async {
-        guard let services, !captureActive else { return }
+        guard let services, !captureActive, !withholdsResults else { return }
+        let epoch = connectionEpoch
+        localChangeEpoch = UUID()
+        pendingPreparations += 1
+        defer {
+            pendingPreparations -= 1
+            resumeReconnectAfterLocalWrites()
+        }
         do {
             _ = try await services.prepare(evidence)
-            preparation = try await services.preparations()
+            let updated = try await services.preparations()
+            guard epoch == connectionEpoch else { return }
+            preparation = updated
             tab = .preparation
         } catch {
             message = "This memory changed. Search again before adding it."
@@ -519,7 +761,7 @@ final class MemoryModel {
     }
 
     func loadOlderMemories() async {
-        guard let services, let cursor = nextLibraryPage, !loadingOlder, !saving else { return }
+        guard let services, let cursor = nextLibraryPage, !loadingOlder, !saving, !withholdsResults else { return }
         loadingOlder = true
         let epoch = libraryViewEpoch
         defer { loadingOlder = false }
@@ -535,10 +777,24 @@ final class MemoryModel {
     }
 
     private func refresh(_ services: AppServices) async throws {
+        guard !withholdsResults else { return }
+        let epoch = connectionEpoch
+        let view = try await services.presentation()
+        guard epoch == connectionEpoch, !withholdsResults else { return }
+        apply(view)
+    }
+
+    private func resumeReconnectAfterLocalWrites() {
+        guard !localWriteInProgress else { return }
+        let waiters = reconnectWriteWaiters
+        reconnectWriteWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func apply(_ view: AppServices.Presentation) {
         libraryViewEpoch = UUID()
-        let page = try await services.library()
-        entries = page.entries
-        nextLibraryPage = page.next
-        preparation = try await services.preparations()
+        entries = view.library.entries
+        nextLibraryPage = view.library.next
+        preparation = view.preparation
     }
 }

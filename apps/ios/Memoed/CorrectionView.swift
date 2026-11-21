@@ -5,12 +5,17 @@ struct CorrectionView: View {
     let model: MemoryModel
     let editor: MemoryModel.Editor
     @State private var text = ""
+    private var needsEvidence: Bool {
+        editor.evidence != nil && (model.withholdsResults || model.editorNeedsCurrentEvidence)
+    }
 
     var body: some View {
         let placeholder: LocalizedStringKey = editor.evidence == nil ? "Write here" : "Enter the correction"
         NavigationStack {
             Form {
-                if let evidence = editor.evidence {
+                if needsEvidence {
+                    Text("Search again before saving a correction.").foregroundStyle(.secondary)
+                } else if let evidence = editor.evidence {
                     Section("Current excerpt") { Text(evidence.excerpt) }
                 }
                 TextField(placeholder, text: $text, axis: .vertical)
@@ -27,7 +32,8 @@ struct CorrectionView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await model.save(text, editor: editor) } }
-                        .disabled(model.saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(model.saving || needsEvidence ||
+                                  text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("memory.editor.save")
                 }
             }

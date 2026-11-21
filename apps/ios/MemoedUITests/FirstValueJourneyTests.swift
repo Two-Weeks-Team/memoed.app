@@ -74,6 +74,72 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineThenReconnectRevalidatesBeforeFreshDisplay() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MemoedUITestStore", UUID().uuidString, "-AppleLanguages", "(en)",
+            "-MemoedUITestReconnect", "YES",
+        ]
+        app.launch()
+        let disconnect = app.buttons["connection.fixture.disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 12))
+        let unsubmitted = app.textFields["memory.search.input"]
+        XCTAssertTrue(unsubmitted.waitForExistence(timeout: 8))
+        unsubmitted.tap()
+        unsubmitted.typeText(String(repeating: "a", count: 1_025))
+        app.tabBars.buttons["Preparation"].tap()
+        let old = app.staticTexts["Harbor closes at noon"]
+        let revoked = app.staticTexts["Marina gate code reference"]
+        let retained = app.staticTexts["Forest trail remains open"]
+        XCTAssertTrue(old.waitForExistence(timeout: 8))
+        XCTAssertTrue(revoked.exists)
+        XCTAssertTrue(retained.exists)
+
+        disconnect.tap()
+        let status = app.staticTexts["connection.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Offline")
+        XCTAssertTrue(app.staticTexts["connection.lastChecked"].exists)
+        XCTAssertTrue(old.exists && revoked.exists && retained.exists)
+
+        app.buttons["connection.fixture.reconnect"].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Checking for changes")
+        XCTAssertFalse(old.exists || revoked.exists || retained.exists)
+        app.tabBars.buttons["Memories"].tap()
+        XCTAssertFalse(old.exists || revoked.exists || retained.exists)
+        XCTAssertFalse(app.buttons["memory.search.submit"].isEnabled)
+        app.tabBars.buttons["Preparation"].tap()
+
+        app.buttons["connection.fixture.reject"].tap()
+        let rejected = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "connection.status", "Could not check for changes"
+        )).firstMatch
+        XCTAssertTrue(rejected.waitForExistence(timeout: 5))
+        XCTAssertFalse(old.exists || revoked.exists || retained.exists)
+        app.buttons["connection.retry"].tap()
+        XCTAssertEqual(status.label, "Checking for changes")
+        disconnect.tap()
+        XCTAssertEqual(status.label, "Offline")
+        XCTAssertFalse(old.exists || revoked.exists || retained.exists)
+        app.buttons["connection.fixture.reconnect"].tap()
+        XCTAssertEqual(status.label, "Checking for changes")
+        app.buttons["connection.fixture.deliver"].tap()
+        XCTAssertTrue(retained.waitForExistence(timeout: 8))
+        XCTAssertFalse(old.exists || revoked.exists)
+        XCTAssertFalse(status.exists)
+        app.tabBars.buttons["Memories"].tap()
+        let clear = app.buttons["memory.search.clear"]
+        bringOnscreen(clear, in: app)
+        clear.tap()
+        find("evening", in: app)
+        let corrected = app.staticTexts["memory.result.excerpt"]
+        XCTAssertTrue(corrected.waitForExistence(timeout: 5))
+        XCTAssertEqual(corrected.label, "Harbor closes in the evening")
+        XCTAssertFalse(revoked.exists)
+    }
+
+    @MainActor
     func testKoreanEmptyStateAndNavigation() {
         let app = launch(language: "ko")
         XCTAssertTrue(app.staticTexts["첫 기억을 남겨 보세요"].waitForExistence(timeout: 12))
