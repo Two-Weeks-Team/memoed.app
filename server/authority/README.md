@@ -10,7 +10,7 @@
 - `goals`는 단일 활성 lease와 기기, run, 세대, 기한, 장부를 소유한다. `reservations`와 `requests`는 해당 Goal에 속한다. `nonces`는 capability 수명 동안 발급·사용 여부를 보존한다. 저장 방식은 서버가 확인한 revision과 tombstone의 전역 순서를 유지해야 한다.
 - `serverSequence`는 동의·snapshot·revision·tombstone 등 권한 상태의 실제 변경에 대해 서버에서 증가한다. 예약·claim 같은 장부 상태 전이는 같은 권한 snapshot의 값을 유지하고 각각 예약 문서에 대한 transaction CAS로 직렬화한다. lease 세대와 scope epoch는 각각 대조한다.
 
-source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의 범위에서 나온 전사 또는 사용자가 편집한 질의는 현재 query digest를 다음 단계의 승인 입력에 결속한다. 최신 query digest를 등록할 때 이전 digest의 신규 예약·claim을 차단하고 동일 Goal·lease·기한·소비를 유지한다. 새 자료, 목적, 수신 범위를 추가하는 변경은 새로운 범위에 대한 동의가 필요하다.
+source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의 범위에서 나온 전사 또는 사용자가 편집한 질의는 현재 query digest를 다음 단계의 승인 입력에 결속한다. 최신 query digest를 등록할 때 이전 digest의 신규 예약·claim을 차단하고 동일 Goal·lease·기한·소비를 유지한다. 새 자료, 목적, 수신 범위를 추가하는 변경은 새로운 범위에 대한 동의가 필요하다. 현행 Core는 ASR 뒤 바로 다음 effect를 생성하며 편집 event가 없다. PR-5에서 같은 run의 다음 SDK 실행 전 Core 편집 전이를 추가한다. 호스트가 실제 편집 입력으로 다음 effect를 재생성하며 이전 effect를 폐기한다. 이미 dispatch한 단계는 편집으로 재실행하지 않는다. 기본 흐름에는 편집 확인을 기다리는 단계를 추가하지 않는다.
 
 ## 제어 동작
 
@@ -33,7 +33,7 @@ Core의 `measure_input`은 `reservationId: "unreserved"`로 생성 예약보다 
 
 `ReserveAttempts`의 effect ID는 예약 명령에 속한다. 초기 permit의 `binding.effectId`도 이 예약 명령 ID다. 호스트는 같은 Core 상태의 예약 ID를 `coreReservationId`로 보내고, 받은 receipt를 `ReservationCommitted {effectId, receiptId}`로 되돌린다. 이때 Core가 다른 ID의 `invoke_sdk` effect를 생성한다. 호스트는 기존 Core 예약 ID와 receipt, 최초 invoke ID 및 전체 effect digest를 서버 claim에 넘긴다. 서버는 기록한 측정·예약 의도와 실제 invoke의 run/step/lease, 정책 버전과 SDK·모델 설정·mode·task·transport, scope·revision, payload/media digest를 일치시킨다. 예약/호출 ID가 다르다는 이유로 새 예약을 만들지 않는다. 해제와 대사도 같은 Core 예약 ID와 receipt를 사용한다.
 
-CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. manifest hash가 다른 입력, grant 범위를 벗어난 입력과 만료된 grant는 새 전송·예약을 얻을 수 없다.
+CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. 서버는 동일 기기의 인증된 완료 manifest에 결속한 member ID·종류·hash 및 audio 구간 길이를 grant 단위로 대조하고 서로 다른 단계의 사용량을 누계한다. audio 청크는 하나당 최대 10초다. 같은 member의 동일 증거를 다시 받으면 중복 가산하지 않는다. 원본 바이트를 갖고 있는 호스트가 완성본과 길이를 검사하고 해시를 계산한다. 서버는 이 metadata의 결속과 누계를 검증한다. 확인된 manifest 없이 hash만 보내거나, 기존 member의 hash·길이가 다르거나, grant의 상한 또는 기한을 넘으면 새 전송·예약을 거부한다.
 
 서버는 run의 `requestKey`를 owner·workspace에 묶고, 별도로 각 mutation의 idempotency key와 canonical 요청 fingerprint를 저장한다. 동일 키·동일 fingerprint의 성공 응답을 재전달해도 lease·예약·차감·dispatch를 다시 만들지 않는다. 같은 키의 다른 fingerprint는 conflict로 거부한다. Goal의 (run, lease 세대, step) 예약 슬롯도 같은 transaction으로 확인한다. mutation key나 effect ID를 새로 만들어도 동일한 단계는 예산과 실행권을 한 번만 소비한다. 비교에는 owner·requester·run·effect·종류·단계·lease·예약(발급 후)·payload digest와 나머지 명령 필드가 포함된다.
 
@@ -50,7 +50,7 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 | PR-2 | Firestore Admin SDK를 demo emulator에 연결한다. 독립 SDK 인스턴스의 경합, 트랜잭션 재시도, client SDK의 Rules 거부를 확인한다. Rules는 `server/firestore.rules`에 둔다. |
 | PR-3 | Auth emulator와 loopback HTTP를 통해 정상·만료·교차 사용자·권한 미확인 경로를 검증한다. |
 | PR-4 | 서버 서명 capability와 companion 검증을 주입 가능한 진입점에 연결하고 서명, 결속, 재사용, 키 회전·폐기 사례를 확인한다. 실제 requester의 provisioning 연결은 M2에서 검증한다. |
-| PR-5 | 실제 Core와 Web authority port를 demo 서버에 연결해 중복·철회·만료·응답 유실·UNKNOWN 대사를 검증하고 보고한다. |
+| PR-5 | 실제 Core와 Web authority port를 demo 서버에 연결해 중복·철회·만료·응답 유실·UNKNOWN 대사와 같은 run의 PTT 편집을 검증하고 보고한다. |
 
 2026-11-21 공식 배포 메타데이터 기준 Node **26.13.1** LTS에 npm **11.20.0**이 포함된다. 독립 배포 npm은 12.2.3이며 프로젝트는 기존 pin을 사용한다. Firebase Admin **14.5.1**을 유지한다. PR-2에 `firebase-tools` **15.37.0**을 exact devDependency로 고정하고 lock·의존성 영수증을 갱신한다. 이 CLI가 지정하는 Firestore emulator는 **1.22.0**, JDK 최저 버전은 **21**이다. Linux CI의 JDK 후보는 Temurin **21.0.13.1+2**다. 이 브랜치의 런타임 지원 여부는 PR-2에서 실행으로 검증한다. [Node 배포 목록](https://nodejs.org/dist/index.json), [npm 배포 메타데이터](https://registry.npmjs.org/npm/12.2.3), [Admin SDK](https://registry.npmjs.org/firebase-admin/14.5.1), [Firebase CLI](https://registry.npmjs.org/firebase-tools/15.37.0), [Firestore artifact 메타데이터](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/downloadableEmulatorInfo.json), [CLI JDK 검사](https://github.com/firebase/firebase-tools/blob/v15.37.0/src/emulator/commandUtils.ts), [Temurin 배포](https://github.com/adoptium/temurin21-binaries/releases/latest)
 

@@ -85,7 +85,7 @@
           "requestKey": "request.fixture",
           "requesterId": "device.fixture",
           "runId": "run.fixture",
-          "effectId": "effect.fixture",
+          "effectId": "run.fixture:7",
           "stepIndex": 0,
           "leaseGeneration": 1,
           "scopeDigest": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -122,7 +122,7 @@
           "requestKey": "request.fixture",
           "requesterId": "device.fixture",
           "runId": "run.fixture",
-          "effectId": "effect.fixture",
+          "effectId": "run.fixture:7",
           "stepIndex": 0,
           "leaseGeneration": 1,
           "scopeDigest": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -163,7 +163,7 @@
           "requestKey": "request.fixture",
           "requesterId": "device.fixture",
           "runId": "run.fixture",
-          "effectId": "effect.fixture",
+          "effectId": "run.fixture:7",
           "stepIndex": 0,
           "leaseGeneration": 1,
           "scopeDigest": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -195,7 +195,14 @@
           "members": [
             {
               "kind": "image",
-              "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+              "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+              "memberId": "crop.fixture"
+            },
+            {
+              "memberId": "segment.fixture",
+              "kind": "audio_chunk",
+              "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+              "durationMs": 9000
             }
           ]
         }
@@ -345,6 +352,27 @@
         "binding",
         "policyDigest"
       ]
+    },
+    {
+      "id": "capture-chunk-duration-missing",
+      "example": "capture-reserve",
+      "path": [
+        "capture",
+        "members",
+        1,
+        "durationMs"
+      ]
+    },
+    {
+      "id": "capture-chunk-over-ten-seconds",
+      "example": "capture-reserve",
+      "path": [
+        "capture",
+        "members",
+        1,
+        "durationMs"
+      ],
+      "value": 10001
     }
   ],
   "transactionCases": [
@@ -467,6 +495,16 @@
       "id": "ptt-edit-expands-scope",
       "input": "ASR 뒤 편집에서 새 자료·목적·수신 범위를 추가",
       "expected": "새 범위 동의 전 측정 및 생성 전송 0"
+    },
+    {
+      "id": "capture-counts-members-across-effects",
+      "input": "이미 완료한 chunk를 재전달하고 다른 단계에서 grant에 없는 member/hash 또는 누계를 초과하는 입력을 요청",
+      "expected": "일치하는 member의 재전달은 중복 집계 0. 상한 위반/manifest 변경은 승인 0"
+    },
+    {
+      "id": "ptt-edit-replaces-undispatched-core-payload",
+      "input": "ASR 결과 뒤 다음 효과를 claim하기 전에 사용자가 동일 범위에서 질의를 편집",
+      "expected": "새 digest는 실제 편집문을 포함한 새 Core effect에만 결속. 기존 query는 재전달되어도 발송 0. 이미 dispatch했다면 소비를 보존"
     }
   ]
 }

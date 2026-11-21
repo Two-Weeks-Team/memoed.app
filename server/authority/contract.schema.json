@@ -129,11 +129,16 @@
           "maxItems": 15,
           "items": {
             "type": "object",
-            "required": ["kind", "sha256"],
+            "required": ["memberId", "kind", "sha256"],
             "properties": {
+              "memberId": { "$ref": "#/$defs/id" },
               "kind": { "enum": ["audio_chunk", "image"] },
-              "sha256": { "$ref": "#/$defs/digest" }
+              "sha256": { "$ref": "#/$defs/digest" },
+              "durationMs": { "type": "integer", "minimum": 1, "maximum": 10000 }
             },
+            "if": { "properties": { "kind": { "const": "audio_chunk" } } },
+            "then": { "required": ["durationMs"] },
+            "else": { "not": { "required": ["durationMs"] } },
             "additionalProperties": false
           }
         }
