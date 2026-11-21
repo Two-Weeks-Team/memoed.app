@@ -1,0 +1,416 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Add a memory from your search results to use it here.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색 결과에서 기억을 골라 준비에 담아 보세요."
+          }
+        }
+      }
+    },
+    "Awaiting analysis": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석 대기"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "취소"
+          }
+        }
+      }
+    },
+    "Correct": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정정"
+          }
+        }
+      }
+    },
+    "Correct memory": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억 정정"
+          }
+        }
+      }
+    },
+    "Could not save this change. Check the text or reopen the latest memory.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경 내용을 저장하지 못했습니다. 입력을 확인하거나 최신 기억을 다시 여세요."
+          }
+        }
+      }
+    },
+    "Current excerpt": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 발췌"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "완료"
+          }
+        }
+      }
+    },
+    "Enter the correction": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정정할 내용을 입력하세요"
+          }
+        }
+      }
+    },
+    "Find something you remember": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억하는 단서로 찾기"
+          }
+        }
+      }
+    },
+    "Memories": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억"
+          }
+        }
+      }
+    },
+    "New memory": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 기억"
+          }
+        }
+      }
+    },
+    "No matching memories.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 기억이 없습니다."
+          }
+        }
+      }
+    },
+    "No preparation yet": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에 담은 기억이 없습니다"
+          }
+        }
+      }
+    },
+    "On this device": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기의 기록"
+          }
+        }
+      }
+    },
+    "Original": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본"
+          }
+        }
+      }
+    },
+    "Plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계획"
+          }
+        }
+      }
+    },
+    "Preparation": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비"
+          }
+        }
+      }
+    },
+    "Record": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기록"
+          }
+        }
+      }
+    },
+    "Reference": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "참고"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장"
+          }
+        }
+      }
+    },
+    "Save a reference": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "참고 글 저장"
+          }
+        }
+      }
+    },
+    "Saved on this device.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 저장했습니다."
+          }
+        }
+      }
+    },
+    "Search": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색"
+          }
+        }
+      }
+    },
+    "Search could not be completed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색을 마치지 못했습니다."
+          }
+        }
+      }
+    },
+    "Search results": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색 결과"
+          }
+        }
+      }
+    },
+    "Search results cover a limited set of recent memories.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최근 기억 일부를 검색했습니다."
+          }
+        }
+      }
+    },
+    "Some originals are awaiting analysis.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석을 기다리는 원본이 있습니다."
+          }
+        }
+      }
+    },
+    "The original could not be opened.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본을 열지 못했습니다."
+          }
+        }
+      }
+    },
+    "This memory changed. Search again before adding it.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억이 바뀌었습니다. 다시 검색한 뒤 준비에 담으세요."
+          }
+        }
+      }
+    },
+    "This original is unavailable. Search again for the latest memory.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 원본을 열 수 없습니다. 다시 검색해 최신 기억을 확인하세요."
+          }
+        }
+      }
+    },
+    "Try opening memories again": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억 다시 열기"
+          }
+        }
+      }
+    },
+    "Use in preparation": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에 쓰기"
+          }
+        }
+      }
+    },
+    "View original": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 보기"
+          }
+        }
+      }
+    },
+    "Write a note": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메모 쓰기"
+          }
+        }
+      }
+    },
+    "Write a note you can find again when you need it.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "필요할 때 다시 찾을 수 있도록 메모를 남겨 보세요."
+          }
+        }
+      }
+    },
+    "Write here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내용을 입력하세요"
+          }
+        }
+      }
+    },
+    "Your correction": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내가 정정한 내용"
+          }
+        }
+      }
+    },
+    "Your memories start here": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첫 기억을 남겨 보세요"
+          }
+        }
+      }
+    },
+    "Your protected memories could not be opened. Unlock your device and try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보호된 기억을 열지 못했습니다. 기기 잠금을 해제한 뒤 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "Your record": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 기록"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
