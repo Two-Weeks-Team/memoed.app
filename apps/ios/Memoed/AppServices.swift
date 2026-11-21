@@ -73,6 +73,11 @@ actor AppServices {
         let corrected: Bool
     }
 
+    struct Presentation: Sendable {
+        let library: LibraryPage
+        let preparation: [Preparation]
+    }
+
     private typealias Object = [String: Any]
     private static let ownerID = "device-local"
     private static let clockDomain = "ios-uptime-v1"
@@ -82,11 +87,27 @@ actor AppServices {
 
     init(root: URL) throws {
         let store = try ProtectedStore(root: root, ownerID: Self.ownerID)
-        try store.recover(authority: Self.encode([
+        try store.recover(authority: Self.localAuthority())
+        self.store = store
+    }
+
+    private static func localAuthority() throws -> Data {
+        try encode([
             "schemaVersion": 1, "policyVersion": 1, "ownerId": Self.ownerID, "sequence": 0,
             "confirmed": true, "tombstones": [],
-        ]))
-        self.store = store
+        ])
+    }
+
+    func revalidateLocalStore() throws {
+        try store.recover(authority: Self.localAuthority())
+    }
+
+    func presentation() throws -> Presentation {
+        try Presentation(library: library(), preparation: preparations())
+    }
+
+    func canEdit(_ evidence: Evidence) -> Bool {
+        (try? current(evidence)) != nil
     }
 
     func close() throws {
@@ -348,6 +369,34 @@ actor AppServices {
     private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
     private static func now() -> UInt64 { UInt64(ProcessInfo.processInfo.systemUptime * 1_000) }
 }
+
+#if DEBUG
+extension AppServices {
+    // Each scenario uses a fresh UI test Store and applies one confirmed response.
+    func seedReconnectFixture() async throws {
+        for (word, body) in [
+            ("harbor", "Harbor closes at noon"),
+            ("marina", "Marina gate code reference"),
+            ("forest", "Forest trail remains open"),
+        ] {
+            _ = try await saveNote(body, purpose: .reference)
+            guard let card = try search(word).cards.first else { throw Error.missingOriginal }
+            _ = try prepare(card)
+        }
+    }
+
+    func applyReconnectFixture(confirmed: Bool) async throws {
+        guard let correction = try search("harbor").cards.first,
+              let revoked = try search("marina").cards.first else { throw Error.missingOriginal }
+        try store.recover(authority: Self.encode([
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": Self.ownerID, "sequence": 1,
+            "confirmed": confirmed,
+            "tombstones": [["sourceId": revoked.sourceID, "sourceEpoch": 2, "rowRevision": 2]],
+        ]))
+        try await correct(correction, body: "Harbor closes in the evening")
+    }
+}
+#endif
 
 
 // The app can journal a local request before a provider is configured. The

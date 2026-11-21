@@ -58,13 +58,14 @@ struct MemoryView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if let lookup = model.lookup {
+            .disabled(model.withholdsResults)
+            if !model.withholdsResults, let lookup = model.lookup {
                 results(lookup)
-            } else if model.ready && model.entries.isEmpty {
+            } else if !model.withholdsResults && model.ready && model.entries.isEmpty {
                 ContentUnavailableView("Your memories start here", systemImage: "tray",
                                        description: Text("Write a note you can find again when you need it."))
                     .accessibilityIdentifier("memory.empty")
-            } else if model.ready {
+            } else if !model.withholdsResults && model.ready {
                 Section("On this device") {
                     ForEach(model.entries) { record in
                         VStack(alignment: .leading, spacing: 6) {
@@ -177,7 +178,7 @@ struct MemoryView: View {
                     Button("Use in preparation", systemImage: "bookmark") { Task { await model.prepare(evidence) } }
                         .accessibilityIdentifier("memory.result.prepare")
                     Button("Correct", systemImage: "pencil") {
-                        model.editor = .init(purpose: evidence.purpose, evidence: evidence)
+                        Task { await model.edit(evidence) }
                     }
                     .accessibilityIdentifier("memory.result.correct")
                 }
