@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import MemoedStore
@@ -77,6 +78,7 @@ actor AppServices {
     private static let clockDomain = "ios-uptime-v1"
     private static let maximumTextBytes = 32_768
     private let store: ProtectedStore
+    private var questionRequestInFlight = false
 
     init(root: URL) throws {
         let store = try ProtectedStore(root: root, ownerID: Self.ownerID)
@@ -345,4 +347,221 @@ actor AppServices {
 
     private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
     private static func now() -> UInt64 { UInt64(ProcessInfo.processInfo.systemUptime * 1_000) }
+}
+
+
+// The app can journal a local request before a provider is configured. The
+// runtime still owns admission, expiration and the attempt ledger.
+extension AppServices {
+    static let questionTextByteLimit = 1_024
+
+    enum QuestionLocale: String, Sendable {
+        case en, ko
+
+        static var current: Self {
+            Bundle.main.preferredLocalizations.first?.hasPrefix("ko") == true ? .ko : .en
+        }
+    }
+
+    enum QuestionInput: Sendable {
+        case text(String)
+        case voice(Data)
+    }
+
+    enum QuestionKind: String, Codable, Sendable {
+        case text, voice
+    }
+
+    struct QuestionRun: Sendable {
+        struct Ledger: Decodable, Equatable, Sendable {
+            let limit: Int
+            let reserved: Int
+            let committed: Int
+            let observedCloud: Int
+            let logicalCalls: Int
+        }
+
+        let kind: QuestionKind
+        let runID: String
+        let status: String
+        let ledger: Ledger
+    }
+
+    private struct QuestionView: Decodable {
+        let runId: String
+        let status: String
+        let ledger: QuestionRun.Ledger
+    }
+
+    private struct QuestionRequest: Codable {
+        let id: UUID
+        let kind: QuestionKind
+    }
+
+    private struct QuestionPointer: Codable {
+        let latest: QuestionRequest
+        let previous: QuestionRequest?
+    }
+
+    private struct LocalQuestionPorts: MemoedPorts {
+        let store: ProtectedStore
+        let generation: Int64
+        let key: UUID
+
+        func authority() async throws -> Data {
+            guard try store.generation() == generation else { throw StoreError.staleGeneration }
+            var value = AppServices.questionScope(key)
+            value.removeValue(forKey: "sources")
+            value["scopeDigest"] = value.removeValue(forKey: "digest")
+            value["ownerId"] = AppServices.ownerID
+            value["observedAtMs"] = AppServices.wallTime()
+            value["leaseGeneration"] = generation
+            value["deleted"] = false
+            return try AppServices.encode(value)
+        }
+
+        func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+            throw Error.runtimeRejected
+        }
+    }
+
+    func startQuestion(_ input: QuestionInput, locale: QuestionLocale,
+                       expectedGeneration: Int64? = nil) async throws -> QuestionRun {
+        guard !questionRequestInFlight else { throw MemoedRuntimeError.busy }
+        questionRequestInFlight = true
+        defer { questionRequestInFlight = false }
+
+        let location = try store.recordingStaging()
+        if let expectedGeneration, expectedGeneration != location.generation { throw StoreError.staleGeneration }
+        let key = UUID()
+        let runID = UUID().uuidString
+        let now = Self.wallTime()
+        var spec: Object = [
+            "runId": runID, "requestKey": key.uuidString, "ownerId": Self.ownerID,
+            "scope": Self.questionScope(key), "lease": ["generation": location.generation, "expiresAtMs": now + 90_000],
+            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            "inputRef": key.uuidString, "records": [],
+        ]
+        let kind: QuestionKind
+        switch input {
+        case .text(let text):
+            try Self.validateText(text)
+            guard text.utf8.count <= Self.questionTextByteLimit else { throw Error.invalidInput }
+            kind = .text
+            spec["kind"] = "text_goal"
+            spec["inputText"] = text
+        case .voice(let audio):
+            guard audio.count <= 10 * 1_024 * 1_024,
+                  audio.prefix(4).elementsEqual("RIFF".utf8), audio.dropFirst(8).prefix(4).elementsEqual("WAVE".utf8),
+                  let player = try? AVAudioPlayer(data: audio), player.duration > 0,
+                  player.duration <= CaptureCoordinator.voiceQuestionDuration else { throw Error.invalidInput }
+            let duration = Int((player.duration * 1_000).rounded(.up))
+            guard duration > 0, duration <= 30_000 else { throw Error.invalidInput }
+            kind = .voice
+            spec["kind"] = "ptt_goal"
+            spec["media"] = [
+                "contextRef": key.uuidString, "clockDomain": "ios-question-samples",
+                "acquisitionStartMs": 0, "acquisitionEndMs": duration, "frames": [],
+                "audioSegments": [[
+                    "id": key.uuidString, "sha256": SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined(),
+                    "mimeType": "audio/wav", "startMs": 0, "endMs": duration, "serializedBytes": audio.count,
+                ]],
+            ] as Object
+        }
+
+        let request = QuestionRequest(id: key, kind: kind)
+        let path = location.directory.appendingPathComponent("LatestQuestion.json")
+        let previous = try? boundQuestion(at: path, generation: location.generation)?.request
+        // Write the opaque pointer before starting Core. Recovery falls back to
+        // the previous committed request if the process exits before the bind.
+        try JSONEncoder().encode(QuestionPointer(latest: request, previous: previous))
+            .write(to: path, options: [.atomic, .completeFileProtection])
+        let runtime = try questionRuntime(key: key, runID: runID, generation: location.generation)
+        _ = try await runtime.start(spec: Self.encode(spec), configuration: Self.questionConfiguration())
+        return try await questionView(runtime, kind: kind)
+    }
+
+    func voiceQuestionStaging() throws -> (directory: URL, generation: Int64) {
+        let location = try store.recordingStaging()
+        let directory = location.directory.appendingPathComponent("VoiceQuestions", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.completeUnlessOpen])
+        return (directory, location.generation)
+    }
+
+    func restoreQuestion() async throws -> QuestionRun? {
+        guard !questionRequestInFlight else { throw MemoedRuntimeError.busy }
+        questionRequestInFlight = true
+        defer { questionRequestInFlight = false }
+
+        let location = try store.recordingStaging()
+        let path = location.directory.appendingPathComponent("LatestQuestion.json")
+        guard let existing = try boundQuestion(at: path, generation: location.generation) else { return nil }
+        let runtime = try questionRuntime(key: existing.request.id, runID: existing.runID,
+                                          generation: location.generation)
+        _ = try await runtime.restore(runID: existing.runID)
+        return try await questionView(runtime, kind: existing.request.kind)
+    }
+
+    private func boundQuestion(at path: URL, generation: Int64) throws
+        -> (request: QuestionRequest, runID: String)? {
+        guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+        let pointer = try JSONDecoder().decode(QuestionPointer.self, from: Data(contentsOf: path))
+        for request in [pointer.latest, pointer.previous].compactMap({ $0 }) {
+            if let runID = try store.workflowRun(requestKey: request.id.uuidString, generation: generation) {
+                return (request, runID)
+            }
+        }
+        return nil
+    }
+
+    private static func questionScope(_ key: UUID) -> Object {
+        [
+            "digest": key.uuidString, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
+            "cloudAi": false, "sync": false, "share": false, "sourceVersions": [], "sources": [],
+        ]
+    }
+
+    private func questionRuntime(key: UUID, runID: String, generation: Int64) throws -> MemoedRuntime {
+        MemoedRuntime(core: MemoedNative.process,
+                      ports: LocalQuestionPorts(store: store, generation: generation, key: key),
+                      journal: try store.workflowJournal(runID: runID, generation: generation))
+    }
+
+    private func questionView(_ runtime: MemoedRuntime, kind: QuestionKind) async throws -> QuestionRun {
+        guard let snapshot = await runtime.snapshot(),
+              let state = try Self.object(snapshot)["state"] as? Object else { throw Error.runtimeRejected }
+        let data: Data
+        if let pending = state["pending"] as? Object {
+            guard pending["kind"] as? String == "refresh_authority",
+                  let id = pending["id"] as? String else { throw Error.runtimeRejected }
+            // This local refresh has no external effect. Sending the event reads
+            // current authority and can finish a refresh claimed before a crash.
+            data = try await runtime.send(event: Self.encode(["type": "authority_refreshed", "effectId": id]))
+        } else {
+            guard let view = try await runtime.view() else { throw Error.runtimeRejected }
+            data = view
+        }
+        let view = try JSONDecoder().decode(QuestionView.self, from: data)
+        return QuestionRun(kind: kind, runID: view.runId, status: view.status, ledger: view.ledger)
+    }
+
+    private static func questionConfiguration() throws -> Data {
+        try encode([
+            "host": [
+                "platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
+                "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
+                "noCloudGuardVerified": false, "cloudApi": false, "appCheckReady": false,
+            ] as Object,
+            "mode": "only_in_cloud", "localAllowed": false, "transportId": "ios-questions-unconfigured",
+            "modelProfile": [
+                "id": "unconfigured", "cloudModel": "gemini-3.5-flash-lite", "localModel": NSNull(),
+                "configDigest": "ios-questions-unconfigured", "evidenceId": "ios-questions-unconfigured",
+                "inputTokenLimit": 4_096, "outputTokenLimit": 1_024,
+                "modalities": ["text", "audio"], "features": [], "thinkingLevel": "MINIMAL",
+                "languages": ["en", "ko"],
+            ] as Object,
+            "bounds": [],
+        ] as Object)
+    }
 }

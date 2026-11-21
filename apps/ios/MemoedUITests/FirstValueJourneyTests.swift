@@ -52,6 +52,28 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testTextQuestionRestoresAfterRelaunch() {
+        let app = launch(language: "en")
+        let field = app.textFields["memory.search.input"]
+        XCTAssertTrue(field.waitForExistence(timeout: 12))
+        field.tap()
+        field.typeText("What should I bring to the lighthouse?")
+        let submit = app.buttons["memory.question.submit"]
+        bringOnscreen(submit, in: app)
+        XCTAssertTrue(submit.exists)
+        submit.tap()
+
+        let status = app.staticTexts["memory.question.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 12))
+        XCTAssertEqual(status.label, "Text question saved. Analysis is unavailable on this device.")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(status.waitForExistence(timeout: 12))
+        XCTAssertEqual(status.label, "Text question saved. Analysis is unavailable on this device.")
+        XCTAssertTrue(app.buttons["memory.question.voice"].isEnabled)
+    }
+
+    @MainActor
     func testKoreanEmptyStateAndNavigation() {
         let app = launch(language: "ko")
         XCTAssertTrue(app.staticTexts["첫 기억을 남겨 보세요"].waitForExistence(timeout: 12))

@@ -18,13 +18,22 @@ struct MemoedApp: App {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let started = model.capture.startedAt {
+                if let started = model.capture.startedAt ?? model.voiceCapture.startedAt {
                     HStack {
-                        Label("Recording", systemImage: "mic.fill")
+                        if model.voiceCapture.isRecording {
+                            Label("Voice question recording", systemImage: "mic.fill")
+                        } else {
+                            Label("Recording", systemImage: "mic.fill")
+                        }
                         Text(started, style: .timer).monospacedDigit()
                         Spacer()
-                        Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
-                            .accessibilityIdentifier("capture.stop")
+                        if model.voiceCapture.isRecording {
+                            Button("Stop voice question", systemImage: "stop.circle", action: model.finishVoiceQuestion)
+                                .accessibilityIdentifier("memory.question.voice.stop")
+                        } else {
+                            Button("Stop and save", systemImage: "stop.circle") { Task { await model.stopRecording() } }
+                                .accessibilityIdentifier("capture.stop")
+                        }
                     }
                     .padding()
                     .background(.bar)
@@ -35,11 +44,14 @@ struct MemoedApp: App {
                 if phase != .active && model.capture.isRecording {
                     Task { await model.stopRecording() }
                 }
+                if phase != .active && (model.voiceCapture.isRecording || phase == .background) {
+                    model.discardInterruptedVoiceQuestion()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
-                if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue,
-                   model.capture.isRecording {
-                    Task { await model.stopRecording() }
+                if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                    if model.capture.isRecording { Task { await model.stopRecording() } }
+                    model.discardInterruptedVoiceQuestion()
                 }
             }
         }
@@ -73,7 +85,18 @@ final class MemoryModel {
     }
 
     let capture = CaptureCoordinator()
-    var captureActive: Bool { capture.isRecording || capture.requestingPermission }
+    let voiceCapture = CaptureCoordinator(maximumDuration: CaptureCoordinator.voiceQuestionDuration)
+    var captureActive: Bool { capture.isRecording || capture.requestingPermission || voiceQuestionActive }
+    var voiceQuestionActive: Bool { voiceCapture.isRecording || voiceStart != nil }
+    var canUseVoiceQuestion: Bool {
+        ready && voiceReady && !questionBusy && !saving && !capture.isRecording && !capture.requestingPermission
+            && editor == nil && opened == nil
+    }
+    private(set) var questionMessage: LocalizedStringKey?
+    private(set) var questionBusy = false
+    private var voiceReady = false
+    private var voiceStart: Task<Void, Never>?
+    private var voiceStartedByHold = false
     var hasPendingSelectedMedia: Bool { pendingSelection != nil }
     private var pendingSelection: MediaSelection?
 
@@ -111,7 +134,6 @@ final class MemoryModel {
             let services = try await Task.detached { try AppServices(root: root) }.value
             try await refresh(services)
             self.services = services
-            ready = true
             message = nil
             do {
                 let staging = try await services.recordingStaging()
@@ -120,6 +142,20 @@ final class MemoryModel {
             } catch {
                 message = "Recording could not start."
             }
+            do {
+                let voice = try await services.voiceQuestionStaging()
+                voiceCapture.configure(directory: voice.directory, generation: voice.generation)
+                voiceReady = true
+                try removeAbandonedVoiceFiles()
+            } catch {
+                questionMessage = "Voice question recording is unavailable."
+            }
+            do {
+                if let restored = try await services.restoreQuestion() { showQuestion(restored) }
+            } catch {
+                questionMessage = "The saved question could not be reopened."
+            }
+            ready = true
         } catch {
             message = "Your protected memories could not be opened. Unlock your device and try again."
         }
@@ -212,8 +248,133 @@ final class MemoryModel {
         return bytes
     }
 
+    func submitTextQuestion() async {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let services, ready, !questionBusy, !captureActive, !text.isEmpty else { return }
+        guard text.utf8.count <= AppServices.questionTextByteLimit else {
+            questionMessage = "Shorten your question and try again."
+            return
+        }
+        questionBusy = true
+        questionMessage = nil
+        defer { questionBusy = false }
+        do {
+            let question = try await services.startQuestion(.text(text), locale: .current)
+            showQuestion(question)
+        } catch {
+            questionMessage = "The question could not be saved."
+        }
+    }
+
+    func toggleVoiceQuestion() {
+        if voiceQuestionActive { finishVoiceQuestion() } else { startVoiceQuestion() }
+    }
+
+    func holdVoiceQuestion(_ pressed: Bool) {
+        if pressed, canUseVoiceQuestion, !voiceQuestionActive {
+            voiceStartedByHold = true
+            startVoiceQuestion()
+        } else if !pressed, voiceStartedByHold {
+            voiceStartedByHold = false
+            finishVoiceQuestion()
+        }
+    }
+
+    private func startVoiceQuestion() {
+        guard canUseVoiceQuestion, !voiceQuestionActive else { return }
+        do {
+            try removeAbandonedVoiceFiles()
+        } catch {
+            voiceStartedByHold = false
+            questionMessage = "The temporary voice recording could not be removed."
+            return
+        }
+        questionMessage = nil
+        voiceStart = Task {
+            defer { voiceStart = nil }
+            do {
+                try await voiceCapture.start { [weak self] in self?.finishVoiceQuestion() }
+            } catch is CancellationError {
+                // The button was released before microphone access resolved.
+            } catch CaptureCoordinator.CaptureError.denied {
+                questionMessage = "Microphone access is off. You can search with text."
+            } catch {
+                questionMessage = "Voice question recording is unavailable."
+            }
+        }
+    }
+
+    func finishVoiceQuestion() {
+        voiceStartedByHold = false
+        voiceStart?.cancel()
+        guard voiceCapture.isRecording else { return }
+        voiceCapture.stop()
+        questionBusy = true
+        Task {
+            defer { questionBusy = false }
+            do {
+                guard let services, let url = voiceCapture.pending,
+                      let generation = voiceCapture.stagingGeneration else { throw AppServices.Error.invalidInput }
+                let audio: Data
+                do {
+                    audio = try CaptureCoordinator.readMedia(url)
+                } catch {
+                    try voiceCapture.removePendingFile()
+                    throw error
+                }
+                try voiceCapture.removePendingFile()
+                let question = try await services.startQuestion(.voice(audio), locale: .current,
+                                                                expectedGeneration: generation)
+                showQuestion(question)
+            } catch {
+                questionMessage = voiceCapture.pending == nil
+                    ? "The voice question could not be saved."
+                    : "The temporary voice recording could not be removed."
+            }
+        }
+    }
+
+    func cancelHeldVoiceQuestion() {
+        if voiceStartedByHold { discardInterruptedVoiceQuestion() }
+    }
+
+    func discardInterruptedVoiceQuestion() {
+        guard voiceQuestionActive else { return }
+        voiceStartedByHold = false
+        voiceStart?.cancel()
+        voiceCapture.stop()
+        do {
+            try voiceCapture.removePendingFile()
+            questionMessage = "The voice question was interrupted. You can try again."
+        } catch {
+            questionMessage = "The temporary voice recording could not be removed."
+        }
+    }
+
+    private func removeAbandonedVoiceFiles() throws {
+        try voiceCapture.removePendingFile()
+        for file in try voiceCapture.recoveredFiles() {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private func showQuestion(_ question: AppServices.QuestionRun) {
+        switch question.status {
+        case "deferred":
+            questionMessage = question.kind == .text
+                ? "Text question saved. Analysis is unavailable on this device."
+                : "Voice analysis is unavailable. Search your memories with text."
+        case "expired":
+            questionMessage = "This question expired. You can enter a new one."
+        case "invalidated":
+            questionMessage = "The saved question is no longer available. You can enter a new one."
+        default:
+            questionMessage = "The saved question could not be reopened."
+        }
+    }
+
     func startRecording() async {
-        guard ready, !saving, editor == nil, opened == nil else { return }
+        guard ready, !saving, !captureActive, editor == nil, opened == nil else { return }
         do {
             try await capture.start { [weak self] in
                 Task { await self?.stopRecording() }

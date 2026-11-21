@@ -74,6 +74,145 @@ struct FirstValueTests {
         try await reopened.close()
     }
 
+    @Test func testTextQuestionKeepsItsRunAndBudgetAcrossReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let started = try await app.startQuestion(.text("What should I bring to the lighthouse?"), locale: .en)
+        #expect(started.kind == .text)
+        #expect(started.status == "deferred")
+        #expect(started.ledger.limit == 2)
+        #expect(started.ledger.logicalCalls == 0)
+        #expect(started.ledger.reserved == 0 && started.ledger.committed == 0 && started.ledger.observedCloud == 0)
+        try await app.close()
+
+        let reopened = try AppServices(root: root)
+        let restored = try #require(try await reopened.restoreQuestion())
+        #expect(restored.runID == started.runID)
+        #expect(restored.ledger == started.ledger)
+        try await reopened.close()
+    }
+
+    @Test func testVoiceQuestionKeepsItsBudgetWithoutCreatingAMemory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let started = try await app.startQuestion(.voice(Self.waveFixture()), locale: .ko)
+        #expect(started.kind == .voice)
+        #expect(started.status == "deferred")
+        #expect(started.ledger.limit == 3)
+        #expect(started.ledger.logicalCalls == 0)
+        #expect(started.ledger.reserved == 0 && started.ledger.committed == 0 && started.ledger.observedCloud == 0)
+        #expect(try await app.library().entries.isEmpty)
+        try await app.close()
+
+        let reopened = try AppServices(root: root)
+        let restored = try #require(try await reopened.restoreQuestion())
+        #expect(restored.kind == .voice)
+        #expect(restored.runID == started.runID)
+        #expect(restored.ledger == started.ledger)
+        #expect(try await reopened.library().entries.isEmpty)
+        try await reopened.close()
+    }
+
+    @Test func testVoiceQuestionStagingReopensWithTheStore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let voice = try await app.voiceQuestionStaging()
+        try await app.close()
+
+        let reopened = try AppServices(root: root)
+        let recovered = try await reopened.voiceQuestionStaging()
+        #expect(recovered.directory == voice.directory && recovered.generation == voice.generation)
+        try await reopened.close()
+    }
+
+    @Test func testQuestionRestoresAfterARefreshClaimWithoutAnOutcome() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try ProtectedStore(root: root, ownerID: "device-local")
+        try store.recover(authority: JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": "device-local", "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ]))
+        let staging = try store.recordingStaging()
+        let key = UUID().uuidString
+        let runID = UUID().uuidString
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        let scope: [String: Any] = [
+            "digest": key, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
+            "cloudAi": false, "sync": false, "share": false, "sourceVersions": [], "sources": [],
+        ]
+        let spec = try JSONSerialization.data(withJSONObject: [
+            "runId": runID, "requestKey": key, "ownerId": "device-local", "kind": "text_goal",
+            "scope": scope, "lease": ["generation": staging.generation, "expiresAtMs": now + 90_000],
+            "locale": "en", "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            "inputRef": key, "inputText": "Find the saved lighthouse notes.", "records": [],
+        ])
+        let configuration = try JSONSerialization.data(withJSONObject: [
+            "host": ["platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
+                     "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
+                     "noCloudGuardVerified": false, "cloudApi": false, "appCheckReady": false],
+            "mode": "only_in_cloud", "localAllowed": false, "transportId": "synthetic-ios-no-dispatch",
+            "modelProfile": ["id": "synthetic-text-profile", "cloudModel": "gemini-3.5-flash-lite",
+                             "localModel": NSNull(), "configDigest": "synthetic-ios-v1",
+                             "evidenceId": "synthetic-scope", "inputTokenLimit": 4_096, "outputTokenLimit": 1_024,
+                             "modalities": ["text"], "features": [], "thinkingLevel": "MINIMAL", "languages": ["en"]],
+            "bounds": [],
+        ])
+        let authority = try JSONSerialization.data(withJSONObject: [
+            "ownerId": "device-local", "scopeDigest": key, "epoch": 1, "sourceRevision": 1,
+            "cloudAi": false, "sync": false, "share": false, "deleted": false, "observedAtMs": now,
+            "leaseGeneration": staging.generation, "serverSequence": 1, "sourceVersions": [],
+        ])
+        let journal = try store.workflowJournal(runID: runID, generation: staging.generation)
+        let runtime = MemoedRuntime(core: MemoedNative.process,
+                                    ports: InactiveWorkflowPorts(authoritySnapshot: authority), journal: journal)
+        _ = try await runtime.start(spec: spec, configuration: configuration)
+        let snapshot = try #require(await runtime.snapshot())
+        let result = try JSONSerialization.jsonObject(with: snapshot) as? [String: Any]
+        let state = try #require(result?["state"] as? [String: Any])
+        let effect = try #require(state["pending"] as? [String: Any])
+        #expect(effect["kind"] as? String == "refresh_authority")
+        let effectID = try #require(effect["id"] as? String)
+        let revision = try #require(state["revision"] as? UInt64)
+        #expect(try await journal.claim(effectID: effectID, expectedRevision: revision))
+        #expect(try await journal.loadOutcome(effectID: effectID, kind: "refresh_authority") == nil)
+        let stalled = try #require(try await runtime.run())
+        let stalledView = try JSONSerialization.jsonObject(with: stalled) as? [String: Any]
+        #expect(stalledView?["status"] as? String == "awaiting_authority")
+        try JSONSerialization.data(withJSONObject: ["latest": ["id": key, "kind": "text"]])
+            .write(to: staging.directory.appendingPathComponent("LatestQuestion.json"))
+        try store.close()
+
+        let reopened = try AppServices(root: root)
+        let restored = try #require(try await reopened.restoreQuestion())
+        #expect(restored.runID == runID)
+        #expect(restored.status == "deferred")
+        #expect(restored.ledger.limit == 2)
+        #expect(restored.ledger.logicalCalls == 0 && restored.ledger.observedCloud == 0 &&
+                restored.ledger.reserved == 0 && restored.ledger.committed == 0)
+        try await reopened.close()
+    }
+
+    @Test func testOverlongVoiceQuestionLeavesNoSavedRequest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        await #expect(throws: AppServices.Error.self) {
+            try await app.startQuestion(.voice(Self.waveFixture(payloadSize: 32_000 * 31)), locale: .en)
+        }
+        #expect(try await app.restoreQuestion() == nil)
+        #expect(try await app.library().entries.isEmpty)
+        try await app.close()
+    }
+
     @Test func testNativeWorkflowRetriesRestoreTheOriginalRun() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-native-workflow-" + UUID().uuidString)
@@ -405,8 +544,7 @@ struct FirstValueTests {
         #expect(throws: CaptureCoordinator.CaptureError.tooLarge) { try CaptureCoordinator.readMedia(url) }
     }
 
-    private static func waveFixture() -> Data {
-        let payloadSize: UInt32 = 320
+    private static func waveFixture(payloadSize: UInt32 = 320) -> Data {
         var bytes = Data("RIFF".utf8)
         func append<T: FixedWidthInteger>(_ number: T) {
             var value = number.littleEndian
