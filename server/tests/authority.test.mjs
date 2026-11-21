@@ -473,10 +473,11 @@ test('a duplicate measurement binds the new idempotency key to the same identity
   assert.equal((await h.execute(owner, measurement())).dispatch, true);
   const replay = measurement({ idempotencyKey: 'another-measurement' });
   assert.equal((await h.execute(owner, replay)).dispatch, false);
-  await h.execute(owner, { ...lease('scope-a', 'run-b', 'request-b'), goalId: 'goal-b' });
+  await h.execute(owner, register('scope-b'));
+  await h.execute(owner, { ...lease('scope-b', 'run-b', 'request-b'), goalId: 'goal-b' });
   await assert.rejects(h.execute(owner, measurement({
     idempotencyKey: replay.idempotencyKey,
-    binding: { runId: 'run-b', requestKey: 'request-b' },
+    binding: { scopeId: 'scope-b', runId: 'run-b', requestKey: 'request-b', serverSequence: 2 },
   })), { code: 'idempotency_conflict' });
   await assert.rejects(h.execute(owner, { ...replay, effectSha256: 'd'.repeat(64) }), { code: 'idempotency_conflict' });
 });
@@ -578,4 +579,26 @@ test('source metadata cannot roll an established access or judgment revision bac
       source: { ...changed, rowRevision: 2 }, expectedRowRevision: 1, deleted: false,
     }), { code: 'source_conflict' });
   }
+});
+
+test('a superseded lease cannot authorize a first dispatch after server clock rollback', async () => {
+  const h = harness();
+  await h.execute(owner, register());
+  await h.execute(peer, register('scope-b'));
+  await h.execute(owner, lease());
+  const permit = await h.execute(owner, reservationOverrides({ binding: { serverSequence: 2 } }));
+  h.setTime(61_000);
+  await h.execute({ ...peer, explicitRequest: true }, {
+    ...lease('scope-b', 'run-b', 'request-b'), deadlineMs: 120_000,
+  });
+  h.setTime(1_000);
+  await assert.rejects(h.execute(owner, claimFor(permit)), { code: 'stale_lease' });
+});
+
+test('a newer request cannot get another budget from an already used scope', async () => {
+  const h = await ready();
+  h.setTime(61_000);
+  await assert.rejects(h.execute({ ...owner, explicitRequest: true }, {
+    ...lease('scope-a', 'run-b', 'request-b'), deadlineMs: 120_000,
+  }), { code: 'scope_conflict' });
 });

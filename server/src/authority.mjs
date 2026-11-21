@@ -280,6 +280,7 @@ async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
     return previous.lease;
   }
   requireAuthority(!priorRun, 'request_conflict');
+  requireAuthority(!scope.runId, 'scope_conflict');
   if (goal) {
     requireAuthority(now >= goal.expiresAtMs || activeRun?.complete === true, 'lease_conflict');
     requireAuthority(!unsettled, 'unresolved_run');
@@ -297,6 +298,7 @@ async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
   if (grantKey) tx.set(grantKey, { ...grant, runId });
   tx.set(key('goals', goalId), { runId, generation, expiresAtMs });
   tx.set(key('runs', runId), run);
+  tx.set(key('scopes', scopeId), { ...scope, runId });
   tx.set(key('requests', requestKey), { identity, lease });
   return lease;
 }
@@ -311,6 +313,11 @@ function validateBinding(binding) {
     && ids.every((field) => validId(binding[field])) && revisions.every((field) => counter(binding[field]))
     && digests.every((field) => digest(binding[field])) && validId(binding.effectId, 149)
     && binding.stepIndex <= 65_535);
+}
+
+async function requireCurrentRun(tx, key, run) {
+  const goal = await tx.get(key('goals', run.goalId));
+  requireAuthority(goal?.runId === run.runId && goal.generation === run.generation, 'stale_lease');
 }
 
 function requireRunBinding(binding, scope, run, workspaceId) {
@@ -354,6 +361,7 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   }
   const records = await currentSources(tx, key, scope.sourceVersions);
   requireCurrentVersions(records, scope.sourceVersions);
+  await requireCurrentRun(tx, key, run);
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
   requireAuthority(policy.countTokens === true, 'policy_denied');
   await requirePriorStep(tx, key, run, binding.stepIndex);
@@ -413,6 +421,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
 
   const records = await currentSources(tx, key, scope.sourceVersions);
   requireCurrentVersions(records, scope.sourceVersions);
+  await requireCurrentRun(tx, key, run);
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
   requireAuthority(attempts === policy.attempts && cloudAttempts === policy.cloudAttempts, 'policy_denied');
   const measurement = policy.countTokens === true
@@ -470,7 +479,7 @@ async function rememberMutation(tx, key, scope, command, fields) {
 }
 
 async function claimDispatch(tx, key, scope, workspace, command, clock) {
-  const { reservationKey, reservation } = await loadReservation(tx, key, scope, command);
+  const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, command);
   const { permit, status } = reservation;
   const { effectId, effectSha256, payloadSha256, policyDigest, mediaSha256 = null } = command;
   const saveMutation = await rememberMutation(tx, key, scope, command, [
@@ -486,6 +495,7 @@ async function claimDispatch(tx, key, scope, workspace, command, clock) {
     return { dispatch: false, status };
   }
   requireAuthority(status === 'reserved', 'claim_closed');
+  await requireCurrentRun(tx, key, run);
   const now = readTime(clock);
   liveScope(scope, now);
   requireAuthority(permit.binding.epoch === scope.epoch && permit.binding.serverSequence === workspace.sequence, 'stale_authority');
