@@ -207,7 +207,7 @@ async function syncFences({ownerId, scope, active, publication, original}) {
   });
 
 
-  await test('a partial backup cannot pair an older protected projection with the current receipt', async ({database, receive, request}) => {
+  await test('a partial backup cannot pair an older protected projection with the current receipt', async ({store, database, receive, request, generation}) => {
     check((await receive(request)).state === 'current', 'setup did not publish');
     const backup = (await recordsFor(database)).find(row => row.kind === 'sync_projection');
     check(backup, 'backup fixture did not find a projection');
@@ -216,22 +216,40 @@ async function syncFences({ownerId, scope, active, publication, original}) {
     newer.sources[0].original = 'purging';
     check((await receive({...request, authority: newer})).state === 'current', 'updated projection unavailable');
 
-    const connection = await new Promise((resolve, reject) => {
-      const request = indexedDB.open(database);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      await new Promise((resolve, reject) => {
-        const restore = connection.transaction('records', 'readwrite');
-        restore.oncomplete = resolve;
-        restore.onabort = () => reject(restore.error);
-        restore.objectStore('records').put(backup, [backup.ownerId, backup.kind, backup.id]);
+    const restoreOldProjection = async () => {
+      const connection = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(database);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
       });
-    } finally {
-      connection.close();
-    }
-    await rejects(() => receive({...request, authority: newer, sourceId: undefined}), 'SYNC_STORE_BINDING_FAILED');
+      try {
+        await new Promise((resolve, reject) => {
+          const restore = connection.transaction('records', 'readwrite');
+          restore.oncomplete = resolve;
+          restore.onabort = () => reject(restore.error);
+          restore.objectStore('records').put(backup, [backup.ownerId, backup.kind, backup.id]);
+        });
+      } finally {
+        connection.close();
+      }
+    };
+    await restoreOldProjection();
+    const repaired = await receive({...request, authority: newer, sourceId: undefined});
+    check(repaired.state === 'current' && repaired.originals[0].availability === 'origin_missing',
+      'backup retained an older projection or blocked its rebuild');
+
+    const peerScope = {...scope, scopeId: 'backup-peer'};
+    const peer = createProtectedSyncReceiver({store, wasm, scope: peerScope, generation, clock: () => 25});
+    const peerAuthority = {...newer, scope: peerScope};
+    check((await peer({...request, authority: peerAuthority})).state === 'current', 'peer setup did not publish');
+    await restoreOldProjection();
+    const deleted = structuredClone(newer);
+    deleted.sequence = 6;
+    deleted.sources[0].status = 'deleted';
+    deleted.sources[0].source.version.sourceEpoch = 2;
+    check((await receive({...request, authority: deleted, publication: null})).state === 'unavailable',
+      'a stale derived row blocked newer retirement');
+    await rejects(() => peer({...request, authority: peerAuthority}), 'stale_revision');
   });
 
   return {passed: results.filter(result => result.passed).length,

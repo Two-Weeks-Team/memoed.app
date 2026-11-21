@@ -178,6 +178,12 @@ function start(authenticated, command) {
   return {actor, input, path: workspacePaths(actor.ownerId, input.workspaceId)};
 }
 
+async function ownsEffectIndex(tx, path, record) {
+  const binding = await tx.get(path('selectedSyncEffects', [record.scope.senderDeviceId, record.effectId]));
+  return binding?.scopeId === record.scope.scopeId && binding.recipientDeviceId === record.scope.recipientDeviceId &&
+    binding.consentEpoch === record.consentEpoch && binding.payloadSha256 === record.payloadSha256;
+}
+
 function nextSequence(tx, path, sequence) {
   requireSync(counter(sequence + 1), 'stale_authority');
   tx.set(path(), {sequence: sequence + 1});
@@ -215,7 +221,7 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
       const original = record.sources[index]?.original;
       requireSync(original, 'sync_original_mismatch');
       if (checkSources) {
-        requireSync(record.sync && record.commit, 'stale_authority');
+        requireSync(record.sync && record.commit && await ownsEffectIndex(tx, path, record), 'stale_authority');
         const observed = await liveSources(tx, path, record.sources);
         requireSync(observed[index].current, 'stale_authority');
       }
@@ -291,7 +297,7 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
           requireSync(record.commit.effectId === input.effectId, 'sync_commit_conflict');
           return {receiptId: record.commit.receiptId, serverSequence: record.commit.sequence};
         }
-        requireSync(record.sync, 'stale_authority');
+        requireSync(record.sync && await ownsEffectIndex(tx, path, record), 'stale_authority');
         const observed = await liveSources(tx, path, record.sources);
         requireSync(observed.every(item => item.current), 'stale_authority');
         if (!Array.isArray(record.collectionDependencies)) selectedManifest(input.payloadJson, record.scope.ownerId);
@@ -309,18 +315,24 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
       return result;
     },
     async receive(authenticated, command) {
-      return forScope(authenticated, command, 'recipient', async ({tx, path, record, workspace, scopeKey}) => {
+      return forScope(authenticated, command, 'recipient', async ({tx, path, record, workspace, scopeKey, persist}) => {
+        const indexed = await ownsEffectIndex(tx, path, record);
         const observed = await liveSources(tx, path, record.sources);
         const observedAtMs = clock();
         requireSync(counter(observedAtMs));
-        const current = record.sync && observed.every(item => item.current);
+        const sync = record.sync && indexed;
+        const current = sync && observed.every(item => item.current);
+        let sequence = workspace.sequence;
         const commit = current && record.payloadJson !== null
           ? record.deliveryCommit ?? {receiptId: record.commit.receiptId, sequence: record.commit.sequence}
           : null;
         if (commit && !Array.isArray(record.collectionDependencies)) {
           selectedManifest(record.payloadJson, record.scope.ownerId);
         }
-        if (!current) {
+        if (!indexed && record.sync) {
+          sequence = persist({sync: false, sources: retireOriginals(record.sources), payloadJson: null,
+            deliveryCommit: null, deliverySha256: null});
+        } else if (!current) {
           const sources = record.sources.map((control, index) => !observed[index].current &&
             availableOriginal.has(control.original?.phase)
             ? {...control, original: {...control.original, phase: 'purging'}} : control);
@@ -329,9 +341,10 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
           }
         }
         return {
-          authority: {scope: record.scope, sequence: workspace.sequence, observedAtMs, consentEpoch: record.consentEpoch,
-            sync: record.sync, payloadSha256: record.deliverySha256 ?? record.payloadSha256,
-            commit, sources: observed.map(item => item.projection)},
+          authority: {scope: record.scope, sequence, observedAtMs, consentEpoch: record.consentEpoch,
+            sync, payloadSha256: indexed ? record.deliverySha256 ?? record.payloadSha256 : record.payloadSha256,
+            commit, sources: observed.map(({projection}) => !sync && availableOriginal.has(projection.original)
+              ? {...projection, original: 'purging'} : projection)},
           publication: commit ? {...commit, consentEpoch: record.consentEpoch, payloadJson: record.payloadJson} : null,
         };
       });

@@ -5,7 +5,8 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {deleteApp, initializeApp} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
-import {createAuthority} from '../src/authority.mjs';
+import {readFileSync} from 'node:fs';
+import {createAuthority, workspacePaths} from '../src/authority.mjs';
 import {createFirestoreAuthorityStore} from '../src/firestore-store.mjs';
 import {createSelectedSync} from '../src/sync.mjs';
 
@@ -46,7 +47,7 @@ async function fixture(run, selection = selected, registeredSources = [registere
       await authority.recordSource(sender, {workspaceId, source, expectedRowRevision: 0, deleted: false});
     }
     await first.approve(sender, approve);
-    return await run({first, second, authority, scope, publish, approve});
+    return await run({first, second, authority, scope, publish, approve, databases});
   } finally {
     await Promise.all(databases.map(database => database.terminate()));
     await Promise.all(apps.map(deleteApp));
@@ -128,16 +129,21 @@ test('Sync consent remains independent of AI and Share and revocation keeps only
   });
 });
 
-function receiveCore(snapshot, watermark = null, applied = null) {
-  const binary = fileURLToPath(new URL('../../target/debug/memoed-cli', import.meta.url));
+function coreRequest(request) {
+  const binaryName = process.platform === 'win32' ? 'memoed-cli.exe' : 'memoed-cli';
+  const binary = fileURLToPath(new URL('../../target/debug/' + binaryName, import.meta.url));
   const response = JSON.parse(execFileSync(binary, {
-    input: JSON.stringify({schemaVersion: 1, operation: 'source_sync_receive', input: {
-      scope: snapshot.authority.scope, nowMs: 25, connectedAtMs: 24, ...snapshot, watermark, applied,
-    }}),
+    input: JSON.stringify({schemaVersion: 1, ...request}),
     timeout: 5_000,
   }));
   assert.equal(response.ok, true, JSON.stringify(response));
   return response.result;
+}
+
+function receiveCore(snapshot, watermark = null, applied = null) {
+  return coreRequest({operation: 'source_sync_receive', input: {
+    scope: snapshot.authority.scope, nowMs: 25, connectedAtMs: 24, ...snapshot, watermark, applied,
+  }});
 }
 
 test('withdrawing one excerpt sends no retired text to Core and preserves the independently selected original', async () => {
@@ -253,4 +259,53 @@ test('a withdrawal before publication closes a selection containing only the wit
     assert.equal(received.publication, null);
     await assert.rejects(first.publish(sender, publish), {code: 'stale_authority'});
   }, JSON.stringify(selection));
+});
+
+test('a pre-index scope cannot publish or serve when another scope owns its effect index', async () => {
+  await fixture(async ({first, second, scope, approve, publish, databases}) => {
+    const path = workspacePaths(sender.ownerId, scope.workspaceId);
+    await databases[0].doc(path('selectedSyncEffects', [sender.requesterId, publish.effectId])).delete();
+    const alternative = {...scope, scopeId: 'alternate-scope'};
+    await second.approve(sender, {...approve, ...alternative, recipientDeviceId: unrelated.requesterId});
+    await assert.rejects(first.publish(sender, publish), {code: 'stale_authority'});
+    const retired = await first.receive(recipient, scope);
+    assert.equal(retired.authority.sync, false);
+    assert.equal(retired.publication, null);
+    assert.equal(retired.authority.sources[0].original, 'purging');
+    assert.deepEqual(await first.receive(recipient, scope), retired);
+    const receipt = await second.publish(sender, {...publish, ...alternative});
+    assert.equal((await first.receive(unrelated, alternative)).authority.commit.receiptId, receipt.receiptId);
+  });
+});
+
+test('the real Core sender manifest makes one authorized round trip through demo Firestore', async () => {
+  const raw = JSON.parse(readFileSync(new URL('../../fixtures/core/source-flow.json', import.meta.url)));
+  const descriptor = {...raw.source, id: source.sourceId, sourceEpoch: source.version.sourceEpoch};
+  const intent = {ownerId, purpose: 'sync', selections: [{...source, includeOriginal: false,
+    excerpt: {range: {startByte: 0, endByte: 6}, redactions: []}}],
+    collections: [{id: 'c', body: '선택된 메모', sources: [source]}]};
+  const preview = coreRequest({operation: 'source_transfer_preview', intent, sources: [descriptor]});
+  await fixture(async ({first, second, scope, publish}) => {
+    const begun = coreRequest({operation: 'source_transfer_begin', spec: {
+      runId: 'run1', clockDomain: 'demo', startedAtMs: 10, stopAtMs: 60, consentEpoch: 1,
+      intent, sources: [descriptor], reviewedSha256: preview.payloadSha256,
+    }});
+    const accepted = await second.receive(recipient, scope);
+    const authority = {ownerId, scopeDigest: preview.payloadSha256, consentEpoch: 1,
+      sourceVersions: [source], sync: true, share: false, cloudAi: false, revoked: false,
+      observedAtMs: 25, serverSequence: accepted.authority.sequence};
+    const prepared = coreRequest({operation: 'source_transfer_prepare_effect', state: begun.state,
+      expectedRevision: begun.state.revision, nowMs: 25, clockDomain: 'demo', authority});
+    assert.equal(prepared.effect.payloadJson, publish.payloadJson);
+    const receipt = await first.publish(sender, {...scope, effectId: prepared.effect.id, payloadJson: prepared.effect.payloadJson});
+    const current = await second.receive(recipient, scope);
+    const recorded = coreRequest({operation: 'source_transfer_advance', state: prepared.state,
+      expectedRevision: prepared.state.revision, nowMs: 25, clockDomain: 'demo',
+      authority: {...authority, serverSequence: current.authority.sequence},
+      event: {type: 'sync_committed', effectId: prepared.effect.id,
+        payloadSha256: prepared.effect.payloadSha256, ...receipt}});
+    assert.equal(recorded.view.phase, 'synced');
+    assert.equal(recorded.view.delivered, false);
+    assert.equal(receiveCore(current).plan.excerpts[0].body, '합성');
+  }, preview.payloadJson);
 });

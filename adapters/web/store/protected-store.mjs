@@ -289,15 +289,24 @@ class ProtectedStore {
    };
    const workspaceRow = await syncRow('sync_workspace', workspaceId);
    const stateRow = await syncRow('sync_state', id);
-   const projectionRow = await syncRow('sync_projection', id);
+   let projectionRow, projectionDamaged = false;
+   try {
+    projectionRow = await this.#read('sync_projection', id);
+   } catch (error) {
+    if (!['INVALID_ENVELOPE', 'PAYLOAD_AUTHENTICATION_FAILED', 'RECORD_BINDING_FAILED'].includes(error.message)) throw error;
+    projectionDamaged = true;
+   }
    const workspace = workspaceRow ? JSON.parse(decode.decode(workspaceRow.bytes)) : null;
    let saved = stateRow ? JSON.parse(decode.decode(stateRow.bytes)) : null;
    assert(!workspaceRow || workspace?.sequence === workspaceRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
    assert(!stateRow || saved?.watermark?.sequence === stateRow.rowRevision, 'SYNC_STORE_BINDING_FAILED');
-   assert(!projectionRow || (saved?.receipt && projectionRow.rowRevision === stateRow.rowRevision &&
-    equal(saved.receipt.authorityWatermark, saved.watermark) &&
-    await digest(projectionRow.bytes) === saved.receipt.projectionSha256), 'SYNC_STORE_BINDING_FAILED');
-   let projection = projectionRow ? JSON.parse(decode.decode(projectionRow.bytes)) : null;
+   if (projectionRow) {
+    projectionDamaged = !(saved?.receipt && projectionRow.sourceId === id && projectionRow.generation === generation &&
+     projectionRow.rowRevision === stateRow.rowRevision && equal(saved.receipt.authorityWatermark, saved.watermark) &&
+     await digest(projectionRow.bytes) === saved.receipt.projectionSha256);
+   }
+   if (!projectionRow && saved?.receipt) projectionDamaged = true;
+   let projection = projectionRow && !projectionDamaged ? JSON.parse(decode.decode(projectionRow.bytes)) : null;
 
    const decide = publication => {
     const response = core({schemaVersion: 1, operation: 'source_sync_receive', input: {
@@ -322,12 +331,14 @@ class ProtectedStore {
    if (!workspace || mark.sequence > workspace.sequence) {
     controlRows.push(await seal('sync_workspace', workspaceId, mark.sequence, {sequence: mark.sequence}, workspaceId));
    }
-   const changed = !equal(mark, saved?.watermark ?? null);
+   const replace = projectionDamaged || !equal(mark, saved?.watermark ?? null);
    const barrier = {watermark: mark, receipt: null};
-   const retired = changed ? await this.#syncProjectionKeys(id) : [];
-   if (changed) controlRows.push(await seal('sync_state', id, mark.sequence, barrier));
-   if (controlRows.length) await this.#write(controlRows, retired.map(key => key.slice(1)));
-   if (changed) {
+   const retired = replace ? await this.#syncProjectionKeys(id) : [];
+   if (replace) controlRows.push(await seal('sync_state', id, mark.sequence, barrier));
+   const removals = retired.map(key => key.slice(1));
+   if (projectionDamaged) removals.push(['sync_projection', id]);
+   if (controlRows.length) await this.#write(controlRows, removals);
+   if (replace) {
     saved = barrier;
     projection = null;
    }
