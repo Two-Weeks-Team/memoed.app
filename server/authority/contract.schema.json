@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.local/contracts/authority-v0",
+  "title": "Memoed M1-03 authority v0 control records",
+  "oneOf": [
+    { "$ref": "#/$defs/snapshot" },
+    { "$ref": "#/$defs/reservation_request" },
+    { "$ref": "#/$defs/permit" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}(?![\\s\\S])" },
+    "effect_id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,149}(?![\\s\\S])" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])" },
+    "counter": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "source_version": {
+      "type": "object",
+      "required": ["sourceId", "contentRevision", "rowRevision", "contentDigest", "tombstoneGeneration"],
+      "properties": {
+        "sourceId": { "$ref": "#/$defs/id" },
+        "contentRevision": { "$ref": "#/$defs/counter" },
+        "rowRevision": { "$ref": "#/$defs/counter" },
+        "contentDigest": { "$ref": "#/$defs/digest" },
+        "tombstoneGeneration": { "$ref": "#/$defs/counter" },
+        "accessEpoch": { "$ref": "#/$defs/counter" },
+        "judgmentRevision": { "$ref": "#/$defs/counter" }
+      },
+      "additionalProperties": false
+    },
+    "target_revision": {
+      "type": "object",
+      "required": ["targetRef", "revision"],
+      "properties": {
+        "targetRef": { "$ref": "#/$defs/id" },
+        "revision": { "$ref": "#/$defs/counter" },
+        "deleted": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "ownerId", "scopeDigest", "epoch", "sourceRevision", "cloudAi", "sync", "share", "deleted",
+        "observedAtMs", "leaseGeneration", "serverSequence", "sourceVersions"
+      ],
+      "properties": {
+        "ownerId": { "$ref": "#/$defs/id" },
+        "scopeDigest": { "$ref": "#/$defs/digest" },
+        "epoch": { "$ref": "#/$defs/counter" },
+        "sourceRevision": { "$ref": "#/$defs/counter" },
+        "cloudAi": { "type": "boolean" },
+        "sync": { "type": "boolean" },
+        "share": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "observedAtMs": { "$ref": "#/$defs/counter" },
+        "leaseGeneration": { "$ref": "#/$defs/counter" },
+        "serverSequence": { "$ref": "#/$defs/counter" },
+        "sourceVersions": { "type": "array", "items": { "$ref": "#/$defs/source_version" } },
+        "memoTargets": { "type": "array", "items": { "$ref": "#/$defs/target_revision" } }
+      },
+      "additionalProperties": false
+    },
+    "effect_binding": {
+      "type": "object",
+      "required": [
+        "workspaceId", "scopeId", "requestKey", "requesterId", "runId", "effectId",
+        "stepIndex", "leaseGeneration", "scopeDigest", "epoch", "sourceRevision",
+        "serverSequence", "payloadSha256", "deadlineMs"
+      ],
+      "properties": {
+        "workspaceId": { "$ref": "#/$defs/id" },
+        "scopeId": { "$ref": "#/$defs/id" },
+        "requestKey": { "$ref": "#/$defs/id" },
+        "requesterId": { "$ref": "#/$defs/id" },
+        "runId": { "$ref": "#/$defs/id" },
+        "effectId": { "$ref": "#/$defs/effect_id" },
+        "stepIndex": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "leaseGeneration": { "$ref": "#/$defs/counter" },
+        "scopeDigest": { "$ref": "#/$defs/digest" },
+        "epoch": { "$ref": "#/$defs/counter" },
+        "sourceRevision": { "$ref": "#/$defs/counter" },
+        "serverSequence": { "$ref": "#/$defs/counter" },
+        "payloadSha256": { "$ref": "#/$defs/digest" },
+        "deadlineMs": { "$ref": "#/$defs/counter" }
+      },
+      "additionalProperties": false
+    },
+    "reservation_request": {
+      "type": "object",
+      "required": ["binding", "sourceVersions", "policyId", "attempts", "cloudAttempts", "permitExpiresAtMs"],
+      "properties": {
+        "binding": { "$ref": "#/$defs/effect_binding" },
+        "sourceVersions": { "type": "array", "items": { "$ref": "#/$defs/source_version" } },
+        "policyId": { "$ref": "#/$defs/id" },
+        "attempts": { "type": "integer", "minimum": 1, "maximum": 14 },
+        "cloudAttempts": { "type": "integer", "minimum": 0, "maximum": 14 },
+        "permitExpiresAtMs": { "$ref": "#/$defs/counter" }
+      },
+      "additionalProperties": false
+    },
+    "permit": {
+      "type": "object",
+      "required": ["binding", "ownerId", "reservationId", "receiptId", "issuedAtMs", "expiresAtMs"],
+      "properties": {
+        "binding": { "$ref": "#/$defs/effect_binding" },
+        "ownerId": { "$ref": "#/$defs/id" },
+        "reservationId": { "$ref": "#/$defs/id" },
+        "receiptId": { "$ref": "#/$defs/id" },
+        "issuedAtMs": { "$ref": "#/$defs/counter" },
+        "expiresAtMs": { "$ref": "#/$defs/counter" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
