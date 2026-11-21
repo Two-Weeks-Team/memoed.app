@@ -258,6 +258,8 @@ test('two HTTP requester sessions for one owner can acquire the same new request
     'with a lost edit response', 'while offline', 'during a pending authority refresh',
     'when revoked before the first plan', 'when the lease expires before the first plan',
     'when another scope changes the sequence before the first plan', 'when the first-plan authority read is temporarily unavailable',
+    'when restoring offline before the first plan', 'when refreshing offline before the first plan',
+    'when recording authority before losing the network',
   ];
   for (const editMode of editModes) {
     const title = editMode.startsWith('when')
@@ -319,7 +321,7 @@ test('two HTTP requester sessions for one owner can acquire the same new request
         });
         const durableJournal = journal();
         let loseEditResponse = editMode === 'with a lost edit response';
-        let freshnessRace, planMeasurements = 0;
+        let freshnessRace, planMeasurements = 0, disconnectBeforeRefreshAck = false;
         const ports = {
           authority() {
             if (!online) throw new Error('fixture offline');
@@ -350,6 +352,10 @@ test('two HTTP requester sessions for one owner can acquire the same new request
                     awaitRefresh = false;
                     enterRefresh();
                     await refreshReleased;
+                  }
+                  if (disconnectBeforeRefreshAck) {
+                    disconnectBeforeRefreshAck = false;
+                    online = false;
                   }
                   return { type: 'authority_refreshed', effectId: effect.id };
                 case 'measure_input': {
@@ -452,14 +458,26 @@ test('two HTTP requester sessions for one owner can acquire the same new request
           assert.equal((await runtime.run()).status, 'invalidated');
           return;
         }
-        if (editMode === 'when another scope changes the sequence before the first plan'
-          || editMode === 'when the first-plan authority read is temporarily unavailable') {
+        if (editMode.startsWith('when')) {
           if (editMode === 'when another scope changes the sequence before the first plan') {
             freshnessRace = 'sequence';
           } else {
-            online = false;
-            await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+            if (editMode === 'when recording authority before losing the network') {
+              disconnectBeforeRefreshAck = true;
+              await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+            } else {
+              online = false;
+              if (editMode === 'when restoring offline before the first plan') {
+                runtime = createMemoedRuntime({ core: runCore, journal: durableJournal, clock, ports });
+                await runtime.restore(runId);
+              } else if (editMode === 'when refreshing offline before the first plan') {
+                await runtime.refresh();
+              } else {
+                await assert.rejects(runtime.step(), /PTT_QUERY_AUTHORITY_UNAVAILABLE/u);
+              }
+            }
             assert.equal((await durableJournal.load(runId)).state.status, 'awaiting_authority');
+            assert.equal(runtime.state.status, 'awaiting_authority');
             online = true;
           }
           assert.ok(await runtime.step());

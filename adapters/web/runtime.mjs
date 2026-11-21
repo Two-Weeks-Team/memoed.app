@@ -66,6 +66,18 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    schemaVersion:1,operation:'runtime_advance',state,expectedRevision:state.revision,nowMs:clock(),authority:snapshot,event,
   }),state.revision,true);
  }
+ function awaitingFirstPttPlan(state){
+  return engine==='workflow'&&state.pending?.kind==='refresh_authority'&&state.stepIndex===1
+   &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery;
+ }
+ function holdLocalView(result){
+  const hidden=invoke({schemaVersion:1,operation:'runtime_withhold_view',state:result.state});
+  if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
+  current=copy(result);
+  current.view=copy(hidden.result);
+  onView(copy(current.view));
+  return copy(current.view);
+ }
  const pttRejectionCodes=new Set(['stale_query','stale_lease','stale_authority','expired','authority_denied']);
  const cleanupPending=state=>['cancel_operation','release_reservation'].includes(state.pending?.kind);
  async function flushPttQuery(){
@@ -90,9 +102,15 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
  }
  async function advance(event){
   if(!current)throw new Error('RUN_NOT_STARTED');
-  if(engine!=='workflow'||event.type!=='ptt_query_edited')return applyEvent(current.state,event,await authority());
-
   const before=current.state;
+  if(engine!=='workflow'||event.type!=='ptt_query_edited'){
+   const snapshot=await authority();
+   if(awaitingFirstPttPlan(before)&&!snapshot?.ownerId&&event.type!=='cancel'){
+    throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
+   }
+   return applyEvent(before,event,snapshot);
+  }
+
   const pending=before.pending;
   const withhold=pending?.kind==='measure_input'&&operations.has(pending.id);
   await applyEvent(before,{
@@ -118,20 +136,27 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
    const loaded=await journal.load(runId);if(!loaded?.state)throw new Error('RUN_NOT_FOUND');
    if(loaded.state.spec?.runId!==runId)throw new Error('RUN_ID_MISMATCH');
    const snapshot=await authority(),expected=loaded.state.revision;
+   if(awaitingFirstPttPlan(loaded.state)&&!snapshot?.ownerId)return holdLocalView(loaded);
    return accept(invoke({schemaVersion:1,operation:'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot}),expected,true);
   });},
-  async refresh(){await queue(async()=>{
-   if(!current)throw new Error('RUN_NOT_STARTED');
-   const hidden=invoke({schemaVersion:1,operation:'runtime_withhold_view',state:current.state});
-   if(!hidden?.ok)throw new Error(hidden?.error?.code??'INVALID_CORE_RESPONSE');
-   current.view=copy(hidden.result);onView(copy(current.view));
-   const identity=current.state.spec,loaded=await journal.load(identity.runId);
-   if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
-   if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
-   const snapshot=await authority(),expected=loaded.state.revision;
-   const active=engine==='collection'||operations.has(loaded.state.pending?.id);
-   return accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
-  });return api.run();},
+  async refresh(){
+   const paused=await queue(async()=>{
+    if(!current)throw new Error('RUN_NOT_STARTED');
+    holdLocalView(current);
+    const identity=current.state.spec,loaded=await journal.load(identity.runId);
+    if(!loaded?.state||loaded.state.spec?.runId!==identity.runId||loaded.state.spec.ownerId!==identity.ownerId)throw new Error('RUN_ID_MISMATCH');
+    if(loaded.state.revision<current.state.revision)throw new Error('JOURNAL_REVISION_ROLLBACK');
+    const snapshot=await authority(),expected=loaded.state.revision;
+    if(awaitingFirstPttPlan(loaded.state)&&!snapshot?.ownerId){
+     holdLocalView(loaded);
+     return true;
+    }
+    const active=engine==='collection'||operations.has(loaded.state.pending?.id);
+    await accept(invoke({schemaVersion:1,operation:active?'runtime_advance':'runtime_restore',state:loaded.state,expectedRevision:expected,nowMs:clock(),authority:snapshot,...(active?{event:{type:'tick'}}:{})}),expected,true);
+    return false;
+   });
+   return paused?api.view:api.run();
+  },
   checkInput(measurement){return queue(async()=>{
    if(!current?.state.pending)throw new Error('RUN_NOT_IN_FLIGHT');
    const snapshot=await authority(),expected=current.state.revision;
@@ -157,8 +182,7 @@ export function createMemoedRuntime({core,ports,journal,clock:providedClock,onVi
     const expected=current.state.revision;
     let snapshot=await authority();
     const state=current.state;
-    if(engine==='workflow'&&pending.kind==='refresh_authority'&&state.stepIndex===1
-     &&state.spec.kind==='ptt_goal'&&state.spec.scope.cloudAi&&state.pttQuery){
+    if(awaitingFirstPttPlan(state)){
      if(!snapshot?.ownerId)throw new Error('PTT_QUERY_AUTHORITY_UNAVAILABLE');
      if(snapshot.ownerId===state.spec.ownerId&&snapshot.cloudAi&&!snapshot.deleted){
       try{
