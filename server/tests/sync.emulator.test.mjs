@@ -30,7 +30,7 @@ const selected = JSON.stringify({
     prepared: {sha256: sha(bytes), bytes: bytes.length, mime: 'text/plain', metadataPolicy: 'memoed-export@1'}}],
 });
 
-async function fixture(run, selection = selected) {
+async function fixture(run, selection = selected, registeredSources = [registered]) {
   const workspaceId = randomUUID();
   const scope = {workspaceId, scopeId: 'selection'};
   const apps = ['a', 'b'].map(suffix => initializeApp({projectId}, workspaceId + suffix));
@@ -42,7 +42,9 @@ async function fixture(run, selection = selected) {
   const publish = {...scope, effectId: 'run1:dispatch', payloadJson: selection};
   try {
     for (const actor of [sender, recipient, unrelated]) await first.registerDevice(actor, {workspaceId});
-    await authority.recordSource(sender, {workspaceId, source: registered, expectedRowRevision: 0, deleted: false});
+    for (const source of registeredSources) {
+      await authority.recordSource(sender, {workspaceId, source, expectedRowRevision: 0, deleted: false});
+    }
     await first.approve(sender, approve);
     return await run({first, second, authority, scope, publish, approve});
   } finally {
@@ -75,6 +77,9 @@ test('a source correction racing publication stops the stale receipt and changed
     const snapshot = await first.receive(recipient, scope);
     assert.equal(snapshot.authority.sources[0].source.version.contentRevision, 2);
     assert.equal(snapshot.publication, null);
+    assert.equal(snapshot.authority.sources[0].original, 'purging');
+    const purged = await second.confirmPurge(sender, {...scope, sourceId: 's'});
+    assert.equal(purged.phase, 'removed');
   });
 });
 
@@ -164,4 +169,88 @@ test('withdrawing one excerpt sends no retired text to Core and preserves the in
     assert.equal(purged.plan.originals[0].availability, 'local');
     assert.deepEqual(await second.publish(sender, publish), senderCommit);
   }, JSON.stringify(withExcerpt));
+});
+
+test('the same sender Core effect cannot be approved in another scope or for another device', async () => {
+  await fixture(async ({first, second, approve}) => {
+    assert.deepEqual(await second.approve(sender, approve), await first.approve(sender, approve));
+    await assert.rejects(second.approve(sender, {
+      ...approve, scopeId: 'another-selection', recipientDeviceId: unrelated.requesterId,
+    }), {code: 'scope_conflict'});
+    await assert.rejects(second.approve(sender, {...approve, consentEpoch: 2}), {code: 'scope_conflict'});
+  });
+});
+
+test('selection approval rejects unknown and ambiguous manifest fields before recipient publication', async t => {
+  await fixture(async ({second, approve}) => {
+    const hidden = JSON.parse(approve.payloadJson);
+    hidden.originals[0].prepared.hiddenExcerpt = '폐기한 발췌';
+    const candidates = {
+      'unknown nested field': JSON.stringify(hidden),
+      'duplicate top-level key': '{"schemaVersion":1,' + approve.payloadJson.slice(1),
+      'duplicate nested key': approve.payloadJson.replace('"rowRevision":1', '"rowRevision":1,"rowRevision":1'),
+    };
+    let id = 0;
+    for (const [name, payloadJson] of Object.entries(candidates)) {
+      const scopeId = `alternate-${++id}`;
+      await t.test(name, async () => {
+        await assert.rejects(second.approve(sender, {
+          ...approve, scopeId, effectId: `${scopeId}:dispatch`, payloadJson,
+        }), {code: 'invalid_request'});
+      });
+    }
+  });
+});
+
+test('observing a second stale original after payload cleanup still makes its purge confirmable', async () => {
+  const otherSource = {...source, sourceId: 't'};
+  const otherRegistration = {...registered, sourceId: 't'};
+  const selection = JSON.parse(selected);
+  selection.sources.push(otherSource);
+  selection.originals.push({...selection.originals[0], source: otherSource});
+  await fixture(async ({first, second, authority, scope, publish}) => {
+    await first.publish(sender, publish);
+    for (const item of [registered, otherRegistration]) {
+      await authority.recordSource(sender, {workspaceId: scope.workspaceId,
+        source: {...item, rowRevision: 2, contentRevision: 2, contentDigest: sha('정정')},
+        expectedRowRevision: 1, deleted: false});
+      const snapshot = await second.receive(recipient, scope);
+      assert.equal(snapshot.publication, null);
+      assert.equal(snapshot.authority.sources.find(control => control.source.sourceId === item.sourceId).original, 'purging');
+      assert.equal((await first.confirmPurge(sender, {...scope, sourceId: item.sourceId})).phase, 'removed');
+    }
+  }, JSON.stringify(selection), [registered, otherRegistration]);
+});
+
+test('a withdrawal before publication keeps the independent pending original', async () => {
+  const selectedWithExcerpt = JSON.parse(selected);
+  const body = '철회 예정 발췌';
+  selectedWithExcerpt.excerpts = [{source, body, bodySha256: sha(body), originalSha256: sha(bytes),
+    originalRange: {startByte: 0, endByte: bytes.length}, redactions: [], userCorrected: false}];
+  await fixture(async ({first, second, scope, publish}) => {
+    const original = {...scope, sourceId: source.sourceId};
+    await first.withdrawExcerpt(sender, original);
+    const senderCommit = await first.publish(sender, publish);
+    const received = await second.receive(recipient, scope);
+    assert.equal(received.authority.sync, true);
+    assert.equal(received.authority.sources[0].original, 'pending');
+    assert.doesNotMatch(received.publication.payloadJson, new RegExp(body, 'u'));
+    assert.equal(receiveCore(received).plan.originals[0].availability, 'pending');
+    assert.deepEqual(await second.publish(sender, publish), senderCommit);
+  }, JSON.stringify(selectedWithExcerpt));
+});
+
+test('a withdrawal before publication closes a selection containing only the withdrawn excerpt and its collection', async () => {
+  const selection = JSON.parse(selected);
+  const body = '철회 예정 발췌';
+  selection.excerpts = [{source, body, bodySha256: sha(body), originalSha256: sha(bytes),
+    originalRange: {startByte: 0, endByte: bytes.length}, redactions: [], userCorrected: false}];
+  selection.originals = [];
+  await fixture(async ({first, second, scope, publish}) => {
+    await first.withdrawExcerpt(sender, {...scope, sourceId: source.sourceId});
+    const received = await second.receive(recipient, scope);
+    assert.equal(received.authority.sync, false);
+    assert.equal(received.publication, null);
+    await assert.rejects(first.publish(sender, publish), {code: 'stale_authority'});
+  }, JSON.stringify(selection));
 });

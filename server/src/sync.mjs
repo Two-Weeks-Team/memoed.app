@@ -3,7 +3,12 @@ import {workspacePaths} from './authority.mjs';
 
 const maxOriginalBytes = 100 * 1024 * 1024;
 const maxManifestBytes = 256 * 1024;
+const maxTextBytes = 32_768;
+const maxRedactions = 32;
 const availableOriginal = new Set(['pending', 'uploaded', 'active']);
+const preparedMimes = new Set([
+  'text/plain', 'application/pdf', 'application/json', 'image/png', 'image/jpeg', 'audio/wav', 'audio/mp4', 'video/mp4',
+]);
 const counter = value => Number.isSafeInteger(value) && value > 0;
 const opaque = (value, max = 128) =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[^A-Za-z0-9._:-]/u.test(value);
@@ -19,14 +24,34 @@ function manifestBytes(value) {
   return value;
 }
 
-function selectedSources(manifest, ownerId) {
+// Field order mirrors Core's serde representation. Comparing the serialized
+// bytes also rejects duplicate keys, alternate escapes, and numeric spellings.
+function requireFields(value, fields) {
+  requireSync(value && typeof value === 'object' && !Array.isArray(value));
+  const keys = Object.keys(value);
+  requireSync(keys.length === fields.length && keys.every((key, index) => key === fields[index]));
+}
+
+function requireSourceFields(reference) {
+  requireFields(reference, ['sourceId', 'version']);
+  requireFields(reference.version, ['rowRevision', 'contentRevision', 'sourceEpoch']);
+}
+
+function requireRange(range, min, max) {
+  requireFields(range, ['startByte', 'endByte']);
+  requireSync(Number.isInteger(range.startByte) && Number.isInteger(range.endByte) &&
+    range.startByte >= min && range.startByte < range.endByte && range.endByte <= max);
+}
+
+function selectedManifest(manifest, ownerId) {
   let payload;
   try {
     payload = JSON.parse(manifestBytes(manifest));
   } catch {
     requireSync(false);
   }
-  requireSync(payload?.schemaVersion === 1 && payload.policyVersion === 'memoed-transfer@1' &&
+  requireFields(payload, ['schemaVersion', 'policyVersion', 'ownerId', 'purpose', 'sources', 'collections', 'excerpts', 'originals']);
+  requireSync(payload.schemaVersion === 1 && payload.policyVersion === 'memoed-transfer@1' &&
     payload.ownerId === ownerId && payload.purpose === 'sync');
   requireSync(Array.isArray(payload.sources) && payload.sources.length >= 1 && payload.sources.length <= 8
     && Array.isArray(payload.collections) && payload.collections.length <= 8
@@ -35,46 +60,79 @@ function selectedSources(manifest, ownerId) {
     && payload.collections.length + payload.excerpts.length + payload.originals.length > 0);
   const controls = new Map();
   for (const selected of payload.sources) {
-    const {sourceId, version} = selected ?? {};
+    requireSourceFields(selected);
+    const {sourceId, version} = selected;
     requireSync(opaque(sourceId) && !controls.has(sourceId) &&
-      counter(version?.rowRevision) && counter(version.contentRevision) && counter(version.sourceEpoch));
+      counter(version.rowRevision) && counter(version.contentRevision) && counter(version.sourceEpoch));
     controls.set(sourceId, {source: {sourceId, version: {
       rowRevision: version.rowRevision, contentRevision: version.contentRevision, sourceEpoch: version.sourceEpoch,
     }}, excerptAllowed: false, original: null});
   }
   const dependency = reference => {
-    const control = controls.get(reference?.sourceId);
-    requireSync(control && sameVersion(control.source.version, reference?.version));
+    requireSourceFields(reference);
+    const control = controls.get(reference.sourceId);
+    requireSync(control && sameVersion(control.source.version, reference.version));
     return control;
   };
-  const collections = new Set();
+  const collectionIds = new Set();
+  const collectionDependencies = [];
   for (const collection of payload.collections) {
-    requireSync(opaque(collection?.id) && !collections.has(collection.id) &&
-      typeof collection.body === 'string' && collection.body.trim().length > 0 &&
-      Buffer.byteLength(collection.body) <= 32_768 && Array.isArray(collection.sources) &&
+    requireFields(collection, ['id', 'body', 'sources']);
+    requireSync(opaque(collection.id) && !collectionIds.has(collection.id) &&
+      typeof collection.body === 'string' && collection.body.isWellFormed() &&
+      !/^\p{White_Space}*$/u.test(collection.body) &&
+      !/\p{Cc}/u.test(collection.body.replace(/[\r\n\t]/gu, '')) &&
+      Buffer.byteLength(collection.body) <= maxTextBytes && Array.isArray(collection.sources) &&
       collection.sources.length > 0 && collection.sources.length <= 8);
     const sources = new Set(collection.sources.map(reference => dependency(reference).source.sourceId));
     requireSync(sources.size === collection.sources.length);
-    collections.add(collection.id);
+    collectionIds.add(collection.id);
+    collectionDependencies.push({sourceIds: [...sources]});
   }
   for (const excerpt of payload.excerpts) {
-    const control = dependency(excerpt?.source);
+    requireFields(excerpt, ['source', 'body', 'bodySha256', 'originalSha256', 'originalRange', 'redactions', 'userCorrected']);
+    const control = dependency(excerpt.source);
     requireSync(!control.excerptAllowed && typeof excerpt.body === 'string' &&
-      sha256(excerpt.body) === excerpt.bodySha256 && digest(excerpt.originalSha256));
+      excerpt.body.length > 0 && excerpt.body.isWellFormed() &&
+      Buffer.byteLength(excerpt.body) <= maxTextBytes + maxRedactions * '[redacted]'.length &&
+      sha256(excerpt.body) === excerpt.bodySha256 && digest(excerpt.originalSha256) &&
+      typeof excerpt.userCorrected === 'boolean' && Array.isArray(excerpt.redactions) &&
+      excerpt.redactions.length <= maxRedactions);
+    requireRange(excerpt.originalRange, 0, maxTextBytes);
+    let cursor = excerpt.originalRange.startByte;
+    for (const redaction of excerpt.redactions) {
+      requireRange(redaction, cursor, excerpt.originalRange.endByte);
+      cursor = redaction.endByte;
+    }
     control.excerptAllowed = true;
   }
   let total = 0;
   for (const original of payload.originals) {
-    const control = dependency(original?.source);
-    const prepared = original.prepared;
-    requireSync(!control.original && digest(original.originalSha256) &&
-      digest(prepared?.sha256) && counter(prepared.bytes) && prepared.bytes <= maxOriginalBytes &&
-      prepared.metadataPolicy === 'memoed-export@1');
+    requireFields(original, ['source', 'originalSha256', 'bytes', 'prepared']);
+    const {prepared} = original;
+    requireFields(prepared, ['sha256', 'bytes', 'mime', 'metadataPolicy']);
+    const control = dependency(original.source);
+    requireSync(!control.original && digest(original.originalSha256) && counter(original.bytes) &&
+      digest(prepared.sha256) && counter(prepared.bytes) && prepared.bytes <= maxOriginalBytes &&
+      preparedMimes.has(prepared.mime) && prepared.metadataPolicy === 'memoed-export@1' &&
+      (prepared.mime !== 'text/plain' || (prepared.sha256 === original.originalSha256 && prepared.bytes === original.bytes)));
     total += prepared.bytes;
     requireSync(total <= maxOriginalBytes);
     control.original = {sha256: prepared.sha256, bytes: prepared.bytes, phase: 'pending'};
   }
-  return [...controls.values()];
+  requireSync(JSON.stringify(payload) === manifest);
+  return {sources: [...controls.values()], collectionDependencies};
+}
+
+function reduceManifest(manifest, withdrawnExcerpts) {
+  if (!withdrawnExcerpts.length) return manifest;
+  const withdrawn = new Set(withdrawnExcerpts);
+  const payload = JSON.parse(manifest);
+  payload.excerpts = payload.excerpts.filter(excerpt => !withdrawn.has(excerpt.source.sourceId));
+  payload.collections = payload.collections.filter(collection =>
+    !collection.sources.some(source => withdrawn.has(source.sourceId)));
+  return payload.excerpts.length + payload.collections.length + payload.originals.length > 0
+    ? manifestBytes(JSON.stringify(payload)) : null;
 }
 
 function retireOriginals(sources) {
@@ -185,10 +243,13 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
       requireSync(actor.explicitRequest === true, 'authority_denied');
       requireSync(opaque(input.scopeId) && opaque(input.recipientDeviceId) &&
         input.recipientDeviceId !== actor.requesterId && counter(input.consentEpoch) && opaque(input.effectId, 160));
-      const sources = selectedSources(input.payloadJson, actor.ownerId);
+      const {sources, collectionDependencies} = selectedManifest(input.payloadJson, actor.ownerId);
       const payloadSha256 = sha256(input.payloadJson);
       const scope = {ownerId: actor.ownerId, workspaceId: input.workspaceId, scopeId: input.scopeId,
         senderDeviceId: actor.requesterId, recipientDeviceId: input.recipientDeviceId};
+      const effectKey = path('selectedSyncEffects', [scope.senderDeviceId, input.effectId]);
+      const binding = {scopeId: scope.scopeId, recipientDeviceId: scope.recipientDeviceId,
+        consentEpoch: input.consentEpoch, payloadSha256};
       return store.runTransaction(async tx => {
         const [sender, recipient, workspace] = await Promise.all([
           tx.get(path('syncDevices', scope.senderDeviceId)),
@@ -198,27 +259,32 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
         requireSync(sender?.ownerId === actor.ownerId && recipient?.ownerId === actor.ownerId &&
           counter(workspace?.sequence), 'authority_denied');
         const scopeKey = path('selectedSync', scope.scopeId);
-        const previous = await tx.get(scopeKey);
+        const [previous, previousEffect] = await Promise.all([tx.get(scopeKey), tx.get(effectKey)]);
+        if (previousEffect) {
+          requireSync(Object.entries(binding).every(([key, value]) => previousEffect[key] === value), 'scope_conflict');
+        }
         if (previous) {
           requireSync(previous.scope.senderDeviceId === scope.senderDeviceId &&
             previous.scope.recipientDeviceId === scope.recipientDeviceId &&
             previous.payloadSha256 === payloadSha256 && previous.consentEpoch === input.consentEpoch &&
             previous.effectId === input.effectId, 'scope_conflict');
+          if (!previousEffect) tx.set(effectKey, binding);
           return {scope, payloadSha256, serverSequence: previous.approvedSequence};
         }
         const observed = await liveSources(tx, path, sources);
         requireSync(observed.every(item => item.current), 'stale_authority');
         const sequence = nextSequence(tx, path, workspace.sequence);
+        tx.set(effectKey, binding);
         tx.set(scopeKey, {scope, payloadSha256, consentEpoch: input.consentEpoch, sources, sync: true,
           effectId: input.effectId, approvedSequence: sequence, commit: null, payloadJson: null,
-          deliveryCommit: null, deliverySha256: null});
+          collectionDependencies, withdrawnExcerpts: [], deliveryCommit: null, deliverySha256: null});
         return {scope, payloadSha256, serverSequence: sequence};
       });
     },
     async publish(authenticated, command) {
       const receiptId = newId();
       requireSync(opaque(receiptId));
-      return forScope(authenticated, command, 'sender', async ({tx, input, path, record, workspace, persist}) => {
+      const result = await forScope(authenticated, command, 'sender', async ({tx, input, path, record, workspace, persist}) => {
         requireSync(input.effectId === record.effectId && sha256(manifestBytes(input.payloadJson)) === record.payloadSha256,
           'sync_commit_conflict');
         if (record.commit) {
@@ -228,10 +294,19 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
         requireSync(record.sync, 'stale_authority');
         const observed = await liveSources(tx, path, record.sources);
         requireSync(observed.every(item => item.current), 'stale_authority');
+        if (!Array.isArray(record.collectionDependencies)) selectedManifest(input.payloadJson, record.scope.ownerId);
+        const payloadJson = reduceManifest(input.payloadJson, record.withdrawnExcerpts ?? []);
+        if (payloadJson === null) {
+          persist({sync: false});
+          return null;
+        }
         const commit = {effectId: input.effectId, receiptId, sequence: workspace.sequence + 1};
-        persist({commit, payloadJson: input.payloadJson});
+        const deliverySha256 = payloadJson === input.payloadJson ? null : sha256(payloadJson);
+        persist({commit, payloadJson, deliverySha256});
         return {receiptId, serverSequence: commit.sequence};
       });
+      requireSync(result, 'stale_authority');
+      return result;
     },
     async receive(authenticated, command) {
       return forScope(authenticated, command, 'recipient', async ({tx, path, record, workspace, scopeKey}) => {
@@ -242,11 +317,16 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
         const commit = current && record.payloadJson !== null
           ? record.deliveryCommit ?? {receiptId: record.commit.receiptId, sequence: record.commit.sequence}
           : null;
-        if (!current && record.payloadJson !== null) {
+        if (commit && !Array.isArray(record.collectionDependencies)) {
+          selectedManifest(record.payloadJson, record.scope.ownerId);
+        }
+        if (!current) {
           const sources = record.sources.map((control, index) => !observed[index].current &&
             availableOriginal.has(control.original?.phase)
             ? {...control, original: {...control.original, phase: 'purging'}} : control);
-          tx.set(scopeKey, {...record, sources, payloadJson: null});
+          if (record.payloadJson !== null || sources.some((control, index) => control !== record.sources[index])) {
+            tx.set(scopeKey, {...record, sources, payloadJson: null});
+          }
         }
         return {
           authority: {scope: record.scope, sequence: workspace.sequence, observedAtMs, consentEpoch: record.consentEpoch,
@@ -290,22 +370,20 @@ export function createSelectedSync({store, clock = Date.now, newId = randomUUID}
         if (!record.sync || !record.sources[index].excerptAllowed) return {withdrawn: true};
         const sources = record.sources.slice();
         sources[index] = {...sources[index], excerptAllowed: false};
-        const payload = record.payloadJson === null ? null : JSON.parse(record.payloadJson);
-        let payloadJson = null;
-        if (payload) {
-          payload.excerpts = payload.excerpts.filter(excerpt => excerpt.source.sourceId !== input.sourceId);
-          payload.collections = payload.collections.filter(collection =>
-            !collection.sources.some(source => source.sourceId === input.sourceId));
-          if (payload.excerpts.length + payload.collections.length + payload.originals.length > 0) {
-            payloadJson = manifestBytes(JSON.stringify(payload));
-          }
-        }
-        const sync = payloadJson !== null;
+        const withdrawnExcerpts = [...(record.withdrawnExcerpts ?? []), input.sourceId];
+        const collectionDependencies = record.collectionDependencies?.filter(collection =>
+          !collection.sourceIds.includes(input.sourceId)) ?? null;
+        const payloadJson = record.payloadJson === null ? null : reduceManifest(record.payloadJson, withdrawnExcerpts);
+        // A pre-publication record has only selection controls and dependency IDs.
+        // Older approvals without dependency IDs can decide from the exact bytes on publish.
+        const sync = record.commit ? payloadJson !== null :
+          sources.some(control => control.excerptAllowed || control.original) || (collectionDependencies?.length ?? 1) > 0;
         const sequence = workspace.sequence + 1;
         persist({
-          sync, payloadJson, sources: sync ? sources : retireOriginals(sources),
-          deliverySha256: sync ? sha256(payloadJson) : null,
-          deliveryCommit: sync ? {receiptId, sequence} : null,
+          sync, payloadJson, collectionDependencies, withdrawnExcerpts,
+          sources: sync ? sources : retireOriginals(sources),
+          deliverySha256: payloadJson === null ? null : sha256(payloadJson),
+          deliveryCommit: payloadJson === null ? null : {receiptId, sequence},
         });
         return {withdrawn: true};
       });
