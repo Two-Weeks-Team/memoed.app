@@ -1,0 +1,6 @@
+<resources>
+    <string name="memory_tab">기억</string>
+    <string name="preparation_tab">준비</string>
+    <string name="memory_empty">저장한 기억이 없어요</string>
+    <string name="preparation_empty">준비한 항목이 없어요</string>
+</resources>

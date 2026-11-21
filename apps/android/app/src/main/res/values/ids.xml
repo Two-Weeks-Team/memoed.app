@@ -1,0 +1,5 @@
+<resources>
+    <item name="memory_tab" type="id" />
+    <item name="preparation_tab" type="id" />
+    <item name="screen_heading" type="id" />
+</resources>

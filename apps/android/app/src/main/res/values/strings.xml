@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Memoed</string>
+    <string name="memory_tab">Memories</string>
+    <string name="preparation_tab">Preparation</string>
+    <string name="memory_empty">No memories yet</string>
+    <string name="preparation_empty">Nothing in preparation yet</string>
+</resources>
