@@ -57,4 +57,4 @@ CloudAI=false이면 원격 permit·capability·relay를 요청하지 않는다. 
 emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 운영 자격증명을 사용하지 않는다. `scripts/firebase-live/*.rules`는 기존 실험용으로 유지한다. Admin SDK의 transaction과 client SDK의 Rules 거부는 각각 실행한다. emulator CAS와 인증 결과는 로컬 통합 증거다. 운영 Firebase, 실제 App Check, 외부 배포 및 비용 상한은 이번 수용 범위에서 **NOT_RUN** 또는 **BLOCKED**로 남는다. [Firebase demo 프로젝트](https://firebase.google.com/docs/emulator-suite/connect_firestore)
 
 
-`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. Auth emulator를 함께 시작한다. 실제 ID token과 loopback HTTP 연결은 PR-3의 검증 분모다.
+`server`에서 lock 설치 후 `npm test`로 합성 트랜잭션과 `npm run test:emulator`로 loopback demo Firestore 통합을 실행한다. 통합 테스트는 별도 Admin SDK 인스턴스의 lease·예약·claim 경합, 철회, rollback 및 합성 client identity의 Rules 거부를 검증한다. 재시도 사례는 첫 결정 뒤 합성 ABORTED 오류를 주입한다. 실제 Admin SDK가 다시 실행한 결정은 새 시각의 만료를 거부하고 예약을 남기지 않는다. Auth emulator를 함께 시작한다. 실제 ID token과 loopback HTTP 연결은 PR-3의 검증 분모다.

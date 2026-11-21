@@ -159,3 +159,37 @@ test('a failed authority decision leaves neither a partial record nor committed 
     assert.equal((await admin.doc(path).get()).exists, false);
   });
 });
+
+test('the real SDK reevaluates authority after a fault injected between decision and commit', async () => {
+  await inWorkspace(async ({ workspaceId, databases: [admin], execute: [first] }) => {
+    const scopeSnapshot = await first(owner, scope('scope-a'));
+    await first(owner, lease('scope-a', 'run-a'));
+    const store = createFirestoreAuthorityStore(admin);
+    let now = 1_000;
+    let attempts = 0;
+    const authority = createAuthority({
+      policies,
+      clock: () => now,
+      store: {
+        runTransaction(decide) {
+          return store.runTransaction(async (transaction) => {
+            attempts += 1;
+            const permit = await decide(transaction);
+            if (attempts === 1) {
+              now = 61_000;
+              // SDK retry stimulus only. The underlying store is the running emulator.
+              throw Object.assign(new Error('synthetic aborted transaction'), { code: 10 });
+            }
+            return permit;
+          });
+        },
+      },
+    });
+    const command = { ...reservation(workspaceId, scopeSnapshot.serverSequence), workspaceId };
+    await assert.rejects(authority.execute(owner, command), { code: 'expired' });
+    assert.equal(attempts, 2);
+    const committed = await admin.collectionGroup('reservations')
+      .where('permit.binding.workspaceId', '==', workspaceId).get();
+    assert.equal(committed.empty, true);
+  });
+});
