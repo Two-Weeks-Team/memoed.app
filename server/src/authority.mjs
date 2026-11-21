@@ -227,6 +227,7 @@ async function checkCaptureInput(tx, key, scope, run, command, now) {
     }
     return run.expiresAtMs;
   }
+  requireAuthority(command.mediaSha256 === undefined, 'capture_binding_mismatch');
   const grant = await tx.get(key('capture_grants', run.grantId));
   requireAuthority(grant && grant.scopeId === run.scopeId && grant.requesterId === run.requesterId, 'authority_denied');
   requireAuthority(now >= grant.publicGrant.issuedAtMs && now < grant.publicGrant.expiresAtMs, 'expired');
@@ -716,6 +717,7 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
     requestedMode: policy?.relay?.requestedMode, modelProfileId: policy?.relay?.modelProfileId,
     modelConfigDigest: policy?.relay?.modelConfigDigest, modelProfileSha256: policy?.relay?.modelProfileSha256,
     ...(binding.queryDigest === undefined ? {} : { queryDigest: binding.queryDigest }),
+    // The signature explicitly binds the absence of media on new capabilities.
     mediaSha256: mediaSha256 ?? null,
   };
   requireAuthority(validSignedFields(capability), 'policy_denied');

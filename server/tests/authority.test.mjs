@@ -394,8 +394,8 @@ const captureReserve = reservationOverrides({
   binding: { deadlineMs: 360_000 },
 });
 
-async function captureHarness(grantInput = grant) {
-  const h = harness(capturePolicies);
+async function captureHarness(grantInput = grant, catalog = capturePolicies) {
+  const h = harness(catalog);
   await h.execute(owner, register('scope-a', { policyIds: ['capture-asr', 'capture-memo'] }));
   const issued = await h.registerCaptureGrant(owner, grantInput);
   assert.equal(issued.policyId, 'capture-v1');
@@ -413,6 +413,34 @@ test('capture grant rejects oversized or modified completed audio members', asyn
     ...captureReserve, capture: { ...captureReserve.capture, members: [{ ...audioMember, sha256: 'a'.repeat(64) }] },
   }), { code: 'capture_binding_mismatch' });
   assert.equal((await h.execute(owner, captureReserve)).reservationId, 'run-a:7');
+});
+
+test('capture admission accepts media metadata only through the approved grant input', async () => {
+  const h = await captureHarness(grant, [capturePolicies[0], { ...capturePolicies[1], countTokens: true }]);
+  await h.execute(owner, captureLease);
+  const alias = { mediaSha256: 'a'.repeat(64) };
+  await assert.rejects(h.execute(owner, { ...captureReserve, ...alias }), { code: 'capture_binding_mismatch' });
+  const permit = await h.execute(owner, captureReserve);
+  const claim = claimFor(permit, { mediaSha256: captureReserve.capture.mediaSha256 });
+  await h.execute(owner, claim);
+  await h.reconcile(owner, {
+    scopeId: 'scope-a', runId: 'run-a', reservationId: permit.reservationId, receiptId: permit.receiptId,
+    effectId: claim.effectId, effectSha256: claim.effectSha256, observedLocal: 0, observedCloud: 1, verifiedUnused: 0,
+  });
+  const memo = reservationOverrides({
+    policyId: 'capture-memo', idempotencyKey: 'reserve-memo', coreReservationId: 'run-a:10',
+    permitExpiresAtMs: 360_000,
+    binding: { stepIndex: 1, effectId: 'run-a:10', policyDigest: capturePolicies[1].digest, deadlineMs: 360_000 },
+  });
+  const measureMemo = {
+    operation: 'claim_measurement', policyId: memo.policyId, idempotencyKey: 'measure-memo',
+    binding: { ...memo.binding, effectId: 'run-a:9' }, effectSha256: 'd'.repeat(64), sourceVersions: [],
+  };
+  await assert.rejects(h.execute(owner, { ...measureMemo, ...alias }), { code: 'capture_binding_mismatch' });
+  await assert.rejects(h.execute(owner, { ...memo, ...alias }), { code: 'capture_binding_mismatch' });
+  assert.equal((await h.execute(owner, measureMemo)).dispatch, true);
+  await h.confirmMeasurement(owner, { ...measureMemo, observedAtMs: 1_000 });
+  assert.equal((await h.execute(owner, memo)).reservationId, 'run-a:10');
 });
 
 test('capture grant expiry is a hard upper bound on the issued permit', async () => {
