@@ -1,0 +1,544 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+const DAY_MS = 86_400_000;
+const PERMIT_MS = 30_000;
+const CAPTURE_MS = 300_000;
+const captureLimits = { capture_asr: 12, vision: 1, memo: 1 };
+const goalLimits = new Map([
+  ['text_goal', 2], ['prepare', 2], ['ptt_goal', 3], ['capture', 14], ['extract', 1],
+]);
+
+function requireAuthority(condition, code = 'invalid_request') {
+  if (!condition) throw Object.assign(new Error(code), { code });
+}
+
+function validId(value, limit = 128) {
+  return typeof value === 'string' && value.length > 0 && value.length <= limit && !/[^A-Za-z0-9._:-]/u.test(value);
+}
+
+const counter = (value) => Number.isSafeInteger(value) && value >= 0;
+const digest = (value) => typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/u.test(value);
+
+function canonical(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+}
+
+function hash(value) {
+  return createHash('sha256').update(canonical(value)).digest('hex');
+}
+
+function sourceVersions(values) {
+  requireAuthority(Array.isArray(values) && values.length <= 128);
+  const ids = new Set();
+  return values.map((source) => {
+    const { sourceId, contentRevision, rowRevision, contentDigest, tombstoneGeneration, accessEpoch, judgmentRevision } = source ?? {};
+    requireAuthority(validId(sourceId) && !ids.has(sourceId) && digest(contentDigest));
+    requireAuthority([contentRevision, rowRevision, tombstoneGeneration].every(counter));
+    const result = { sourceId, contentRevision, rowRevision, contentDigest, tombstoneGeneration };
+    for (const [field, value] of [['accessEpoch', accessEpoch], ['judgmentRevision', judgmentRevision]]) {
+      if (value !== undefined) {
+        requireAuthority(counter(value));
+        result[field] = value;
+      }
+    }
+    ids.add(sourceId);
+    return result;
+  });
+}
+
+function stepsFor({ workflow, audioChunks = 0, includeVision = false }) {
+  if (workflow === 'text_goal') return ['plan', 'explain'];
+  if (workflow === 'ptt_goal') return ['ptt_asr', 'plan', 'explain'];
+  if (workflow === 'prepare') return ['plan'];
+  if (workflow === 'extract') return ['extract'];
+  requireAuthority(workflow === 'capture' && counter(audioChunks) && audioChunks <= 12 && typeof includeVision === 'boolean');
+  const steps = Array(audioChunks).fill('capture_asr');
+  if (includeVision) steps.push('vision');
+  steps.push('memo');
+  return steps;
+}
+
+function snapshot(scope, workspace, leaseGeneration, now) {
+  const inactive = scope.revoked || now < scope.registeredAtMs || now >= scope.expiresAtMs;
+  return {
+    ownerId: scope.ownerId, scopeDigest: scope.scopeDigest, epoch: scope.epoch,
+    sourceRevision: scope.sourceRevision, cloudAi: !inactive && scope.cloudAi,
+    sync: !inactive && scope.sync, share: !inactive && scope.share, deleted: inactive, observedAtMs: now, leaseGeneration,
+    serverSequence: workspace.sequence, sourceVersions: scope.sourceVersions,
+  };
+}
+
+async function loadScope(tx, key, actor, scopeId) {
+  requireAuthority(validId(scopeId));
+  const scope = await tx.get(key('scopes', scopeId));
+  requireAuthority(scope && scope.ownerId === actor.ownerId && scope.requesterId === actor.requesterId, 'authority_denied');
+  return scope;
+}
+
+async function loadRun(tx, key, scope, runId) {
+  requireAuthority(validId(runId));
+  const run = await tx.get(key('runs', runId));
+  requireAuthority(run && run.scopeId === scope.scopeId && run.requesterId === scope.requesterId, 'authority_denied');
+  return run;
+}
+
+function readTime(clock) {
+  const now = clock();
+  requireAuthority(counter(now), 'invalid_clock');
+  return now;
+}
+
+function liveScope(scope, now) {
+  requireAuthority(!scope.revoked, 'stale_authority');
+  requireAuthority(now >= scope.registeredAtMs && now < scope.expiresAtMs, 'expired');
+}
+
+async function registerScope(tx, key, actor, command, workspace, now, policies) {
+  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds } = command;
+  requireAuthority(validId(scopeId) && digest(scopeDigest) && counter(sourceRevision) && sourceRevision > 0);
+  requireAuthority([cloudAi, sync, share].every((value) => typeof value === 'boolean'));
+  requireAuthority(Array.isArray(policyIds) && policyIds.length <= 8 && policyIds.every((id) => policies.has(id)));
+  const registration = {
+    scopeId, ownerId: actor.ownerId, requesterId: actor.requesterId, scopeDigest, sourceRevision,
+    sourceVersions: sourceVersions(command.sourceVersions), cloudAi, sync, share,
+    policyIds: [...new Set(policyIds)].sort(),
+  };
+  const existing = await tx.get(key('scopes', scopeId));
+  if (existing) {
+    requireAuthority(existing.requesterId === actor.requesterId, 'authority_denied');
+    requireAuthority(existing.registrationHash === hash(registration), 'scope_conflict');
+    liveScope(existing, now);
+    return snapshot(existing, workspace, 0, now);
+  }
+  const sequence = (workspace?.sequence ?? 0) + 1;
+  requireAuthority(counter(sequence) && counter(now + DAY_MS), 'invalid_clock');
+  const scope = { ...registration, registrationHash: hash(registration), registeredAtMs: now,
+    expiresAtMs: now + DAY_MS, epoch: 1, revoked: false };
+  tx.set(key(), { sequence });
+  tx.set(key('scopes', scopeId), scope);
+  return snapshot(scope, { sequence }, 0, now);
+}
+
+function captureMembers(values) {
+  requireAuthority(Array.isArray(values) && values.length <= 15, 'invalid_capture_manifest');
+  const ids = new Set();
+  return values.map((value) => {
+    const { memberId, kind, durationMs, sha256 } = value ?? {};
+    requireAuthority(validId(memberId) && !ids.has(memberId) && digest(sha256), 'invalid_capture_manifest');
+    requireAuthority(kind === 'audio_chunk' || kind === 'image', 'invalid_capture_manifest');
+    ids.add(memberId);
+    if (kind === 'image') {
+      requireAuthority(durationMs === undefined, 'invalid_capture_manifest');
+      return { memberId, kind, sha256 };
+    }
+    requireAuthority(counter(durationMs) && durationMs > 0 && durationMs <= 10_000, 'invalid_capture_manifest');
+    return { memberId, kind, sha256, durationMs };
+  });
+}
+
+async function registerCaptureGrant(tx, key, scope, input, clock, policies) {
+  const { contextSetId, grantId, policyId, attempts } = input;
+  requireAuthority(validId(contextSetId) && validId(grantId) && validId(policyId)
+    && counter(attempts) && attempts > 0 && attempts <= 14, 'invalid_capture_manifest');
+  requireAuthority(scope.policyIds.some((id) => policies.get(id)?.capturePolicyId === policyId), 'policy_denied');
+  const members = captureMembers(input.members);
+  const audio = members.filter((member) => member.kind === 'audio_chunk');
+  const images = members.filter((member) => member.kind === 'image');
+  const audioMs = audio.reduce((total, member) => total + member.durationMs, 0);
+  requireAuthority(audio.length <= 12 && audioMs <= 120_000 && images.length <= 3, 'invalid_capture_manifest');
+  const contextKey = key('capture_contexts', contextSetId);
+  const grantKey = key('capture_grants', grantId);
+  const existing = await tx.get(contextKey);
+  const previousGrant = await tx.get(grantKey);
+  const now = readTime(clock);
+  liveScope(scope, now);
+  requireAuthority(scope.cloudAi, 'authority_denied');
+  const identity = hash([scope.scopeId, scope.requesterId, grantId, contextSetId, policyId, attempts, members]);
+  if (existing || previousGrant) {
+    requireAuthority(existing?.identity === identity && previousGrant?.identity === identity, 'capture_grant_conflict');
+    requireAuthority(now < previousGrant.publicGrant.expiresAtMs, 'expired');
+    return previousGrant.publicGrant;
+  }
+  const publicGrant = { grantId, contextSetId, policyId, attempts, issuedAtMs: now, expiresAtMs: Math.min(now + CAPTURE_MS, scope.expiresAtMs),
+    audioMs, audioChunks: audio.length, images: images.length };
+  tx.set(contextKey, { identity });
+  tx.set(grantKey, { scopeId: scope.scopeId, requesterId: scope.requesterId, publicGrant, audio, images, identity });
+  return publicGrant;
+}
+
+async function checkCaptureInput(tx, key, run, command, now) {
+  if (run.workflow !== 'capture') {
+    requireAuthority(command.capture === undefined);
+    return run.expiresAtMs;
+  }
+  const grant = await tx.get(key('capture_grants', run.grantId));
+  requireAuthority(grant && grant.scopeId === run.scopeId && grant.requesterId === run.requesterId, 'authority_denied');
+  requireAuthority(now >= grant.publicGrant.issuedAtMs && now < grant.publicGrant.expiresAtMs, 'expired');
+  const task = run.steps[command.binding.stepIndex];
+  if (task === 'memo') {
+    requireAuthority(command.capture === undefined, 'capture_binding_mismatch');
+  } else {
+    const expected = task === 'capture_asr' ? [grant.audio[command.binding.stepIndex]] : grant.images;
+    const { grantId, mediaSha256, members } = command.capture ?? {};
+    requireAuthority(grantId === run.grantId && digest(mediaSha256) && Array.isArray(members), 'capture_binding_mismatch');
+    requireAuthority(canonical(captureMembers(members)) === canonical(expected), 'capture_binding_mismatch');
+  }
+  return grant.publicGrant.expiresAtMs;
+}
+
+async function requirePriorStep(tx, key, run, stepIndex) {
+  if (stepIndex === 0) return;
+  const prior = await tx.get(key('steps', [run.runId, stepIndex - 1]));
+  requireAuthority(prior, 'step_not_ready');
+  const reservation = await tx.get(key('reservations', [run.runId, prior.reservationId]));
+  requireAuthority(reservation?.status === 'reconciled', 'step_not_ready');
+}
+
+async function acquireLease(tx, key, scope, command, clock) {
+  const { goalId, runId, requestKey, scopeId, deadlineMs, workflow, grantId } = command;
+  requireAuthority([goalId, runId, requestKey].every((value) => validId(value)) && counter(deadlineMs));
+  const steps = stepsFor(command);
+  const goal = await tx.get(key('goals', goalId));
+  const priorRun = await tx.get(key('runs', runId));
+  const previous = await tx.get(key('requests', requestKey));
+  requireAuthority(workflow === 'capture' ? validId(grantId) : grantId === undefined);
+  const grantKey = grantId === undefined ? null : key('capture_grants', grantId);
+  const grant = grantKey ? await tx.get(grantKey) : null;
+  if (grantKey) {
+    requireAuthority(grant && grant.scopeId === scopeId && grant.requesterId === scope.requesterId, 'authority_denied');
+    requireAuthority(grant.audio.length === (command.audioChunks ?? 0)
+      && (grant.images.length > 0) === (command.includeVision ?? false), 'capture_binding_mismatch');
+  }
+  const now = readTime(clock);
+  liveScope(scope, now);
+  requireAuthority(scope.cloudAi, 'authority_denied');
+  const identity = hash([goalId, runId, scopeId, requestKey, scope.requesterId, deadlineMs, workflow, steps, grantId ?? null]);
+  if (previous) {
+    requireAuthority(previous.identity === identity, 'request_conflict');
+    requireAuthority(now < previous.lease.expiresAtMs, 'expired');
+    return previous.lease;
+  }
+  requireAuthority(!priorRun, 'request_conflict');
+  requireAuthority(!goal || now >= goal.expiresAtMs, 'lease_conflict');
+  requireAuthority(!grant?.runId, 'capture_grant_conflict');
+  const expiresAtMs = Math.min(deadlineMs, scope.expiresAtMs, grant?.publicGrant.expiresAtMs ?? deadlineMs);
+  requireAuthority(now < expiresAtMs, 'expired');
+  const generation = (goal?.generation ?? 0) + 1;
+  requireAuthority(counter(generation), 'invalid_generation');
+  const lease = { runId, generation, expiresAtMs, deadlineMs };
+  const run = { ...lease, goalId, scopeId, requesterId: scope.requesterId, requestKey, workflow, steps,
+    charged: 0, cloudCharged: 0, chargedByTask: {},
+    ...(grant ? { grantId, capturePolicyId: grant.publicGrant.policyId, maxAttempts: grant.publicGrant.attempts } : {}) };
+  if (grantKey) tx.set(grantKey, { ...grant, runId });
+  tx.set(key('goals', goalId), { runId, generation, expiresAtMs });
+  tx.set(key('runs', runId), run);
+  tx.set(key('requests', requestKey), { identity, lease });
+  return lease;
+}
+
+function validateBinding(binding) {
+  const ids = ['workspaceId', 'scopeId', 'requestKey', 'requesterId', 'runId'];
+  const revisions = ['stepIndex', 'leaseGeneration', 'epoch', 'sourceRevision', 'serverSequence', 'deadlineMs'];
+  const digests = ['scopeDigest', 'policyDigest', 'payloadSha256'];
+  const fields = [...ids, ...revisions, ...digests, 'effectId'];
+  requireAuthority(binding && Object.keys(binding).length === fields.length
+    && fields.every((field) => Object.hasOwn(binding, field))
+    && ids.every((field) => validId(binding[field])) && revisions.every((field) => counter(binding[field]))
+    && digests.every((field) => digest(binding[field])) && validId(binding.effectId, 149)
+    && binding.stepIndex <= 65_535);
+}
+
+function requireRunBinding(binding, scope, run, workspaceId) {
+  requireAuthority(binding.requesterId === scope.requesterId && binding.workspaceId === workspaceId, 'authority_denied');
+  requireAuthority(binding.requestKey === run.requestKey && binding.deadlineMs === run.deadlineMs
+    && binding.leaseGeneration === run.generation, 'stale_authority');
+}
+
+function requireFreshBinding(binding, versions, scope, workspace, now) {
+  liveScope(scope, now);
+  requireAuthority(scope.cloudAi, 'authority_denied');
+  requireAuthority(binding.scopeDigest === scope.scopeDigest && binding.epoch === scope.epoch
+    && binding.sourceRevision === scope.sourceRevision && binding.serverSequence === workspace.sequence
+    && canonical(versions) === canonical(scope.sourceVersions), 'stale_authority');
+}
+
+function lookupPolicy(policies, policyId, scope, run, binding) {
+  const policy = policies.get(policyId);
+  requireAuthority(policy && scope.policyIds.includes(policyId) && policy.digest === binding.policyDigest
+    && policy.workflow === run.workflow && policy.task === run.steps[binding.stepIndex]
+    && (run.workflow !== 'capture' || run.capturePolicyId === policy.capturePolicyId), 'policy_denied');
+  return policy;
+}
+
+async function claimMeasurement(tx, key, scope, workspace, command, policies, clock) {
+  const { binding, idempotencyKey, policyId, effectSha256 } = command;
+  validateBinding(binding);
+  requireAuthority(validId(idempotencyKey) && digest(effectSha256));
+  const run = await loadRun(tx, key, scope, binding.runId);
+  requireRunBinding(binding, scope, run, command.workspaceId);
+  const versions = sourceVersions(command.sourceVersions);
+  const identity = hash({ binding, versions, policyId, effectSha256, capture: command.capture ?? null });
+  const mutationKey = key('mutations', ['measure', scope.requesterId, idempotencyKey]);
+  const mutation = await tx.get(mutationKey);
+  const measurementKey = key('measurements', [binding.runId, binding.stepIndex]);
+  const measurement = await tx.get(measurementKey);
+  if (mutation || measurement) {
+    requireAuthority((mutation ?? measurement).identity === identity, 'idempotency_conflict');
+    return { dispatch: false, status: measurement?.confirmedAtMs === undefined ? 'unknown_consumption' : 'confirmed' };
+  }
+  const now = readTime(clock);
+  requireFreshBinding(binding, versions, scope, workspace, now);
+  const policy = lookupPolicy(policies, policyId, scope, run, binding);
+  requireAuthority(policy.countTokens === true, 'policy_denied');
+  await requirePriorStep(tx, key, run, binding.stepIndex);
+  const captureExpiresAt = await checkCaptureInput(tx, key, run, command, now);
+  const expiresAtMs = Math.min(now + PERMIT_MS, run.expiresAtMs, run.deadlineMs, captureExpiresAt);
+  requireAuthority(now < expiresAtMs, 'expired');
+  tx.set(measurementKey, { identity, binding, effectSha256,
+    issuedAtMs: now, expiresAtMs, captureHash: hash(command.capture ?? null) });
+  tx.set(mutationKey, { identity });
+  return { dispatch: true, status: 'claimed', expiresAtMs };
+}
+
+function inputBinding(binding) {
+  const { effectId: _actionId, ...input } = binding;
+  return input;
+}
+
+async function confirmMeasurement(tx, key, scope, evidence, clock) {
+  const { binding, effectSha256, observedAtMs } = evidence;
+  validateBinding(binding);
+  const run = await loadRun(tx, key, scope, binding.runId);
+  requireRunBinding(binding, scope, run, evidence.workspaceId);
+  const measurementKey = key('measurements', [run.runId, binding.stepIndex]);
+  const existing = await tx.get(measurementKey);
+  requireAuthority(existing && canonical(existing.binding) === canonical(binding)
+    && existing.effectSha256 === effectSha256, 'binding_mismatch');
+  const now = readTime(clock);
+  requireAuthority(counter(observedAtMs) && observedAtMs >= existing.issuedAtMs
+    && observedAtMs <= now && observedAtMs < existing.expiresAtMs, 'invalid_measurement');
+  requireAuthority(existing.confirmedAtMs === undefined || existing.confirmedAtMs === observedAtMs, 'outcome_conflict');
+  if (existing.confirmedAtMs === undefined) tx.set(measurementKey, { ...existing, confirmedAtMs: observedAtMs });
+  return { status: 'confirmed' };
+}
+
+async function reserve(tx, key, scope, workspace, command, receiptId, policies, clock) {
+  const { binding, idempotencyKey, coreReservationId, attempts, cloudAttempts, permitExpiresAtMs, policyId } = command;
+  validateBinding(binding);
+  requireAuthority(validId(idempotencyKey) && validId(coreReservationId, 149) && validId(receiptId)
+    && counter(permitExpiresAtMs));
+  const run = await loadRun(tx, key, scope, binding.runId);
+  requireRunBinding(binding, scope, run, command.workspaceId);
+  const versions = sourceVersions(command.sourceVersions);
+  const identity = hash({ binding, coreReservationId, attempts, cloudAttempts, permitExpiresAtMs, policyId, versions,
+    capture: command.capture ?? null });
+  const requestKey = key('mutations', ['reserve', scope.requesterId, idempotencyKey]);
+  const previous = await tx.get(requestKey);
+  const stepKey = key('steps', [binding.runId, binding.stepIndex]);
+  const step = await tx.get(stepKey);
+  const reservationKey = key('reservations', [binding.runId, coreReservationId]);
+  const oldReservation = await tx.get(reservationKey);
+  const now = readTime(clock);
+  if (previous) {
+    requireAuthority(previous.identity === identity, 'idempotency_conflict');
+    return previous.permit;
+  }
+
+  requireFreshBinding(binding, versions, scope, workspace, now);
+  const policy = lookupPolicy(policies, policyId, scope, run, binding);
+  requireAuthority(attempts === policy.attempts && cloudAttempts === policy.cloudAttempts, 'policy_denied');
+  if (policy.countTokens === true) {
+    const measurement = await tx.get(key('measurements', [run.runId, binding.stepIndex]));
+    requireAuthority(measurement?.confirmedAtMs !== undefined && now < measurement.expiresAtMs
+      && canonical(inputBinding(measurement.binding)) === canonical(inputBinding(binding))
+      && measurement.captureHash === hash(command.capture ?? null), 'measurement_required');
+  }
+  requireAuthority(!step && !oldReservation, 'step_conflict');
+  const limit = run.maxAttempts ?? goalLimits.get(run.workflow);
+  requireAuthority(run.charged + attempts <= limit && run.cloudCharged + cloudAttempts <= limit, 'budget_exhausted');
+  await requirePriorStep(tx, key, run, binding.stepIndex);
+  const captureExpiresAt = await checkCaptureInput(tx, key, run, command, now);
+  const alreadyCharged = run.chargedByTask[policy.task] ?? 0;
+  requireAuthority(run.workflow !== 'capture' || alreadyCharged + attempts <= captureLimits[policy.task], 'budget_exhausted');
+  const expiresAtMs = Math.min(now + PERMIT_MS, permitExpiresAtMs, run.expiresAtMs, run.deadlineMs, captureExpiresAt);
+  requireAuthority(now < expiresAtMs, 'expired');
+
+  const permit = { binding, ownerId: scope.ownerId, reservationId: coreReservationId, receiptId, issuedAtMs: now, expiresAtMs };
+  tx.set(stepKey, { reservationId: coreReservationId });
+  tx.set(reservationKey, { permit, attempts, cloudAttempts, task: policy.task, status: 'reserved' });
+  tx.set(key('runs', binding.runId), {
+    ...run, charged: run.charged + attempts, cloudCharged: run.cloudCharged + cloudAttempts,
+    chargedByTask: { ...run.chargedByTask, [policy.task]: alreadyCharged + attempts },
+  });
+  tx.set(requestKey, { identity, permit });
+  return permit;
+}
+
+async function loadReservation(tx, key, scope, command) {
+  const { runId, reservationId, receiptId } = command;
+  requireAuthority(validId(reservationId, 149) && validId(receiptId));
+  const run = await loadRun(tx, key, scope, runId);
+  const reservationKey = key('reservations', [runId, reservationId]);
+  const reservation = await tx.get(reservationKey);
+  requireAuthority(reservation && reservation.permit.receiptId === receiptId, 'authority_denied');
+  return { reservationKey, reservation, run };
+}
+
+async function claimDispatch(tx, key, scope, workspace, command, clock) {
+  const { reservationKey, reservation } = await loadReservation(tx, key, scope, command);
+  const { permit, status } = reservation;
+  const { effectId, effectSha256, payloadSha256, policyDigest } = command;
+  requireAuthority(validId(effectId, 149) && digest(effectSha256) && effectId !== permit.binding.effectId
+    && payloadSha256 === permit.binding.payloadSha256 && policyDigest === permit.binding.policyDigest, 'binding_mismatch');
+  if (reservation.effect) {
+    requireAuthority(reservation.effect.id === effectId && reservation.effect.sha256 === effectSha256, 'binding_mismatch');
+    return { dispatch: false, status };
+  }
+  requireAuthority(status === 'reserved', 'claim_closed');
+  const now = readTime(clock);
+  liveScope(scope, now);
+  requireAuthority(permit.binding.epoch === scope.epoch && permit.binding.serverSequence === workspace.sequence, 'stale_authority');
+  requireAuthority(now >= permit.issuedAtMs && now < permit.expiresAtMs, 'expired');
+  tx.set(reservationKey, { ...reservation, status: 'claimed', effect: { id: effectId, sha256: effectSha256 } });
+  return { dispatch: true, status: 'claimed', expiresAtMs: permit.expiresAtMs };
+}
+
+async function release(tx, key, scope, command) {
+  const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, command);
+  requireAuthority(['verified_unused', 'unknown_consumption'].includes(command.disposition));
+  if (['verified_unused', 'unknown_consumption', 'reconciled'].includes(reservation.status)) {
+    return { status: reservation.status, refunded: 0 };
+  }
+  const unused = command.disposition === 'verified_unused' && reservation.status === 'reserved';
+  const status = unused ? 'verified_unused' : 'unknown_consumption';
+  if (unused) {
+    tx.set(key('runs', command.runId), {
+      ...run, charged: run.charged - reservation.attempts, cloudCharged: run.cloudCharged - reservation.cloudAttempts,
+      chargedByTask: { ...run.chargedByTask, [reservation.task]: run.chargedByTask[reservation.task] - reservation.attempts },
+    });
+  }
+  tx.set(reservationKey, { ...reservation, status });
+  return { status, refunded: unused ? reservation.attempts : 0 };
+}
+
+async function reconcile(tx, key, scope, evidence) {
+  const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, evidence);
+  const { effectId, effectSha256, observedLocal, observedCloud, verifiedUnused, verifiedUnusedCloud = 0 } = evidence;
+  requireAuthority(reservation.effect && reservation.effect.id === effectId && reservation.effect.sha256 === effectSha256, 'binding_mismatch');
+  const used = observedLocal + observedCloud;
+  const totals = { observedLocal, observedCloud, verifiedUnused, verifiedUnusedCloud };
+  requireAuthority(Object.values(totals).every(counter) && used + verifiedUnused <= reservation.attempts
+    && observedCloud + verifiedUnusedCloud <= reservation.cloudAttempts
+    && verifiedUnusedCloud <= verifiedUnused, 'invalid_outcome');
+  const prior = reservation.outcome;
+  if (prior) {
+    if (canonical(prior) === canonical(totals)) {
+      return { status: reservation.status, refunded: 0, replayed: true };
+    }
+    requireAuthority(reservation.status !== 'reconciled'
+      && Object.entries(totals).every(([field, value]) => value >= prior[field]), 'outcome_conflict');
+  }
+  const status = used + verifiedUnused === reservation.attempts ? 'reconciled' : 'unknown_consumption';
+  const refunded = verifiedUnused - (prior?.verifiedUnused ?? 0);
+  const refundedCloud = verifiedUnusedCloud - (prior?.verifiedUnusedCloud ?? 0);
+  tx.set(key('runs', evidence.runId), {
+    ...run, charged: run.charged - refunded, cloudCharged: run.cloudCharged - refundedCloud,
+    chargedByTask: { ...run.chargedByTask, [reservation.task]: run.chargedByTask[reservation.task] - refunded },
+  });
+  tx.set(reservationKey, { ...reservation, status, outcome: totals });
+  return { status, refunded, replayed: false };
+}
+
+function workspaceKey(actor, workspaceId) {
+  requireAuthority(validId(actor?.ownerId) && validId(actor.requesterId), 'authority_denied');
+  requireAuthority(validId(workspaceId));
+  const prefix = `authorities/${hash([actor.ownerId, workspaceId])}`;
+  return (collection, id) => collection ? `${prefix}/${collection}/${hash(id)}` : prefix;
+}
+
+// The HTTP layer must establish actor.ownerId and prove actor.requesterId before calling this port.
+export function createAuthority({ store, policies, clock = Date.now, newId = randomUUID }) {
+  const catalog = new Map(policies.map((policy) => {
+    const { id, digest: policyDigest, attempts, cloudAttempts, task, workflow } = policy;
+    requireAuthority(validId(id) && digest(policyDigest) && counter(attempts) && attempts > 0 && attempts <= 14
+      && counter(cloudAttempts) && cloudAttempts <= attempts && goalLimits.has(workflow) && validId(task));
+    return [id, structuredClone(policy)];
+  }));
+  requireAuthority(catalog.size === policies.length);
+
+  return {
+    async execute(authenticated, input) {
+      const actor = structuredClone(authenticated);
+      const command = structuredClone(input);
+      const key = workspaceKey(actor, command?.workspaceId);
+      requireAuthority(!Object.hasOwn(command, 'ownerId'));
+      const receiptId = command.operation === 'reserve' ? newId() : undefined;
+      return store.runTransaction(async (tx) => {
+        const workspace = await tx.get(key());
+        if (command.operation === 'register_scope') return registerScope(tx, key, actor, command, workspace, readTime(clock), catalog);
+        const scope = await loadScope(tx, key, actor, command.scopeId ?? command.binding?.scopeId);
+        requireAuthority(workspace && counter(workspace.sequence), 'authority_denied');
+
+        switch (command.operation) {
+          case 'snapshot': {
+            const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
+            return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock));
+          }
+          case 'acquire_lease':
+            return acquireLease(tx, key, scope, command, clock);
+          case 'claim_measurement':
+            return claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
+          case 'reserve':
+            return reserve(tx, key, scope, workspace, command, receiptId, catalog, clock);
+          case 'claim_dispatch':
+            return claimDispatch(tx, key, scope, workspace, command, clock);
+          case 'release':
+            return release(tx, key, scope, command);
+          case 'revoke': {
+            if (scope.revoked) return { revoked: true, epoch: scope.epoch };
+            const epoch = scope.epoch + 1;
+            const sequence = workspace.sequence + 1;
+            requireAuthority(counter(epoch) && counter(sequence));
+            tx.set(key(), { sequence });
+            tx.set(key('scopes', scope.scopeId), { ...scope, revoked: true, cloudAi: false, epoch });
+            return { revoked: true, epoch };
+          }
+          default:
+            throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
+        }
+      });
+    },
+    // The caller first verifies evidence from the registered capture host.
+    async registerCaptureGrant(authenticated, input) {
+      const actor = structuredClone(authenticated);
+      const evidence = structuredClone(input);
+      const key = workspaceKey(actor, evidence?.workspaceId);
+      return store.runTransaction(async (tx) => {
+        const scope = await loadScope(tx, key, actor, evidence.scopeId);
+        return registerCaptureGrant(tx, key, scope, evidence, clock, catalog);
+      });
+    },
+    async confirmMeasurement(authenticated, input) {
+      const actor = structuredClone(authenticated);
+      const evidence = structuredClone(input);
+      const key = workspaceKey(actor, evidence?.workspaceId);
+      return store.runTransaction(async (tx) => {
+        const scope = await loadScope(tx, key, actor, evidence.binding?.scopeId);
+        return confirmMeasurement(tx, key, scope, evidence, clock);
+      });
+    },
+    // Only the service's verified outcome path can call this method.
+    // Client commands cannot assert provider observations or refund a claimed permit.
+    async reconcile(authenticated, input) {
+      const actor = structuredClone(authenticated);
+      const evidence = structuredClone(input);
+      const key = workspaceKey(actor, evidence?.workspaceId);
+      return store.runTransaction(async (tx) => {
+        const scope = await loadScope(tx, key, actor, evidence.scopeId);
+        return reconcile(tx, key, scope, evidence);
+      });
+    },
+  };
+}
