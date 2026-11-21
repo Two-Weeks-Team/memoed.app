@@ -499,6 +499,10 @@ test('a new source revision invalidates an older scope and permit even after ref
   });
   const after = await h.execute(owner, snapshot);
   assert.equal(after.sourceVersions[0].rowRevision, 2);
+  assert.equal(after.cloudAi, false);
+  await assert.rejects(h.execute(owner, {
+    ...lease('scope-a', 'run-b', 'request-b'), goalId: 'goal-b',
+  }), { code: 'stale_authority' });
   assert.ok(after.serverSequence > before.serverSequence);
   await assert.rejects(h.execute(owner, claimFor(permit)), { code: 'stale_authority' });
   await assert.rejects(h.execute(owner, reservationOverrides({
@@ -560,4 +564,18 @@ test('a settled or unused expired run can yield the Goal only to a verified new 
   const granted = await h.execute({ ...peer, explicitRequest: true }, newLease);
   assert.equal(granted.generation, 2);
   assert.equal(granted.runId, 'run-b');
+});
+
+test('source metadata cannot roll an established access or judgment revision backward', async () => {
+  const h = harness();
+  const source = {
+    sourceId: 'source-a', contentRevision: 1, rowRevision: 1, tombstoneGeneration: 0,
+    contentDigest: 'a'.repeat(64), accessEpoch: 5, judgmentRevision: 7,
+  };
+  await h.recordSource(owner, { source, expectedRowRevision: 0, deleted: false });
+  for (const changed of [{ ...source, accessEpoch: 4 }, { ...source, judgmentRevision: undefined }]) {
+    await assert.rejects(h.recordSource(owner, {
+      source: { ...changed, rowRevision: 2 }, expectedRowRevision: 1, deleted: false,
+    }), { code: 'source_conflict' });
+  }
 });

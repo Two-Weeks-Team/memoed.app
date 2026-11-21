@@ -99,9 +99,13 @@ async function currentSources(tx, key, versions) {
   return Promise.all(versions.map((version) => tx.get(key('sources', version.sourceId))));
 }
 
+function versionsCurrent(records, expected) {
+  return records.every((source, index) => source && !source.deleted
+    && canonical(source.version) === canonical(expected[index]));
+}
+
 function requireCurrentVersions(records, expected) {
-  requireAuthority(records.every((source, index) => source && !source.deleted
-    && canonical(source.version) === canonical(expected[index])), 'stale_authority');
+  requireAuthority(versionsCurrent(records, expected), 'stale_authority');
 }
 
 async function recordSource(tx, key, input) {
@@ -120,6 +124,10 @@ async function recordSource(tx, key, input) {
     requireAuthority(version.contentRevision >= previous.version.contentRevision
       && (version.contentRevision > previous.version.contentRevision || version.contentDigest === previous.version.contentDigest)
       && version.tombstoneGeneration >= previous.version.tombstoneGeneration
+      && (version.accessEpoch ?? 0) >= (previous.version.accessEpoch ?? 0)
+      && (version.judgmentRevision ?? 0) >= (previous.version.judgmentRevision ?? 0)
+      && (previous.version.accessEpoch === undefined || version.accessEpoch !== undefined)
+      && (previous.version.judgmentRevision === undefined || version.judgmentRevision !== undefined)
       && (!deleted || version.tombstoneGeneration > previous.version.tombstoneGeneration), 'source_conflict');
   }
   const sequence = (workspace?.sequence ?? 0) + 1;
@@ -255,6 +263,8 @@ async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
   const grantKey = grantId === undefined ? null : key('capture_grants', grantId);
   const grant = grantKey ? await tx.get(grantKey) : null;
   const unsettled = goal && (!activeRun || await runHasUnsettledEffects(tx, key, activeRun));
+  const sources = await currentSources(tx, key, scope.sourceVersions);
+  requireCurrentVersions(sources, scope.sourceVersions);
   if (grantKey) {
     requireAuthority(grant && grant.scopeId === scopeId && grant.requesterId === scope.requesterId, 'authority_denied');
     requireAuthority(grant.audio.length === (command.audioChunks ?? 0)
@@ -573,7 +583,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
             const records = await currentSources(tx, key, scope.sourceVersions);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
-              records.filter(Boolean).map((source) => source.version), records.some((source) => !source || source.deleted));
+              records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions));
           }
           case 'acquire_lease':
             return acquireLease(tx, key, scope, command, clock, actor.explicitRequest === true);
