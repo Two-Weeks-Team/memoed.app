@@ -4,7 +4,7 @@
 
 ## 인증과 저장 단위
 
-- 서버가 Firebase ID token을 검증한 뒤 UID로 owner를 결정한다. 요청 body의 owner 주장은 거부한다. 인증된 UID는 계정 권한을 정한다. 모든 requester 동작은 같은 owner의 등록 키 소유 증명과 요청에 묶인 일회성 challenge 또는 검증된 등록 세션을 요구한다. 같은 UID의 다른 기기 ID를 제시하는 것만으로 그 기기를 대표할 수 없다. capability 발급·사용은 확인된 requester·companion 세션도 요구한다. App Check 실제 증명은 후속 검증 대상이다.
+- 서버가 Firebase ID token을 검증한 뒤 UID로 owner를 결정한다. 요청 body의 owner 주장은 거부한다. 인증된 UID는 계정 권한을 정한다. 모든 requester 동작은 같은 owner의 등록 키 소유 증명과 요청에 묶인 일회성 challenge 또는 검증된 등록 세션을 요구한다. 같은 UID의 다른 기기 ID를 제시하는 것만으로 그 기기를 대표할 수 없다. 최초 provisioning에서 사용자가 화면에 표시된 등록 기기와 세션을 명시적으로 확인한다. capability 발급·사용은 이 확인에 결속한 requester·companion 세션도 요구한다. App Check 실제 증명은 후속 검증 대상이다.
 - Firestore 정본은 `authorities/{workspaceKey}` 아래에 둔다. 문서 키는 서버가 인증 UID와 workspace ID를 결합해 만든다. 사용자 입력을 Firestore 경로에 삽입하지 않는다. workspace 문서는 현재 권한 `serverSequence`와 owner를 관리한다.
 - `scopes`에는 동의 epoch, 용도, 허용 digest, snapshot과 원본별 revision·접근·tombstone을 둔다. source 없는 PTT에도 scope가 필요하다. 콘텐츠 없이 상태와 최소 제어 식별자만 저장한다. 임시 제어 데이터는 24시간 뒤 삭제 대상으로 표시하고 접근 만료를 즉시 적용한다.
 - `goals`는 단일 활성 lease와 기기, run, 세대, 기한, 장부를 소유한다. `reservations`와 `requests`는 해당 Goal에 속한다. `nonces`는 capability 수명 동안 발급·사용 여부를 보존한다. 저장 방식은 서버가 확인한 revision과 tombstone의 전역 순서를 유지해야 한다.
@@ -14,7 +14,7 @@ source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의
 
 ## 제어 동작
 
-인증된 loopback HTTP와 Core 사이에 아래 동작을 연결한다. 서버 시각은 요청 body에서 받지 않는다. 클라이언트가 보낸 revision·seq·digest는 CAS의 기대값으로만 쓴다.
+인증된 loopback HTTP와 Core 사이에 아래 동작을 연결한다. 서버 시각은 요청 body에서 받지 않는다. 재시도되는 transaction은 실행할 때마다 서버 시각과 상태를 새로 검사한다. 클라이언트가 보낸 revision·seq·digest는 CAS의 기대값으로만 쓴다.
 
 | 동작 | 입력과 수용 조건 | 결과 |
 |---|---|---|
@@ -31,7 +31,7 @@ source 없는 PTT는 임시 audio scope에서 ASR을 실행한다. 같은 동의
 
 Core의 `measure_input`은 `reservationId: "unreserved"`로 생성 예약보다 앞선다. cloud `countTokens`는 생성 없이도 AI 목적지에 입력을 보낸다. 서버는 측정 effect·전체 digest·requester에 결속한 별도의 단발 승인을 발급하고, 같은 scope·등록 기기·lease·현재 revision·epoch와 기한을 전송 직전 검사한다. expiry는 서버 시각 +30초, lease 만료, run 기한, 해당 CaptureGrant 만료 중 가장 이른 시각을 넘기지 않는다. 동일 측정 claim의 응답을 잃으면 결과를 조회하거나 측정 UNKNOWN으로 남긴다. 측정 전송 상태는 생성 W와 별도로 기록한다. cloud 측정이 승인되지 않으면 전송을 보류한다. 로컬 측정은 원격 승인 없이 M1-02A 경계를 따른다.
 
-`ReserveAttempts`의 effect ID는 예약 명령에 속한다. 호스트는 같은 Core 상태의 예약 ID를 `coreReservationId`로 보내고, 받은 receipt를 `ReservationCommitted {effectId, receiptId}`로 되돌린다. 이때 Core가 다른 ID의 `invoke_sdk` effect를 생성한다. 호스트는 기존 Core 예약 ID와 receipt, 최초 invoke ID 및 전체 effect digest를 서버 claim에 넘긴다. 서버는 기록한 측정·예약 의도와 실제 invoke의 run/step/lease, 정책 버전과 SDK·모델 설정·mode·task·transport, scope·revision, payload/media digest를 일치시킨다. 예약/호출 ID가 다르다는 이유로 새 예약을 만들지 않는다. 해제와 대사도 같은 Core 예약 ID와 receipt를 사용한다.
+`ReserveAttempts`의 effect ID는 예약 명령에 속한다. 초기 permit의 `binding.effectId`도 이 예약 명령 ID다. 호스트는 같은 Core 상태의 예약 ID를 `coreReservationId`로 보내고, 받은 receipt를 `ReservationCommitted {effectId, receiptId}`로 되돌린다. 이때 Core가 다른 ID의 `invoke_sdk` effect를 생성한다. 호스트는 기존 Core 예약 ID와 receipt, 최초 invoke ID 및 전체 effect digest를 서버 claim에 넘긴다. 서버는 기록한 측정·예약 의도와 실제 invoke의 run/step/lease, 정책 버전과 SDK·모델 설정·mode·task·transport, scope·revision, payload/media digest를 일치시킨다. 예약/호출 ID가 다르다는 이유로 새 예약을 만들지 않는다. 해제와 대사도 같은 Core 예약 ID와 receipt를 사용한다.
 
 CaptureGrant는 등록 scope의 owner·requester, ContextSet, provider·기능·W 정책에 결속한다. 발급 후 최대 5분 동안 audio 합계 120초/12개 chunk, 선택 이미지 3개와 승인된 단계·시도 상한을 적용한다. 측정과 생성의 각 승인에서 실제 완성한 chunk/crop hash 목록과 Core media digest를 해당 grant 및 현재 snapshot에 대조한다. manifest hash가 다른 입력, grant 범위를 벗어난 입력과 만료된 grant는 새 전송·예약을 얻을 수 없다.
 
