@@ -90,22 +90,30 @@ export function createAuthorityHttpServer({ authority, authenticate }) {
         reply(response, statusCode, { error: statusCode === 500 ? 'internal_error' : error.code });
       }
     });
+  let starting;
+  let closing;
   return {
     async listen(port = 0) {
+      if (closing || starting || server.listening) throw new Error('invalid_authority_server_state');
       if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new TypeError('invalid_authority_port');
-      return new Promise((resolve, reject) => {
+      starting = new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen({ host: '127.0.0.1', port }, () => {
           server.off('error', reject);
           resolve('http://127.0.0.1:' + server.address().port);
         });
       });
+      try { return await starting; }
+      finally { starting = undefined; }
     },
-    async close() {
-      if (!server.listening) return;
-      return new Promise((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
-      });
+    close() {
+      return closing ??= (async () => {
+        await starting?.catch(() => {});
+        if (!server.listening) return;
+        await new Promise((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        });
+      })();
     },
   };
 }
@@ -117,10 +125,7 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, .
     const http = createAuthorityHttpServer({ authority, authenticate: ports.authenticate });
     let closing;
     return {
-      listen(port) {
-        if (closing) throw new Error('authority_service_closed');
-        return http.listen(port);
-      },
+      listen: http.listen,
       close() {
         return closing ??= http.close().finally(() => ports.close());
       },

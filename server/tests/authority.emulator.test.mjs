@@ -210,7 +210,6 @@ const snapshot = { operation: 'snapshot', workspaceId, scopeId };
 async function withServer(run, { clock = Date.now, checkDevice = () => true } = {}) {
   const suffix = randomUUID();
   const adminApp = initializeAdminApp({ projectId }, 'admin-' + suffix);
-  const db = getAdminFirestore(adminApp);
   const auth = getAdminAuth(adminApp);
   const verifyDevice = async ({ proof, ownerId, bodySha256 }) => {
     const devices = new Map([
@@ -406,4 +405,17 @@ test('a different verified device under the same UID cannot read or revoke the r
     assert.equal(unchanged.status, 200);
     assert.equal((await unchanged.json()).result.cloudAi, true);
   });
+});
+
+test('closing during startup waits for the loopback socket to close', async () => {
+  const server = createAuthorityHttpServer({ authority: { execute() {} }, authenticate() {} });
+  const starting = server.listen();
+  try {
+    await server.close();
+    const origin = await starting;
+    await assert.rejects(fetch(origin, { signal: AbortSignal.timeout(1000) }),
+      (error) => error.cause?.code === 'ECONNREFUSED');
+  } finally {
+    await server.close();
+  }
 });
