@@ -281,6 +281,16 @@
         }
       }
     },
+    "Pause video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 일시정지"
+          }
+        }
+      }
+    },
     "Photo": {
       "localizations": {
         "ko": {
@@ -317,6 +327,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "음성 재생"
+          }
+        }
+      }
+    },
+    "Play video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 재생"
           }
         }
       }
