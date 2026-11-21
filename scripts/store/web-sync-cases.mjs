@@ -40,7 +40,9 @@ export async function syncCases() {
   active.sources[0].original = 'active';
   let store = await openProtectedStore({database, ownerId});
   try {
-    let receive = createProtectedSyncReceiver({store, wasm, scope, clock: () => 25});
+    let receive = createProtectedSyncReceiver({
+      store, wasm, scope, clock: () => 25, generation: await store.generation(),
+    });
     const request = {connectedAtMs: 20, publication, sourceId: 's'};
     const staged = await receive({...request, authority: initial});
     check(staged.state === 'current' && staged.collections[0]?.id === 'c', 'published collection unavailable');
@@ -59,7 +61,9 @@ export async function syncCases() {
 
     store.close();
     store = await openProtectedStore({database, ownerId});
-    receive = createProtectedSyncReceiver({store, wasm, scope, clock: () => 25});
+    receive = createProtectedSyncReceiver({
+      store, wasm, scope, clock: () => 25, generation: await store.generation(),
+    });
     const reopened = await receive({...request, authority: active});
     check(reopened.state === 'current' && await digest(reopened.originalBytes) === sha256, 'authentic reopen failed');
 
@@ -94,8 +98,114 @@ export async function syncCases() {
     } finally {
       databaseReader.close();
     }
-    return {passed: 1, failed: 0, activated: true, reopened: true, purged: true, staleReplayRejected: true};
+    const fences = await syncFences({ownerId, scope, active, publication, original});
+    return {passed: 1 + fences.passed, failed: fences.failed, activated: true, reopened: true,
+      purged: true, staleReplayRejected: true, fences};
   } finally {
     store.close();
   }
+}
+
+async function recordsFor(database) {
+  const connection = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(database);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const read = connection.transaction('records').objectStore('records').getAll();
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    });
+  } finally {
+    connection.close();
+  }
+}
+
+async function syncFences({ownerId, scope, active, publication, original}) {
+  const results = [];
+  async function test(name, run) {
+    const database = 'memoed-sync-fence-' + crypto.randomUUID();
+    const store = await openProtectedStore({database, ownerId});
+    try {
+      const generation = await store.generation();
+      const clock = () => 25;
+      const receive = createProtectedSyncReceiver({store, wasm, scope, clock, generation});
+      const request = {connectedAtMs: 20, authority: active, publication, sourceId: 's',
+        originals: [{sourceId: 's', bytes: original}]};
+      await run({store, database, receive, request, generation});
+      results.push({name, passed: true});
+    } catch (error) {
+      results.push({name, passed: false, reason: error.message});
+    } finally {
+      store.close();
+    }
+  }
+
+  await test('ordinary Store tombstone deletes associated Sync data and fences previously fresh snapshots', async ({store, database, receive, request}) => {
+    check((await receive(request)).state === 'current', 'setup did not publish');
+    await store.recover({schemaVersion: 1, policyVersion: 1, ownerId, confirmed: true, sequence: 5,
+      tombstones: [{sourceId: 's', sourceEpoch: 2, contentRevision: 1, rowRevision: 2}]});
+    await rejects(() => receive(request), 'SYNC_SOURCE_REMOVED');
+    check((await recordsFor(database)).every(row => row.kind !== 'sync_original'), 'ordinary purge left Sync data');
+  });
+
+  await test('authority observed on a second scope closes the previous workspace sequence', async ({store, receive, request, generation}) => {
+    check((await receive(request)).state === 'current', 'setup did not publish');
+    const second = {...scope, scopeId: 'other-selection'};
+    const secondReceiver = createProtectedSyncReceiver({store, wasm, scope: second, clock: () => 25, generation});
+    const newer = structuredClone(active);
+    newer.scope = second;
+    newer.sequence = 5;
+    newer.sources[0].status = 'deleted';
+    newer.sources[0].source.version.sourceEpoch = 2;
+    check((await secondReceiver({...request, authority: newer, publication: null})).state === 'unavailable',
+      'other scope did not apply deletion');
+    await rejects(() => receive(request), 'stale_revision');
+  });
+
+  await test('full erase prevents both old and new receiver instances from recreating an old known scope', async ({store, receive, request}) => {
+    check((await receive(request)).state === 'current', 'setup did not publish');
+    await store.deleteAll();
+    await rejects(() => receive(request), 'STALE_WORK_GENERATION');
+    const replacement = createProtectedSyncReceiver({store, wasm, scope, clock: () => 25,
+      generation: await store.generation()});
+    await rejects(() => replacement(request), 'SYNC_SCOPE_REMOVED');
+  });
+
+  for (const [kind, bad, code] of [
+    ['original input', {originals: [{}]}, 'INVALID_SYNC_ORIGINALS'],
+    ['publication shape', {publication: {receiptId: 'committed'}}, 'invalid_json'],
+  ]) {
+    await test('new authority survives malformed ' + kind, async ({receive, request}) => {
+      check((await receive(request)).state === 'current', 'setup did not publish');
+      await rejects(() => receive({...request, ...bad, authority: {...active, sequence: 5}}), code);
+      await rejects(() => receive(request), 'stale_revision');
+    });
+  }
+
+  await test('expiry while sealing uploads records the barrier but never commits an original', async ({store, database, request, generation}) => {
+    let now = 25;
+    const receive = createProtectedSyncReceiver({store, wasm, scope, clock: () => now, generation});
+    const encrypt = SubtleCrypto.prototype.encrypt;
+    const decoder = new TextDecoder();
+    SubtleCrypto.prototype.encrypt = function(algorithm, ...arguments_) {
+      const identity = JSON.parse(decoder.decode(algorithm.additionalData));
+      if (identity.kind === 'sync_original') now = 6_000;
+      return encrypt.call(this, algorithm, ...arguments_);
+    };
+    try {
+      const expired = await receive(request);
+      check(expired.state === 'refreshing_authority' && !expired.originalBytes, 'expired read returned data');
+      const records = await recordsFor(database);
+      check(records.some(row => row.kind === 'sync_state'), 'fresh authority barrier was not stored');
+      check(records.every(row => row.kind !== 'sync_original'), 'expired response still wrote the original');
+    } finally {
+      SubtleCrypto.prototype.encrypt = encrypt;
+    }
+  });
+
+  return {passed: results.filter(result => result.passed).length,
+    failed: results.filter(result => !result.passed).length, cases: results};
 }

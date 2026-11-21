@@ -76,6 +76,7 @@ try {
   initializationProcessStages.push(await fresh.evaluate(async value=>{const m=await import('/scripts/store/web-initialization-cases.mjs');return m.finishInitializationInterruption(value);},stage));
  }
  const output={browser,...result,initialization,authority,inputOwnership,search,contextAudio,contextScreen,photoOriginal,videoOriginal,contextEvent,sync,coreExecution:{binarySha256:createHash('sha256').update(await readFile(coreBinary)).digest('hex'),calls:coreCalls},restartedProcessStages:stages,initializationProcessStages};console.log(JSON.stringify(output));
+ if(sync)assert.equal(sync.failed,0,JSON.stringify(sync,null,2));
  if(search)assert.equal(search.failed,0,JSON.stringify(search,null,2));
  if(contextAudio)assert.equal(contextAudio.failed,0,JSON.stringify(contextAudio,null,2));
  if(contextScreen)assert.equal(contextScreen.failed,0,JSON.stringify(contextScreen,null,2));
