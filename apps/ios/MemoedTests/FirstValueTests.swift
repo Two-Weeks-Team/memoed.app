@@ -41,6 +41,71 @@ struct FirstValueTests {
         try await reopened.close()
     }
 
+    @Test func testNativeWorkflowRetriesRestoreTheOriginalRun() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoed-native-workflow-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let owner = "device-local"
+        let key = "synthetic-ios-request"
+        let runID = "original-ios-goal"
+        let first = try ProtectedStore(root: root, ownerID: owner)
+        let generation = try first.generation()
+        let journal = try first.workflowJournal(runID: runID, generation: generation)
+        let authority = try JSONSerialization.data(withJSONObject: [
+            "ownerId": owner, "scopeDigest": "local-synthetic-scope", "epoch": 1, "sourceRevision": 1,
+            "cloudAi": false, "sync": false, "share": false, "deleted": false, "observedAtMs": 1_000,
+            "leaseGeneration": generation, "serverSequence": 1, "sourceVersions": [],
+        ])
+        let ports = InactiveWorkflowPorts(authoritySnapshot: authority)
+        let runtime = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal, clock: { 1_001 })
+        let configuration = try JSONSerialization.data(withJSONObject: [
+            "host": ["platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
+                     "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
+                     "noCloudGuardVerified": false, "cloudApi": false, "appCheckReady": false],
+            "mode": "only_in_cloud", "localAllowed": false, "transportId": "synthetic-ios-no-dispatch",
+            "modelProfile": ["id": "synthetic-text-profile", "cloudModel": "gemini-3.5-flash-lite",
+                             "localModel": NSNull(), "configDigest": "synthetic-ios-v1",
+                             "evidenceId": "synthetic-scope", "inputTokenLimit": 4096, "outputTokenLimit": 1024,
+                             "modalities": ["text"], "features": [], "thinkingLevel": "MINIMAL", "languages": ["en"]],
+            "bounds": [["mode": "only_in_cloud", "maximum": 1, "cloudMaximum": 1,
+                        "evidenceId": "synthetic-no-dispatch", "configDigest": "synthetic-ios-v1"]],
+        ])
+        func spec(_ run: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "runId": run, "requestKey": key, "ownerId": owner, "kind": "text_goal",
+                "lease": ["generation": generation, "expiresAtMs": 60_000],
+                "scope": ["digest": "local-synthetic-scope", "epoch": 1, "sourceRevision": 1,
+                          "cloudAi": false, "sync": false, "share": false, "serverSequence": 1,
+                          "sourceVersions": [], "sources": []],
+                "nowMs": 1000, "deadlineMs": 46_000, "stopAtMs": 90_000,
+                "inputRef": "synthetic-query", "inputText": "Find the saved lighthouse notes.", "records": [],
+            ])
+        }
+        let original = try await runtime.start(spec: spec(runID), configuration: configuration)
+        let firstValue = try JSONSerialization.jsonObject(with: original)
+        let firstView = try #require(firstValue as? [String: Any])
+        let firstLedger = try #require(firstView["ledger"] as? [String: Int])
+        try first.close()
+
+        let reopened = try ProtectedStore(root: root, ownerID: owner)
+        defer { try? reopened.close() }
+        let binding = try reopened.workflowRun(requestKey: key, generation: generation)
+        #expect(binding == runID)
+        let replayJournal = try reopened.workflowJournal(runID: "another-ios-goal", generation: generation)
+        let replay = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: replayJournal, clock: { 1_001 })
+        await #expect(throws: MemoedRuntimeError.stateConflict) {
+            try await replay.start(spec: spec("another-ios-goal"), configuration: configuration)
+        }
+        let restoreJournal = try reopened.workflowJournal(runID: runID, generation: generation)
+        let restored = MemoedRuntime(core: MemoedNative.process, ports: ports, journal: restoreJournal, clock: { 1_001 })
+        let restoredValue = try await restored.restore(runID: runID)
+        let restoredObject = try JSONSerialization.jsonObject(with: restoredValue)
+        let restoredView = try #require(restoredObject as? [String: Any])
+        #expect(restoredView["runId"] as? String == runID)
+        #expect(restoredView["ledger"] as? [String: Int] == firstLedger)
+    }
+
     @Test func testLateResultCannotOverwriteNewRevision() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
@@ -327,5 +392,14 @@ struct FirstValueTests {
         append(payloadSize)
         bytes.append(Data(repeating: 0, count: Int(payloadSize)))
         return bytes
+    }
+}
+
+/// Start and restore use local fixture authority and expose no provider.
+private struct InactiveWorkflowPorts: MemoedPorts {
+    let authoritySnapshot: Data
+    func authority() async throws -> Data { authoritySnapshot }
+    func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+        throw AppServices.Error.invalidInput
     }
 }

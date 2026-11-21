@@ -508,6 +508,7 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
     func purgeLocked(_ sourceID: String) throws {
+        try purgeWorkflowDependenciesLocked(sourceID)
         var controls: [String:Object] = [:], effects: [String:Object] = [:], receipts: [String:Object] = [:], fingerprints: [String:String] = [:]
         var claims: Set<String> = [], outcomes: Set<String> = [], receiptIDs: Set<String> = []
         for row in try rows("SELECT id FROM records WHERE kind='journal' AND source=?",[sourceID]) {
@@ -538,6 +539,7 @@ public final class ProtectedStore: @unchecked Sendable {
         }
         for row in try rows("SELECT kind,id FROM records WHERE source=? AND kind NOT IN ('source','tombstone','sentinel')",[sourceID]) {
             let kind = row[0] as! String, id = row[1] as! String
+            if ["workflow_request","workflow_journal","workflow_claim","workflow_outcome"].contains(kind) { continue }
             if kind == "journal" && controls[id] != nil { continue }
             if kind == "claim" && claims.contains(id) { continue }
             if kind == "receipt" && receiptIDs.contains(id) { continue }
