@@ -10,4 +10,11 @@
     <item name="memory_result" type="id" />
     <item name="open_original" type="id" />
     <item name="memory_original" type="id" />
+    <item name="note_reference" type="id" />
+    <item name="prepare_memory" type="id" />
+    <item name="preparation_list" type="id" />
+    <item name="preparation_item" type="id" />
+    <item name="correct_memory" type="id" />
+    <item name="correction_input" type="id" />
+    <item name="save_correction" type="id" />
 </resources>

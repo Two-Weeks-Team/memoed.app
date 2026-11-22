@@ -552,6 +552,43 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
+    data class StagedTextIngest(
+        val runId: String,
+        val sourceId: String,
+        val generation: Long,
+        val sourceEpoch: Long,
+        val handle: String,
+    )
+
+    /** Local text captures whose original was durably staged before the Source transaction. */
+    fun stagedTextIngests(): List<StagedTextIngest> = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        recordKeys("kind='journal' AND source NOT IN (SELECT id FROM records WHERE kind='source')").mapNotNull { (_, id) ->
+            val journal = stored("journal", id) ?: return@mapNotNull null
+            val sourceId = journal.getString("sourceId")
+            if (journal.getLong("generation") != generation || tombstoneLocked(sourceId) != null) return@mapNotNull null
+            val state = JSONObject(unseal(journal).decodeToString()).getJSONObject("state")
+            if (!state.isNull("baseVersion")) return@mapNotNull null
+            val source = state.getJSONObject("source")
+            val kind = source.getString("kind")
+            if (kind !in setOf("note", "web") || source.getBoolean("isSample") || source.getString("origin") == "shared") {
+                return@mapNotNull null
+            }
+            val original = source.optJSONObject("original") ?: return@mapNotNull null
+            val handle = original.getString("handle")
+            val media = stored("media", handle) ?: return@mapNotNull null
+            val manifest = JSONObject(unseal(media).decodeToString())
+            val spec = state.getJSONObject("spec")
+            requireStore(source.getString("ownerId") == ownerId && spec.getString("ownerId") == ownerId &&
+                spec.getString("runId") == id && source.getString("id") == sourceId &&
+                media.getString("sourceId") == sourceId && media.getLong("generation") == generation &&
+                manifest.getString("sha256") == original.getString("sha256") && manifest.getInt("bytes") == original.getInt("bytes"),
+                "RECORD_BINDING_FAILED")
+            StagedTextIngest(id, sourceId, generation, source.getLong("sourceEpoch"), handle)
+        }
+    }
+
     data class LocalSourceWindow(val ids: List<String>, val generation: Long, val hasMore: Boolean)
 
     /** Recent personal sources, including originals that have not been analyzed. */
@@ -574,6 +611,40 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             }
         }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
         LocalSourceWindow(recent.take(128).map { it.first }, generation, recent.size > 128)
+    }
+
+    private fun activeLocalSourceLocked(id: String): JSONObject? = searchableSourceLocked(id)?.takeIf {
+        it.getString("status") == "active" && !it.getBoolean("isSample") && it.getString("origin") != "shared"
+    }
+
+    fun hasCurrentLocalProjection(id: String, generation: Long): Boolean = transaction {
+        checkGeneration(generation)
+        if (!ready || meta("ready") != "1") return@transaction false
+        val source = activeLocalSourceLocked(id) ?: return@transaction false
+        currentProjection(id, source, generation) != null
+    }
+
+    /** The preparation retains the selection's exact Source version, with its text stored only in the Source. */
+    fun recordLocalPreparation(id: String, generation: Long, expectedVersion: String) = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val source = activeLocalSourceLocked(id)
+        val expected = JSONObject(expectedVersion)
+        requireStore(source != null && same(version(source), expected), "STALE_PREPARATION")
+        put("local_preparation", id, id, expected.getLong("rowRevision"), canonical(expected).encodeToByteArray())
+    }
+
+    fun localPreparationSources(): List<String> = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        recordKeys("kind='local_preparation' ORDER BY id").mapNotNull { (_, id) ->
+            val saved = stored("local_preparation", id) ?: return@mapNotNull null
+            requireStore(saved.getString("sourceId") == id && saved.getLong("generation") == generation, "RECORD_BINDING_FAILED")
+            val expected = JSONObject(unseal(saved).decodeToString())
+            requireStore(saved.getLong("rowRevision") == expected.getLong("rowRevision"), "RECORD_BINDING_FAILED")
+            val source = activeLocalSourceLocked(id) ?: return@mapNotNull null
+            if (same(version(source), expected)) canonical(source) else null
+        }
     }
 
     internal fun <T> withSearchSnapshot(

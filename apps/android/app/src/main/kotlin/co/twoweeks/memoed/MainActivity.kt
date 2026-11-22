@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -25,15 +26,21 @@ class MainActivity : Activity() {
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var memory: MemoryView
     private lateinit var heading: TextView
+    private lateinit var preparation: PreparationView
+    private lateinit var tabs: RadioGroup
     private var showingPreparation = false
     private var hasSources: Boolean? = null
     private var busy = false
+    private var noteWrite: Deferred<String>? = null
+    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?)
     private val memoed get() = application as MemoedApplication
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val navigation = getPreferences(MODE_PRIVATE)
         val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
+        val retained = lastNonConfigurationInstance as? ScreenState
 
         heading = TextView(this).apply {
             id = R.id.screen_heading
@@ -41,14 +48,12 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(32), dp(24), dp(24))
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }
+        preparation = PreparationView(this)
         memory = MemoryView(
             context = this,
-            save = { body, draft ->
+            save = { body, reference, draft ->
                 perform(R.string.note_save_failed) {
-                    memoed.useStore { saveNote(body, id = draft) }
-                    hasSources = true
-                    renderTab()
-                    memory.noteSaved()
+                    finishNoteWrite(memoed.writeNote(body, reference, draft))
                 }
             },
             search = { query ->
@@ -60,17 +65,44 @@ class MainActivity : Activity() {
             openOriginal = { evidence ->
                 perform(R.string.original_unavailable) {
                     memory.clearOriginal()
-                    memory.showOriginal(memoed.useStore { openOriginalText(evidence) })
+                    memory.showOriginal(evidence, memoed.useStore { openOriginalText(evidence) })
+                }
+            },
+            prepare = { evidence ->
+                perform(R.string.prepare_failed) {
+                    preparation.show(memoed.useStore {
+                        prepare(evidence)
+                        preparations()
+                    })
+                    tabs.check(R.id.preparation_tab)
+                    renderTab()
+                }
+            },
+            correct = { evidence, body ->
+                perform(R.string.correction_failed) {
+                    val corrected = try {
+                        memoed.useStore { correct(evidence, body) }
+                        true
+                    } catch (_: AppServices.SavedSearchPending) {
+                        false
+                    }
+                    memory.clearResults()
+                    if (corrected) preparation.show(memoed.useStore { preparations() })
+                    else preparation.showUnavailable()
+                    renderTab()
+                    memory.showStatus(if (corrected) R.string.correction_saved else R.string.note_saved_search_pending)
                 }
             },
         )
+        retained?.draft?.let(memory::restore)
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(heading, MATCH_PARENT, WRAP_CONTENT)
             addView(memory, MATCH_PARENT, WRAP_CONTENT)
+            addView(preparation, MATCH_PARENT, WRAP_CONTENT)
         }
         val content = ScrollView(this).apply { addView(section, MATCH_PARENT, WRAP_CONTENT) }
-        val tabs = RadioGroup(this).apply {
+        tabs = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             addTab(R.id.memory_tab, R.string.memory_tab)
             addTab(R.id.preparation_tab, R.string.preparation_tab)
@@ -97,10 +129,38 @@ class MainActivity : Activity() {
             }
         }
         setContentView(layout)
-        perform(R.string.store_unavailable) {
-            hasSources = memoed.useStore { hasSavedSources() }
-            renderTab()
+        val resumedWrite = retained?.write
+        if (resumedWrite != null) {
+            perform(R.string.note_save_failed) { finishNoteWrite(resumedWrite) }
+        } else {
+            perform(R.string.store_unavailable) {
+                val (saved, items, unresolved) = memoed.useStore {
+                    Triple(hasSavedSources(), preparations(), unresolvedTextCaptures)
+                }
+                hasSources = saved
+                preparation.show(items)
+                renderTab()
+                if (unresolved > 0) memory.showStatus(R.string.note_recovery_pending)
+            }
         }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any = ScreenState(memory.draft(), noteWrite)
+
+    private suspend fun finishNoteWrite(write: Deferred<String>) {
+        noteWrite = write
+        val searchable = try {
+            write.await()
+            true
+        } catch (_: AppServices.SavedSearchPending) {
+            false
+        } finally {
+            noteWrite = null
+        }
+        hasSources = true
+        renderTab()
+        memory.noteSaved(searchable)
     }
 
     override fun onDestroy() {
@@ -110,8 +170,10 @@ class MainActivity : Activity() {
 
     private fun renderTab() {
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
+        preparation.visibility = if (showingPreparation) View.VISIBLE else View.GONE
         heading.setText(when {
-            showingPreparation -> R.string.preparation_empty
+            showingPreparation && preparation.hasItems == false -> R.string.preparation_empty
+            showingPreparation -> R.string.preparation_tab
             hasSources == false -> R.string.memory_empty
             else -> R.string.memory_tab
         })

@@ -8,6 +8,8 @@
     <string name="note_hint">메모 쓰기</string>
     <string name="save_note">메모 저장</string>
     <string name="note_saved">메모를 저장했어요.</string>
+    <string name="note_saved_search_pending">메모를 저장했어요. 검색 결과에 반영 중이에요.</string>
+    <string name="note_recovery_pending">아직 복구가 필요한 메모가 있어요.</string>
     <string name="note_save_failed">메모를 저장하지 못했어요. 내용을 확인한 후 다시 시도해 주세요.</string>
     <string name="store_unavailable">이 기기의 기억을 열지 못했어요.</string>
     <string name="search_failed">기억을 검색하지 못했어요. 다시 시도해 주세요.</string>
@@ -16,6 +18,18 @@
     <string name="search_truncated">최근 기억의 검색 결과예요.</string>
     <string name="open_original">원본 보기</string>
     <string name="original_unavailable">원본을 열 수 없어요.</string>
+    <string name="note_reference">읽은 자료에서 가져온 발췌문</string>
+    <string name="memory_reference">참고 자료</string>
+    <string name="memory_plan">계획</string>
+    <string name="memory_own_record">나의 기록</string>
+    <string name="prepare_memory">준비에 담기</string>
+    <string name="preparation_unavailable">준비를 열 수 없어요. Memoed를 다시 열어 주세요.</string>
+    <string name="prepare_failed">이 기억을 준비에 담지 못했어요.</string>
+    <string name="correct_memory">이 기억 정정하기</string>
+    <string name="correction_hint">정정 내용 쓰기</string>
+    <string name="save_correction">정정 저장</string>
+    <string name="correction_failed">정정을 저장하지 못했어요.</string>
+    <string name="correction_saved">정정을 저장했어요.</string>
     <plurals name="search_scope">
         <item quantity="other">기억 %d개를 검색했어요.</item>
     </plurals>

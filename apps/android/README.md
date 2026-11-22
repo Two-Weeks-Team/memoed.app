@@ -1,6 +1,6 @@
 # Memoed for Android
 
-The Android Views app opens Memories and Preparation in English and Korean. The Memories screen saves notes through the protected local Store, searches them through Rust Core, and opens the original text bound to a result. The selected tab is restored after activity and process recreation.
+The Android Views app opens Memories and Preparation in English and Korean. The Memories screen saves notes and reference excerpts through the protected local Store. It searches them through Rust Core, opens the original text bound to a result, and lets the user prepare or correct a selected memory. A correction preserves the original and invalidates preparation linked to the prior revision. The selected tab is restored after activity and process recreation.
 
 The release application ID is `co.twoweeks.memoedagent`. Android requires each segment of an application ID to start with a letter. The Kotlin namespace stays `co.twoweeks.memoed`. Debug installs as `co.twoweeks.memoedagent.debug`, separately from the UI preparation and Core proof apps. [Android application IDs](https://developer.android.com/build/configure-app-module#set_the_application_id)
 
@@ -21,7 +21,7 @@ The package task verifies the device JNI against the current Core inputs before 
 
 ## Instrumentation
 
-On an owned ARM64 Android test target, install the product Debug and Debug AndroidTest APKs. Run the navigation test with fresh product test data and the product journey test after it.
+On an owned ARM64 Android test target, install the product Debug and Debug AndroidTest APKs. Use synthetic data for the navigation and product journey tests.
 
 ```sh
 adb -s "$MEMOED_TEST_DEVICE" shell am instrument -w -r \

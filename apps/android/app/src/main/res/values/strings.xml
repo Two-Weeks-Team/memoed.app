@@ -9,6 +9,8 @@
     <string name="note_hint">Write a note</string>
     <string name="save_note">Save note</string>
     <string name="note_saved">Note saved.</string>
+    <string name="note_saved_search_pending">Note saved. Search is updating.</string>
+    <string name="note_recovery_pending">Some notes still need recovery.</string>
     <string name="note_save_failed">Couldn’t save the note. Check the text and try again.</string>
     <string name="store_unavailable">Your local memories couldn’t be opened.</string>
     <string name="search_failed">Couldn’t search your memories. Try again.</string>
@@ -17,6 +19,18 @@
     <string name="search_truncated">Only recent memories are included.</string>
     <string name="open_original">Open original</string>
     <string name="original_unavailable">The original is unavailable.</string>
+    <string name="note_reference">This is a reference excerpt</string>
+    <string name="memory_reference">Reference excerpt</string>
+    <string name="memory_plan">Plan</string>
+    <string name="memory_own_record">Your note</string>
+    <string name="prepare_memory">Add to preparation</string>
+    <string name="preparation_unavailable">Preparation is unavailable. Try opening Memoed again.</string>
+    <string name="prepare_failed">Couldn’t add this memory to preparation.</string>
+    <string name="correct_memory">Correct this memory</string>
+    <string name="correction_hint">Write a correction</string>
+    <string name="save_correction">Save correction</string>
+    <string name="correction_failed">Couldn’t save the correction.</string>
+    <string name="correction_saved">Correction saved.</string>
     <plurals name="search_scope">
         <item quantity="one">Searched %d memory</item>
         <item quantity="other">Searched %d memories</item>

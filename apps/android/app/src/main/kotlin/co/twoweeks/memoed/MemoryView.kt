@@ -1,10 +1,10 @@
 package co.twoweeks.memoed
 
 import android.content.Context
-import android.graphics.Rect
 import android.text.InputType
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -12,12 +12,19 @@ import java.util.UUID
 
 internal class MemoryView(
     context: Context,
-    save: (String, UUID) -> Unit,
+    save: (String, Boolean, UUID) -> Unit,
     search: (String) -> Unit,
     private val openOriginal: (AppServices.Evidence) -> Unit,
+    private val prepare: (AppServices.Evidence) -> Unit,
+    correct: (AppServices.Evidence, String) -> Unit,
 ) : LinearLayout(context) {
+    data class Draft(
+        val id: UUID, val body: String, val reference: Boolean,
+        val submission: Pair<String, Boolean>?, val query: String,
+    )
+
     private var noteId = UUID.randomUUID()
-    private var submittedNote: String? = null
+    private var submission: Pair<String, Boolean>? = null
     private val query = EditText(context).apply {
         id = R.id.memory_query
         setHint(R.string.search_memories)
@@ -37,14 +44,20 @@ internal class MemoryView(
         minLines = 2
         isSaveEnabled = false
     }
+    private val reference = CheckBox(context).apply {
+        id = R.id.note_reference
+        setText(R.string.note_reference)
+        isSaveEnabled = false
+    }
     private val saveButton = Button(context).apply {
         id = R.id.save_note
         setText(R.string.save_note)
         setOnClickListener {
             val body = note.text.toString()
-            if (body != submittedNote) noteId = UUID.randomUUID()
-            submittedNote = body
-            save(body, noteId)
+            val input = body to reference.isChecked
+            if (input != submission) noteId = UUID.randomUUID()
+            submission = input
+            save(body, input.second, noteId)
         }
     }
     private val status = TextView(context).apply {
@@ -54,24 +67,20 @@ internal class MemoryView(
         visibility = View.GONE
     }
     private val results = LinearLayout(context).apply { orientation = VERTICAL }
-    private val original = TextView(context).apply {
-        id = R.id.memory_original
-        textSize = 18f
-        setTextIsSelectable(true)
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        visibility = View.GONE
-    }
+    private val original = OriginalView(context, correct)
 
     init {
         orientation = VERTICAL
         val inset = (24 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, inset)
-        listOf(query, searchButton, note, saveButton, status, results, original).forEach(::addView)
+        listOf(query, searchButton, note, reference, saveButton, status, results, original).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
         query.isEnabled = !busy
         note.isEnabled = !busy
+        reference.isEnabled = !busy
+        original.setBusy(busy)
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
     }
@@ -81,10 +90,21 @@ internal class MemoryView(
         status.visibility = View.VISIBLE
     }
 
-    fun noteSaved() {
+    fun draft() = Draft(noteId, note.text.toString(), reference.isChecked, submission, query.text.toString())
+
+    fun restore(draft: Draft) {
+        noteId = draft.id
+        submission = draft.submission
+        reference.isChecked = draft.reference
+        note.setText(draft.body)
+        query.setText(draft.query)
+    }
+
+    fun noteSaved(searchable: Boolean) {
         note.text.clear()
-        submittedNote = null
-        showStatus(R.string.note_saved)
+        submission = null
+        reference.isChecked = false
+        showStatus(if (searchable) R.string.note_saved else R.string.note_saved_search_pending)
     }
 
     fun clearResults() {
@@ -92,10 +112,7 @@ internal class MemoryView(
         clearOriginal()
     }
 
-    fun clearOriginal() {
-        original.text = ""
-        original.visibility = View.GONE
-    }
+    fun clearOriginal() = original.clear()
 
     fun showResults(lookup: AppServices.Lookup) {
         if (lookup.cards.isEmpty()) {
@@ -106,6 +123,7 @@ internal class MemoryView(
         }
         if (lookup.truncated) status.append("\n" + context.getString(R.string.search_truncated))
         lookup.cards.forEachIndexed { index, evidence ->
+            results.addView(TextView(context).apply { setText(memoryPurposeLabel(evidence.purpose)) })
             results.addView(TextView(context).apply {
                 if (index == 0) id = R.id.memory_result
                 text = evidence.excerpt
@@ -116,14 +134,19 @@ internal class MemoryView(
                 setText(R.string.open_original)
                 setOnClickListener { openOriginal(evidence) }
             })
+            results.addView(Button(context).apply {
+                if (index == 0) id = R.id.prepare_memory
+                setText(R.string.prepare_memory)
+                setOnClickListener { prepare(evidence) }
+            })
         }
     }
 
-    fun showOriginal(text: String) {
-        original.text = text
-        original.visibility = View.VISIBLE
-        original.post {
-            original.requestRectangleOnScreen(Rect(0, 0, original.width, original.lineHeight))
-        }
-    }
+    fun showOriginal(evidence: AppServices.Evidence, text: String) = original.show(evidence, text)
+}
+
+internal fun memoryPurposeLabel(purpose: String): Int = when (purpose) {
+    "reference" -> R.string.memory_reference
+    "plan" -> R.string.memory_plan
+    else -> R.string.memory_own_record
 }

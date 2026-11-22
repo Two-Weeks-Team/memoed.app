@@ -41,27 +41,29 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         val language = config.locales[0].language
         runner.expectedLanguage?.let { assertEquals("App language", it, language) }
         runner.fontScale?.let { assertEquals("App font scale", it, config.fontScale, 0.01f) }
-        val korean = language == "ko"
-
         assertTrue("Launch opens Memories", memory.isChecked)
-        val emptyMemory = if (korean) "저장한 기억이 없어요" else "No memories yet"
+        val save = app.view<View>("save_note")
         val end = SystemClock.uptimeMillis() + 5_000
+        var ready = false
         do {
-            var ready = false
-            instrumentation.runOnMainSync { ready = heading.text.toString() == emptyMemory }
+            instrumentation.runOnMainSync { ready = save.isEnabled }
             if (ready) break
             SystemClock.sleep(25)
         } while (SystemClock.uptimeMillis() < end)
-        assertEquals(emptyMemory, heading.text.toString())
+        assertTrue("Store initialization completed", ready)
+        val initialHeading = heading.text.toString()
+        assertTrue(initialHeading == app.getString(R.string.memory_tab) || initialHeading == app.getString(R.string.memory_empty))
 
         instrumentation.runOnMainSync { preparation.performClick() }
         assertTrue(preparation.isChecked)
         assertFalse(memory.isChecked)
-        assertEquals(if (korean) "준비한 항목이 없어요" else "Nothing in preparation yet", heading.text.toString())
+        val preparedHeading = heading.text.toString()
+        assertTrue(preparedHeading == app.getString(R.string.preparation_tab) ||
+            preparedHeading == app.getString(R.string.preparation_empty))
 
         instrumentation.runOnMainSync { memory.performClick() }
         assertTrue(memory.isChecked)
         assertFalse(preparation.isChecked)
-        assertEquals(if (korean) "저장한 기억이 없어요" else "No memories yet", heading.text.toString())
+        assertEquals(initialHeading, heading.text.toString())
     }
 }

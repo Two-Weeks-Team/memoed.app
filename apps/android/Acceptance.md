@@ -35,4 +35,6 @@
 
 로컬 실행 도구는 Temurin 17.0.18+8, Rust 1.100.0, NDK r30 30.0.16248370, Gradle 9.9.1, AGP 9.5.1, Kotlin 2.4.21이다. 2026-11-22 공식 자료의 새 Gradle 패치는 9.9.2이며 작업은 기존 9.9.1 pin을 사용했다. Firebase BoM 35.2.0과 AI Logic 18.2.0을 조립했고, On-Device 16.0.0-beta08은 미리보기 의존성이다. [Gradle 릴리스](https://gradle.org/releases/) · [Kotlin 릴리스](https://kotlinlang.org/docs/releases.html) · [Rust 릴리스](https://blog.rust-lang.org/releases/) · [Firebase 릴리스](https://firebase.google.com/support/release-notes/android)
 
-Android 제품 프로세스 종료 후 동일 메모 재검색, 참고·미디어·마이크, 질문·준비·정정·공유, 오프라인 권위, TalkBack과 실제 백업·복원은 이 실행에서 미수행이다. SDK 연결은 빌드 수준이며 Galaxy S23 Ultra의 실제 Nano 추론 셀은 지원되지 않는다. 테스트 로그와 실패 원문은 `tmp/m2-02/product-*`에 보존한다.
+위 APK로 Galaxy와 전용 AVD에서 각각 제품을 강제 종료한 다음 새 프로세스로 시작해 직전에 저장한 메모를 찾고 원문을 비교했다. 한국어 입력기가 변환한 문자열을 원문으로 읽어 비교했다. 영어 입력을 그대로 기대했던 계측의 최초 실패도 보존했다.
+
+이후 인계 후보에서는 참고 발췌·준비·정정, Activity 재생성의 초안 유지, 중간 staging의 같은 run 복구, 기존 앱 프로세스의 누락 색인 재구축을 추가했다. 이 코드와 앞선 실기기 APK의 실행 범위는 [M2-02 인계 기록](../../docs/execution/v5.5/reports/M2-02.md)에 기록한다.
