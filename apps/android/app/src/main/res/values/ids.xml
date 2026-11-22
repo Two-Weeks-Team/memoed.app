@@ -2,4 +2,12 @@
     <item name="memory_tab" type="id" />
     <item name="preparation_tab" type="id" />
     <item name="screen_heading" type="id" />
+    <item name="memory_query" type="id" />
+    <item name="search_memories" type="id" />
+    <item name="note_input" type="id" />
+    <item name="save_note" type="id" />
+    <item name="memory_status" type="id" />
+    <item name="memory_result" type="id" />
+    <item name="open_original" type="id" />
+    <item name="memory_original" type="id" />
 </resources>

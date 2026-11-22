@@ -1,5 +1,7 @@
 # Android 첫 가치 수용
 
+## UI 준비 근거
+
 독립 UI 준비 기준은 `36d17827395692a75f92623c5cc4ba615c40923d`다. 임시 패키지 `co.twoweeks.memoed.uiprep`에서 검증한 결과를 기록한다. M2-02 제품 검증은 M2-01 정식 수용 후 진행한다. iOS 첫 가치와 실기기 검증 분모를 비교할 때 제품 source의 보고서를 사용한다. [iOS 기준](https://github.com/Two-Weeks-Team/memoed.app)
 
 | 과업 | 실행 분모 | 관측 상태 |
@@ -13,3 +15,24 @@
 | 동등성과 접근성 | 한국어/영어 · 큰 글씨/회전 · TalkBack · 키보드·포커스 · 실제 조작 수 | 탐색 준비에서 한국어 큰 글씨와 회전을 확인했다. 제품 전체 과업과 TalkBack은 미실행이다. |
 
 원문 UI·설치·재실행 로그는 이 준비 작업공간의 `tmp/m2-02/`에 있다.
+
+## 제품 메모 경로
+
+선행 수용 기준은 main `e356c9affd682ed5af533c9c918ce85520c0a8ac`이다. 제품 Debug 앱 `co.twoweeks.memoedagent.debug`에서 실제 화면으로 합성 메모를 저장하고, M1 보호 Store와 JNI를 통해 검색해 원문을 열었다. 같은 설치의 보호 Store를 닫고 다시 열어 검색하는 테스트와 원본 바이트 비교도 실행했다.
+
+| 관측 범위 | 결과 |
+|---|---|
+| Galaxy S23 Ultra · Android API 36 · ARM64 | 영어 글자 배율 1.0과 한국어 2.0에서 각각 탐색 1/1, 제품 메모 여정 3/3 |
+| 전용 AVD · Android API 36 · ARM64 | 같은 두 조건에서 각각 탐색 1/1, 제품 메모 여정 3/3 |
+| 앱 JVM 단위 테스트 | UTF-8 크기·제어 문자 검사 2/2 |
+| APK와 병합 매니페스트 | Debug와 서명 전 Release의 설치 ID, launcher, minSdk 26, targetSdk 37, ARM64 JNI SHA 일치, 예상 권한 및 Google Services 설정 부재를 확인했다. 제품 매니페스트에 M1 Store XML이 병합됐고 `allowBackup=false`다. |
+
+동일 APK의 SHA-256은 다음과 같다.
+
+- Debug `4c4cac795b0d57809e9c482d10a1a63a30fd695bbc5937c68c5397c64542a8c3`
+- Debug AndroidTest `0cf102ef7f3e36af738092cef2ee26c80a01688ccd58636e26db13fb7bff79b0`
+- Release(unsigned) `7bdc645c1c3b6ba2a785e361d3936ebc88a8dc60c919ffacd118af61e8e6fa7a`
+
+로컬 실행 도구는 Temurin 17.0.18+8, Rust 1.100.0, NDK r30 30.0.16248370, Gradle 9.9.1, AGP 9.5.1, Kotlin 2.4.21이다. 2026-11-22 공식 자료의 새 Gradle 패치는 9.9.2이며 작업은 기존 9.9.1 pin을 사용했다. Firebase BoM 35.2.0과 AI Logic 18.2.0을 조립했고, On-Device 16.0.0-beta08은 미리보기 의존성이다. [Gradle 릴리스](https://gradle.org/releases/) · [Kotlin 릴리스](https://kotlinlang.org/docs/releases.html) · [Rust 릴리스](https://blog.rust-lang.org/releases/) · [Firebase 릴리스](https://firebase.google.com/support/release-notes/android)
+
+Android 제품 프로세스 종료 후 동일 메모 재검색, 참고·미디어·마이크, 질문·준비·정정·공유, 오프라인 권위, TalkBack과 실제 백업·복원은 이 실행에서 미수행이다. SDK 연결은 빌드 수준이며 Galaxy S23 Ultra의 실제 Nano 추론 셀은 지원되지 않는다. 테스트 로그와 실패 원문은 `tmp/m2-02/product-*`에 보존한다.

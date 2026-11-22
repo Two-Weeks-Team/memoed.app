@@ -3,4 +3,20 @@
     <string name="preparation_tab">준비</string>
     <string name="memory_empty">저장한 기억이 없어요</string>
     <string name="preparation_empty">준비한 항목이 없어요</string>
+    <string name="search_memories">기억 검색</string>
+    <string name="search_button">검색</string>
+    <string name="note_hint">메모 쓰기</string>
+    <string name="save_note">메모 저장</string>
+    <string name="note_saved">메모를 저장했어요.</string>
+    <string name="note_save_failed">메모를 저장하지 못했어요. 내용을 확인한 후 다시 시도해 주세요.</string>
+    <string name="store_unavailable">이 기기의 기억을 열지 못했어요.</string>
+    <string name="search_failed">기억을 검색하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="search_empty">일치하는 기억이 없어요.</string>
+    <string name="search_missing_text">일치하는 텍스트가 없어요. 아직 분석이 필요한 기억이 있어요.</string>
+    <string name="search_truncated">최근 기억의 검색 결과예요.</string>
+    <string name="open_original">원본 보기</string>
+    <string name="original_unavailable">원본을 열 수 없어요.</string>
+    <plurals name="search_scope">
+        <item quantity="other">기억 %d개를 검색했어요.</item>
+    </plurals>
 </resources>

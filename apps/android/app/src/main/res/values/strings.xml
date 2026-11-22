@@ -4,4 +4,21 @@
     <string name="preparation_tab">Preparation</string>
     <string name="memory_empty">No memories yet</string>
     <string name="preparation_empty">Nothing in preparation yet</string>
+    <string name="search_memories">Search your memories</string>
+    <string name="search_button">Search</string>
+    <string name="note_hint">Write a note</string>
+    <string name="save_note">Save note</string>
+    <string name="note_saved">Note saved.</string>
+    <string name="note_save_failed">Couldn’t save the note. Check the text and try again.</string>
+    <string name="store_unavailable">Your local memories couldn’t be opened.</string>
+    <string name="search_failed">Couldn’t search your memories. Try again.</string>
+    <string name="search_empty">No matching memories.</string>
+    <string name="search_missing_text">No matching text. Some memories still need analysis.</string>
+    <string name="search_truncated">Only recent memories are included.</string>
+    <string name="open_original">Open original</string>
+    <string name="original_unavailable">The original is unavailable.</string>
+    <plurals name="search_scope">
+        <item quantity="one">Searched %d memory</item>
+        <item quantity="other">Searched %d memories</item>
+    </plurals>
 </resources>

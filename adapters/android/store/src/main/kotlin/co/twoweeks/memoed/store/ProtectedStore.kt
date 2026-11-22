@@ -552,6 +552,30 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
+    data class LocalSourceWindow(val ids: List<String>, val generation: Long, val hasMore: Boolean)
+
+    /** Recent personal sources, including originals that have not been analyzed. */
+    fun localSourceWindow(): LocalSourceWindow = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        val recent = db.rawQuery("SELECT id FROM records WHERE kind='source'", null).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    val entry = sourceMetadataLocked(id) ?: continue
+                    val source = entry.value
+                    if (entry.row.getLong("generation") != generation || tombstoneLocked(id) != null) continue
+                    if (source.getBoolean("isSample") || source.getString("origin") == "shared") continue
+                    val status = source.getString("status")
+                    if (status == "active" || status == "origin_missing") {
+                        add(id to source.getLong("recordedAtMs"))
+                    }
+                }
+            }
+        }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
+        LocalSourceWindow(recent.take(128).map { it.first }, generation, recent.size > 128)
+    }
+
     internal fun <T> withSearchSnapshot(
         scope: List<String>, evaluate: (List<JSONObject>, List<JSONObject>, Long) -> T
     ): T = transaction {

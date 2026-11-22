@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.app.Activity
 import android.content.Intent
+import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.View
 import android.widget.RadioButton
@@ -43,7 +44,15 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         val korean = language == "ko"
 
         assertTrue("Launch opens Memories", memory.isChecked)
-        assertEquals(if (korean) "저장한 기억이 없어요" else "No memories yet", heading.text.toString())
+        val emptyMemory = if (korean) "저장한 기억이 없어요" else "No memories yet"
+        val end = SystemClock.uptimeMillis() + 5_000
+        do {
+            var ready = false
+            instrumentation.runOnMainSync { ready = heading.text.toString() == emptyMemory }
+            if (ready) break
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        assertEquals(emptyMemory, heading.text.toString())
 
         instrumentation.runOnMainSync { preparation.performClick() }
         assertTrue(preparation.isChecked)

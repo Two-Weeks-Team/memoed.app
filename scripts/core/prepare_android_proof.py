@@ -5,8 +5,11 @@
                       host JVM so app unit tests can drive the actual byte JNI ABI.
   device-inputs      Capture exact Core/NDK inputs before the target compilation.
   device-manifest    Verify unchanged inputs and bind the built device JNI hash.
+  verify-device-jni   Require the arm64 device library to match the current Core source.
   verify-apk <apk>    Check the packaged APK is credential-free, carries the copied JNI
                       library unchanged and requests no privacy-sensitive permission.
+  verify-product-apk <apk> <debug|release>
+                      Verify the product package, launcher, SDK levels and JNI.
 
 No device, emulator, ADB, account or network service is touched.
 """
@@ -36,7 +39,6 @@ GOOGLE_SERVICES_RESOURCES = re.compile(r'string/(google_app_id|google_api_key|go
 ALLOWED_MERGED_PERMISSIONS = {
     'android.permission.ACCESS_NETWORK_STATE',
     'com.google.android.apps.aicore.service.BIND_SERVICE',
-    'dev.memoed.coreproof.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION',
 }
 SENSITIVE_PERMISSIONS = re.compile(
     r'RECORD_AUDIO|CAMERA|ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION|READ_(CONTACTS|CALENDAR|SMS|CALL_LOG|PHONE_STATE|'
@@ -129,7 +131,11 @@ def aapt2() -> Path:
     return tool
 
 
-def verify_apk(apk: Path) -> dict:
+def verify_apk(apk: Path, product_variant: str | None = None) -> dict:
+    application_id = 'dev.memoed.coreproof'
+    if product_variant is not None:
+        application_id = 'co.twoweeks.memoedagent' + ('.debug' if product_variant == 'debug' else '')
+    allowed = ALLOWED_MERGED_PERMISSIONS | {application_id + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'}
     findings, entries = [], []
     with zipfile.ZipFile(apk) as z:
         for info in z.infolist():
@@ -147,7 +153,7 @@ def verify_apk(apk: Path) -> dict:
     permissions = sorted(set(re.findall(r"uses-permission: name='([^']+)'", badging)))
     package = re.search(r"package: name='([^']+)'", badging)
     sensitive = [p for p in permissions if SENSITIVE_PERMISSIONS.search(p)]
-    unexpected = [p for p in permissions if p != 'android.permission.INTERNET' and p not in ALLOWED_MERGED_PERMISSIONS]
+    unexpected = [p for p in permissions if p != 'android.permission.INTERNET' and p not in allowed]
     resources = subprocess.run([str(aapt2()), 'dump', 'resources', str(apk)], capture_output=True, text=True, check=True).stdout
     for name in sorted(set(GOOGLE_SERVICES_RESOURCES.findall(resources))):
         findings.append({'entry': 'resources.arsc', 'kind': 'google_services_string_resource', 'name': name})
@@ -155,18 +161,25 @@ def verify_apk(apk: Path) -> dict:
         'apk': str(apk.relative_to(ROOT)) if apk.is_relative_to(ROOT) else apk.name,
         'apkSha256': sha256(apk), 'applicationId': package.group(1) if package else None,
         'permissions': permissions, 'sensitivePermissions': sensitive, 'unexpectedPermissions': unexpected,
-        'mergedSdkPermissionsAllowed': sorted(ALLOWED_MERGED_PERMISSIONS & set(permissions)),
+        'mergedSdkPermissionsAllowed': sorted(allowed & set(permissions)),
         'credentialFindings': findings,
         'jniEntries': packaged, 'deviceJniSource': str(DEVICE_JNI.relative_to(ROOT)), 'deviceJniSourceSha256': source_sha,
         'jniMatchesSource': list(packaged) == ['lib/arm64-v8a/libmemoed_jni.so'] and set(packaged.values()) == {source_sha},
         'deviceJniBoundToCurrentSources': device_jni_binding(),
         'nativeAbis': sorted({e.split('/')[1] for e in entries if e.startswith('lib/') and e.count('/') >= 2}),
     }
-    report['pass'] = (report['applicationId'] == 'dev.memoed.coreproof' and not findings and not sensitive and not unexpected
+    report['pass'] = (report['applicationId'] == application_id and not findings and not sensitive and not unexpected
                       and 'android.permission.INTERNET' in permissions and report['jniMatchesSource']
                       and report['deviceJniBoundToCurrentSources'])
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f'verify-{apk.stem}.json').write_text(json.dumps(report, indent=2) + '\n')
+    report_name = f'verify-{apk.stem}.json'
+    if product_variant is not None:
+        report['variant'] = product_variant
+        report['launcher'] = "launchable-activity: name='co.twoweeks.memoed.MainActivity'" in badging
+        report['sdkLevels'] = all(level in badging.splitlines() for level in ["minSdkVersion:'26'", "targetSdkVersion:'37'"])
+        report['pass'] = report['pass'] and report['launcher'] and report['sdkLevels'] and report['nativeAbis'] == ['arm64-v8a']
+        report_name = f'verify-product-{product_variant}.json'
+    (OUT / report_name).write_text(json.dumps(report, indent=2) + '\n')
     return report
 
 
@@ -177,8 +190,14 @@ def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == 'host-jni':
         print(json.dumps(host_jni(), indent=2))
         return 0
-    if len(sys.argv) == 3 and sys.argv[1] == 'verify-apk':
-        report = verify_apk(Path(sys.argv[2]).resolve())
+    if sys.argv[1:] == ['verify-device-jni']:
+        if not device_jni_binding():
+            sys.exit('Android JNI is missing or stale. Run scripts/core/build_android.sh with the pinned NDK.')
+        return 0
+    proof_apk = len(sys.argv) == 3 and sys.argv[1] == 'verify-apk'
+    product_apk = len(sys.argv) == 4 and sys.argv[1] == 'verify-product-apk' and sys.argv[3] in ('debug', 'release')
+    if proof_apk or product_apk:
+        report = verify_apk(Path(sys.argv[2]).resolve(), sys.argv[3] if product_apk else None)
         print(json.dumps(report, indent=2))
         return 0 if report['pass'] else 1
     print(__doc__)

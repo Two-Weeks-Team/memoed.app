@@ -1,4 +1,4 @@
-"""Verify actual AGP merged proof policies and the separate Store backup rules.
+"""Verify actual AGP merged app policies and the separate Store backup rules.
 
 Build configuration evidence only: this does not execute OS backup/restore.
 """
@@ -15,14 +15,18 @@ ANDROID = '{http://schemas.android.com/apk/res/android}'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--variant', action='append', choices=['debug', 'release'])
+    parser.add_argument('--app', choices=['proof', 'product'], default='proof')
     args = parser.parse_args()
+    app_path = 'adapters/android/proof/app' if args.app == 'proof' else 'apps/android/app'
+    backup = ('false', '@xml/data_extraction_rules') if args.app == 'proof' else (
+        '@xml/memoed_store_backup_rules', '@xml/memoed_store_data_extraction_rules')
     hashes = {}
     for variant in args.variant or ['debug', 'release']:
-        name = 'adapters/android/proof/app/build/intermediates/merged_manifest/' + variant + '/process' + variant.capitalize() + 'MainManifest/AndroidManifest.xml'
+        name = app_path + '/build/intermediates/merged_manifest/' + variant + '/process' + variant.capitalize() + 'MainManifest/AndroidManifest.xml'
         path = ROOT / name
         app = ET.parse(path).getroot().find('application')
         assert app is not None
-        for key, expected in [('allowBackup', 'false'), ('fullBackupContent', 'false'), ('dataExtractionRules', '@xml/data_extraction_rules')]:
+        for key, expected in [('allowBackup', 'false'), ('fullBackupContent', backup[0]), ('dataExtractionRules', backup[1])]:
             assert app.get(ANDROID + key) == expected, (variant, key, app.get(ANDROID + key))
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     rules = ET.parse(ROOT / 'adapters/android/proof/app/src/main/res/xml/data_extraction_rules.xml').getroot()
@@ -40,7 +44,21 @@ def main():
             excluded = {(node.get('domain'), node.get('path')) for node in section.findall('exclude')}
             assert {('file', p) for p in paths}.issubset(excluded)
             assert not any(domain == 'file' and path in {'.', 'MemoedStore', 'MemoedStore/', 'MemoedStore/Media', 'MemoedStore/Media/'} for domain, path in excluded)
-    print(json.dumps(dict(proofVariants=args.variant or ['debug', 'release'], proofBackup='disabled', storeCanonicalBackup='permitted; cache and nonce in noBackupFilesDir, sidecars excluded', mergedManifestSha256=hashes, scope='AGP merged manifest and XML only; OS backup/restore NOT_RUN')))
+    variants = args.variant or ['debug', 'release']
+    scope = 'AGP merged manifest and XML only; OS backup/restore NOT_RUN'
+    if args.app == 'proof':
+        report = dict(
+            proofVariants=variants, proofBackup='disabled',
+            storeCanonicalBackup='permitted; cache and nonce in noBackupFilesDir, sidecars excluded',
+            mergedManifestSha256=hashes, scope=scope,
+        )
+    else:
+        report = dict(
+            app=args.app, variants=variants, allowBackup=False, backupResources=backup,
+            storeRules='cache and nonce in noBackupFilesDir, sidecars excluded',
+            mergedManifestSha256=hashes, scope=scope,
+        )
+    print(json.dumps(report))
 
 
 if __name__ == '__main__':

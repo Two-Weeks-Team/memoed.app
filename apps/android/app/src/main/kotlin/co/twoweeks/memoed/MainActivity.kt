@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -12,31 +13,71 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
+    private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var memory: MemoryView
+    private lateinit var heading: TextView
+    private var showingPreparation = false
+    private var hasSources: Boolean? = null
+    private var busy = false
+    private val memoed get() = application as MemoedApplication
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val navigation = getPreferences(MODE_PRIVATE)
         val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
 
-        val heading = TextView(this).apply {
+        heading = TextView(this).apply {
             id = R.id.screen_heading
             textSize = 28f
             setPadding(dp(24), dp(32), dp(24), dp(24))
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }
-        val content = ScrollView(this).apply { addView(heading, MATCH_PARENT, WRAP_CONTENT) }
+        memory = MemoryView(
+            context = this,
+            save = { body, draft ->
+                perform(R.string.note_save_failed) {
+                    memoed.useStore { saveNote(body, id = draft) }
+                    hasSources = true
+                    renderTab()
+                    memory.noteSaved()
+                }
+            },
+            search = { query ->
+                perform(R.string.search_failed) {
+                    memory.clearResults()
+                    memory.showResults(memoed.useStore { search(query) })
+                }
+            },
+            openOriginal = { evidence ->
+                perform(R.string.original_unavailable) {
+                    memory.clearOriginal()
+                    memory.showOriginal(memoed.useStore { openOriginalText(evidence) })
+                }
+            },
+        )
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(heading, MATCH_PARENT, WRAP_CONTENT)
+            addView(memory, MATCH_PARENT, WRAP_CONTENT)
+        }
+        val content = ScrollView(this).apply { addView(section, MATCH_PARENT, WRAP_CONTENT) }
         val tabs = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             addTab(R.id.memory_tab, R.string.memory_tab)
             addTab(R.id.preparation_tab, R.string.preparation_tab)
             setOnCheckedChangeListener { _, tab ->
-                val showingPreparation = tab == R.id.preparation_tab
+                showingPreparation = tab == R.id.preparation_tab
                 navigation.edit().putBoolean(SELECTED_PREPARATION, showingPreparation).apply()
-                heading.setText(
-                    if (showingPreparation) R.string.preparation_empty else R.string.memory_empty
-                )
+                renderTab()
             }
             check(if (savedTab) R.id.preparation_tab else R.id.memory_tab)
         }
@@ -56,6 +97,42 @@ class MainActivity : Activity() {
             }
         }
         setContentView(layout)
+        perform(R.string.store_unavailable) {
+            hasSources = memoed.useStore { hasSavedSources() }
+            renderTab()
+        }
+    }
+
+    override fun onDestroy() {
+        screenScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun renderTab() {
+        memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
+        heading.setText(when {
+            showingPreparation -> R.string.preparation_empty
+            hasSources == false -> R.string.memory_empty
+            else -> R.string.memory_tab
+        })
+    }
+
+    private fun perform(failureMessage: Int, action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        memory.setBusy(true)
+        screenScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                memory.showStatus(failureMessage)
+            } finally {
+                busy = false
+                memory.setBusy(false)
+            }
+        }
     }
 
     private fun RadioGroup.addTab(viewId: Int, label: Int) {
