@@ -269,6 +269,24 @@ struct FirstValueTests {
         try await app.close()
     }
 
+    @Test func searchScopeSelectsOriginalsBeforeRanking() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let services = try AppServices(root: directory)
+        let mine = try await services.saveNote("Harbor at first light")
+        let reading = try await services.saveNote("Harbor timetable", purpose: .reference)
+
+        let all = try await services.search("Harbor")
+        let personal = try await services.search("Harbor", scope: .mine)
+        let saved = try await services.search("Harbor", scope: .saved)
+        #expect(Set(all.cards.map(\.id)) == [mine, reading])
+        #expect(personal.checked == 1 && personal.cards.map(\.id) == [mine])
+        #expect(saved.checked == 1 && saved.cards.map(\.id) == [reading])
+        let card = try #require(saved.cards.first)
+        #expect(try await services.openOriginalText(card) == "Harbor")
+        try await services.close()
+    }
+
     @Test func testFirstValueJourneyPersistsAfterRelaunch() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
@@ -447,11 +465,42 @@ struct FirstValueTests {
         let reopened = try AppServices(root: root)
         let remaining = try await reopened.preparations()
         #expect(remaining.map(\.sourceID) == [secondID])
+        let preparedOriginal = try #require(remaining.first).record
+        #expect(try await reopened.original(preparedOriginal) == Data("숲길 안전 안내".utf8))
         let library = try await reopened.library()
         for (id, original) in [(firstID, "등대 주차 안내"), (secondID, "숲길 안전 안내")] {
             let record = try #require(library.entries.first { $0.id == id })
             #expect(try await reopened.original(record) == Data(original.utf8))
         }
+        try await reopened.close()
+    }
+
+    @Test func testNamedPlansReopenWithOnlyCurrentSourceSelections() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try AppServices(root: root)
+        let firstID = try await app.saveNote("파란 노트의 파도 소리")
+        let secondID = try await app.saveNote("강문 카페 예약", purpose: .reference)
+        let library = try await app.library()
+        let first = try #require(library.entries.first { $0.id == firstID })
+        let second = try #require(library.entries.first { $0.id == secondID })
+        let id = UUID()
+        try await app.createPlan(id: id, title: "토요일 바다", goal: "해 뜨기 전에 도착", records: [first])
+        try await app.addSources([second], toPlanID: id.uuidString)
+        try await app.addSources([second], toPlanID: id.uuidString)
+        let firstPlan = try #require(try await app.plans().first)
+        #expect(Set(firstPlan.records.map(\.id)) == [firstID, secondID] && firstPlan.records.count == 2)
+        let evidence = try #require(try await app.search("파도").cards.first)
+        try await app.correct(evidence, body: "파도 소리는 오후에 녹음했다")
+        await #expect(throws: (any Error).self) { try await app.addSources([first], toPlanID: id.uuidString) }
+        try await app.close()
+
+        let reopened = try AppServices(root: root)
+        let plan = try #require(try await reopened.presentation().plans.first)
+        #expect(plan.id == id.uuidString && plan.title == "토요일 바다" && plan.goal == "해 뜨기 전에 도착")
+        #expect(plan.records.map(\.id) == [secondID] && plan.needsReviewCount == 1)
+        let selected = try #require(plan.records.first)
+        #expect(try await reopened.original(selected) == Data("강문 카페 예약".utf8))
         try await reopened.close()
     }
 
@@ -821,6 +870,39 @@ struct FirstValueTests {
         try await reopened.close()
     }
 
+    @Test @MainActor func testCameraRequestsOnlyThePermissionNeededForThisAction() async throws {
+        var micRequests = 0
+        var platform = CaptureMediaEnvironment(
+            isCameraAvailable: { _ in true }, cameraAuthorizationStatus: { .authorized },
+            requestCameraAccess: { false }, hasMicrophoneHardware: { true },
+            microphoneAuthorizationStatus: { .notDetermined }, requestMicrophoneAccess: { micRequests += 1; return false }
+        )
+        #expect(try await platform.resolveCameraEntry(for: .photo) == .presentCamera(.photo))
+        #expect(micRequests == 0)
+        #expect(try await platform.resolveCameraEntry(for: .video) == .recovery(.microphoneDeniedForVideo))
+        #expect(micRequests == 1)
+        platform.cameraAuthorizationStatus = { .denied }
+        #expect(try await platform.resolveCameraEntry(for: .photo) == .recovery(.cameraDenied(.photo)))
+        platform.isCameraAvailable = { _ in false }
+        #expect(try await platform.resolveCameraEntry(for: .video) == .recovery(.cameraUnavailable(.video)))
+        #expect(micRequests == 1)
+    }
+
+    @Test @MainActor func testCameraFileKeepsOriginalBytesAndRejectsOversizeEvenWithPreviewPixels() throws {
+        let size = CGSize(width: 12, height: 8)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in }
+        var file = try #require(image.pngData())
+        file.append(Data(repeating: 0, count: 32_768))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try file.write(to: url)
+        let selection = try CaptureCoordinator.prepareCapturedPhoto(image: image, imageURL: url, maxBytes: file.count)
+        #expect(selection.bytes == file && selection.isCameraCapture)
+        #expect(throws: CaptureCoordinator.CaptureError.tooLarge) {
+            try CaptureCoordinator.prepareCapturedPhoto(image: image, imageURL: url, maxBytes: 8_192)
+        }
+    }
+
     @Test @MainActor func testPhotoImportKeepsSelectedBytes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-photo-test-" + UUID().uuidString)
@@ -838,6 +920,15 @@ struct FirstValueTests {
         #expect(row.id == id && row.kind == .photo && row.body == nil)
         #expect(try await app.original(row) == fixture)
         #expect(try await app.search("gray").withoutText == 1)
+        #expect(!row.isOwnCapture)
+        let cameraID = try await app.saveMedia(fixture, kind: .photo, cameraCapture: true)
+        let captured = try #require(try await app.library().entries.first { $0.id == cameraID })
+        #expect(captured.isOwnCapture && captured.body == nil)
+        #expect(try await app.original(captured) == fixture)
+        try await app.prepare(captured)
+        let prepared = try #require(try await app.preparations().first)
+        #expect(prepared.sourceID == cameraID && prepared.record.kind == .photo && prepared.excerpt.isEmpty)
+        #expect(try await app.original(prepared.record) == fixture)
         try await app.close()
     }
 

@@ -23,6 +23,14 @@
 		D696A75A688C070F7965298E /* MemoedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */; };
 		D9CB1D1DE498DA7AF9C735F4 /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02902081FBA06F1CFC2FC59E /* MemoryView.swift */; };
 		F08141EBF39AC4B6DCF1F173 /* MemoedStore in Frameworks */ = {isa = PBXBuildFile; productRef = BC21ABC6916A98627B47509A /* MemoedStore */; };
+		4276538A19FAD1EAFB8264C5 /* CaptureHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7AA77EE70499F8388E621BA /* CaptureHomeView.swift */; };
+		3CFC93DB64D27561304FE900 /* CaptureMediaPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6F0F62952DF334C8815AE4 /* CaptureMediaPresenter.swift */; };
+		6D48DEF34D25A409CB3F0528 /* MemoryFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28690F9180C9A1FE17E6502A /* MemoryFeedView.swift */; };
+		D52352B7E220696A7D00D865 /* MemoedStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 935DD790829BFB737E630686 /* MemoedStyle.swift */; };
+		94EA22518F7826C63D07833E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 907AE1E2A4CB32EA9CD52ED1 /* Assets.xcassets */; };
+		A0CA0F950118644EFC439AD7 /* NanumMyeongjo-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 6FE1DEEA6E6FD8111F327BA5 /* NanumMyeongjo-Regular.ttf */; };
+		B937A95BB24A8AAFEF7F86D1 /* OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = A21F33AFEB3CCC5B8D3A61A9 /* OFL.txt */; };
+		3F7DAEA003D8803FC3BE04DD /* PreparationLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C7065D03C55B3D9035D8238 /* PreparationLibrary.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -63,6 +71,14 @@
 		E082B1863CEBB8B0AF507D72 /* Memoed.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Memoed.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstValueTests.swift; sourceTree = "<group>"; };
 		EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoedApp.swift; sourceTree = "<group>"; };
+		F7AA77EE70499F8388E621BA /* CaptureHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CaptureHomeView.swift"; sourceTree = "<group>"; };
+		7D6F0F62952DF334C8815AE4 /* CaptureMediaPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CaptureMediaPresenter.swift"; sourceTree = "<group>"; };
+		28690F9180C9A1FE17E6502A /* MemoryFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MemoryFeedView.swift"; sourceTree = "<group>"; };
+		935DD790829BFB737E630686 /* MemoedStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MemoedStyle.swift"; sourceTree = "<group>"; };
+		907AE1E2A4CB32EA9CD52ED1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
+		6FE1DEEA6E6FD8111F327BA5 /* NanumMyeongjo-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Fonts/NanumMyeongjo-Regular.ttf"; sourceTree = "<group>"; };
+		A21F33AFEB3CCC5B8D3A61A9 /* OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Fonts/OFL.txt"; sourceTree = "<group>"; };
+		9C7065D03C55B3D9035D8238 /* PreparationLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PreparationLibrary.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -93,6 +109,14 @@
 		3C1CDD0BE679A6D4BFA9615A /* Memoed */ = {
 			isa = PBXGroup;
 			children = (
+				F7AA77EE70499F8388E621BA /* CaptureHomeView.swift */,
+				7D6F0F62952DF334C8815AE4 /* CaptureMediaPresenter.swift */,
+				28690F9180C9A1FE17E6502A /* MemoryFeedView.swift */,
+				935DD790829BFB737E630686 /* MemoedStyle.swift */,
+				907AE1E2A4CB32EA9CD52ED1 /* Assets.xcassets */,
+				6FE1DEEA6E6FD8111F327BA5 /* NanumMyeongjo-Regular.ttf */,
+				A21F33AFEB3CCC5B8D3A61A9 /* OFL.txt */,
+				9C7065D03C55B3D9035D8238 /* PreparationLibrary.swift */,
 				A7675947594BB201891EE0FB /* AppServices.swift */,
 				D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */,
 				8AC924E8528B73A93F6945D5 /* CorrectionView.swift */,
@@ -258,6 +282,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				381594548877F81562EBCC87 /* InfoPlist.strings in Resources */,
+				94EA22518F7826C63D07833E /* Assets.xcassets in Resources */,
+				A0CA0F950118644EFC439AD7 /* NanumMyeongjo-Regular.ttf in Resources */,
+				B937A95BB24A8AAFEF7F86D1 /* OFL.txt in Resources */,
 				D2BAC0020D33660B1DD95D1A /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -277,6 +304,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4276538A19FAD1EAFB8264C5 /* CaptureHomeView.swift in Sources */,
+				3CFC93DB64D27561304FE900 /* CaptureMediaPresenter.swift in Sources */,
+				6D48DEF34D25A409CB3F0528 /* MemoryFeedView.swift in Sources */,
+				D52352B7E220696A7D00D865 /* MemoedStyle.swift in Sources */,
+				3F7DAEA003D8803FC3BE04DD /* PreparationLibrary.swift in Sources */,
 				A6C7F7864136939328942610 /* AppServices.swift in Sources */,
 				C2FDAD52ED9CDC5A2CF3103A /* CaptureCoordinator.swift in Sources */,
 				1E7E5498EE4230C9DD72B03C /* CorrectionView.swift in Sources */,
