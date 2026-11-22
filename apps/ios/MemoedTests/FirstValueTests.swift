@@ -41,6 +41,126 @@ struct FirstValueTests {
         try await reopened.close()
     }
 
+    @Test func testShareApprovesOnlyThePreviewedUTF8Excerpt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let outsideExcerpt = "SYNTHETIC-OUTSIDE-PREVIEW"
+        let original = "Lighthouse cafe\u{301} 등대 🧭 " + String(repeating: "바다 ", count: 140) + outsideExcerpt
+        let sourceID = try await app.saveNote(original)
+        let lookup = try await app.search("lighthouse")
+        let evidence = try #require(lookup.cards.first)
+        let preview = try await app.previewShare(evidence)
+        #expect(Data(preview.text.utf8) == Data(evidence.excerpt.utf8))
+        #expect(preview.text.hasPrefix("Lighthouse cafe\u{301} 등대 🧭 "))
+        #expect(preview.text.utf8.count <= 512)
+        #expect(!preview.text.contains(outsideExcerpt))
+
+        let approved = try await app.approveShare(preview)
+        #expect(approved.activityItems.map { Data($0.utf8) } == [Data(preview.text.utf8)])
+        let library = try await app.library()
+        let record = try #require(library.entries.first { $0.id == sourceID })
+        #expect(try await app.original(record) == Data(original.utf8))
+        try await app.close()
+    }
+
+    @Test func testRevisionChangeRequiresANewSharePreview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        _ = try await app.saveNote("Harbor opens at noon")
+        let initial = try await app.search("harbor")
+        let evidence = try #require(initial.cards.first)
+        let preview = try await app.previewShare(evidence)
+        try await app.correct(evidence, body: "Harbor opens in the evening")
+
+        await #expect(throws: AppServices.Error.staleEvidence) { try await app.approveShare(preview) }
+        let updated = try await app.search("harbor")
+        let current = try #require(updated.cards.first)
+        let currentPreview = try await app.previewShare(current)
+        #expect(try await app.approveShare(currentPreview).activityItems == ["Harbor opens in the evening"])
+        try await app.close()
+    }
+
+    @Test func testShareWaitsForProtectedStoreRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let id = try await app.saveNote("Recovery lighthouse")
+        let lookup = try await app.search("lighthouse")
+        let evidence = try #require(lookup.cards.first)
+        let preview = try await app.previewShare(evidence)
+
+        let writer = try ProtectedStore(root: root, ownerID: "device-local")
+        defer { try? writer.close() }
+        let authority = try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": writer.ownerID, "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ])
+        let media = root.appendingPathComponent("Media", isDirectory: true)
+        let parked = root.appendingPathComponent("ParkedMedia", isDirectory: true)
+        try files.moveItem(at: media, to: parked)
+        #expect(throws: CocoaError.self) { try writer.recover(authority: authority) }
+        #expect(try writer.source(id) != nil)
+        await #expect(throws: StoreError.notReady) { try await app.previewShare(evidence) }
+        await #expect(throws: StoreError.notReady) { try await app.approveShare(preview) }
+
+        try files.moveItem(at: parked, to: media)
+        try writer.recover(authority: authority)
+        #expect(try await app.approveShare(preview).activityItems == ["Recovery lighthouse"])
+        try await app.close()
+    }
+
+    @Test func testShareDoesNotRequireTheOriginalFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = try AppServices(root: root)
+        let writer = try ProtectedStore(root: root, ownerID: "device-local")
+        defer { try? writer.close() }
+        try writer.recover(authority: JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": writer.ownerID, "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ]))
+        let id = UUID().uuidString
+        let body = "Synthetic lighthouse with a missing original"
+        let digest = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+        let source: [String: Any] = [
+            "schemaVersion": 1, "id": id, "ownerId": writer.ownerID, "kind": "note",
+            "origin": "own_capture", "isSample": false, "status": "origin_missing", "uploadStatus": "pending",
+            "rowRevision": 1, "contentRevision": 1, "sourceEpoch": 1, "firstObservedAtMs": 10, "recordedAtMs": 10,
+            "original": ["sha256": digest, "bytes": body.utf8.count, "availability": "missing"],
+            "content": [
+                "schemaVersion": 1, "contentRevision": 1, "purpose": "own_record", "originalSha256": digest,
+                "body": body, "method": "original_text", "methodVersion": "utf8-v1",
+                "anchor": ["kind": "text", "startByte": 0, "endByte": body.utf8.count],
+            ],
+        ]
+        let run = UUID().uuidString
+        let generation = try writer.generation()
+        let clock: @Sendable () -> UInt64 = { 25 }
+        let runtime = MemoedRuntime(core: MemoedNative.process,
+            ports: MemoedSourceStorePorts(store: writer, sourceID: id, generation: generation, missingSourceEpoch: 1,
+                                         clock: clock, original: { _ in nil }),
+            journal: try writer.journal(runID: run, sourceID: id, generation: generation),
+            engine: .source, clockDomain: "fixture-clock", clock: clock)
+        _ = try await runtime.start(spec: JSONSerialization.data(withJSONObject: [
+            "runId": run, "clockDomain": "fixture-clock", "startedAtMs": 20, "stopAtMs": 1_000,
+            "mutation": ["type": "ingest", "source": source],
+        ]))
+        _ = try await runtime.run()
+
+        let lookup = try await app.search("lighthouse")
+        let evidence = try #require(lookup.cards.first)
+        let preview = try await app.previewShare(evidence)
+        #expect(try await app.approveShare(preview).activityItems == [body])
+        try await app.close()
+    }
+
     @Test func testCorrectionOnlyInvalidatesPreparationForTheCorrectedSource() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-preparation-" + UUID().uuidString)
@@ -300,7 +420,7 @@ struct FirstValueTests {
         try await app.close()
     }
 
-    @Test func testLibraryCannotOpenARecordHiddenAfterSelection() async throws {
+    @Test func testHiddenRecordCannotBeOpenedOrSharedAfterSelection() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -309,6 +429,9 @@ struct FirstValueTests {
         let id = try await app.saveNote("synthetic lighthouse")
         let page = try await app.library()
         let selected = try #require(page.entries.first)
+        let lookup = try await app.search("lighthouse")
+        let evidence = try #require(lookup.cards.first)
+        let preview = try await app.previewShare(evidence)
 
         let writer = try ProtectedStore(root: root, ownerID: "device-local")
         defer { try? writer.close() }
@@ -336,6 +459,7 @@ struct FirstValueTests {
         _ = try await runtime.run()
         #expect(try await app.library().entries.isEmpty)
         await #expect(throws: StoreError.conflict) { try await app.original(selected) }
+        await #expect(throws: AppServices.Error.staleEvidence) { try await app.approveShare(preview) }
         try await app.close()
     }
 

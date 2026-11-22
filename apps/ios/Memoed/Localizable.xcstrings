@@ -271,6 +271,16 @@
         }
       }
     },
+    "No attachments": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 없음"
+          }
+        }
+      }
+    },
     "No matching memories.": {
       "localizations": {
         "ko": {
@@ -307,6 +317,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 기기의 기록"
+          }
+        }
+      }
+    },
+    "Open share sheet": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 시트 열기"
           }
         }
       }
@@ -587,6 +607,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "정정을 저장하려면 먼저 다시 검색하세요."
+          }
+        }
+      }
+    },
+    "Search again to share this excerpt.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 발췌를 공유하려면 다시 검색하세요."
+          }
+        }
+      }
+    },
+    "Share excerpt": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발췌 공유"
+          }
+        }
+      }
+    },
+    "Share preview": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 미리보기"
           }
         }
       }
