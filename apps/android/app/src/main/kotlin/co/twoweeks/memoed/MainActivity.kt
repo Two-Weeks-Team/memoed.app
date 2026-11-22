@@ -64,8 +64,8 @@ class MainActivity : Activity() {
             openMedia = { selection ->
                 perform(R.string.original_unavailable) {
                     memory.clearOriginal()
-                    val bytes = memoed.useStore { openMedia(selection) }
-                    if (foreground) memory.showMediaOriginal(selection.kind, bytes) else bytes.fill(0)
+                    val reader = memoed.useStore { openMedia(selection) }
+                    if (foreground && !showingPreparation) memory.showMediaOriginal(selection.kind, reader) else reader.close()
                 }
             },
             save = { body, reference, draft ->

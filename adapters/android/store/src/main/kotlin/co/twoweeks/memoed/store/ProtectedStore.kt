@@ -12,6 +12,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -55,6 +56,8 @@ private val ContextImageTypes = setOf("image/png", "image/jpeg", "image/webp")
 private const val GcmChunkBytes = 32 * 1024
 private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
+private const val MaxCaptureBytes = 16 * 1024 * 1024
+private const val CaptureChunkBytes = 64 * 1024
 private const val RECORDING_PCM_LIMIT = 16 * 1024 * 1024 - 44
 private const val ContextWavInspect = """{"schemaVersion":1,"operation":"audio_gate","wav":[]}"""
 
@@ -337,6 +340,17 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     }
     private fun originalLocked(handle: String): ByteArray? {
         val descriptor=stored("media",handle) ?: return null
+        val manifest = JSONObject(unseal(descriptor).decodeToString())
+        capturedMedia(descriptor, manifest)?.let { captured ->
+            val bytes = ByteArray(captured.bytes)
+            try {
+                verifyCaptured(captured) { chunk, offset -> chunk.copyInto(bytes, offset) }
+                return bytes
+            } catch (error: Exception) {
+                bytes.fill(0)
+                throw error
+            }
+        }
         val sealed=envelope(mediaFile(handle).readBytes());val row=sealed.row
         requireStore(row.getString("kind")=="original"&&row.getString("id")==handle&&row.getString("sourceId")==descriptor.getString("sourceId"),"FOREIGN_ORIGINAL");return unseal(row,sealed::ciphertext)
     }
@@ -354,6 +368,207 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         put("media",handle,sourceId,1,canonical(obj("sha256" to hash(bytes),"bytes" to bytes.size)).toByteArray())
     }
     fun putOriginal(sourceId: String,handle: String,bytes: ByteArray) = transaction { stage(sourceId,handle,bytes) }
+
+    data class CapturedMedia internal constructor(val id: String, val generation: Long, val kind: String,
+        val time: Long, val bytes: Int, val digest: String)
+
+    private fun capturedMedia(row: JSONObject, manifest: JSONObject): CapturedMedia? {
+        if (!manifest.has("captureKind")) return null
+        val id = row.getString("id")
+        val kind = manifest.getString("captureKind")
+        val size = manifest.getInt("bytes")
+        requireStore(row.getString("sourceId") == id && kind in setOf("audio", "photo", "video") &&
+            size in 1..MaxCaptureBytes, "RECORD_BINDING_FAILED")
+        return CapturedMedia(id, row.getLong("generation"), kind, manifest.getLong("captureTime"),
+            size, manifest.getString("sha256"))
+    }
+
+    fun stageCapturedMedia(id: String, kind: String, time: Long, write: (OutputStream) -> Unit): CapturedMedia =
+        transaction { stageCapturedMediaLocked(id, kind, time, write) }
+
+    private fun stageCapturedMediaLocked(id: String, kind: String, time: Long, write: (OutputStream) -> Unit): CapturedMedia {
+        opaque(id)
+        requireStore(ready && id.length <= 240 && kind in setOf("audio", "photo", "video") && time >= 0 &&
+            tombstoneLocked(id) == null && sourceLocked(id) == null && stored("media", id) == null, "INVALID_CAPTURE")
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(CaptureChunkBytes)
+        var used = 0
+        var size = 0
+        var index = 0
+        fun flushChunk() {
+            val chunk = if (used == buffer.size) buffer else buffer.copyOf(used)
+            try {
+                put("capture_chunk", "$id:$index", id, index + 1L, chunk)
+                digest.update(chunk)
+            } finally { if (chunk !== buffer) chunk.fill(0) }
+            index++
+            used = 0
+        }
+        val output = object : OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                require(offset >= 0 && length >= 0 && offset <= bytes.size - length)
+                requireStore(length <= MaxCaptureBytes - size, "MEDIA_TOO_LARGE")
+                size += length
+                var at = offset
+                while (at < offset + length) {
+                    val count = minOf(buffer.size - used, offset + length - at)
+                    bytes.copyInto(buffer, used, at, at + count)
+                    used += count
+                    at += count
+                    if (used == buffer.size) flushChunk()
+                }
+            }
+        }
+        try {
+            write(output)
+            requireStore(size > 0, "EMPTY_MEDIA")
+            if (used > 0) flushChunk()
+            val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            put("media", id, id, 1, canonical(obj("sha256" to sha, "bytes" to size,
+                "captureKind" to kind, "captureTime" to time)).encodeToByteArray())
+            return CapturedMedia(id, generationLocked(), kind, time, size, sha)
+        } finally { buffer.fill(0) }
+    }
+
+    fun pendingCapturedMedia(): List<CapturedMedia> = transaction {
+        recordKeys("kind='media' AND generation=? AND source NOT IN (SELECT id FROM records WHERE kind='source')",
+            arrayOf(generationLocked().toString())).mapNotNull { (_, id) ->
+            val row = stored("media", id) ?: return@mapNotNull null
+            if (tombstoneLocked(row.getString("sourceId")) != null) null
+            else capturedMedia(row, JSONObject(unseal(row).decodeToString()))
+        }
+    }
+
+    private fun readCaptureChunk(media: CapturedMedia, index: Int): ByteArray {
+        val row = stored("capture_chunk", "${media.id}:$index") ?: throw StoreException("ORIGINAL_MISSING")
+        requireStore(row.getString("sourceId") == media.id && row.getLong("generation") == media.generation &&
+            row.getLong("rowRevision") == index + 1L, "RECORD_BINDING_FAILED")
+        val chunk = unseal(row)
+        if (chunk.size != minOf(CaptureChunkBytes, media.bytes - index * CaptureChunkBytes)) {
+            chunk.fill(0)
+            throw StoreException("ORIGINAL_INTEGRITY_FAILED")
+        }
+        return chunk
+    }
+
+    private fun verifyCaptured(media: CapturedMedia, consume: (ByteArray, Int) -> Unit = { _, _ -> }) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (offset in 0 until media.bytes step CaptureChunkBytes) {
+            val chunk = readCaptureChunk(media, offset / CaptureChunkBytes)
+            try {
+                digest.update(chunk)
+                consume(chunk, offset)
+            } finally { chunk.fill(0) }
+        }
+        requireStore(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == media.digest,
+            "ORIGINAL_INTEGRITY_FAILED")
+    }
+
+    private fun verifyOriginal(sourceId: String, original: JSONObject, bytes: ByteArray? = null): Int {
+        val handle = opaque(original.getString("handle"))
+        val row = stored("media", handle)
+        val size = original.getInt("bytes")
+        val digest = original.getString("sha256")
+        if (row != null) {
+            requireStore(row.getString("sourceId") == sourceId, "FOREIGN_ORIGINAL")
+            capturedMedia(row, JSONObject(unseal(row).decodeToString()))?.let { media ->
+                requireStore(media.generation == generationLocked() && media.bytes == size && media.digest == digest &&
+                    (bytes == null || bytes.size == size && hash(bytes) == digest), "ORIGINAL_INTEGRITY_FAILED")
+                verifyCaptured(media)
+                return size
+            }
+        }
+        val raw = if (row == null) bytes else originalLocked(handle)
+        try {
+            requireStore(raw != null && raw.size == size && hash(raw) == digest, "ORIGINAL_INTEGRITY_FAILED")
+            if (bytes != null && row != null) requireStore(raw!!.contentEquals(bytes), "ORIGINAL_CONFLICT")
+        } finally { if (row != null) raw?.fill(0) }
+        return size
+    }
+
+    private fun localOriginal(sourceId: String): JSONObject {
+        val source = sourceLocked(sourceId)
+        requireStore(tombstoneLocked(sourceId) == null && source != null && !removed(source), "ORIGINAL_UNAVAILABLE")
+        val original = source!!.getJSONObject("original")
+        requireStore(original.getString("availability") == "local", "ORIGINAL_UNAVAILABLE")
+        return original
+    }
+
+    interface MediaReader : Closeable {
+        val size: Int
+        fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
+    }
+
+    fun openCapturedMedia(sourceId: String, generation: Long, digest: String): MediaReader = transaction {
+        checkGeneration(generation)
+        val original = localOriginal(sourceId)
+        requireStore(original.getString("sha256") == digest, "STALE_ORIGINAL")
+        val row = stored("media", original.getString("handle")) ?: throw StoreException("ORIGINAL_MISSING")
+        requireStore(row.getString("sourceId") == sourceId && row.getLong("generation") == generation, "FOREIGN_ORIGINAL")
+        val media = capturedMedia(row, JSONObject(unseal(row).decodeToString()))
+        val legacy = if (media == null) {
+            val raw = originalLocked(original.getString("handle")) ?: throw StoreException("ORIGINAL_MISSING")
+            if (raw.size != original.getInt("bytes") || hash(raw) != digest) {
+                raw.fill(0)
+                throw StoreException("ORIGINAL_INTEGRITY_FAILED")
+            }
+            raw
+        } else {
+            requireStore(media.bytes == original.getInt("bytes") && media.digest == digest, "ORIGINAL_INTEGRITY_FAILED")
+            verifyCaptured(media)
+            null
+        }
+        object : MediaReader {
+            override val size = original.getInt("bytes")
+            private var closed = false
+            private var chunkIndex = -1
+            private var cachedChunk: ByteArray? = null
+
+            @Synchronized
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+                require(position >= 0 && offset >= 0 && length >= 0 && offset <= buffer.size - length)
+                requireStore(!closed, "ORIGINAL_UNAVAILABLE")
+                if (length == 0) return 0
+                if (position >= size) return -1
+                return transaction {
+                    checkGeneration(generation)
+                    requireStore(same(localOriginal(sourceId), original), "STALE_ORIGINAL")
+                    val count = minOf(length, size - position.toInt())
+                    val start = position.toInt()
+                    if (media == null) {
+                        checkNotNull(legacy).copyInto(buffer, offset, start, start + count)
+                    } else {
+                        var copied = 0
+                        while (copied < count) {
+                            val at = start + copied
+                            val index = at / CaptureChunkBytes
+                            if (index != chunkIndex) {
+                                val chunk = readCaptureChunk(media, index)
+                                cachedChunk?.fill(0)
+                                cachedChunk = chunk
+                                chunkIndex = index
+                            }
+                            val chunk = checkNotNull(cachedChunk)
+                            val inside = at % CaptureChunkBytes
+                            val step = minOf(count - copied, chunk.size - inside)
+                            chunk.copyInto(buffer, offset + copied, inside, inside + step)
+                            copied += step
+                        }
+                    }
+                    count
+                }
+            }
+
+            @Synchronized
+            override fun close() {
+                closed = true
+                legacy?.fill(0)
+                cachedChunk?.fill(0)
+                cachedChunk = null
+            }
+        }
+    }
     fun stagedOriginal(handle: String): ByteArray? = transaction { opaque(handle);stored("media",handle)?.let { requireStore(tombstoneLocked(it.getString("sourceId"))==null,"SOURCE_REMOVED") };originalLocked(handle) }
     fun original(sourceId: String): ByteArray = transaction {
         val source=sourceLocked(sourceId);requireStore(tombstoneLocked(sourceId)==null&&source!=null&&!removed(source),"ORIGINAL_UNAVAILABLE")
@@ -380,9 +595,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val receiptId="r:"+hash(key.toByteArray());val receipt: JSONObject
         when(kind) {
             "stage_original" -> {
-                val o=e.getJSONObject("original");val handle=o.getString("handle");val bytes=originalBytes ?: originalLocked(handle)
-                requireStore(bytes!=null&&bytes.size==o.getInt("bytes")&&hash(bytes)==o.getString("sha256"),"ORIGINAL_INTEGRITY_FAILED")
-                stage(sourceId,handle,bytes!!);receipt=obj("kind" to "original_staged","sha256" to o.getString("sha256"),"bytes" to bytes.size,"handle" to handle,"receiptId" to receiptId)
+                val o=e.getJSONObject("original");val handle=o.getString("handle")
+                val size=verifyOriginal(sourceId,o,originalBytes)
+                if(stored("media",handle)==null) stage(sourceId,handle,checkNotNull(originalBytes))
+                receipt=obj("kind" to "original_staged","sha256" to o.getString("sha256"),"bytes" to size,"handle" to handle,"receiptId" to receiptId)
             }
             "commit_source" -> {
                 val source=e.getJSONObject("source");val outbox=e.getJSONObject("outbox")
@@ -390,7 +606,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 for(field in listOf("rowRevision","contentRevision","sourceEpoch")) requireStore(source.getLong(field) in 1..9_007_199_254_740_991,"INVALID_REVISION")
                 for((name,value) in listOf("source" to source,"outbox" to outbox)) { val exact=e.getString(name+"Json");requireStore(same(JSONObject(exact),value)&&hash(exact.toByteArray())==e.getString(name+"Sha256"),"EXACT_UTF8_HASH_MISMATCH") }
                 val before=sourceMetadataLocked(sourceId)?.value;requireStore(tombstoneLocked(sourceId)==null,"SOURCE_REMOVED");requireStore(same(version(before),e.opt("baseVersion"))&&same(version(source),outbox.getJSONObject("version")),"SOURCE_CAS_CONFLICT");requireStore(before==null||!removed(before),"SOURCE_REMOVED")
-                source.optJSONObject("original")?.let { o -> if(o.getString("availability")=="local") { val row=stored("media",o.getString("handle"));val data=originalLocked(o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId&&data!=null&&hash(data)==o.getString("sha256")&&data.size==o.getInt("bytes"),"ORIGINAL_MISSING") } }
+                source.optJSONObject("original")?.let { o -> if(o.getString("availability")=="local") {
+                    requireStore(stored("media",o.getString("handle"))?.getString("sourceId")==sourceId,"ORIGINAL_MISSING")
+                    verifyOriginal(sourceId,o)
+                } }
                 val metadata=JSONObject(source.toString()).put("content",JSONObject.NULL).put("correction",JSONObject.NULL);val revision=source.getLong("rowRevision")
                 put("source",sourceId,sourceId,revision,canonical(metadata).toByteArray())
                 for((field,type) in listOf("content" to "interpretation","correction" to "correction")) { val value=source.optJSONObject(field);if(value!=null) put(type,sourceId,sourceId,revision,canonical(value).toByteArray()) else db.delete("records","kind=? AND id=?",arrayOf(type,sourceId)) }
@@ -634,7 +853,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
-    fun writeRecordingPcm(draft: RecordingDraft, output: (ByteArray) -> Unit): Int = transaction {
+    private fun writeRecordingPcm(draft: RecordingDraft, output: (ByteArray) -> Unit): Int {
         val value = recording(draft)
         val size = value.getInt("bytes")
         requireStore(size in 0..RECORDING_PCM_LIMIT, "INVALID_RECORDING")
@@ -649,7 +868,22 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             } finally { chunk.fill(0) }
         }
         requireStore(readBytes == size, "RECORD_BINDING_FAILED")
-        size
+        return size
+    }
+
+    fun stageRecording(draft: RecordingDraft, header: (Int) -> ByteArray): CapturedMedia? = transaction {
+        val size = recording(draft).getInt("bytes")
+        if (size == 0) return@transaction null
+        stored("media", draft.id)?.let { row ->
+            val media = capturedMedia(row, JSONObject(unseal(row).decodeToString()))
+            requireStore(media != null && media.generation == draft.generation && media.kind == "audio" &&
+                media.time == draft.startedAtMs, "RECORD_BINDING_FAILED")
+            return@transaction media
+        }
+        stageCapturedMediaLocked(draft.id, "audio", draft.startedAtMs) { output ->
+            output.write(header(size))
+            writeRecordingPcm(draft, output::write)
+        }
     }
 
     fun finishRecording(draft: RecordingDraft) = transaction {
@@ -744,7 +978,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     private data class OriginalRequest(val owner: String, val id: String, val generation: Long, val card: JSONObject)
     private data class CurrentOriginal(val source: JSONObject, val request: JSONObject, val preflight: JSONObject)
     private data class OriginalMedia(val handle: String, val bytes: Int, val sha: String, val generation: Long,
-        val revision: Long, val keyVersion: Int, val nonce: String)
+        val revision: Long, val keyVersion: Int, val nonce: String, val captured: CapturedMedia?)
     private data class SelectedOriginal(val response: String, val media: OriginalMedia? = null, val anchor: Any? = null,
         val bytes: ByteArray? = null)
     private data class OpenedOriginal(val response: String, val original: ByteArray? = null)
@@ -782,7 +1016,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val size = original.getLong("bytes")
             if (size !in 1..kind.maxBytes.toLong()) return@withSelectedOriginal SelectedOriginal(originalStatus("unverified_anchor"))
             val descriptor = originalMediaLocked(selection.id, original, generation, kind.maxBytes)
-            if (!mediaFile(descriptor.handle).isFile) return@withSelectedOriginal SelectedOriginal(originalStatus("missing"))
+            if (!originalExists(descriptor)) return@withSelectedOriginal SelectedOriginal(originalStatus("missing"))
             SelectedOriginal("", descriptor, anchor, readOriginalLocked(selection.id, descriptor))
         }
         val raw = selected.bytes ?: return OpenedOriginal(selected.response)
@@ -793,7 +1027,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 val descriptor = originalMediaLocked(selection.id, original, generation, kind.maxBytes)
                 when {
                     descriptor != selected.media || !same(anchor, selected.anchor) -> OpenedOriginal(originalStatus("stale"))
-                    !mediaFile(descriptor.handle).isFile -> OpenedOriginal(originalStatus("missing"))
+                    !originalExists(descriptor) -> OpenedOriginal(originalStatus("missing"))
                     target == null -> OpenedOriginal(originalStatus("unverified_anchor"))
                     else -> OpenedOriginal(obj("schemaVersion" to 1, "ok" to true,
                         "result" to obj("status" to "local", "target" to target)).toString(), raw)
@@ -864,10 +1098,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val sha = original.getString("sha256")
         requireStore(size in 1..maxBytes.toLong() && metadata.getLong("bytes") == size && metadata.getString("sha256") == sha,
             "ORIGINAL_INTEGRITY_FAILED")
-        return OriginalMedia(handle, size.toInt(), sha, generation, row.getLong("rowRevision"), row.getInt("keyVersion"), row.getString("nonce"))
+        return OriginalMedia(handle, size.toInt(), sha, generation, row.getLong("rowRevision"), row.getInt("keyVersion"),
+            row.getString("nonce"), capturedMedia(row, metadata))
     }
 
+    private fun originalExists(media: OriginalMedia): Boolean = media.captured != null || mediaFile(media.handle).isFile
+
     private fun readOriginalLocked(sourceId: String, media: OriginalMedia): ByteArray {
+        if (media.captured != null) return checkNotNull(originalLocked(media.handle))
         val file = mediaFile(media.handle)
         // The legacy JSON envelope may escape slashes in Base64 ciphertext.
         val maxSealedBytes = 8L * ((media.bytes + 16L + 2L) / 3L) + 4096L

@@ -13,10 +13,10 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import co.twoweeks.memoed.store.ProtectedStore
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -43,27 +43,13 @@ internal object CaptureCoordinator {
         }
     }
 
-    fun readSelection(resolver: ContentResolver, uri: Uri): Pair<MediaKind, ByteArray> {
+    fun selectionKind(resolver: ContentResolver, uri: Uri): MediaKind {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "INVALID_PICKER_URI" }
-        val kind = when (resolver.getType(uri)?.substringBefore('/')) {
+        return when (resolver.getType(uri)?.substringBefore('/')) {
             "image" -> MediaKind.PHOTO
             "video" -> MediaKind.VIDEO
             else -> error("UNSUPPORTED_MEDIA")
         }
-        val output = ByteArrayOutputStream()
-        val chunk = ByteArray(32 * 1024)
-        try {
-            checkNotNull(resolver.openInputStream(uri)).use { input ->
-                while (true) {
-                    val size = input.read(chunk)
-                    if (size < 0) break
-                    require(size <= MAX_MEDIA_BYTES - output.size()) { "MEDIA_TOO_LARGE" }
-                    output.write(chunk, 0, size)
-                }
-            }
-            require(output.size() > 0) { "EMPTY_MEDIA" }
-            return kind to output.toByteArray()
-        } finally { chunk.fill(0) }
     }
 }
 
@@ -132,26 +118,20 @@ internal suspend fun MemoedApplication.captureMicrophone(context: Context, stop:
     return saved
 }
 
-internal fun recordingWav(pcm: ByteArray): ByteArray {
-    require(pcm.size in 2..PCM_LIMIT && pcm.size % 2 == 0)
-    return ByteBuffer.allocate(WAV_HEADER_BYTES + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
-        .put("RIFF".encodeToByteArray()).putInt(36 + pcm.size).put("WAVEfmt ".encodeToByteArray())
+internal fun recordingWavHeader(pcmBytes: Int): ByteArray {
+    require(pcmBytes in 2..PCM_LIMIT && pcmBytes % 2 == 0)
+    return ByteBuffer.allocate(WAV_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        .put("RIFF".encodeToByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".encodeToByteArray())
         .putInt(16).putShort(1.toShort()).putShort(1.toShort()).putInt(RECORDING_SAMPLE_RATE)
         .putInt(RECORDING_SAMPLE_RATE * 2).putShort(2.toShort()).putShort(16.toShort())
-        .put("data".encodeToByteArray()).putInt(pcm.size).put(pcm).array()
+        .put("data".encodeToByteArray()).putInt(pcmBytes).array()
 }
 
-internal class ProtectedMediaDataSource(private val bytes: ByteArray) : MediaDataSource() {
-    @Synchronized
-    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        if (position < 0 || position >= bytes.size) return -1
-        val count = minOf(bytes.size - position.toInt(), size)
-        bytes.copyInto(buffer, offset, position.toInt(), position.toInt() + count)
-        return count
-    }
+internal class ProtectedMediaDataSource(private val reader: ProtectedStore.MediaReader) : MediaDataSource() {
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
+        try { reader.readAt(position, buffer, offset, size) }
+        catch (error: Exception) { throw java.io.IOException(error) }
 
-    override fun getSize(): Long = bytes.size.toLong()
-
-    @Synchronized
-    override fun close() { bytes.fill(0) }
+    override fun getSize(): Long = reader.size.toLong()
+    override fun close() = reader.close()
 }

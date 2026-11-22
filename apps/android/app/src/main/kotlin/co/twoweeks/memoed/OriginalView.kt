@@ -1,5 +1,8 @@
 package co.twoweeks.memoed
 
+import co.twoweeks.memoed.store.ProtectedStore
+import java.io.InputStream
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -81,28 +84,28 @@ internal class MediaOriginalView(context: Context) : LinearLayout(context) {
         visibility = GONE
     }
 
-    fun show(kind: MediaKind, bytes: ByteArray) {
+    fun show(kind: MediaKind, reader: ProtectedStore.MediaReader) {
         clear()
         visibility = VISIBLE
         if (kind == MediaKind.PHOTO) {
-            try {
+            reader.use {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                BitmapFactory.decodeStream(reader.stream(), null, bounds)
                 check(bounds.outWidth > 0 && bounds.outHeight > 0) { "PHOTO_UNAVAILABLE" }
                 var sample = 1
                 while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
-                val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                val bitmap = checkNotNull(BitmapFactory.decodeStream(reader.stream(), null,
                     BitmapFactory.Options().apply { inSampleSize = sample }))
                 addView(ImageView(context).apply {
                     contentDescription = resources.getString(R.string.media_photo)
                     adjustViewBounds = true
                     setImageBitmap(bitmap)
                 }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            } finally { bytes.fill(0) }
+            }
             return
         }
 
-        val data = ProtectedMediaDataSource(bytes)
+        val data = ProtectedMediaDataSource(reader)
         source = data
         val current = MediaPlayer()
         player = current
@@ -146,6 +149,18 @@ internal class MediaOriginalView(context: Context) : LinearLayout(context) {
             clear()
             throw error
         }
+    }
+
+    private fun ProtectedStore.MediaReader.stream() = object : InputStream() {
+        private var position = 0L
+        private val single = ByteArray(1)
+
+        override fun read(): Int = if (read(single, 0, 1) == -1) -1 else single[0].toInt() and 255
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            readAt(position, buffer, offset, length).also { if (it > 0) position += it }
+
+        override fun skip(count: Long): Long = count.coerceIn(0, size - position).also { position += it }
     }
 
     fun clear() {

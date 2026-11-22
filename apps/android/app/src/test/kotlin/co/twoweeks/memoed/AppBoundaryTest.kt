@@ -25,13 +25,13 @@ class AppBoundaryTest {
     @Test
     fun recordingContainerBindsOriginalSamplesAndFormat() {
         val samples = byteArrayOf(1, 2, -3, -4)
-        val wav = recordingWav(samples)
+        val wav = recordingWavHeader(samples.size) + samples
         val header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
         assertEquals("RIFF", wav.decodeToString(0, 4))
         assertEquals(wav.size - 8, header.getInt(4))
         assertEquals(RECORDING_SAMPLE_RATE, header.getInt(24))
         assertEquals(samples.size, header.getInt(40))
         assertArrayEquals(samples, wav.copyOfRange(44, wav.size))
-        assertTrue(runCatching { recordingWav(byteArrayOf(1)) }.isFailure)
+        assertTrue(runCatching { recordingWavHeader(1) }.isFailure)
     }
 }

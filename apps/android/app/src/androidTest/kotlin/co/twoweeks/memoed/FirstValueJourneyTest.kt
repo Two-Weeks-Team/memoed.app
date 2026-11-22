@@ -165,7 +165,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val item = services.savedMedia().single()
                     assertEquals(stage.sourceId, item.id)
                     assertEquals(MediaKind.PHOTO, item.kind)
-                    assertTrue(original.contentEquals(services.openMedia(item)))
+                    assertTrue(original.contentEquals(services.readSmallMedia(item)))
                     assertTrue(runCatching { services.openMedia(item.copy(digest = "0".repeat(64))) }.isFailure)
                     assertTrue(services.search("not a transcript").cards.isEmpty())
                 }
@@ -195,7 +195,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val item = services.savedMedia().single()
                     assertEquals(id, item.id)
                     assertEquals(MediaKind.AUDIO, item.kind)
-                    assertTrue(recordingWav(first + last).contentEquals(services.openMedia(item)))
+                    assertTrue((recordingWavHeader(first.size + last.size) + first + last).contentEquals(services.readSmallMedia(item)))
                 }
             }
         }
@@ -210,9 +210,53 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(0, services.unresolvedCaptures)
                 val item = services.savedMedia().single()
                 assertEquals(stage.sourceId, item.id)
-                assertTrue(original.contentEquals(services.openMedia(item)))
+                assertTrue(original.contentEquals(services.readSmallMedia(item)))
             }
         }
+    }
+
+    fun testNearLimitVideoRecoversAndReadsInBoundedChunks() = runBlocking {
+        withStoreFixture { context ->
+            val id = UUID.randomUUID().toString()
+            val size = MAX_MEDIA_BYTES - 1
+            val chunk = ByteArray(48 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                val staged = store.stageCapturedMedia(id, "video", 1) { output ->
+                    for (offset in 0 until size step chunk.size) {
+                        val count = minOf(chunk.size, size - offset)
+                        for (i in 0 until count) chunk[i] = ((offset + i) * 31).toByte()
+                        output.write(chunk, 0, count)
+                        digest.update(chunk, 0, count)
+                    }
+                }
+                assertEquals(size, staged.bytes)
+            }
+            AppServices.open(context).use { services ->
+                services.recoverCaptures()
+                assertEquals(0, services.unresolvedCaptures)
+                val item = services.savedMedia().single()
+                assertEquals(id, item.id)
+                assertEquals(MediaKind.VIDEO, item.kind)
+                assertEquals(digest.digest().toHexString(), item.digest)
+                services.openMedia(item).use { reader ->
+                    assertEquals(size, reader.size)
+                    assertEquals(8, reader.readAt(65_532, chunk, 5, 8))
+                    assertTrue((0 until 8).all { chunk[5 + it] == ((65_532 + it) * 31).toByte() })
+                    for (offset in 0 until size step chunk.size) {
+                        val count = minOf(chunk.size, size - offset)
+                        assertEquals(count, reader.readAt(offset.toLong(), chunk, 0, chunk.size))
+                        assertTrue((0 until count).all { chunk[it] == ((offset + it) * 31).toByte() })
+                    }
+                    assertEquals(-1, reader.readAt(size.toLong(), chunk, 0, 1))
+                }
+            }
+        }
+    }
+
+    private fun AppServices.readSmallMedia(item: AppServices.SavedMedia): ByteArray = openMedia(item).use { reader ->
+        ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
     }
 
     private data class InterruptedCapture(val runId: String, val sourceId: String, val generation: Long)

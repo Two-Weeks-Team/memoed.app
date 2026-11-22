@@ -1,5 +1,7 @@
 package co.twoweeks.memoed
 
+import co.twoweeks.memoed.store.ProtectedStore
+
 import android.content.Context
 import android.os.SystemClock
 import android.text.InputType
@@ -150,7 +152,7 @@ internal class MemoryView(
         }
     }
 
-    fun showMediaOriginal(kind: MediaKind, bytes: ByteArray) = mediaOriginal.show(kind, bytes)
+    fun showMediaOriginal(kind: MediaKind, reader: ProtectedStore.MediaReader) = mediaOriginal.show(kind, reader)
 
     fun clearMediaOriginal() = mediaOriginal.clear()
 

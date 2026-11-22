@@ -23,8 +23,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -37,8 +37,12 @@ class MemoedApplication : Application() {
         localWrites.async { useStore { saveNote(body, reference = reference, id = draft) } }
 
     internal fun importMedia(uri: Uri) = localWrites.async {
-        val (kind, bytes) = CaptureCoordinator.readSelection(contentResolver, uri)
-        try { useStore { saveMedia(kind, bytes) } } finally { bytes.fill(0) }
+        val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
+        useStore {
+            saveMedia(kind) { output ->
+                checkNotNull(contentResolver.openInputStream(uri)).use { it.copyTo(output) }
+            }
+        }
     }
 
     internal fun record(stop: () -> Boolean) = localWrites.async { captureMicrophone(this@MemoedApplication, stop) }
@@ -87,32 +91,32 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     suspend fun saveMedia(
         kind: MediaKind,
-        bytes: ByteArray,
         id: String = UUID.randomUUID().toString(),
         time: Long = System.currentTimeMillis(),
-    ): String {
-        require(bytes.size in 1..MAX_MEDIA_BYTES) { "INVALID_MEDIA_SIZE" }
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
-        val generation = store.generation()
+        write: (OutputStream) -> Unit,
+    ): String = publishMedia(store.stageCapturedMedia(id, kind.wire, time, write))
+
+    private suspend fun publishMedia(capture: ProtectedStore.CapturedMedia): String {
+        val (id, generation, kind, time, size, digest) = capture
         val source = json(
-            "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind.wire,
-            "origin" to if (kind == MediaKind.AUDIO) "own_capture" else "unknown_import",
+            "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind,
+            "origin" to if (kind == MediaKind.AUDIO.wire) "own_capture" else "unknown_import",
             "isSample" to false, "status" to "active", "uploadStatus" to "pending",
             "rowRevision" to 1, "contentRevision" to 1, "sourceEpoch" to 1,
-            "original" to json("sha256" to digest, "bytes" to bytes.size, "availability" to "local", "handle" to id),
+            "original" to json("sha256" to digest, "bytes" to size, "availability" to "local", "handle" to id),
             "content" to JSONObject.NULL, "correction" to JSONObject.NULL, "sourceDeclaredAt" to JSONObject.NULL,
             "firstObservedAtMs" to time, "recordedAtMs" to time,
         )
         fun committed(): Boolean {
             val saved = store.source(id)?.let(::JSONObject) ?: return false
-            check(store.generation() == generation && saved.getString("kind") == kind.wire &&
+            check(store.generation() == generation && saved.getString("kind") == kind &&
                 saved.getString("status") == "active" &&
                 saved.getJSONObject("original").getString("sha256") == digest) { "CAPTURE_CONFLICT" }
             return true
         }
         if (!committed()) {
             try {
-                mutate(source, json("type" to "ingest", "source" to source), generation, bytes, id)
+                mutate(source, json("type" to "ingest", "source" to source), generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -132,19 +136,9 @@ internal class AppServices private constructor(private val store: ProtectedStore
             store.finishRecording(draft)
             return draft.id
         }
-        val buffer = ByteArrayOutputStream()
-        val size = store.writeRecordingPcm(draft, buffer::write)
-        if (size == 0) {
-            store.finishRecording(draft)
-            return null
-        }
-        val pcm = buffer.toByteArray()
-        val wav = try { recordingWav(pcm) } finally { pcm.fill(0) }
-        try {
-            val saved = saveMedia(MediaKind.AUDIO, wav, draft.id, draft.startedAtMs)
-            store.finishRecording(draft)
-            return saved
-        } finally { wav.fill(0) }
+        val saved = store.stageRecording(draft, ::recordingWavHeader)?.let { publishMedia(it) }
+        store.finishRecording(draft)
+        return saved
     }
 
     fun savedMedia(): List<SavedMedia> {
@@ -162,10 +156,10 @@ internal class AppServices private constructor(private val store: ProtectedStore
         return SavedMedia(id, kind, generation, original.getString("sha256"), source.getLong("recordedAtMs"))
     }
 
-    fun openMedia(selection: SavedMedia): ByteArray {
+    fun openMedia(selection: SavedMedia): ProtectedStore.MediaReader {
         check(store.generation() == selection.generation &&
             mediaSelection(selection.id, selection.generation) == selection) { "STALE_ORIGINAL" }
-        return store.original(selection.id)
+        return store.openCapturedMedia(selection.id, selection.generation, selection.digest)
     }
 
     suspend fun saveNote(body: String, reference: Boolean = false, id: UUID = UUID.randomUUID()): String {
@@ -246,22 +240,20 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     suspend fun recoverCaptures() {
         unresolvedCaptures = 0
-        for (capture in store.stagedIngests()) {
+        val staged = store.stagedIngests()
+        for (capture in staged) {
             if (store.source(capture.sourceId) != null) continue
             val text = capture.kind == "note" || capture.kind == "web"
             val saved = try {
                 val now = SystemClock.elapsedRealtime()
                 if (!text && now !in capture.startedAtMs until capture.stopAtMs) {
-                    val bytes = checkNotNull(store.stagedOriginal(capture.handle))
-                    try {
-                        val source = JSONObject(capture.descriptor)
-                        mutate(source, json("type" to "ingest", "source" to source), capture.generation, bytes, capture.handle)
-                    } finally { bytes.fill(0) }
+                    val source = JSONObject(capture.descriptor)
+                    mutate(source, json("type" to "ingest", "source" to source), capture.generation)
                     true
                 } else {
                     val view = runSource(
                         capture.sourceId, capture.sourceEpoch, capture.generation, capture.runId,
-                    ) { requested -> if (requested == capture.handle) store.stagedOriginal(requested) else null }
+                    ) { null }
                     view?.optBoolean("saved") == true
                 }
             } catch (cancelled: CancellationException) {
@@ -278,6 +270,17 @@ internal class AppServices private constructor(private val store: ProtectedStore
                     // Search will retry the index rebuild on the next query.
                 }
             } else {
+                unresolvedCaptures++
+            }
+        }
+        val journalSources = staged.mapTo(mutableSetOf()) { it.sourceId }
+        for (capture in store.pendingCapturedMedia()) {
+            if (capture.id in journalSources) continue
+            try {
+                publishMedia(capture)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 unresolvedCaptures++
             }
         }
