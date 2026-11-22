@@ -247,7 +247,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
             val text = capture.kind == "note" || capture.kind == "web"
             val saved = try {
                 val now = SystemClock.elapsedRealtime()
-                if (!text && now !in capture.startedAtMs until capture.stopAtMs) {
+                if (now !in capture.startedAtMs until capture.stopAtMs) {
                     val source = JSONObject(capture.descriptor)
                     mutate(source, json("type" to "ingest", "source" to source), capture.generation)
                     true

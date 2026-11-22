@@ -152,6 +152,38 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testExpiredStagedTextRecoversOnceAcrossTwoRestarts() = runBlocking {
+        withStoreFixture { context ->
+            val note = "memoedexpirednote"
+            val excerpt = "memoedexpiredreference"
+            val stagedNote = stageCapture(context, note, sourceCommitted = false, expired = true)
+            val stagedExcerpt = stageCapture(context, excerpt, sourceCommitted = false, expired = true, reference = true)
+            repeat(2) {
+                AppServices.open(context).use { services ->
+                    services.recoverCaptures()
+                    assertEquals(0, services.unresolvedCaptures)
+                    val notes = services.search(note)
+                    assertEquals(2, notes.checked)
+                    val noteCard = notes.cards.single()
+                    assertEquals(stagedNote.sourceId, noteCard.sourceId)
+                    assertEquals("own_record", noteCard.purpose)
+                    assertEquals(note, services.openOriginalText(noteCard))
+                    val excerptCard = services.search(excerpt).cards.single()
+                    assertEquals(stagedExcerpt.sourceId, excerptCard.sourceId)
+                    assertEquals("reference", excerptCard.purpose)
+                    assertEquals(excerpt, services.openOriginalText(excerptCard))
+                }
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    for ((stage, kind) in listOf(stagedNote to "note", stagedExcerpt to "web")) {
+                        val source = JSONObject(checkNotNull(store.source(stage.sourceId)))
+                        assertEquals(kind, source.getString("kind"))
+                        assertEquals(stage.handle, source.getJSONObject("original").getString("handle"))
+                    }
+                }
+            }
+        }
+    }
+
     fun testStagedPhotoResumesWithoutProviderOrReplacementRun() = runBlocking {
         withStoreFixture { context ->
             val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
@@ -375,10 +407,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
     }
 
-    private data class InterruptedCapture(val runId: String, val sourceId: String, val generation: Long)
+    private data class InterruptedCapture(val runId: String, val sourceId: String, val generation: Long, val handle: String)
 
     private suspend fun CoroutineScope.stageCapture(
         context: Context, body: String, sourceCommitted: Boolean, photo: ByteArray? = null, expired: Boolean = false,
+        reference: Boolean = false,
     ): InterruptedCapture {
         val sourceId = UUID.randomUUID().toString()
         val runId = UUID.randomUUID().toString()
@@ -399,6 +432,10 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
         """.trimIndent())
         if (photo != null) source.put("kind", "photo").put("origin", "unknown_import").put("content", JSONObject.NULL)
+        if (reference) {
+            source.put("kind", "web").put("origin", "unknown_import")
+            source.getJSONObject("content").put("purpose", "reference")
+        }
         val clock: () -> Long = if (expired) ({ 1L }) else SystemClock::elapsedRealtime
         val domain = "android-boot-elapsed-v1"
         return ProtectedStore(context, AppServices.OWNER).use { store ->
@@ -424,7 +461,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertNotNull(store.source(sourceId))
                 assertFalse(store.hasCurrentLocalProjection(sourceId, generation))
             }
-            InterruptedCapture(runId, sourceId, generation)
+            InterruptedCapture(runId, sourceId, generation, handle)
         }
     }
 
