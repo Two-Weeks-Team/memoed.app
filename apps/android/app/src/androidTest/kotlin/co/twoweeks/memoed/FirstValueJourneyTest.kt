@@ -309,6 +309,51 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         assertEquals(R.string.recording_interrupted_empty, MediaWriteResult(null, empty.wasInterrupted()).status())
     }
 
+    fun testTransientMicInterruptionStopsRecordingWhileCheckpointIsBlocked() = runBlocking {
+        val session = RecordingSession()
+        val checkpoint = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        var reportInterruption: ((Boolean) -> Unit)? = null
+        var silenced = false
+        var stopped = 0
+        var reads = 0
+        val captured = ByteArrayOutputStream()
+        val capture = async {
+            collectRecording(session, start = {}, stop = { stopped++ }, interrupted = { silenced },
+                read = { samples, count ->
+                    reads++
+                    samples.fill(0x1234, 0, count)
+                    count
+                }, observeInterruption = { report ->
+                    reportInterruption = report
+                    ({ reportInterruption = null })
+                }) { bytes ->
+                checkpoint.complete(Unit)
+                proceed.await()
+                captured.write(bytes)
+            }
+        }
+        try {
+            withTimeout(5_000) { checkpoint.await() }
+            silenced = true
+            checkNotNull(reportInterruption)(silenced)
+            silenced = false
+            checkNotNull(reportInterruption)(silenced)
+            assertEquals(1, stopped)
+            assertTrue(session.wasInterrupted())
+            assertFalse(capture.isCompleted)
+        } finally {
+            proceed.complete(Unit)
+        }
+        capture.await()
+        assertEquals(1, stopped)
+        assertEquals(10, reads)
+        assertNull(reportInterruption)
+        val pcm = ByteArray(RECORDING_SAMPLE_RATE * 2) { if (it % 2 == 0) 0x34 else 0x12 }
+        assertTrue(pcm.contentEquals(captured.toByteArray()))
+        assertEquals(R.string.recording_interrupted_saved, MediaWriteResult("saved", session.wasInterrupted()).status())
+    }
+
     fun testOlderUnanalyzedOriginalOpensFromMemoryList() = runBlocking {
         withStoreFixture { context ->
             val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)

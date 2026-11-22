@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaDataSource
 import android.media.MediaRecorder
 import android.net.Uri
@@ -79,6 +81,16 @@ internal suspend fun MemoedApplication.captureMicrophone(context: Context, sessi
                 (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true)
         }, read = { samples, count ->
             recorder.read(samples, 0, count, AudioRecord.READ_NON_BLOCKING)
+        }, observeInterruption = { report ->
+            if (Build.VERSION.SDK_INT >= 29) {
+                val callback = object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                        report(!context.hasMicrophone() || configs.any { it.isClientSilenced })
+                    }
+                }
+                recorder.registerAudioRecordingCallback(context.mainExecutor, callback)
+                ({ recorder.unregisterAudioRecordingCallback(callback) })
+            } else null
         }) { data -> useStore { appendRecording(activeDraft, data) } }
     } finally {
         recorder.release()
@@ -128,11 +140,14 @@ internal class RecordingSession {
 }
 
 internal suspend fun collectRecording(session: RecordingSession, start: () -> Unit, stop: () -> Unit,
-    interrupted: () -> Boolean, read: (ShortArray, Int) -> Int, append: suspend (ByteArray) -> Unit) {
+    interrupted: () -> Boolean, read: (ShortArray, Int) -> Int,
+    observeInterruption: ((Boolean) -> Unit) -> (() -> Unit)? = { null },
+    append: suspend (ByteArray) -> Unit) {
     val chunk = ByteArray(CHECKPOINT_BYTES)
     val samples = ShortArray(1_600)
     var used = 0
     var total = 0
+    var unobserve: (() -> Unit)? = null
     suspend fun checkpoint() {
         if (used == 0) return
         val data = chunk.copyOf(used)
@@ -141,7 +156,10 @@ internal suspend fun collectRecording(session: RecordingSession, start: () -> Un
         used = 0
     }
     try {
-        val started = try { session.start(start, stop) } catch (_: SecurityException) {
+        val started = try {
+            unobserve = observeInterruption { if (it) session.stop(interrupted = true) }
+            session.start(start, stop)
+        } catch (_: SecurityException) {
             session.stop(interrupted = true)
             return
         }
@@ -169,7 +187,10 @@ internal suspend fun collectRecording(session: RecordingSession, start: () -> Un
         }
     } finally {
         session.stop(interrupted = false)
-        try { withContext(NonCancellable) { checkpoint() } }
+        try {
+            try { unobserve?.invoke() }
+            finally { withContext(NonCancellable) { checkpoint() } }
+        }
         finally { chunk.fill(0); samples.fill(0) }
     }
 }
