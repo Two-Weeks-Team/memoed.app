@@ -61,6 +61,16 @@
         }
       }
     },
+    "Cancel question": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문 취소"
+          }
+        }
+      }
+    },
     "Cancel": {
       "localizations": {
         "ko": {
@@ -431,12 +441,42 @@
         }
       }
     },
+    "Question analysis finished.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문 분석을 마쳤습니다."
+          }
+        }
+      }
+    },
     "Question analysis is unavailable on this device.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "이 기기에서 질문을 분석할 수 없습니다."
+          }
+        }
+      }
+    },
+    "Question cancelled.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문을 취소했습니다."
+          }
+        }
+      }
+    },
+    "Question result is unconfirmed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "질문 결과를 확인하지 못했습니다."
           }
         }
       }

@@ -10,18 +10,72 @@ public struct MemoedAppleSdkPort: Sendable {
     public typealias InputAuthorizer = @Sendable (Data) async throws -> Data
     public typealias MediaResolver = @Sendable (Data) async throws -> Data
     public typealias AppProvider = @Sendable () async throws -> FirebaseApp
-    private let app: AppProvider
+    public typealias EffectConfirmation = @Sendable () async throws -> Void
+    public typealias TransportProvider = @Sendable (String, GenerationConfig, TimeInterval) async throws -> Transport
+
+    public struct ModelResponse: Sendable {
+        let rawOutput: String
+        let finishReason: String
+        let modelVersion: String?
+        let usage: [String: Int]?
+
+        public init(rawOutput: String, finishReason: String, modelVersion: String? = nil, usage: [String: Int]? = nil) {
+            self.rawOutput = rawOutput
+            self.finishReason = finishReason
+            self.modelVersion = modelVersion
+            self.usage = usage
+        }
+    }
+
+    public struct Transport: Sendable {
+        let countTokens: @Sendable ([ModelContent]) async throws -> Int
+        let generate: @Sendable ([ModelContent]) async throws -> ModelResponse
+
+        public init(countTokens: @escaping @Sendable ([ModelContent]) async throws -> Int,
+                    generate: @escaping @Sendable ([ModelContent]) async throws -> ModelResponse) {
+            self.countTokens = countTokens
+            self.generate = generate
+        }
+    }
+
+    private let transport: TransportProvider
     private let media: MediaResolver
-    private let authorizeInput: @Sendable (Data) async throws -> Data
-    private let beforeDispatch: @Sendable () async throws -> Void
-    private let useLimitedUseAppCheckTokens: Bool
+    private let beforeDispatch: EffectConfirmation
+
+    private final class Invocation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var started = false
+
+        var didStart: Bool { lock.withLock { started } }
+        func start() { lock.withLock { started = true } }
+    }
     public init(app: @escaping AppProvider,
                 media: @escaping MediaResolver = { _ in throw MemoedApplePortError.unsupported },
                 authorizeInput: @escaping @Sendable (Data) async throws -> Data = { _ in Data("{\"permitted\":false}".utf8) },
                 beforeDispatch: @escaping @Sendable () async throws -> Void = {},
                 useLimitedUseAppCheckTokens: Bool = false) {
-        self.app = app; self.media = media; self.authorizeInput = authorizeInput; self.beforeDispatch = beforeDispatch
-        self.useLimitedUseAppCheckTokens = useLimitedUseAppCheckTokens
+        self.init(transport: { modelID, configuration, timeout in
+            let firebaseApp = try await app()
+            let ai = FirebaseAI.firebaseAI(app: firebaseApp, backend: .googleAI(),
+                                           useLimitedUseAppCheckTokens: useLimitedUseAppCheckTokens)
+            let model = ai.generativeModel(modelName: modelID, generationConfig: configuration,
+                                           requestOptions: RequestOptions(timeout: timeout))
+            return Transport(countTokens: { try await model.countTokens($0).totalTokens }, generate: { contents in
+                let response: GenerateContentResponse
+                do { response = try await model.generateContent(contents) }
+                catch GenerateContentError.responseStoppedEarly(_, let partial) { response = partial }
+                catch GenerateContentError.promptBlocked(let blocked) { response = blocked }
+                return Self.modelResponse(response)
+            })
+        }, media: media, beforeDispatch: beforeDispatch)
+    }
+
+    public init(transport: @escaping TransportProvider,
+                media: @escaping MediaResolver = { _ in throw MemoedApplePortError.unsupported },
+                beforeDispatch: @escaping EffectConfirmation = {}) {
+        self.transport = transport
+        self.media = media
+        self.beforeDispatch = beforeDispatch
     }
     private func object(_ data: Data) throws -> [String: Any] {
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MemoedApplePortError.invalidPayload }
@@ -81,15 +135,25 @@ public struct MemoedAppleSdkPort: Sendable {
         default: throw MemoedApplePortError.invalidPayload
         }
     }
-    public func measure(effect: Data) async throws -> Data { try await execute(effect: effect, measuring: true) }
-    public func invoke(effect: Data, inputAdmission: InputAuthorizer? = nil) async throws -> Data { try await execute(effect: effect, measuring: false) }
-    private func execute(effect: Data, measuring: Bool) async throws -> Data {
+    public func measure(effect: Data, mediaResolver: MediaResolver? = nil,
+                        confirmEffect: @escaping EffectConfirmation = {}) async throws -> Data {
+        try await execute(effect: effect, measuring: true, media: mediaResolver ?? media, confirmEffect: confirmEffect)
+    }
+
+    public func invoke(effect: Data, inputAdmission: InputAuthorizer? = nil, mediaResolver: MediaResolver? = nil,
+                       confirmEffect: @escaping EffectConfirmation = {}) async throws -> Data {
+        try await execute(effect: effect, measuring: false, media: mediaResolver ?? media, confirmEffect: confirmEffect)
+    }
+
+    private func execute(effect: Data, measuring: Bool, media: MediaResolver,
+                         confirmEffect: @escaping EffectConfirmation) async throws -> Data {
         let e = try object(effect)
         guard let id = e["id"] as? String else { throw MemoedApplePortError.invalidPayload }
-        var invoked = false
+        let invocation = Invocation()
         func failure(_ error: String) throws -> Data {
             if measuring { return try encode(["type":"input_measurement_failed", "effectId":id, "error":error]) }
-            return try encode(["type": "sdk_failed", "effectId": id, "error": error, "noDispatchVerified": !invoked])
+            return try encode(["type": "sdk_failed", "effectId": id, "error": error,
+                               "noDispatchVerified": !invocation.didStart])
         }
         do {
             guard e["kind"] as? String == (measuring ? "measure_input" : "invoke_sdk"), let r = e["request"] as? [String: Any],
@@ -104,12 +168,7 @@ public struct MemoedAppleSdkPort: Sendable {
                   let envelopeBytes = envelope["serializedBytes"] as? Int,
                   let maxTokens = content["maxOutputTokens"] as? Int else { return try failure("invalid_response") }
             if let error = Self.schemaIdentityError(r, content) { return try failure(error) }
-            func remaining() throws -> UInt64 {
-                let now = UInt64(Date().timeIntervalSince1970 * 1000)
-                guard deadline > now, !Task.isCancelled else { throw MemoedApplePortError.deadline }
-                return deadline - now
-            }
-            _ = try remaining()
+            _ = try Self.remaining(until: deadline)
             var parts: [any Part] = [TextPart(prompt)]
             var actualBytes = try encode(content).count
             if let manifest = r["media"] as? [String: Any] {
@@ -132,56 +191,38 @@ public struct MemoedAppleSdkPort: Sendable {
             default: return try failure("unsupported")
             }
             let config = try GenerationConfig(maxOutputTokens: maxTokens, responseMIMEType: "application/json", responseSchema: schema(rawSchema), thinkingConfig: thinking)
-            let ai = try await FirebaseAI.firebaseAI(app: app(), backend: .googleAI(), useLimitedUseAppCheckTokens: useLimitedUseAppCheckTokens)
-            let left = try remaining()
-            let model = ai.generativeModel(modelName: modelID, generationConfig: config, requestOptions: RequestOptions(timeout: Double(left) / 1000))
+            let sender = try await transport(modelID, config, Double(try Self.remaining(until: deadline)) / 1_000)
+            if !measuring { try await beforeDispatch() }
+            let left = try Self.remaining(until: deadline)
             let contents = [ModelContent(role: "user", parts: parts)]
             if measuring {
-            let measuredStart = UInt64(Date().timeIntervalSince1970 * 1000)
-            let count = try await withThrowingTaskGroup(of: CountTokensResponse.self) { group in
-                group.addTask { try await model.countTokens(contents) }
-                group.addTask { try await Task.sleep(nanoseconds: left * 1_000_000); throw MemoedApplePortError.deadline }
-                defer { group.cancelAll() }
-                return try await group.next()!
-            }
-            let measuredEnd = UInt64(Date().timeIntervalSince1970 * 1000)
-            let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "payloadSha256": payload["sha256"]!,
-                "mediaSha256": try (r["media"] as? [String: Any]).map { sha(try encode($0)) } as Any? ?? NSNull(),
-                "sdkVersion": "13.2.0", "modelId": modelID, "modelConfigDigest": profile["configDigest"]!,
-                "totalTokens": count.totalTokens, "startedAtMs": measuredStart, "finishedAtMs": measuredEnd,
-                "completeEnvelope": true, "responseSha256": sha(try encode(["totalTokens": count.totalTokens]))]
-                return try encode(["type":"input_measured", "effectId":id, "measurements":[measurement]])
-            }
-            try await beforeDispatch()
-            _ = try remaining()
-            let started = UInt64(Date().timeIntervalSince1970 * 1000)
-            let generationLeft = try remaining()
-            invoked = true
-            let response = try await withThrowingTaskGroup(of: GenerateContentResponse.self) { group in
-                group.addTask {
-                    do { return try await model.generateContent(contents) }
-                    catch GenerateContentError.responseStoppedEarly(_, let response) { return response }
-                    catch GenerateContentError.promptBlocked(let response) { return response }
+                let (started, count) = try await Self.withDeadline(left) {
+                    try await confirmEffect()
+                    _ = try Self.remaining(until: deadline)
+                    return (Self.wallTime(), try await sender.countTokens(contents))
                 }
-                group.addTask { try await Task.sleep(nanoseconds: generationLeft * 1_000_000); throw MemoedApplePortError.deadline }
-                defer { group.cancelAll() }
-                return try await group.next()!
+                let finished = Self.wallTime()
+                let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "payloadSha256": payload["sha256"]!,
+                    "mediaSha256": try (r["media"] as? [String: Any]).map { sha(try encode($0)) } as Any? ?? NSNull(),
+                    "sdkVersion": "13.2.0", "modelId": modelID, "modelConfigDigest": profile["configDigest"]!,
+                    "totalTokens": count, "startedAtMs": started, "finishedAtMs": finished,
+                    "completeEnvelope": true, "responseSha256": sha(try encode(["totalTokens": count]))]
+                return try encode(["type": "input_measured", "effectId": id, "measurements": [measurement]])
             }
-            let finished = UInt64(Date().timeIntervalSince1970 * 1000)
-            let reason = response.candidates.first?.finishReason
-            let finish = reason == .stop ? "stop" : reason == .maxTokens ? "max_tokens"
-                : reason == .safety || response.promptFeedback?.blockReason != nil ? "safety" : "other"
-            let usage: Any = response.usageMetadata.map { u in
-                ["inputTokens": u.promptTokenCount, "outputTokens": u.candidatesTokenCount,
-                 "thinkingTokens": u.thoughtsTokenCount, "cachedTokens": u.cachedContentTokenCount]
-            } ?? NSNull()
+            let (started, response) = try await Self.withDeadline(left) {
+                try await confirmEffect()
+                _ = try Self.remaining(until: deadline)
+                invocation.start()
+                return (Self.wallTime(), try await sender.generate(contents))
+            }
+            let finished = Self.wallTime()
             return try encode(["type": "sdk_returned", "effectId": id, "request": r, "provenance": "in_cloud",
                                "observedLocal": 0, "observedCloud": 1, "verifiedUnused": 0,
-                               "finishReason": finish, "rawOutput": response.text ?? "",
+                               "finishReason": response.finishReason, "rawOutput": response.rawOutput,
                                "observation": ["sdkVersion": "13.2.0", "modelId": modelID,
-                                               "returnedModelId": response.modelVersion,
+                                               "returnedModelId": response.modelVersion as Any? ?? NSNull(),
                                                "startedAtMs": started, "finishedAtMs": finished,
-                                               "traceId": id, "usage": usage, "rawSha256": NSNull()]])
+                                               "traceId": id, "usage": response.usage as Any? ?? NSNull(), "rawSha256": NSNull()]])
         } catch is CancellationError { return try failure("deadline") }
         catch MemoedApplePortError.deadline { return try failure("deadline") }
         catch MemoedApplePortError.invalidPayload { return try failure("invalid_response") }
@@ -190,6 +231,42 @@ public struct MemoedAppleSdkPort: Sendable {
             return try failure(error.code == .cancelled || error.code == .timedOut ? "deadline" : "network")
         }
         catch { return try failure("unknown") }
+    }
+
+    private static func wallTime() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1_000) }
+
+    private static func remaining(until deadline: UInt64) throws -> UInt64 {
+        let now = wallTime()
+        guard deadline > now, !Task.isCancelled else { throw MemoedApplePortError.deadline }
+        return deadline - now
+    }
+
+    private static func withDeadline<Value: Sendable>(
+        _ milliseconds: UInt64, operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask(operation: operation)
+            group.addTask {
+                let delay = min(milliseconds, UInt64.max / 1_000_000) * 1_000_000
+                try await Task.sleep(nanoseconds: delay)
+                throw MemoedApplePortError.deadline
+            }
+            defer { group.cancelAll() }
+            guard let value = try await group.next() else { throw MemoedApplePortError.deadline }
+            return value
+        }
+    }
+
+    private static func modelResponse(_ response: GenerateContentResponse) -> ModelResponse {
+        let reason = response.candidates.first?.finishReason
+        let finish = reason == .stop ? "stop" : reason == .maxTokens ? "max_tokens"
+            : reason == .safety || response.promptFeedback?.blockReason != nil ? "safety" : "other"
+        let usage = response.usageMetadata.map {
+            ["inputTokens": $0.promptTokenCount, "outputTokens": $0.candidatesTokenCount,
+             "thinkingTokens": $0.thoughtsTokenCount, "cachedTokens": $0.cachedContentTokenCount]
+        }
+        return ModelResponse(rawOutput: response.text ?? "", finishReason: finish,
+                             modelVersion: response.modelVersion, usage: usage)
     }
 }
 

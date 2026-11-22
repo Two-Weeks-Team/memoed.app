@@ -1,7 +1,9 @@
 import AVFoundation
 import CryptoKit
 import Foundation
+import MemoedFirebase
 import MemoedStore
+import os
 
 actor AppServices {
     enum Error: Swift.Error {
@@ -97,12 +99,14 @@ actor AppServices {
     private static let clockDomain = "ios-uptime-v1"
     private static let maximumTextBytes = 32_768
     private let store: ProtectedStore
+    private let questionRoute: QuestionRouteProvider?
     private var questionRequestInFlight = false
 
-    init(root: URL) throws {
+    init(root: URL, questionRoute: QuestionRouteProvider? = nil) throws {
         let store = try ProtectedStore(root: root, ownerID: Self.ownerID)
         try store.recover(authority: Self.localAuthority())
         self.store = store
+        self.questionRoute = questionRoute
     }
 
     private static func localAuthority() throws -> Data {
@@ -547,6 +551,31 @@ extension AppServices {
         case text, voice
     }
 
+    struct QuestionIdentity: Sendable {
+        let key: UUID
+        let ownerID: String
+        let generation: Int64
+        let kind: QuestionKind
+        let inputSHA256: String?
+        let inputBytes: Int?
+
+        var cloudScopeDigest: String? {
+            guard let inputSHA256, let inputBytes else { return nil }
+            let binding = [ownerID, String(generation), key.uuidString, kind.rawValue,
+                           inputSHA256, String(inputBytes)].joined(separator: ":")
+            return SHA256.hash(data: Data(binding.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    struct QuestionCloudRoute: Sendable {
+        let scope: Data
+        let configuration: Data
+        let host: any MemoedPorts
+        let sdk: MemoedAppleSdkPort
+    }
+
+    typealias QuestionRouteProvider = @Sendable (QuestionIdentity) async throws -> QuestionCloudRoute?
+
     struct QuestionRun: Sendable {
         struct Ledger: Decodable, Equatable, Sendable {
             let limit: Int
@@ -571,6 +600,8 @@ extension AppServices {
     private struct QuestionRequest: Codable {
         let id: UUID
         let kind: QuestionKind
+        let inputSHA256: String?
+        let inputBytes: Int?
     }
 
     private struct QuestionPointer: Codable {
@@ -578,20 +609,75 @@ extension AppServices {
         let previous: QuestionRequest?
     }
 
-    private struct LocalQuestionPorts: MemoedPorts {
+    private struct QuestionPorts: MemoedPorts {
         let store: ProtectedStore
-        let generation: Int64
-        let key: UUID
+        let identity: QuestionIdentity
+        let runID: String
+        let journal: any MemoedJournal
+        let route: QuestionCloudRoute?
+        let audio: Data?
+        let checkCancellation: @Sendable () throws -> Void
 
         func authority() async throws -> Data {
-            guard try store.generation() == generation else { throw StoreError.staleGeneration }
+            guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
+            if let route {
+                let authority = try await route.host.authority()
+                guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
+                return authority
+            }
             return try AppServices.encode(AppServices.questionAuthority(
-                key: key, generation: generation, observedAt: AppServices.wallTime(), permissions: .localOnly
+                key: identity.key, generation: identity.generation,
+                observedAt: AppServices.wallTime(), permissions: .localOnly
             ))
         }
 
         func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
-            throw Error.runtimeRejected
+            let command = try AppServices.object(effect)
+            guard let id = command["id"] as? String, let kind = command["kind"] as? String else {
+                throw Error.runtimeRejected
+            }
+            if kind == "refresh_authority" {
+                return try AppServices.encode(["type": "authority_refreshed", "effectId": id])
+            }
+            guard let route else { throw Error.runtimeRejected }
+            let resolveMedia: MemoedAppleSdkPort.MediaResolver = { handle in
+                let descriptor = try AppServices.object(handle)
+                guard let audio, descriptor["id"] as? String == identity.key.uuidString,
+                      descriptor["mimeType"] as? String == "audio/wav" else { throw Error.invalidInput }
+                return audio
+            }
+            let confirm: MemoedAppleSdkPort.EffectConfirmation = {
+                try checkCancellation()
+                try await context.confirmWorkflowEffect()
+                try checkCancellation()
+            }
+            switch kind {
+            case "measure_input":
+                try checkCancellation()
+                return try await route.sdk.measure(effect: effect, mediaResolver: resolveMedia,
+                                                   confirmEffect: confirm)
+            case "invoke_sdk":
+                try checkCancellation()
+                return try await route.sdk.invoke(effect: effect, mediaResolver: resolveMedia,
+                                                  confirmEffect: confirm)
+            case "reserve_attempts":
+                try checkCancellation()
+                return try await route.host.execute(effect: effect, context: context)
+            case "release_reservation", "cancel_operation":
+                return try await route.host.execute(effect: effect, context: context)
+            case "commit_artifact":
+                // The protected journal already stored the artifact with its
+                // outbox effect. Acknowledge that local copy after checking it.
+                guard let saved = try await journal.load(runID: runID),
+                      let state = try AppServices.object(saved)["state"] as? Object,
+                      let pending = state["pending"] as? Object,
+                      try AppServices.encode(pending) == effect else { throw Error.runtimeRejected }
+                let digest = SHA256.hash(data: effect).map { String(format: "%02x", $0) }.joined()
+                return try AppServices.encode(["type": "host_completed", "effectId": id, "success": true,
+                                               "receiptId": "ios-artifact-" + digest, "records": []])
+            default:
+                throw Error.runtimeRejected
+            }
         }
     }
 
@@ -609,11 +695,17 @@ extension AppServices {
         var spec = Self.questionSpec(key: key, runID: runID, generation: location.generation,
                                      locale: locale, now: now, permissions: .localOnly)
         let kind: QuestionKind
+        let audioForEffect: Data?
+        let inputSHA256: String
+        let inputBytes: Int
         switch input {
         case .text(let text):
             try Self.validateText(text)
             guard text.utf8.count <= Self.questionTextByteLimit else { throw Error.invalidInput }
             kind = .text
+            audioForEffect = nil
+            inputSHA256 = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+            inputBytes = text.utf8.count
             spec["kind"] = "text_goal"
             spec["inputText"] = text
         case .voice(let audio):
@@ -624,26 +716,64 @@ extension AppServices {
             let duration = Int((player.duration * 1_000).rounded(.up))
             guard duration > 0, duration <= 30_000 else { throw Error.invalidInput }
             kind = .voice
+            audioForEffect = audio
+            inputSHA256 = SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined()
+            inputBytes = audio.count
             spec["kind"] = "ptt_goal"
             spec["media"] = [
                 "contextRef": key.uuidString, "clockDomain": "ios-question-samples",
                 "acquisitionStartMs": 0, "acquisitionEndMs": duration, "frames": [],
                 "audioSegments": [[
-                    "id": key.uuidString, "sha256": SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined(),
+                    "id": key.uuidString, "sha256": inputSHA256,
                     "mimeType": "audio/wav", "startMs": 0, "endMs": duration, "serializedBytes": audio.count,
                 ]],
             ] as Object
         }
 
-        let request = QuestionRequest(id: key, kind: kind)
+        let request = QuestionRequest(id: key, kind: kind, inputSHA256: inputSHA256, inputBytes: inputBytes)
+        let identity = questionIdentity(request, generation: location.generation)
+        let route = await cloudRoute(for: identity)
+        try Task.checkCancellation()
+        guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
+        if let route { spec["scope"] = try Self.object(route.scope) }
         let path = location.directory.appendingPathComponent("LatestQuestion.json")
         let previous = try? boundQuestion(at: path, generation: location.generation)?.request
         // Write the opaque pointer before starting Core. Recovery falls back to
         // the previous committed request if the process exits before the bind.
         try JSONEncoder().encode(QuestionPointer(latest: request, previous: previous))
             .write(to: path, options: [.atomic, .completeFileProtection])
-        let runtime = try questionRuntime(key: key, runID: runID, generation: location.generation)
-        _ = try await runtime.start(spec: Self.encode(spec), configuration: Self.questionConfiguration())
+        let cancellation = OSAllocatedUnfairLock(initialState: nil as Task<Data?, any Swift.Error>?)
+        let runtime = try questionRuntime(identity: identity, runID: runID, route: route, audio: audioForEffect) {
+            if cancellation.withLock({ $0 != nil }) { throw CancellationError() }
+            try Task.checkCancellation()
+        }
+        _ = try await runtime.start(spec: Self.encode(spec), configuration: route?.configuration ?? Self.questionConfiguration())
+        if route != nil {
+            let result = await withTaskCancellationHandler {
+                do { return Result<Data?, any Swift.Error>.success(try await runtime.run()) }
+                catch { return .failure(error) }
+            } onCancel: {
+                cancellation.withLock { $0 = Task { try await runtime.cancel() } }
+            }
+            if let cancelled = cancellation.withLock({ $0 }) {
+                do {
+                    _ = try await cancelled.value
+                } catch MemoedRuntimeError.invalidCoreResponse {
+                    let settled = try await questionView(runtime, kind: kind)
+                    switch settled.status {
+                    case "completed", "partial", "cancelling", "cleanup_failed", "privacy_violation":
+                        return settled
+                    case "deferred", "failed", "expired", "invalidated", "cancelled":
+                        break
+                    default:
+                        throw MemoedRuntimeError.invalidCoreResponse
+                    }
+                }
+                throw CancellationError()
+            }
+            _ = try result.get()
+        }
+        try Task.checkCancellation()
         return try await questionView(runtime, kind: kind)
     }
 
@@ -663,9 +793,11 @@ extension AppServices {
         let location = try store.recordingStaging()
         let path = location.directory.appendingPathComponent("LatestQuestion.json")
         guard let existing = try boundQuestion(at: path, generation: location.generation) else { return nil }
-        let runtime = try questionRuntime(key: existing.request.id, runID: existing.runID,
-                                          generation: location.generation)
+        let identity = questionIdentity(existing.request, generation: location.generation)
+        let route = await cloudRoute(for: identity)
+        let runtime = try questionRuntime(identity: identity, runID: existing.runID, route: route, audio: nil)
         _ = try await runtime.restore(runID: existing.runID)
+        try await runtime.reconcileRecordedOutcomes()
         return try await questionView(runtime, kind: existing.request.kind)
     }
 
@@ -713,19 +845,39 @@ extension AppServices {
         return value
     }
 
-    private func questionRuntime(key: UUID, runID: String, generation: Int64) throws -> MemoedRuntime {
-        MemoedRuntime(core: MemoedNative.process,
-                      ports: LocalQuestionPorts(store: store, generation: generation, key: key),
-                      journal: try store.workflowJournal(runID: runID, generation: generation))
+    private func cloudRoute(for identity: QuestionIdentity) async -> QuestionCloudRoute? {
+        guard let questionRoute, let digest = identity.cloudScopeDigest,
+              let route = try? await questionRoute(identity),
+              let configuration = try? Self.object(route.configuration),
+              let host = configuration["host"] as? Object,
+              host["platform"] as? String == "ios", host["surface"] as? String == "firebase_apple",
+              host["sdkVersion"] as? String == "13.2.0", configuration["mode"] as? String == "only_in_cloud",
+              configuration["localAllowed"] as? Bool == false,
+              let scope = try? Self.object(route.scope), scope["digest"] as? String == digest,
+              let sources = scope["sources"] as? [Object], sources.isEmpty,
+              let versions = scope["sourceVersions"] as? [Object], versions.isEmpty else { return nil }
+        return route
+    }
+
+    private func questionIdentity(_ request: QuestionRequest, generation: Int64) -> QuestionIdentity {
+        QuestionIdentity(key: request.id, ownerID: Self.ownerID, generation: generation, kind: request.kind,
+                         inputSHA256: request.inputSHA256, inputBytes: request.inputBytes)
+    }
+
+    private func questionRuntime(identity: QuestionIdentity, runID: String, route: QuestionCloudRoute?,
+                                 audio: Data?, checkCancellation: @escaping @Sendable () throws -> Void = {}) throws -> MemoedRuntime {
+        let journal = try store.workflowJournal(runID: runID, generation: identity.generation)
+        let ports = QuestionPorts(store: store, identity: identity, runID: runID, journal: journal,
+                                  route: route, audio: audio, checkCancellation: checkCancellation)
+        return MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal)
     }
 
     private func questionView(_ runtime: MemoedRuntime, kind: QuestionKind) async throws -> QuestionRun {
         guard let snapshot = await runtime.snapshot(),
               let state = try Self.object(snapshot)["state"] as? Object else { throw Error.runtimeRejected }
         let data: Data
-        if let pending = state["pending"] as? Object {
-            guard pending["kind"] as? String == "refresh_authority",
-                  let id = pending["id"] as? String else { throw Error.runtimeRejected }
+        if let pending = state["pending"] as? Object,
+           pending["kind"] as? String == "refresh_authority", let id = pending["id"] as? String {
             // This local refresh has no external effect. Sending the event reads
             // current authority and can finish a refresh claimed before a crash.
             data = try await runtime.send(event: Self.encode(["type": "authority_refreshed", "effectId": id]))

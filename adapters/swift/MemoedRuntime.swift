@@ -11,6 +11,7 @@ public protocol MemoedJournal: Sendable {
 }
 public struct MemoedExecutionContext: Sendable {
     public let checkInput: @Sendable (Data) async throws -> Data
+    public let confirmWorkflowEffect: @Sendable () async throws -> Void
 }
 public protocol MemoedPorts: Sendable {
     func authority() async throws -> Data
@@ -196,11 +197,7 @@ public actor MemoedRuntime {
            let pending = state["pending"] as? [String: Any],
            let id = pending["id"] as? String, operations[id] != nil { return nil }
         let expected = try revision()
-        let snapshot = try await freshAuthority()
-        let response = try invoke(bytes(["schemaVersion": 1, "operation": "runtime_prepare_effect",
-                                       "state": object(current)["state"] as Any,
-                                       "expectedRevision": expected, "nowMs": clock(),
-                                       "authority": object(snapshot)]))
+        let response = try await prepareEffect(current: current, expected: expected)
         let checked = try object(response)
         guard checked["ok"] as? Bool == true, let result = checked["result"] as? [String: Any],
               let state = result["state"] as? [String: Any] else { throw MemoedRuntimeError.invalidCoreResponse }
@@ -213,10 +210,32 @@ public actor MemoedRuntime {
             operations[target]?.cancel()
         }
         let data = try bytes(effect), ports = self.ports
-        let context = MemoedExecutionContext(checkInput: { [self] measurements in try await self.checkInput(measurement: measurements) })
+        let context = MemoedExecutionContext(
+            checkInput: { [self] measurements in try await self.checkInput(measurement: measurements) },
+            confirmWorkflowEffect: { [self] in try await self.confirmWorkflowEffect(id) }
+        )
         let task = Task { try await ports.execute(effect: data, context: context) }
         operations[id] = task
         return (id, data, task)
+    }
+
+    private func prepareEffect(current: Data, expected: UInt64) async throws -> Data {
+        let authority = try await freshAuthority()
+        return try invoke(bytes(["schemaVersion": 1, "operation": "runtime_prepare_effect",
+                                 "state": object(current)["state"] as Any,
+                                 "expectedRevision": expected, "nowMs": clock(),
+                                 "authority": object(authority)]))
+    }
+
+    private func confirmWorkflowEffect(_ id: String) async throws {
+        await lock(); defer { unlock() }
+        guard engine == .workflow, let current, operations[id] != nil else { throw MemoedRuntimeError.stateConflict }
+        let response = try await prepareEffect(current: current, expected: revision())
+        let checked = try object(response)
+        guard checked["ok"] as? Bool == true, let result = checked["result"] as? [String: Any],
+              let effect = result["effect"] as? [String: Any], effect["id"] as? String == id else {
+            throw MemoedRuntimeError.stateConflict
+        }
     }
     @discardableResult public func step() async throws -> Bool {
         if try await recoverOutcome() { return true }
@@ -261,6 +280,14 @@ public actor MemoedRuntime {
         _ = try await advance(event)
         return true
     }
+
+    public func reconcileRecordedOutcomes() async throws {
+        for _ in 0..<64 {
+            if try await !recoverOutcome() { return }
+        }
+        throw MemoedRuntimeError.pumpLimit
+    }
+
     public func run() async throws -> Data? {
         for _ in 0..<64 { if try await !step() { return try view() } }
         throw MemoedRuntimeError.pumpLimit

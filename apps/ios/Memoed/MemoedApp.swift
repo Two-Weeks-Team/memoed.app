@@ -51,7 +51,10 @@ struct MemoedApp: App {
             .task { await model.load() }
             .task { await monitorConnectivity() }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { model.dismissSharePreview() }
+                if phase == .background {
+                    model.dismissSharePreview()
+                    model.cancelQuestion()
+                }
                 if phase != .active && model.capture.isRecording {
                     Task { await model.stopRecording() }
                 }
@@ -129,6 +132,13 @@ struct MemoedApp: App {
 final class MemoryModel {
     enum Tab: Hashable { case memory, preparation }
     private enum ConnectionPhase { case available, offline, checking, failed }
+    private let questionRoute: AppServices.QuestionRouteProvider?
+    private let storeRoot: URL?
+
+    init(questionRoute: AppServices.QuestionRouteProvider? = nil, storeRoot: URL? = nil) {
+        self.questionRoute = questionRoute
+        self.storeRoot = storeRoot
+    }
 
     struct Editor: Identifiable {
         let id = UUID()
@@ -161,6 +171,7 @@ final class MemoryModel {
     }
     private(set) var questionMessage: LocalizedStringKey?
     private(set) var questionBusy = false
+    private var questionTask: Task<Void, Never>?
     private var voiceReady = false
     private var voiceStart: Task<Void, Never>?
     private var voiceStartedByHold = false
@@ -273,10 +284,17 @@ final class MemoryModel {
         defer { loading = false }
         OriginalView.removeAbandonedPlaybackFiles()
         do {
-            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true)
-            let root = Self.libraryRoot(in: base)
-            let services = try await Task.detached { try AppServices(root: root) }.value
+            let root: URL
+            if let storeRoot {
+                root = storeRoot
+            } else {
+                let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                root = Self.libraryRoot(in: base)
+            }
+            let services = try await Task.detached { [questionRoute] in
+                try AppServices(root: root, questionRoute: questionRoute)
+            }.value
             #if DEBUG
             if reconnectFixtureEnabled { try await services.seedReconnectFixture() }
             #endif
@@ -561,13 +579,32 @@ final class MemoryModel {
         }
         questionBusy = true
         questionMessage = nil
-        defer { questionBusy = false }
-        do {
-            let question = try await services.startQuestion(.text(text), locale: .current)
-            showQuestion(question)
-        } catch {
-            questionMessage = "The question could not be saved."
+        let task = Task {
+            defer { finishQuestionTask() }
+            do {
+                let question = try await services.startQuestion(.text(text), locale: .current)
+                showQuestion(question)
+            } catch is CancellationError {
+                questionMessage = "Question cancelled."
+            } catch {
+                questionMessage = "The question could not be saved."
+            }
         }
+        questionTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func cancelQuestion() {
+        questionTask?.cancel()
+    }
+
+    private func finishQuestionTask() {
+        questionTask = nil
+        questionBusy = false
     }
 
     func toggleVoiceQuestion() {
@@ -614,8 +651,8 @@ final class MemoryModel {
         guard voiceCapture.isRecording else { return }
         voiceCapture.stop()
         questionBusy = true
-        Task {
-            defer { questionBusy = false }
+        questionTask = Task {
+            defer { finishQuestionTask() }
             do {
                 guard let services, let url = voiceCapture.pending,
                       let generation = voiceCapture.stagingGeneration else { throw AppServices.Error.invalidInput }
@@ -627,9 +664,12 @@ final class MemoryModel {
                     throw error
                 }
                 try voiceCapture.removePendingFile()
+                try Task.checkCancellation()
                 let question = try await services.startQuestion(.voice(audio), locale: .current,
                                                                 expectedGeneration: generation)
                 showQuestion(question)
+            } catch is CancellationError {
+                questionMessage = "Question cancelled."
             } catch {
                 questionMessage = voiceCapture.pending == nil
                     ? "The voice question could not be saved."
@@ -664,6 +704,12 @@ final class MemoryModel {
 
     private func showQuestion(_ question: AppServices.QuestionRun) {
         switch question.status {
+        case "completed":
+            questionMessage = "Question analysis finished."
+        case "cancelled":
+            questionMessage = "Question cancelled."
+        case "awaiting_input_measurement", "awaiting_reservation", "in_flight", "awaiting_host", "cancelling", "cleanup_failed":
+            questionMessage = "Question result is unconfirmed."
         case "deferred":
             questionMessage = question.kind == .text
                 ? "Text question saved. Analysis is unavailable on this device."
