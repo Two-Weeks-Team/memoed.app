@@ -1,6 +1,9 @@
 package co.twoweeks.memoed
 
+import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -20,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -32,7 +36,11 @@ class MainActivity : Activity() {
     private var hasSources: Boolean? = null
     private var busy = false
     private var noteWrite: Deferred<String>? = null
-    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?)
+    private var mediaWrite: Deferred<String?>? = null
+    private var activeRecording: AtomicBoolean? = null
+    private var foreground = false
+    private var startOnResume = false
+    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<String?>?)
     private val memoed get() = application as MemoedApplication
 
     @Suppress("DEPRECATION")
@@ -51,6 +59,15 @@ class MainActivity : Activity() {
         preparation = PreparationView(this)
         memory = MemoryView(
             context = this,
+            pickMedia = ::pickMedia,
+            toggleRecording = ::toggleRecording,
+            openMedia = { selection ->
+                perform(R.string.original_unavailable) {
+                    memory.clearOriginal()
+                    val bytes = memoed.useStore { openMedia(selection) }
+                    if (foreground) memory.showMediaOriginal(selection.kind, bytes) else bytes.fill(0)
+                }
+            },
             save = { body, reference, draft ->
                 perform(R.string.note_save_failed) {
                     finishNoteWrite(memoed.writeNote(body, reference, draft))
@@ -135,18 +152,115 @@ class MainActivity : Activity() {
         } else {
             perform(R.string.store_unavailable) {
                 val (saved, items, unresolved) = memoed.useStore {
-                    Triple(hasSavedSources(), preparations(), unresolvedTextCaptures)
+                    Triple(hasSavedSources(), preparations(), unresolvedCaptures)
                 }
                 hasSources = saved
                 preparation.show(items)
+                refreshMedia()
                 renderTab()
-                if (unresolved > 0) memory.showStatus(R.string.note_recovery_pending)
+                if (unresolved > 0) memory.showStatus(R.string.capture_recovery_pending)
             }
+        }
+        retained?.media?.let(::observeMediaWrite)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any = ScreenState(memory.draft(), noteWrite, mediaWrite)
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        if (startOnResume) {
+            startOnResume = false
+            startRecording()
+        }
+    }
+
+    override fun onPause() {
+        foreground = false
+        stopRecording()
+        memory.clearMediaOriginal()
+        super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickMedia() {
+        try {
+            startActivityForResult(CaptureCoordinator.picker(), PICK_MEDIA)
+        } catch (_: ActivityNotFoundException) {
+            memory.showStatus(R.string.media_picker_unavailable)
         }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onRetainNonConfigurationInstance(): Any = ScreenState(memory.draft(), noteWrite)
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_MEDIA) return
+        if (resultCode != RESULT_OK) {
+            memory.showStatus(R.string.media_picker_cancelled)
+            return
+        }
+        val uri = data?.data
+        if (uri == null) memory.showStatus(R.string.media_import_failed)
+        else observeMediaWrite(memoed.importMedia(uri))
+    }
+
+    private fun toggleRecording() {
+        if (activeRecording != null) stopRecording()
+        else if (hasMicrophone()) startRecording()
+        else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), RECORD_AUDIO)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != RECORD_AUDIO) return
+        if (grantResults.isEmpty() || !hasMicrophone()) memory.showStatus(R.string.microphone_denied)
+        else if (foreground) startRecording() else startOnResume = true
+    }
+
+    private fun startRecording() {
+        if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null) return
+        val stop = AtomicBoolean(false)
+        activeRecording = stop
+        memory.recording(true)
+        observeMediaWrite(memoed.record(stop::get))
+    }
+
+    private fun stopRecording() {
+        activeRecording?.let {
+            it.set(true)
+            memory.recording(false)
+        }
+    }
+
+    private fun observeMediaWrite(write: Deferred<String?>) {
+        mediaWrite = write
+        memory.setMediaWriting(true)
+        screenScope.launch {
+            try {
+                val id = write.await()
+                refreshMedia()
+                if (id != null) {
+                    hasSources = true
+                    renderTab()
+                }
+                memory.showStatus(if (id == null) R.string.recording_empty else R.string.media_saved)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                memory.showStatus(R.string.media_import_failed)
+            } finally {
+                activeRecording = null
+                mediaWrite = null
+                memory.recording(false)
+                memory.setMediaWriting(false)
+            }
+        }
+    }
+
+    private suspend fun refreshMedia() {
+        memory.showMedia(memoed.useStore { savedMedia() })
+    }
 
     private suspend fun finishNoteWrite(write: Deferred<String>) {
         noteWrite = write
@@ -169,6 +283,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderTab() {
+        if (showingPreparation) {
+            stopRecording()
+            memory.clearMediaOriginal()
+        }
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
         preparation.visibility = if (showingPreparation) View.VISIBLE else View.GONE
         heading.setText(when {
@@ -213,5 +331,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val SELECTED_PREPARATION = "selectedPreparation"
+        const val PICK_MEDIA = 101
+        const val RECORD_AUDIO = 102
     }
 }

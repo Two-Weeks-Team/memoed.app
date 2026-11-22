@@ -40,6 +40,7 @@ ALLOWED_MERGED_PERMISSIONS = {
     'android.permission.ACCESS_NETWORK_STATE',
     'com.google.android.apps.aicore.service.BIND_SERVICE',
 }
+PRODUCT_PERMISSIONS = {'android.permission.RECORD_AUDIO'}
 SENSITIVE_PERMISSIONS = re.compile(
     r'RECORD_AUDIO|CAMERA|ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION|READ_(CONTACTS|CALENDAR|SMS|CALL_LOG|PHONE_STATE|'
     r'MEDIA_[A-Z_]+|EXTERNAL_STORAGE)|WRITE_EXTERNAL_STORAGE|BODY_SENSORS|ACTIVITY_RECOGNITION|FOREGROUND_SERVICE_'
@@ -152,7 +153,9 @@ def verify_apk(apk: Path, product_variant: str | None = None) -> dict:
     badging = subprocess.run([str(aapt2()), 'dump', 'badging', str(apk)], capture_output=True, text=True, check=True).stdout
     permissions = sorted(set(re.findall(r"uses-permission: name='([^']+)'", badging)))
     package = re.search(r"package: name='([^']+)'", badging)
-    sensitive = [p for p in permissions if SENSITIVE_PERMISSIONS.search(p)]
+    product_permissions = PRODUCT_PERMISSIONS if product_variant is not None else set()
+    allowed |= product_permissions
+    sensitive = [p for p in permissions if SENSITIVE_PERMISSIONS.search(p) and p not in product_permissions]
     unexpected = [p for p in permissions if p != 'android.permission.INTERNET' and p not in allowed]
     resources = subprocess.run([str(aapt2()), 'dump', 'resources', str(apk)], capture_output=True, text=True, check=True).stdout
     for name in sorted(set(GOOGLE_SERVICES_RESOURCES.findall(resources))):
@@ -177,7 +180,8 @@ def verify_apk(apk: Path, product_variant: str | None = None) -> dict:
         report['variant'] = product_variant
         report['launcher'] = "launchable-activity: name='co.twoweeks.memoed.MainActivity'" in badging
         report['sdkLevels'] = all(level in badging.splitlines() for level in ["minSdkVersion:'26'", "targetSdkVersion:'37'"])
-        report['pass'] = report['pass'] and report['launcher'] and report['sdkLevels'] and report['nativeAbis'] == ['arm64-v8a']
+        report['pass'] = (report['pass'] and PRODUCT_PERMISSIONS.issubset(permissions)
+                          and report['launcher'] and report['sdkLevels'] and report['nativeAbis'] == ['arm64-v8a'])
         report_name = f'verify-product-{product_variant}.json'
     (OUT / report_name).write_text(json.dumps(report, indent=2) + '\n')
     return report

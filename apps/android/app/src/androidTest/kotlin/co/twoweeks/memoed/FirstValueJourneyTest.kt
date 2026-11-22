@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.View
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.UUID
@@ -122,8 +124,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val body = "memoedstaged" + UUID.randomUUID().toString().take(8)
             val stage = stageCapture(context, body, sourceCommitted = false)
             AppServices.open(context).use { services ->
-                services.recoverStagedText()
-                assertEquals(0, services.unresolvedTextCaptures)
+                services.recoverCaptures()
+                assertEquals(0, services.unresolvedCaptures)
                 val card = services.search(body).cards.single()
                 assertEquals(stage.sourceId, card.sourceId)
                 assertEquals(body, services.openOriginalText(card))
@@ -147,13 +149,81 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testStagedPhotoResumesWithoutProviderOrReplacementRun() = runBlocking {
+        withStoreFixture { context ->
+            val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            val original = ByteArrayOutputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it))
+                it.toByteArray()
+            }
+            bitmap.recycle()
+            val stage = stageCapture(context, "", sourceCommitted = false, photo = original)
+            repeat(2) {
+                AppServices.open(context).use { services ->
+                    services.recoverCaptures()
+                    assertEquals(0, services.unresolvedCaptures)
+                    val item = services.savedMedia().single()
+                    assertEquals(stage.sourceId, item.id)
+                    assertEquals(MediaKind.PHOTO, item.kind)
+                    assertTrue(original.contentEquals(services.openMedia(item)))
+                    assertTrue(runCatching { services.openMedia(item.copy(digest = "0".repeat(64))) }.isFailure)
+                    assertTrue(services.search("not a transcript").cards.isEmpty())
+                }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val run = checkNotNull(store.journal(stage.runId, stage.sourceId, stage.generation).load(stage.runId))
+                assertTrue(JSONObject(run).getJSONObject("view").getBoolean("saved"))
+            }
+        }
+    }
+
+    fun testInterruptedRecordingFinalizesOnlyDurablePcmOnReopen() = runBlocking {
+        withStoreFixture { context ->
+            val first = byteArrayOf(1, 2, 3, 4)
+            val last = byteArrayOf(5, 6)
+            val id = AppServices.open(context).use { services ->
+                val draft = services.beginRecording()
+                services.appendRecording(draft, first)
+                services.appendRecording(draft, last)
+                services.beginRecording()
+                draft.id
+            }
+            repeat(2) {
+                AppServices.open(context).use { services ->
+                    services.recoverCaptures()
+                    assertEquals(0, services.unresolvedCaptures)
+                    val item = services.savedMedia().single()
+                    assertEquals(id, item.id)
+                    assertEquals(MediaKind.AUDIO, item.kind)
+                    assertTrue(recordingWav(first + last).contentEquals(services.openMedia(item)))
+                }
+            }
+        }
+    }
+
+    fun testExpiredMediaRunRetainsSourceIdentityAndOriginal() = runBlocking {
+        withStoreFixture { context ->
+            val original = byteArrayOf(4, 3, 2, 1)
+            val stage = stageCapture(context, "", sourceCommitted = false, photo = original, expired = true)
+            AppServices.open(context).use { services ->
+                services.recoverCaptures()
+                assertEquals(0, services.unresolvedCaptures)
+                val item = services.savedMedia().single()
+                assertEquals(stage.sourceId, item.id)
+                assertTrue(original.contentEquals(services.openMedia(item)))
+            }
+        }
+    }
+
     private data class InterruptedCapture(val runId: String, val sourceId: String, val generation: Long)
 
-    private suspend fun CoroutineScope.stageCapture(context: Context, body: String, sourceCommitted: Boolean): InterruptedCapture {
+    private suspend fun CoroutineScope.stageCapture(
+        context: Context, body: String, sourceCommitted: Boolean, photo: ByteArray? = null, expired: Boolean = false,
+    ): InterruptedCapture {
         val sourceId = UUID.randomUUID().toString()
         val runId = UUID.randomUUID().toString()
         val handle = UUID.randomUUID().toString()
-        val bytes = body.encodeToByteArray()
+        val bytes = photo ?: body.encodeToByteArray()
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
         val time = System.currentTimeMillis()
         val source = JSONObject("""
@@ -168,7 +238,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
               "correction":null,"sourceDeclaredAt":null,"firstObservedAtMs":$time,"recordedAtMs":$time
             }
         """.trimIndent())
-        val clock = SystemClock::elapsedRealtime
+        if (photo != null) source.put("kind", "photo").put("origin", "unknown_import").put("content", JSONObject.NULL)
+        val clock: () -> Long = if (expired) ({ 1L }) else SystemClock::elapsedRealtime
         val domain = "android-boot-elapsed-v1"
         return ProtectedStore(context, AppServices.OWNER).use { store ->
             store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
@@ -182,9 +253,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 scope = this, engine = MemoedEngine.SOURCE, clockDomain = domain, clock = clock,
             )
             val start = clock()
-            runtime.start("""{"runId":"$runId","clockDomain":"$domain","startedAtMs":$start,"stopAtMs":${start + 120_000},"mutation":{"type":"ingest","source":$source}}""")
+            val stop = if (expired) start + 1 else start + 120_000
+            runtime.start("""{"runId":"$runId","clockDomain":"$domain","startedAtMs":$start,"stopAtMs":$stop,"mutation":{"type":"ingest","source":$source}}""")
             assertTrue(runtime.step())
-            assertEquals(body, store.stagedOriginal(handle)?.decodeToString())
+            if (photo == null) assertEquals(body, store.stagedOriginal(handle)?.decodeToString())
+            else assertTrue(bytes.contentEquals(checkNotNull(store.stagedOriginal(handle))))
             assertNull(store.source(sourceId))
             if (sourceCommitted) {
                 assertTrue(runtime.step())

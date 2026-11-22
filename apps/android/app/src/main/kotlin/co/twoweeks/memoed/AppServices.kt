@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import co.twoweeks.memoed.store.ProtectedStore
 import example.memoed.MemoedCore
@@ -22,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.security.MessageDigest
 import java.util.UUID
@@ -34,12 +36,19 @@ class MemoedApplication : Application() {
     internal fun writeNote(body: String, reference: Boolean, draft: UUID) =
         localWrites.async { useStore { saveNote(body, reference = reference, id = draft) } }
 
+    internal fun importMedia(uri: Uri) = localWrites.async {
+        val (kind, bytes) = CaptureCoordinator.readSelection(contentResolver, uri)
+        try { useStore { saveMedia(kind, bytes) } } finally { bytes.fill(0) }
+    }
+
+    internal fun record(stop: () -> Boolean) = localWrites.async { captureMicrophone(this@MemoedApplication, stop) }
+
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
                 val local = services ?: AppServices.open(this@MemoedApplication).also { opened ->
                     try {
-                        opened.recoverStagedText()
+                        opened.recoverCaptures()
                         services = opened
                     } catch (error: Exception) {
                         runCatching { opened.close() }.exceptionOrNull()?.let(error::addSuppressed)
@@ -70,10 +79,94 @@ internal class AppServices private constructor(private val store: ProtectedStore
     class SavedSearchPending(cause: Throwable) : IllegalStateException("SAVED_SEARCH_PENDING", cause)
 
     private var searchRecoveryPending = false
-    var unresolvedTextCaptures: Int = 0
+    var unresolvedCaptures: Int = 0
         private set
 
     data class Preparation(val sourceId: String, val excerpt: String, val purpose: String)
+    data class SavedMedia(val id: String, val kind: MediaKind, val generation: Long, val digest: String, val recordedAtMs: Long)
+
+    suspend fun saveMedia(
+        kind: MediaKind,
+        bytes: ByteArray,
+        id: String = UUID.randomUUID().toString(),
+        time: Long = System.currentTimeMillis(),
+    ): String {
+        require(bytes.size in 1..MAX_MEDIA_BYTES) { "INVALID_MEDIA_SIZE" }
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+        val generation = store.generation()
+        val source = json(
+            "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind.wire,
+            "origin" to if (kind == MediaKind.AUDIO) "own_capture" else "unknown_import",
+            "isSample" to false, "status" to "active", "uploadStatus" to "pending",
+            "rowRevision" to 1, "contentRevision" to 1, "sourceEpoch" to 1,
+            "original" to json("sha256" to digest, "bytes" to bytes.size, "availability" to "local", "handle" to id),
+            "content" to JSONObject.NULL, "correction" to JSONObject.NULL, "sourceDeclaredAt" to JSONObject.NULL,
+            "firstObservedAtMs" to time, "recordedAtMs" to time,
+        )
+        fun committed(): Boolean {
+            val saved = store.source(id)?.let(::JSONObject) ?: return false
+            check(store.generation() == generation && saved.getString("kind") == kind.wire &&
+                saved.getString("status") == "active" &&
+                saved.getJSONObject("original").getString("sha256") == digest) { "CAPTURE_CONFLICT" }
+            return true
+        }
+        if (!committed()) {
+            try {
+                mutate(source, json("type" to "ingest", "source" to source), generation, bytes, id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (!committed()) throw error
+            }
+        }
+        return id
+    }
+
+    fun beginRecording(): ProtectedStore.RecordingDraft =
+        store.beginRecording(UUID.randomUUID().toString(), store.generation(), System.currentTimeMillis())
+
+    fun appendRecording(draft: ProtectedStore.RecordingDraft, bytes: ByteArray) = store.appendRecording(draft, bytes)
+
+    suspend fun finishRecording(draft: ProtectedStore.RecordingDraft): String? {
+        if (store.source(draft.id) != null) {
+            store.finishRecording(draft)
+            return draft.id
+        }
+        val buffer = ByteArrayOutputStream()
+        val size = store.writeRecordingPcm(draft, buffer::write)
+        if (size == 0) {
+            store.finishRecording(draft)
+            return null
+        }
+        val pcm = buffer.toByteArray()
+        val wav = try { recordingWav(pcm) } finally { pcm.fill(0) }
+        try {
+            val saved = saveMedia(MediaKind.AUDIO, wav, draft.id, draft.startedAtMs)
+            store.finishRecording(draft)
+            return saved
+        } finally { wav.fill(0) }
+    }
+
+    fun savedMedia(): List<SavedMedia> {
+        val window = store.localSourceWindow()
+        return window.ids.mapNotNull { id -> mediaSelection(id, window.generation) }
+    }
+
+    private fun mediaSelection(id: String, generation: Long): SavedMedia? {
+        val source = store.source(id)?.let(::JSONObject) ?: return null
+        if (source.getString("status") != "active" || source.getBoolean("isSample") ||
+            source.getString("origin") == "shared") return null
+        val kind = MediaKind.entries.find { it.wire == source.getString("kind") } ?: return null
+        val original = source.getJSONObject("original")
+        if (original.getString("availability") != "local") return null
+        return SavedMedia(id, kind, generation, original.getString("sha256"), source.getLong("recordedAtMs"))
+    }
+
+    fun openMedia(selection: SavedMedia): ByteArray {
+        check(store.generation() == selection.generation &&
+            mediaSelection(selection.id, selection.generation) == selection) { "STALE_ORIGINAL" }
+        return store.original(selection.id)
+    }
 
     suspend fun saveNote(body: String, reference: Boolean = false, id: UUID = UUID.randomUUID()): String {
         val bytes = body.encodeToByteArray()
@@ -151,14 +244,26 @@ internal class AppServices private constructor(private val store: ProtectedStore
         check(view != null && view.getBoolean("saved")) { "SOURCE_NOT_SAVED" }
     }
 
-    suspend fun recoverStagedText() {
-        unresolvedTextCaptures = 0
-        for (capture in store.stagedTextIngests()) {
+    suspend fun recoverCaptures() {
+        unresolvedCaptures = 0
+        for (capture in store.stagedIngests()) {
+            if (store.source(capture.sourceId) != null) continue
+            val text = capture.kind == "note" || capture.kind == "web"
             val saved = try {
-                val view = runSource(
-                    capture.sourceId, capture.sourceEpoch, capture.generation, capture.runId,
-                ) { requested -> if (requested == capture.handle) store.stagedOriginal(requested) else null }
-                view?.optBoolean("saved") == true
+                val now = SystemClock.elapsedRealtime()
+                if (!text && now !in capture.startedAtMs until capture.stopAtMs) {
+                    val bytes = checkNotNull(store.stagedOriginal(capture.handle))
+                    try {
+                        val source = JSONObject(capture.descriptor)
+                        mutate(source, json("type" to "ingest", "source" to source), capture.generation, bytes, capture.handle)
+                    } finally { bytes.fill(0) }
+                    true
+                } else {
+                    val view = runSource(
+                        capture.sourceId, capture.sourceEpoch, capture.generation, capture.runId,
+                    ) { requested -> if (requested == capture.handle) store.stagedOriginal(requested) else null }
+                    view?.optBoolean("saved") == true
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -166,12 +271,23 @@ internal class AppServices private constructor(private val store: ProtectedStore
             }
             if (saved) {
                 try {
-                    ensureSearchable(capture.sourceId, capture.generation)
+                    if (text) {
+                        ensureSearchable(capture.sourceId, capture.generation)
+                    }
                 } catch (_: SavedSearchPending) {
                     // Search will retry the index rebuild on the next query.
                 }
             } else {
-                unresolvedTextCaptures++
+                unresolvedCaptures++
+            }
+        }
+        for (draft in store.pendingRecordings()) {
+            try {
+                finishRecording(draft)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                unresolvedCaptures++
             }
         }
     }

@@ -1,17 +1,23 @@
 package co.twoweeks.memoed
 
 import android.content.Context
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.Chronometer
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.UUID
+import java.util.Date
 
 internal class MemoryView(
     context: Context,
+    pickMedia: () -> Unit,
+    toggleRecording: () -> Unit,
+    private val openMedia: (AppServices.SavedMedia) -> Unit,
     save: (String, Boolean, UUID) -> Unit,
     search: (String) -> Unit,
     private val openOriginal: (AppServices.Evidence) -> Unit,
@@ -68,15 +74,38 @@ internal class MemoryView(
     }
     private val results = LinearLayout(context).apply { orientation = VERTICAL }
     private val original = OriginalView(context, correct)
+    private val pickButton = Button(context).apply {
+        id = R.id.pick_media
+        setText(R.string.pick_media)
+        setOnClickListener { pickMedia() }
+    }
+    private val recordButton = Button(context).apply {
+        id = R.id.record_media
+        setText(R.string.record_media)
+        setOnClickListener { toggleRecording() }
+    }
+    private val timer = Chronometer(context).apply {
+        id = R.id.recording_timer
+        format = resources.getString(R.string.recording_timer_format)
+        visibility = GONE
+    }
+    private val mediaList = LinearLayout(context).apply { orientation = VERTICAL }
+    private val mediaOriginal = MediaOriginalView(context)
+    private var recording = false
+    private var mediaWriting = false
+    private var busy = false
 
     init {
         orientation = VERTICAL
         val inset = (24 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, inset)
-        listOf(query, searchButton, note, reference, saveButton, status, results, original).forEach(::addView)
+        listOf(query, searchButton, note, reference, saveButton, pickButton, recordButton, timer,
+            status, mediaList, mediaOriginal, results, original).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
+        this.busy = busy
+        updateCaptureControls()
         query.isEnabled = !busy
         note.isEnabled = !busy
         reference.isEnabled = !busy
@@ -84,6 +113,46 @@ internal class MemoryView(
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
     }
+
+    fun setMediaWriting(writing: Boolean) {
+        mediaWriting = writing
+        updateCaptureControls()
+    }
+
+    fun recording(active: Boolean) {
+        if (recording == active) return
+        recording = active
+        recordButton.setText(if (active) R.string.stop_recording else R.string.record_media)
+        timer.visibility = if (active) VISIBLE else GONE
+        if (active) {
+            timer.base = SystemClock.elapsedRealtime()
+            timer.start()
+        } else timer.stop()
+        updateCaptureControls()
+    }
+
+    private fun updateCaptureControls() {
+        pickButton.isEnabled = !busy && !mediaWriting
+        recordButton.isEnabled = recording || (!busy && !mediaWriting)
+    }
+
+    fun showMedia(items: List<AppServices.SavedMedia>) {
+        mediaList.removeAllViews()
+        val date = android.text.format.DateFormat.getDateFormat(context)
+        val time = android.text.format.DateFormat.getTimeFormat(context)
+        for (item in items) {
+            val timestamp = Date(item.recordedAtMs)
+            mediaList.addView(Button(context).apply {
+                setText(resources.getString(R.string.media_original_label, resources.getString(item.kind.label),
+                    date.format(timestamp), time.format(timestamp)))
+                setOnClickListener { openMedia(item) }
+            })
+        }
+    }
+
+    fun showMediaOriginal(kind: MediaKind, bytes: ByteArray) = mediaOriginal.show(kind, bytes)
+
+    fun clearMediaOriginal() = mediaOriginal.clear()
 
     fun showStatus(message: Int) {
         status.setText(message)
@@ -112,7 +181,10 @@ internal class MemoryView(
         clearOriginal()
     }
 
-    fun clearOriginal() = original.clear()
+    fun clearOriginal() {
+        original.clear()
+        clearMediaOriginal()
+    }
 
     fun showResults(lookup: AppServices.Lookup) {
         if (lookup.cards.isEmpty()) {

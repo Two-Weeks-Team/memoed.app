@@ -55,6 +55,7 @@ private val ContextImageTypes = setOf("image/png", "image/jpeg", "image/webp")
 private const val GcmChunkBytes = 32 * 1024
 private val CiphertextMember = "\"ciphertext\":\"".toByteArray()
 internal const val MaxTextOriginalBytes = 4 * 1024 * 1024
+private const val RECORDING_PCM_LIMIT = 16 * 1024 * 1024 - 44
 private const val ContextWavInspect = """{"schemaVersion":1,"operation":"audio_gate","wav":[]}"""
 
 private class ContextMemberFormat(val anchorKind: String, val targetKind: String, val mimeType: String, val maxBytes: Int)
@@ -552,16 +553,20 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
-    data class StagedTextIngest(
+    data class StagedIngest(
         val runId: String,
         val sourceId: String,
         val generation: Long,
         val sourceEpoch: Long,
         val handle: String,
+        val kind: String,
+        val startedAtMs: Long,
+        val stopAtMs: Long,
+        val descriptor: String,
     )
 
-    /** Local text captures whose original was durably staged before the Source transaction. */
-    fun stagedTextIngests(): List<StagedTextIngest> = transaction {
+    /** Local captures whose original was durably staged before the Source transaction. */
+    fun stagedIngests(): List<StagedIngest> = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
         recordKeys("kind='journal' AND source NOT IN (SELECT id FROM records WHERE kind='source')").mapNotNull { (_, id) ->
@@ -572,7 +577,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if (!state.isNull("baseVersion")) return@mapNotNull null
             val source = state.getJSONObject("source")
             val kind = source.getString("kind")
-            if (kind !in setOf("note", "web") || source.getBoolean("isSample") || source.getString("origin") == "shared") {
+            if (kind !in setOf("note", "web", "audio", "photo", "video") ||
+                source.getBoolean("isSample") || source.getString("origin") == "shared") {
                 return@mapNotNull null
             }
             val original = source.optJSONObject("original") ?: return@mapNotNull null
@@ -585,8 +591,72 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 media.getString("sourceId") == sourceId && media.getLong("generation") == generation &&
                 manifest.getString("sha256") == original.getString("sha256") && manifest.getInt("bytes") == original.getInt("bytes"),
                 "RECORD_BINDING_FAILED")
-            StagedTextIngest(id, sourceId, generation, source.getLong("sourceEpoch"), handle)
+            StagedIngest(id, sourceId, generation, source.getLong("sourceEpoch"), handle, kind,
+                spec.getLong("startedAtMs"), spec.getLong("stopAtMs"), canonical(source))
         }
+    }
+
+    data class RecordingDraft(val id: String, val generation: Long, val startedAtMs: Long)
+
+    fun beginRecording(id: String, generation: Long, startedAtMs: Long): RecordingDraft = transaction {
+        opaque(id)
+        checkGeneration(generation)
+        requireStore(ready && tombstoneLocked(id) == null && sourceLocked(id) == null &&
+            stored("recording", id) == null && startedAtMs >= 0, "INVALID_RECORDING")
+        put("recording", id, id, 1, canonical(obj("startedAtMs" to startedAtMs, "chunks" to 0, "bytes" to 0)).encodeToByteArray())
+        RecordingDraft(id, generation, startedAtMs)
+    }
+
+    private fun recording(draft: RecordingDraft): JSONObject {
+        checkGeneration(draft.generation)
+        requireStore(tombstoneLocked(draft.id) == null, "SOURCE_REMOVED")
+        val value = readObject("recording", opaque(draft.id)) ?: throw StoreException("RECORDING_UNAVAILABLE")
+        requireStore(value.getLong("startedAtMs") == draft.startedAtMs, "RECORD_BINDING_FAILED")
+        return value
+    }
+
+    fun appendRecording(draft: RecordingDraft, pcm: ByteArray) = transaction {
+        val value = recording(draft)
+        val count = value.getInt("chunks")
+        val size = value.getInt("bytes")
+        requireStore(pcm.size in 2..32_000 && pcm.size % 2 == 0 && size + pcm.size <= RECORDING_PCM_LIMIT,
+            "INVALID_RECORDING_CHUNK")
+        put("recording_chunk", "${draft.id}:$count", draft.id, count + 1L, pcm)
+        put("recording", draft.id, draft.id, count + 2L,
+            canonical(value.put("chunks", count + 1).put("bytes", size + pcm.size)).encodeToByteArray())
+    }
+
+    fun pendingRecordings(): List<RecordingDraft> = transaction {
+        val generation = generationLocked()
+        recordKeys("kind='recording' AND generation=?", arrayOf(generation.toString())).mapNotNull { (_, id) ->
+            if (tombstoneLocked(id) != null) null
+            else readObject("recording", id)?.let { RecordingDraft(id, generation, it.getLong("startedAtMs")) }
+        }
+    }
+
+    fun writeRecordingPcm(draft: RecordingDraft, output: (ByteArray) -> Unit): Int = transaction {
+        val value = recording(draft)
+        val size = value.getInt("bytes")
+        requireStore(size in 0..RECORDING_PCM_LIMIT, "INVALID_RECORDING")
+        var readBytes = 0
+        repeat(value.getInt("chunks")) { index ->
+            val chunk = read("recording_chunk", "${draft.id}:$index") ?: throw StoreException("RECORDING_UNAVAILABLE")
+            try {
+                requireStore(chunk.size in 2..32_000 && chunk.size % 2 == 0 && readBytes + chunk.size <= size,
+                    "INVALID_RECORDING_CHUNK")
+                output(chunk)
+                readBytes += chunk.size
+            } finally { chunk.fill(0) }
+        }
+        requireStore(readBytes == size, "RECORD_BINDING_FAILED")
+        size
+    }
+
+    fun finishRecording(draft: RecordingDraft) = transaction {
+        val value = recording(draft)
+        requireStore(value.getInt("bytes") == 0 || sourceLocked(draft.id) != null, "RECORDING_NOT_SAVED")
+        db.delete("records", "source=? AND kind IN ('recording','recording_chunk')", arrayOf(draft.id))
+        Unit
     }
 
     data class LocalSourceWindow(val ids: List<String>, val generation: Long, val hasMore: Boolean)

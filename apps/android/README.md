@@ -2,6 +2,8 @@
 
 The Android Views app opens Memories and Preparation in English and Korean. The Memories screen saves notes and reference excerpts through the protected local Store. It searches them through Rust Core, opens the original text bound to a result, and lets the user prepare or correct a selected memory. A correction preserves the original and invalidates preparation linked to the prior revision. The selected tab is restored after activity and process recreation.
 
+Memories also imports one photo or video at a time through Android's Photo Picker (Documents picker on older OS versions) and records audio while the Memories screen is in the foreground. It requests microphone permission only when recording starts. Media originals up to 16 MiB are stored locally without analysis or uploads; use the dated original buttons to inspect the photo or play the original audio or video. This build records up to about 8 minutes 44 seconds of 16 kHz mono PCM. Switching away stops recording. Completed one-second checkpoints survive process death; after reopening the app, Memoed saves the bytes that reached the Store without turning the microphone back on.
+
 The release application ID is `co.twoweeks.memoedagent`. Android requires each segment of an application ID to start with a letter. The Kotlin namespace stays `co.twoweeks.memoed`. Debug installs as `co.twoweeks.memoedagent.debug`, separately from the UI preparation and Core proof apps. [Android application IDs](https://developer.android.com/build/configure-app-module#set_the_application_id)
 
 ## Build
@@ -31,3 +33,5 @@ adb -s "$MEMOED_TEST_DEVICE" shell am instrument -w -r \
 ```
 
 See [Acceptance.md](Acceptance.md) for the platform evidence and pending parts of M2-02.
+
+For OS-level media checks on an owned device, place synthetic photo/video files in its media library. Cancel the picker once, then import each file; remove the fixture from the device library and reopen the original from Memories after `adb shell am force-stop co.twoweeks.memoedagent.debug` and a fresh launch. Deny the microphone once, then grant it and record for a few seconds. Repeat, pressing Home during the recording, and verify that captured audio plays after returning. Repeat once more and use `adb shell pm revoke co.twoweeks.memoedagent.debug android.permission.RECORD_AUDIO` after several checkpoints; relaunch and play the recovered original without granting microphone access again. Use a second run with force-stop during recording to verify process-death recovery separately. These checks do not certify the recording cap, real hardware interruption, or cloud/SDK paths.

@@ -1,8 +1,13 @@
 package co.twoweeks.memoed
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.media.MediaPlayer
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -46,5 +51,113 @@ internal class OriginalView(context: Context, correct: (AppServices.Evidence, St
     fun setBusy(busy: Boolean) {
         correctButton.isEnabled = !busy
         correction.setBusy(busy)
+    }
+}
+
+internal class MediaOriginalView(context: Context) : LinearLayout(context) {
+    private var player: MediaPlayer? = null
+    private var source: ProtectedMediaDataSource? = null
+    private var ready = false
+    private val play = Button(context).apply {
+        id = R.id.play_original
+        setText(R.string.play_original)
+        isEnabled = false
+        setOnClickListener {
+            val current = player ?: return@setOnClickListener
+            if (!ready) return@setOnClickListener
+            if (current.isPlaying) {
+                current.pause()
+                setText(R.string.play_original)
+            } else {
+                current.start()
+                setText(R.string.pause_original)
+            }
+        }
+    }
+
+    init {
+        id = R.id.media_original
+        orientation = VERTICAL
+        visibility = GONE
+    }
+
+    fun show(kind: MediaKind, bytes: ByteArray) {
+        clear()
+        visibility = VISIBLE
+        if (kind == MediaKind.PHOTO) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                check(bounds.outWidth > 0 && bounds.outHeight > 0) { "PHOTO_UNAVAILABLE" }
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+                val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }))
+                addView(ImageView(context).apply {
+                    contentDescription = resources.getString(R.string.media_photo)
+                    adjustViewBounds = true
+                    setImageBitmap(bitmap)
+                }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            } finally { bytes.fill(0) }
+            return
+        }
+
+        val data = ProtectedMediaDataSource(bytes)
+        source = data
+        val current = MediaPlayer()
+        player = current
+        try {
+            if (kind == MediaKind.VIDEO) {
+                val video = SurfaceView(context)
+                video.holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        if (player === current) current.setDisplay(holder)
+                    }
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        if (player === current) {
+                            if (ready && current.isPlaying) current.pause()
+                            current.setDisplay(null)
+                            play.setText(R.string.play_original)
+                        }
+                    }
+                })
+                addView(video, LayoutParams(LayoutParams.MATCH_PARENT, (220 * resources.displayMetrics.density).toInt()))
+            }
+            addView(play)
+            current.setDataSource(data)
+            current.setOnPreparedListener {
+                if (player === it) {
+                    ready = true
+                    play.isEnabled = true
+                }
+            }
+            current.setOnCompletionListener { if (player === it) play.setText(R.string.play_original) }
+            current.setOnErrorListener { failed, _, _ ->
+                if (player === failed) {
+                    clear()
+                    addView(TextView(context).apply { setText(R.string.original_unavailable) })
+                    visibility = VISIBLE
+                }
+                true
+            }
+            current.prepareAsync()
+        } catch (error: Exception) {
+            clear()
+            throw error
+        }
+    }
+
+    fun clear() {
+        val open = player
+        player = null
+        open?.release()
+        source?.close()
+        source = null
+        ready = false
+        play.isEnabled = false
+        play.setText(R.string.play_original)
+        removeAllViews()
+        visibility = GONE
     }
 }

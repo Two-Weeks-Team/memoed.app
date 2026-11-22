@@ -17,4 +17,9 @@
     <item name="correct_memory" type="id" />
     <item name="correction_input" type="id" />
     <item name="save_correction" type="id" />
+    <item name="pick_media" type="id" />
+    <item name="record_media" type="id" />
+    <item name="recording_timer" type="id" />
+    <item name="media_original" type="id" />
+    <item name="play_original" type="id" />
 </resources>
