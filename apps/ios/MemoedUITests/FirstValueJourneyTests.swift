@@ -52,6 +52,55 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testSharePreviewOpensAndCancelsSystemSheet() {
+        let app = launch(language: "en")
+        let excerpt = "lighthouse picnic"
+        XCTAssertTrue(app.staticTexts["Your memories start here"].waitForExistence(timeout: 12))
+        app.buttons["memory.capture"].tap()
+        app.buttons["Write a note"].tap()
+        let editor = app.descendants(matching: .any)["memory.editor.text"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText(excerpt)
+        app.buttons["memory.editor.save"].tap()
+        XCTAssertTrue(app.staticTexts["Saved on this device."].waitForExistence(timeout: 12))
+
+        find("lighthouse", in: app)
+        let result = app.staticTexts["memory.result.excerpt"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        let share = app.buttons["memory.result.share"]
+        XCTAssertTrue(share.exists)
+        bringOnscreen(share, in: app)
+        share.tap()
+
+        let previewText = app.staticTexts["memory.share.preview.text"]
+        XCTAssertTrue(previewText.waitForExistence(timeout: 5))
+        XCTAssertEqual(previewText.label, excerpt)
+        XCTAssertEqual(app.staticTexts["memory.share.preview.attachments"].label, "No attachments")
+
+        app.buttons["memory.share.preview.confirm"].tap()
+        let systemPreview = app.descendants(matching: .any)["LP.CaptionBar.BottomCaption"].firstMatch
+        XCTAssertTrue(systemPreview.waitForExistence(timeout: 8))
+        XCTAssertEqual(systemPreview.label, excerpt)
+        let close = app.buttons["header.closeButton"]
+        if close.exists {
+            close.tap()
+        } else {
+            let popover = app.popovers.containing(.any, identifier: "LP.CaptionBar.BottomCaption").firstMatch
+            XCTAssertTrue(popover.exists)
+            let point = CGPoint(x: previewText.frame.minX + 5, y: previewText.frame.midY)
+            XCTAssertFalse(popover.frame.contains(point))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY)).tap()
+        }
+        XCTAssertFalse(systemPreview.exists)
+        let cancelPreview = app.buttons["memory.share.preview.cancel"]
+        XCTAssertTrue(cancelPreview.waitForExistence(timeout: 5))
+        cancelPreview.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testTextQuestionRestoresAfterRelaunch() {
         let app = launch(language: "en")
         let field = app.textFields["memory.search.input"]

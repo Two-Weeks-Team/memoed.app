@@ -136,6 +136,9 @@ struct MemoryView: View {
         }
         .sheet(item: $model.editor) { editor in CorrectionView(model: model, editor: editor) }
         .sheet(item: $model.opened) { item in OriginalView(model: model, item: item) }
+        .sheet(item: $model.sharePreview) { preview in
+            SharePreviewView(model: model, preview: preview)
+        }
         .photosPicker(isPresented: $pickerOpen, selection: $picked,
                       matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: picked) { _, selected in
@@ -195,6 +198,11 @@ struct MemoryView: View {
                         .accessibilityIdentifier("memory.result.original")
                     Button("Use in preparation", systemImage: "bookmark") { Task { await model.prepare(evidence) } }
                         .accessibilityIdentifier("memory.result.prepare")
+                    Button("Share excerpt", systemImage: "square.and.arrow.up") {
+                        Task { await model.previewShare(evidence) }
+                    }
+                    .disabled(model.shareBusy || model.saving)
+                    .accessibilityIdentifier("memory.result.share")
                     Button("Correct", systemImage: "pencil") {
                         Task { await model.edit(evidence) }
                     }
@@ -207,6 +215,56 @@ struct MemoryView: View {
             if lookup.truncated { Text("Search results cover a limited set of recent memories.") }
         }
     }
+}
+
+private struct SharePreviewView: View {
+    @Bindable var model: MemoryModel
+    let preview: AppServices.SharePreview
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Text(verbatim: preview.text)
+                    .accessibilityIdentifier("memory.share.preview.text")
+                Text("No attachments")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("memory.share.preview.attachments")
+                Button("Open share sheet", systemImage: "square.and.arrow.up") {
+                    Task { await model.approveShare(preview) }
+                }
+                .disabled(model.shareBusy)
+                .accessibilityIdentifier("memory.share.preview.confirm")
+                .popover(item: $model.approvedShare, attachmentAnchor: .rect(.bounds)) { approved in
+                    SystemShareSheet(approved: approved) {
+                        if model.approvedShare?.id == approved.id { model.approvedShare = nil }
+                    }
+                    .frame(idealWidth: 400, idealHeight: 420)
+                    .presentationCompactAdaptation(.sheet)
+                }
+            }
+            .navigationTitle("Share preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: model.dismissSharePreview)
+                        .accessibilityIdentifier("memory.share.preview.cancel")
+                }
+            }
+        }
+    }
+}
+
+private struct SystemShareSheet: UIViewControllerRepresentable {
+    let approved: AppServices.ApprovedShare
+    let onClose: @MainActor () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: approved.activityItems, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onClose() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 extension AppServices.Purpose {

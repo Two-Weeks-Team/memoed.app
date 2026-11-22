@@ -51,6 +51,7 @@ struct MemoedApp: App {
             .task { await model.load() }
             .task { await monitorConnectivity() }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .background { model.dismissSharePreview() }
                 if phase != .active && model.capture.isRecording {
                     Task { await model.stopRecording() }
                 }
@@ -179,6 +180,17 @@ final class MemoryModel {
     private(set) var editorMessage: LocalizedStringKey?
     private(set) var editorNeedsCurrentEvidence = false
     var opened: Opened?
+    var sharePreview: AppServices.SharePreview? {
+        didSet {
+            if sharePreview?.id != oldValue?.id { approvedShare = nil }
+        }
+    }
+    var approvedShare: AppServices.ApprovedShare?
+    private(set) var shareBusy = false
+    private var shareEpoch = UUID()
+    private var canReviewShare: Bool {
+        ready && !withholdsResults && !captureActive && !saving && tab == .memory && editor == nil && opened == nil
+    }
     private(set) var entries: [AppServices.Record] = []
     private(set) var nextLibraryPage: AppServices.LibraryCursor?
     private(set) var loadingOlder = false
@@ -330,6 +342,7 @@ final class MemoryModel {
         lookup = nil
         libraryViewEpoch = UUID()
         opened = nil
+        dismissSharePreview()
         if editor?.evidence != nil { editorNeedsCurrentEvidence = true }
         revalidationTask = Task {
             do {
@@ -498,6 +511,45 @@ final class MemoryModel {
         let bytes = try await services.original(record)
         guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { throw AppServices.Error.missingOriginal }
         return bytes
+    }
+
+    func previewShare(_ evidence: AppServices.Evidence) async {
+        guard let services, canReviewShare, sharePreview == nil, !shareBusy else { return }
+        let epoch = shareEpoch
+        let changes = localChangeEpoch
+        shareBusy = true
+        defer { shareBusy = false }
+        do {
+            let preview = try await services.previewShare(evidence)
+            guard shareEpoch == epoch, localChangeEpoch == changes, canReviewShare else { return }
+            message = nil
+            sharePreview = preview
+        } catch {
+            if shareEpoch == epoch { message = "Search again to share this excerpt." }
+        }
+    }
+
+    func approveShare(_ preview: AppServices.SharePreview) async {
+        guard let services, canReviewShare, sharePreview?.id == preview.id,
+              approvedShare == nil, !shareBusy else { return }
+        let changes = localChangeEpoch
+        shareBusy = true
+        defer { shareBusy = false }
+        do {
+            let approved = try await services.approveShare(preview)
+            guard sharePreview?.id == preview.id, canReviewShare, localChangeEpoch == changes else { return }
+            approvedShare = approved
+        } catch {
+            if sharePreview?.id == preview.id {
+                dismissSharePreview()
+                message = "Search again to share this excerpt."
+            }
+        }
+    }
+
+    func dismissSharePreview() {
+        shareEpoch = UUID()
+        sharePreview = nil
     }
 
     func submitTextQuestion() async {

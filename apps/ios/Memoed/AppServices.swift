@@ -73,6 +73,20 @@ actor AppServices {
         let corrected: Bool
     }
 
+    struct SharePreview: Identifiable, Sendable {
+        let id = UUID()
+        let text: String
+        fileprivate let evidence: Evidence
+        fileprivate let digest: String
+    }
+
+    struct ApprovedShare: Identifiable, Sendable {
+        let id = UUID()
+        fileprivate let text: String
+
+        var activityItems: [String] { [text] }
+    }
+
     struct Presentation: Sendable {
         let library: LibraryPage
         let preparation: [Preparation]
@@ -287,6 +301,102 @@ actor AppServices {
         try store.localPreparationSources().map { try Self.preparation(Self.object($0)) }
     }
 
+    func previewShare(_ evidence: Evidence) throws -> SharePreview {
+        try withShareSelection(evidence) { selection in
+            SharePreview(text: selection.text, evidence: evidence, digest: selection.digest)
+        }
+    }
+
+    func approveShare(_ preview: SharePreview) throws -> ApprovedShare {
+        try withShareSelection(preview.evidence) { selection in
+            try Self.approveShare(preview, selection: selection)
+        }
+    }
+
+    private static func approveShare(_ preview: SharePreview, selection: ShareSelection) throws -> ApprovedShare {
+        guard selection.digest == preview.digest, selection.text.utf8.elementsEqual(preview.text.utf8) else {
+            throw Error.staleEvidence
+        }
+
+        let started = Self.now()
+        let consentEpoch = 1
+        let run = try Self.coreCommand("source_transfer_begin", ["spec": [
+            "runId": UUID().uuidString, "clockDomain": Self.clockDomain, "startedAtMs": started,
+            "stopAtMs": started + 30_000, "consentEpoch": consentEpoch, "intent": selection.intent,
+            "sources": [selection.source], "reviewedSha256": preview.digest,
+        ] as Object])
+        guard let state = run["state"] as? Object, let revision = state["revision"] else {
+            throw Error.runtimeRejected
+        }
+        let now = Self.now()
+        let result = try Self.coreCommand("source_transfer_prepare_effect", [
+            "state": state, "expectedRevision": revision, "nowMs": now, "clockDomain": Self.clockDomain,
+            "authority": [
+                "ownerId": Self.ownerID, "scopeDigest": preview.digest, "consentEpoch": consentEpoch,
+                "sourceVersions": selection.versions, "sync": false, "cloudAi": false, "share": true,
+                "revoked": false, "observedAtMs": now, "serverSequence": 0,
+            ] as Object,
+        ])
+        guard let effect = result["effect"] as? Object, effect["kind"] as? String == "dispatch_transfer",
+              effect["purpose"] as? String == "share", effect["payloadSha256"] as? String == preview.digest,
+              let approvedJSON = effect["payloadJson"] as? String,
+              approvedJSON.utf8.elementsEqual(selection.payloadJSON.utf8),
+              let attachments = effect["attachments"] as? [Object], attachments.isEmpty else {
+            throw Error.runtimeRejected
+        }
+        return ApprovedShare(text: selection.text)
+    }
+
+    private struct ShareSelection {
+        let intent: Object
+        let source: Object
+        let text: String
+        let versions: [Object]
+        let payloadJSON: String
+        let digest: String
+    }
+
+    private func withShareSelection<T>(_ evidence: Evidence, _ evaluate: (ShareSelection) throws -> T) throws -> T {
+        do {
+            return try store.withLocalShareSource(sourceID: evidence.sourceID, generation: evidence.generation,
+                                                 expectedVersion: Self.encode(evidence.version.wire)) { data in
+                try evaluate(Self.shareSelection(evidence, source: Self.object(data)))
+            }
+        } catch StoreError.conflict, StoreError.staleGeneration {
+            throw Error.staleEvidence
+        }
+    }
+
+    private static func shareSelection(_ evidence: Evidence, source: Object) throws -> ShareSelection {
+        let excerpt = Data(evidence.excerpt.utf8)
+        guard !excerpt.isEmpty, let body = Self.body(source),
+              let range = Data(body.utf8).range(of: excerpt) else { throw Error.staleEvidence }
+        let intent: Object = [
+            "ownerId": Self.ownerID, "purpose": "share", "collections": [],
+            "selections": [[
+                "sourceId": evidence.sourceID, "version": evidence.version.wire, "includeOriginal": false,
+                "excerpt": [
+                    "range": ["startByte": range.lowerBound, "endByte": range.upperBound], "redactions": [],
+                ] as Object,
+            ] as Object],
+        ]
+        let preview = try Self.coreCommand("source_transfer_preview", ["intent": intent, "sources": [source]])
+        guard preview["ready"] as? Bool == true, preview["requiresReview"] as? Bool == true,
+              let digest = preview["payloadSha256"] as? String,
+              let payloadJSON = preview["payloadJson"] as? String else { throw Error.runtimeRejected }
+        let payload = try Self.object(Data(payloadJSON.utf8))
+        guard payload["purpose"] as? String == "share",
+              let originals = payload["originals"] as? [Object], originals.isEmpty,
+              let collections = payload["collections"] as? [Object], collections.isEmpty,
+              let versions = payload["sources"] as? [Object], versions.count == 1,
+              let excerpts = payload["excerpts"] as? [Object], excerpts.count == 1,
+              let text = excerpts.first?["body"] as? String, text.utf8.elementsEqual(evidence.excerpt.utf8) else {
+            throw Error.runtimeRejected
+        }
+        return ShareSelection(intent: intent, source: source, text: text, versions: versions,
+                              payloadJSON: payloadJSON, digest: digest)
+    }
+
     private func current(_ evidence: Evidence) throws -> Object {
         guard evidence.generation == (try store.generation()), let data = try store.source(evidence.sourceID) else {
             throw Error.staleEvidence
@@ -364,6 +474,13 @@ actor AppServices {
         let root = try object(raw)
         guard root["ok"] as? Bool == true, let body = root["result"] as? Object else { throw Error.runtimeRejected }
         return body
+    }
+
+    private static func coreCommand(_ operation: String, _ fields: Object) throws -> Object {
+        var body = fields
+        body["schemaVersion"] = 1
+        body["operation"] = operation
+        return try coreResult(MemoedNative.process(encode(body)))
     }
 
     private static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
@@ -715,7 +832,7 @@ extension AppServices {
             "ownerId": ownerID, "purpose": purpose.rawValue, "selections": [selection],
             "collections": [["id": "purpose-fixture", "body": "Synthetic ferry selection", "sources": [reference]]],
         ]
-        let preview = try fixtureCore("source_transfer_preview", ["intent": intent, "sources": [source]])
+        let preview = try coreCommand("source_transfer_preview", ["intent": intent, "sources": [source]])
         guard let digest = preview["payloadSha256"] as? String,
               let payload = preview["payload"] as? Object, let sources = payload["sources"] else {
             throw Error.runtimeRejected
@@ -725,7 +842,7 @@ extension AppServices {
             "revoked": false, "observedAtMs": 1_100, "serverSequence": 0,
         ]
         for (purpose, allowed) in permissions.fields { authority[purpose] = allowed }
-        let before = try fixtureCore("source_transfer_begin", ["spec": [
+        let before = try coreCommand("source_transfer_begin", ["spec": [
             "runId": UUID().uuidString, "clockDomain": "ios-purpose-fixture", "startedAtMs": 1_000,
             "stopAtMs": 2_000, "consentEpoch": 1, "intent": intent, "sources": [source],
             "reviewedSha256": reviewed ? digest as Any : NSNull(),
@@ -762,7 +879,7 @@ extension AppServices {
         config["host"] = host
         config["bounds"] = [["mode": "only_in_cloud", "maximum": 1, "cloudMaximum": 1,
                              "evidenceId": "ios-synthetic-purpose-bound", "configDigest": digest]]
-        let started = try fixtureCore("runtime_begin", ["spec": spec, "configuration": config])
+        let started = try coreCommand("runtime_begin", ["spec": spec, "configuration": config])
         guard let effect = started["effect"] as? Object, let id = effect["id"] as? String else {
             throw Error.runtimeRejected
         }
@@ -866,14 +983,7 @@ extension AppServices {
         var body: Object = ["state": state, "expectedRevision": revision, "nowMs": 1_100, "authority": authority]
         body["clockDomain"] = clock
         body["event"] = event
-        return try fixtureCore(operation, body)
-    }
-
-    private static func fixtureCore(_ operation: String, _ fields: Object) throws -> Object {
-        var body = fields
-        body["schemaVersion"] = 1
-        body["operation"] = operation
-        return try coreResult(MemoedNative.process(encode(body)))
+        return try coreCommand(operation, body)
     }
 }
 #endif

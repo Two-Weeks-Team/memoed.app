@@ -740,6 +740,22 @@ public final class ProtectedStore: @unchecked Sendable {
         }
     }
 
+    /// Evaluate a selected local excerpt's share approval against one current Store snapshot.
+    public func withLocalShareSource<T>(sourceID: String, generation: Int64, expectedVersion: Data,
+                                        _ evaluate: (Data) throws -> T) throws -> T {
+        try opaque(sourceID)
+        let expected = try json(expectedVersion)
+        return try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let source = try searchableSourceLocked(sourceID),
+                  ["active", "origin_missing"].contains(source["status"] as? String ?? ""),
+                  source["isSample"] as? Bool == false, source["origin"] as? String != "shared",
+                  same(version(source), expected) else { throw StoreError.conflict }
+            return try evaluate(bytes(source))
+        }
+    }
+
     /// Reveal a selected personal original only while its library row is current.
     public func localLibraryOriginal(sourceID: String, generation: Int64, expectedVersion: Data,
                                      maximumBytes: Int = 64 * 1_024 * 1_024) throws -> Data {
