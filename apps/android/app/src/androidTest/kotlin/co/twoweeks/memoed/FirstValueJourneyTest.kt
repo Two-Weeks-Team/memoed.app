@@ -17,8 +17,11 @@ import example.memoed.MemoedEngine
 import example.memoed.MemoedRuntime
 import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -199,6 +202,79 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 }
             }
         }
+    }
+
+    fun testRecordingStopsBeforeBlockedCheckpointFinishesAndSavesOnePartialOriginal() = runBlocking {
+        withStoreFixture { context ->
+            AppServices.open(context).use { services ->
+                val draft = services.beginRecording()
+                val checkpoint = CompletableDeferred<Unit>()
+                val proceed = CompletableDeferred<Unit>()
+                val session = RecordingSession()
+                var recording = false
+                var stops = 0
+                var reads = 0
+                val capture = async {
+                    collectRecording(session, start = { recording = true }, stop = { recording = false; stops++ },
+                        interrupted = { !recording }, read = { samples, count ->
+                            reads++
+                            samples.fill(0x1234, 0, count)
+                            count
+                        }) { bytes ->
+                        checkpoint.complete(Unit)
+                        proceed.await()
+                        services.appendRecording(draft, bytes)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { checkpoint.await() }
+                    assertTrue(recording)
+                    session.stop(interrupted = true)
+                    assertFalse(recording)
+                    assertFalse(capture.isCompleted)
+                } finally {
+                    proceed.complete(Unit)
+                }
+                capture.await()
+                assertEquals(1, stops)
+                assertEquals(10, reads)
+                val result = MediaWriteResult(services.finishRecording(draft), session.wasInterrupted())
+                assertEquals(R.string.recording_interrupted_saved, result.status())
+                val item = services.savedMedia().single()
+                val pcm = ByteArray(RECORDING_SAMPLE_RATE * 2) { if (it % 2 == 0) 0x34 else 0x12 }
+                assertEquals(result.id, item.id)
+                assertTrue((recordingWavHeader(pcm.size) + pcm).contentEquals(services.readSmallMedia(item)))
+            }
+        }
+    }
+
+    fun testRecordingCutsOffBoundaryReadAndLabelsDeviceInterruptions() = runBlocking {
+        for (ending in listOf("user", "foreground", "permission", "silenced", "negative", "stopped-empty")) {
+            val session = RecordingSession()
+            var interrupted = false
+            var reads = 0
+            val captured = ByteArrayOutputStream()
+            collectRecording(session, start = {}, stop = {}, interrupted = { interrupted }, read = { samples, _ ->
+                reads++
+                samples[0] = if (reads == 1) 0x1234 else 0x5678
+                if (reads == 1) 1 else when (ending) {
+                    "user" -> { session.stop(interrupted = false); 1 }
+                    "foreground" -> { session.stop(interrupted = true); 1 }
+                    "permission" -> throw SecurityException("permission lost")
+                    "silenced" -> { interrupted = true; 1 }
+                    "negative" -> -1
+                    else -> { interrupted = true; 0 }
+                }
+            }) { captured.write(it) }
+            assertTrue(ending, byteArrayOf(0x34, 0x12).contentEquals(captured.toByteArray()))
+            assertEquals(ending, if (ending == "user") R.string.media_saved else R.string.recording_interrupted_saved,
+                MediaWriteResult("saved", session.wasInterrupted()).status())
+        }
+        val empty = RecordingSession()
+        collectRecording(empty, start = {}, stop = {}, interrupted = { true }, read = { _, _ -> error("unexpected read") }) {
+            error("unexpected PCM")
+        }
+        assertEquals(R.string.recording_interrupted_empty, MediaWriteResult(null, empty.wasInterrupted()).status())
     }
 
     fun testOlderUnanalyzedOriginalOpensFromMemoryList() = runBlocking {

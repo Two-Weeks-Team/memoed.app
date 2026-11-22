@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -36,11 +35,11 @@ class MainActivity : Activity() {
     private var hasSources: Boolean? = null
     private var busy = false
     private var noteWrite: Deferred<String>? = null
-    private var mediaWrite: Deferred<String?>? = null
-    private var activeRecording: AtomicBoolean? = null
+    private var mediaWrite: Deferred<MediaWriteResult>? = null
+    private var activeRecording: RecordingSession? = null
     private var foreground = false
     private var startOnResume = false
-    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<String?>?)
+    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<MediaWriteResult>?)
     private val memoed get() = application as MemoedApplication
 
     @Suppress("DEPRECATION")
@@ -178,7 +177,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
-        stopRecording()
+        stopRecording(interrupted = true)
         memory.clearMediaOriginal()
         super.onPause()
     }
@@ -220,31 +219,31 @@ class MainActivity : Activity() {
 
     private fun startRecording() {
         if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null) return
-        val stop = AtomicBoolean(false)
-        activeRecording = stop
+        val session = RecordingSession()
+        activeRecording = session
         memory.recording(true)
-        observeMediaWrite(memoed.record(stop::get))
+        observeMediaWrite(memoed.record(session))
     }
 
-    private fun stopRecording() {
+    private fun stopRecording(interrupted: Boolean = false) {
         activeRecording?.let {
-            it.set(true)
+            it.stop(interrupted)
             memory.recording(false)
         }
     }
 
-    private fun observeMediaWrite(write: Deferred<String?>) {
+    private fun observeMediaWrite(write: Deferred<MediaWriteResult>) {
         mediaWrite = write
         memory.setMediaWriting(true)
         screenScope.launch {
             try {
-                val id = write.await()
+                val result = write.await()
                 refreshMedia()
-                if (id != null) {
+                if (result.id != null) {
                     hasSources = true
                     renderTab()
                 }
-                memory.showStatus(if (id == null) R.string.recording_empty else R.string.media_saved)
+                memory.showStatus(result.status())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -284,7 +283,7 @@ class MainActivity : Activity() {
 
     private fun renderTab() {
         if (showingPreparation) {
-            stopRecording()
+            stopRecording(interrupted = true)
             memory.clearMediaOriginal()
         }
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE

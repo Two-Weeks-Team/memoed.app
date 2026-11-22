@@ -57,65 +57,121 @@ internal fun Context.hasMicrophone() =
     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
 @SuppressLint("MissingPermission")
-internal suspend fun MemoedApplication.captureMicrophone(context: Context, stop: () -> Boolean): String? {
-    if (stop() || !context.hasMicrophone()) return null
+internal suspend fun MemoedApplication.captureMicrophone(context: Context, session: RecordingSession): MediaWriteResult {
+    if (!context.hasMicrophone()) return MediaWriteResult(null, interrupted = true)
     val minimum = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT)
     check(minimum > 0) { "MICROPHONE_UNAVAILABLE" }
     val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, RECORDING_SAMPLE_RATE,
         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHECKPOINT_BYTES))
+    var draft: ProtectedStore.RecordingDraft? = null
+    var saved: String? = null
+    try {
+        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
+        val activeDraft = useStore { beginRecording() }
+        draft = activeDraft
+        collectRecording(session, start = {
+            if (context.hasMicrophone()) recorder.startRecording()
+        }, stop = {
+            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { recorder.stop() }
+        }, interrupted = {
+            !context.hasMicrophone() || recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING ||
+                (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true)
+        }, read = { samples, count ->
+            recorder.read(samples, 0, count, AudioRecord.READ_NON_BLOCKING)
+        }) { data -> useStore { appendRecording(activeDraft, data) } }
+    } finally {
+        recorder.release()
+        withContext(NonCancellable) {
+            draft?.let { saved = useStore { finishRecording(it) } }
+        }
+    }
+    return MediaWriteResult(saved, session.wasInterrupted())
+}
+
+internal data class MediaWriteResult(val id: String?, val interrupted: Boolean = false) {
+    fun status() = when {
+        interrupted && id != null -> R.string.recording_interrupted_saved
+        interrupted -> R.string.recording_interrupted_empty
+        id == null -> R.string.recording_empty
+        else -> R.string.media_saved
+    }
+}
+
+internal class RecordingSession {
+    private var end: Boolean? = null
+    private var stopMic: (() -> Unit)? = null
+
+    @Synchronized fun start(start: () -> Unit, stop: () -> Unit): Boolean {
+        if (end != null) return false
+        stopMic = stop
+        start()
+        return true
+    }
+
+    @Synchronized fun stop(interrupted: Boolean) {
+        if (end != null) return
+        end = interrupted
+        val stop = stopMic
+        stopMic = null
+        stop?.invoke()
+    }
+
+    @Synchronized fun accept(samples: () -> Unit): Boolean {
+        if (end != null) return false
+        samples()
+        return true
+    }
+
+    @Synchronized fun ended() = end != null
+    @Synchronized fun wasInterrupted() = end == true
+}
+
+internal suspend fun collectRecording(session: RecordingSession, start: () -> Unit, stop: () -> Unit,
+    interrupted: () -> Boolean, read: (ShortArray, Int) -> Int, append: suspend (ByteArray) -> Unit) {
     val chunk = ByteArray(CHECKPOINT_BYTES)
     val samples = ShortArray(1_600)
     var used = 0
     var total = 0
-    var draft: co.twoweeks.memoed.store.ProtectedStore.RecordingDraft? = null
-    var saved: String? = null
     suspend fun checkpoint() {
         if (used == 0) return
         val data = chunk.copyOf(used)
-        try { useStore { appendRecording(checkNotNull(draft), data) } } finally { data.fill(0) }
+        try { append(data) } finally { data.fill(0) }
         total += used
         used = 0
     }
     try {
-        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
-        draft = useStore { beginRecording() }
-        if (!stop() && context.hasMicrophone()) {
-            recorder.startRecording()
-            check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "MICROPHONE_UNAVAILABLE" }
-            while (!stop() && context.hasMicrophone() && total + used < PCM_LIMIT) {
-                if (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true) break
-                val available = minOf(samples.size, (chunk.size - used) / 2, (PCM_LIMIT - total - used) / 2)
-                val count = recorder.read(samples, 0, available, AudioRecord.READ_NON_BLOCKING)
-                if (count < 0) {
-                    if (total + used == 0) error("MICROPHONE_INTERRUPTED")
-                    break
-                }
-                for (i in 0 until count) {
-                    val value = samples[i].toInt()
-                    chunk[used++] = value.toByte()
-                    chunk[used++] = (value shr 8).toByte()
-                }
-                if (used == chunk.size) checkpoint()
-                if (count == 0) delay(20)
+        val started = try { session.start(start, stop) } catch (_: SecurityException) {
+            session.stop(interrupted = true)
+            return
+        }
+        if (!started) return
+        while (!session.ended() && total + used < PCM_LIMIT) {
+            if (interrupted()) {
+                session.stop(interrupted = true)
+                break
             }
+            val available = minOf(samples.size, (chunk.size - used) / 2, (PCM_LIMIT - total - used) / 2)
+            val count = try { read(samples, available) } catch (_: SecurityException) { -1 }
+            if (count < 0 || interrupted()) {
+                session.stop(interrupted = true)
+                break
+            }
+            if (!session.accept {
+                    for (i in 0 until count) {
+                        val value = samples[i].toInt()
+                        chunk[used++] = value.toByte()
+                        chunk[used++] = (value shr 8).toByte()
+                    }
+                }) break
+            if (used == chunk.size) checkpoint()
+            if (count == 0) delay(20)
         }
     } finally {
-        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { recorder.stop() }
-        recorder.release()
-        try {
-            withContext(NonCancellable) {
-                draft?.let {
-                    checkpoint()
-                    saved = useStore { finishRecording(it) }
-                }
-            }
-        } finally {
-            chunk.fill(0)
-            samples.fill(0)
-        }
+        session.stop(interrupted = false)
+        try { withContext(NonCancellable) { checkpoint() } }
+        finally { chunk.fill(0); samples.fill(0) }
     }
-    return saved
 }
 
 internal fun recordingWavHeader(pcmBytes: Int): ByteArray {

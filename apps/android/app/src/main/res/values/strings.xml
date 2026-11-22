@@ -37,6 +37,8 @@
     <string name="recording_timer_format">Recording · %s</string>
     <string name="microphone_denied">Microphone access is off. You can still save other memories.</string>
     <string name="recording_empty">No audio was captured.</string>
+    <string name="recording_interrupted_saved">Recording interrupted; captured audio saved.</string>
+    <string name="recording_interrupted_empty">Recording interrupted; no audio was captured.</string>
     <string name="media_picker_unavailable">The system media picker is unavailable.</string>
     <string name="media_picker_cancelled">No media selected.</string>
     <string name="media_import_failed">Could not save the media. Check access, format and the 16 MiB limit.</string>

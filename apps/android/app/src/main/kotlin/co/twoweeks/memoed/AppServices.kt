@@ -39,13 +39,14 @@ class MemoedApplication : Application() {
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {
-            saveMedia(kind) { output ->
+            val id = saveMedia(kind) { output ->
                 checkNotNull(contentResolver.openInputStream(uri)).use { it.copyTo(output) }
             }
+            MediaWriteResult(id)
         }
     }
 
-    internal fun record(stop: () -> Boolean) = localWrites.async { captureMicrophone(this@MemoedApplication, stop) }
+    internal fun record(session: RecordingSession) = localWrites.async { captureMicrophone(this@MemoedApplication, session) }
 
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
