@@ -7,6 +7,7 @@ import example.memoed.MemoedExecutionContext
 import example.memoed.MemoedJournal
 import example.memoed.MemoedPorts
 import example.memoed.MemoedRuntime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,6 +21,8 @@ internal class Questions(
     private val online: () -> Boolean,
     private val routeFor: suspend (String) -> Route? = { null },
 ) {
+    class Host(val online: () -> Boolean = { false }, val routeFor: suspend (String) -> Route? = { null })
+
     class Route(
         val scope: JSONObject,
         val configuration: JSONObject,
@@ -56,7 +59,7 @@ internal class Questions(
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
-        val route = if (cloudAllowed(generation, consent.revision)) routeFor(scopeDigest)?.takeIf {
+        val route = if (cloudAllowed(generation, consent.revision)) available { routeFor(scopeDigest) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest)
         } else null
         val now = System.currentTimeMillis()
@@ -110,8 +113,8 @@ internal class Questions(
         revision: Long, route: Route?, audio: ByteArray?, hash: String): MemoedPorts = object : MemoedPorts {
         override suspend fun authority(): String {
             if (route != null && cloudAllowed(generation, revision)) {
-                val value = JSONObject(route.host.authority())
-                if (cloudAllowed(generation, revision) && authorised(value)) return value.toString()
+                val value = available { JSONObject(route.host.authority()) }
+                if (value != null && cloudAllowed(generation, revision) && authorised(value)) return value.toString()
             }
             return localScope(scope.getString("digest"), scope.getLong("epoch")).apply {
                 remove("digest")
@@ -186,6 +189,14 @@ internal class Questions(
 
     private fun result(kind: String, view: String): Result = JSONObject(view).let {
         Result(kind, it.getString("runId"), it.getString("status"), it.optJSONObject("artifact")?.toString())
+    }
+
+    private suspend fun <T> available(read: suspend () -> T): T? = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     private fun localScope(digest: String, revision: Long) = json("digest" to digest, "epoch" to revision.coerceAtLeast(1),

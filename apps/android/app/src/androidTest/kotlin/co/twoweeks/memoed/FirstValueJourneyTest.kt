@@ -1,5 +1,6 @@
 package co.twoweeks.memoed
 
+import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -506,6 +507,117 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 }
             }
         }
+    }
+
+    fun testUnconfiguredProductAppSavesQuestionLocally() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val saved = app.askText("Synthetic unconfigured question", "en")
+                assertNull(saved.artifact)
+                assertEquals(saved.id, app.useStore { questions.restore()?.id })
+            } finally {
+                app.useStore { close() }
+            }
+            AppServices.open(context).use { assertNotNull(it.questions.restore()) }
+        }
+    }
+
+    fun testProductQuestionEntryGatesSyntheticSdkAndRechecksInFlightConsent() = runBlocking {
+        withStoreFixture { context ->
+            var online = true
+            var configured = false
+            var authorityTime: (() -> Long)? = null
+            var routes = 0
+            var authorities = 0
+            var dispatched = 0
+            var beforeDispatch: suspend () -> Unit = {}
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            app.host = Questions.Host(online = { online }) { digest ->
+                routes++
+                val config = syntheticQuestionConfiguration()
+                config.getJSONObject("host").put("appCheckReady", configured)
+                val scope = JSONObject("""{"digest":"$digest","epoch":1,"sourceRevision":1,"serverSequence":1,
+                    "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                val host = object : MemoedPorts {
+                    override suspend fun authority(): String {
+                        authorities++
+                        val time = checkNotNull(authorityTime) { "SYNTHETIC_AUTHORITY_UNAVAILABLE" }()
+                        return JSONObject(scope.toString()).apply {
+                            remove("digest")
+                            remove("sources")
+                            put("scopeDigest", digest)
+                            put("ownerId", AppServices.OWNER)
+                            put("leaseGeneration", 1)
+                            put("deleted", false)
+                            put("observedAtMs", time)
+                        }.toString()
+                    }
+
+                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String =
+                        error("UNEXPECTED_HOST_EFFECT")
+                }
+                Questions.Route(scope, config, host) { effect, _, authorize ->
+                    beforeDispatch()
+                    authorize()
+                    dispatched++
+                    val command = JSONObject(effect)
+                    assertEquals("measure_input", command.getString("kind"))
+                    JSONObject().put("type", "input_measurement_failed").put("effectId", command.getString("id"))
+                        .put("error", "unknown").toString()
+                }
+            }
+            suspend fun askAndCheckSaved(label: String) {
+                val saved = app.askText("Synthetic question: $label", "en")
+                assertNull(label, saved.artifact)
+                assertEquals(label, saved.id, app.useStore { questions.restore()?.id })
+            }
+            try {
+                askAndCheckSaved("no consent")
+                assertEquals(0, routes)
+
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                online = false
+                askAndCheckSaved("offline")
+                assertEquals(0, routes)
+
+                online = true
+                askAndCheckSaved("App Check not configured")
+                assertEquals(1, routes)
+                assertEquals(0, authorities)
+
+                configured = true
+                askAndCheckSaved("missing authority")
+                assertTrue(authorities > 0)
+                authorityTime = { System.currentTimeMillis() - 31_000 }
+                askAndCheckSaved("stale authority")
+                assertEquals(0, dispatched)
+
+                authorityTime = System::currentTimeMillis
+                askAndCheckSaved("fresh authority")
+                assertEquals(1, dispatched)
+
+                val entered = CompletableDeferred<Unit>()
+                val resume = CompletableDeferred<Unit>()
+                beforeDispatch = { entered.complete(Unit); resume.await() }
+                withTimeout(10_000) {
+                    val pending = async { askAndCheckSaved("revoked during run") }
+                    entered.await()
+                    app.useStore { setPurposeConsent("cloudAi", false) }
+                    resume.complete(Unit)
+                    pending.await()
+                }
+                assertEquals(1, dispatched)
+            } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
+    class SyntheticQuestionsApplication : MemoedApplication({ (it as SyntheticQuestionsApplication).host }) {
+        internal lateinit var host: Questions.Host
     }
 
     private fun syntheticQuestionConfiguration() = JSONObject("""{

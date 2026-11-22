@@ -2,6 +2,8 @@ package co.twoweeks.memoed
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import co.twoweeks.memoed.store.ProtectedStore
@@ -28,7 +30,11 @@ import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
 
-class MemoedApplication : Application() {
+open class MemoedApplication internal constructor(
+    private val questionHost: ((MemoedApplication) -> Questions.Host)?,
+) : Application() {
+    constructor() : this(null)
+
     private val storeAccess = Mutex()
     private val localWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var services: AppServices? = null
@@ -64,7 +70,8 @@ class MemoedApplication : Application() {
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
-                val local = services ?: AppServices.open(this@MemoedApplication).also { opened ->
+                val local = services ?: AppServices.open(this@MemoedApplication,
+                    questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(online = ::validatedNetwork)).also { opened ->
                     try {
                         opened.recoverCaptures()
                         services = opened
@@ -76,10 +83,17 @@ class MemoedApplication : Application() {
                 local.action()
             }
         }
+
+    private fun validatedNetwork(): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork ?: return false) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
 }
 
-internal class AppServices private constructor(private val store: ProtectedStore) : Closeable {
-    val questions = Questions(store, online = { false })
+internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
+    val questions = Questions(store, questionHost.online, questionHost.routeFor)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(
@@ -445,11 +459,11 @@ internal class AppServices private constructor(private val store: ProtectedStore
         fun validNote(body: String, byteCount: Int = body.encodeToByteArray().size): Boolean =
             body.isNotBlank() && byteCount <= 32_768 && body.none { it.isISOControl() && it !in "\t\n\r" }
 
-        fun open(context: Context): AppServices {
+        fun open(context: Context, questionHost: Questions.Host = Questions.Host()): AppServices {
             val store = ProtectedStore(context.applicationContext, OWNER)
             try {
                 store.recover(localAuthority())
-                return AppServices(store)
+                return AppServices(store, questionHost)
             } catch (error: Exception) {
                 runCatching { store.close() }.exceptionOrNull()?.let(error::addSuppressed)
                 throw error
