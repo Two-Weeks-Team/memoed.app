@@ -1165,14 +1165,16 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     inner class QuestionJournal internal constructor(private val runId: String, private val generation: Long) {
         private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input, false, true)
-        fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null) =
+        fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null, consentRevision: Long? = null) =
             journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
-                "result" to JSONObject(result)), false, true, initialAudio) as Boolean
+                "result" to JSONObject(result)), false, true, initialAudio, consentRevision) as Boolean
         fun load() = operation("load", JSONObject()) as String?
         fun claim(effectId: String, expectedRevision: Long) =
             operation("claim", obj("effectId" to effectId, "expected" to expectedRevision)) as Boolean
-        fun recordOutcome(effect: String, event: String) {
-            operation("recordOutcome", obj("effect" to JSONObject(effect), "event" to JSONObject(event)))
+        fun recordOutcome(effect: String, event: String, consentRevision: Long? = null) {
+            journalOperation("recordOutcome", runId, runId, generation,
+                obj("effect" to JSONObject(effect), "event" to JSONObject(event)), false, true,
+                questionConsentRevision = consentRevision)
         }
         fun loadOutcome(effectId: String, kind: String) =
             operation("loadOutcome", obj("effectId" to effectId, "kind" to kind)) as String?
@@ -1495,9 +1497,15 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     }
 
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
-        collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null): Any? = transaction {
+        collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null,
+        questionConsentRevision: Long? = null): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
+        fun requireCurrentQuestionConsent() {
+            if (questionConsentRevision == null) return
+            val current = purposeConsentLocked()
+            requireStore(current.cloudAi && current.revision == questionConsentRevision, "QUESTION_SCOPE_DENIED")
+        }
         fun scoped(kind: String, id: String): JSONObject? {
             if (collection) return collectionRow(kind, id, sourceId, generation)
             val recordKind = if (question) "question_$kind" else kind
@@ -1528,6 +1536,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(collection) requireStore(hasAndroidMemberLimit(state),"CONTEXT_MEMBER_LIMIT_REQUIRED")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
+            if (question && result.optJSONObject("view")?.optJSONObject("artifact") != null) requireCurrentQuestionConsent()
             if (question && initialAudio != null) {
                 requireStore(expected == 0L && state.getJSONObject("spec").getString("kind") == "ptt_goal",
                     "INVALID_QUESTION_AUDIO")
@@ -1549,6 +1558,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             "recordOutcome" -> {
                 val event=input.getJSONObject("event");val claim=scoped("claim",id)
                 requireStore(saved!=null&&effect!=null&&event.getString("effectId")==id&&claim?.optString("runId")==runId&&same(claim.getJSONObject("effect"),effect),"UNCLAIMED_OR_DIFFERENT_EFFECT")
+                if (question && (event.optString("type") in setOf("input_measured", "sdk_returned") ||
+                    (effect?.optString("kind") == "commit_artifact" && event.optBoolean("success")))) requireCurrentQuestionConsent()
                 val record=obj("effect" to effect,"event" to event);val old=scoped("outcome",id)
                 if (collection && effect?.opt("kind") == "store_context" && event.opt("type") == "command_completed" && event.opt("success") == true)
                     requireStore(old != null, "CONTEXT_SUCCESS_NOT_ATOMIC")

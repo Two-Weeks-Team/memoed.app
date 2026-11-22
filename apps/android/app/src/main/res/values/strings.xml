@@ -59,6 +59,7 @@
     <string name="question_finish_voice">Finish and save voice question</string>
     <string name="question_cancel">Cancel voice question</string>
     <string name="question_cancelled">Voice question cancelled.</string>
+    <string name="question_interrupted">Recording was interrupted. Your voice question was not saved.</string>
     <string name="question_recording_voice">Recording a voice question, up to 30 seconds.</string>
     <string name="question_text_saved">Text question saved. Analysis is unavailable on this device.</string>
     <string name="question_voice_saved">Voice question saved. Analysis is unavailable on this device.</string>

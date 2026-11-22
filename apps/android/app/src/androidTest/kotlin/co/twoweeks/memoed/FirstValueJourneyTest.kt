@@ -19,8 +19,12 @@ import example.memoed.MemoedPorts
 import example.memoed.MemoedRuntime
 import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -226,8 +230,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(stage.sourceId, item.id)
                 var clicked: AppServices.SavedMedia? = null
                 instrumentation.runOnMainSync {
+                    val question = QuestionView(context, {}, {}, {}, { _, _ -> })
                     val memory = MemoryView(context, {}, {}, { clicked = it }, { _, _, _ -> }, {},
-                        {}, {}, { _, _ -> })
+                        question, {}, {}, { _, _ -> })
                     memory.showMedia(items)
                     val date = java.util.Date(item.recordedAtMs)
                     val label = context.getString(R.string.media_original_label, context.getString(item.kind.label),
@@ -337,17 +342,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     routes++
                     val scope = JSONObject("""{"digest":"$scopeDigest","epoch":1,"sourceRevision":1,"serverSequence":1,
                         "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
-                    val config = JSONObject("""{
-                        "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",
-                            "localApi":false,"localReady":false,"secureContext":true,"userActivation":false,
-                            "noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
-                        "mode":"only_in_cloud","localAllowed":false,"transportId":"android-question-fixture",
-                        "modelProfile":{"id":"android-fixture","cloudModel":"gemini-3.5-flash-lite","localModel":null,
-                            "configDigest":"fixture-config","evidenceId":"fixture-evidence","inputTokenLimit":4096,
-                            "outputTokenLimit":1024,"modalities":["text","audio"],"features":[],"thinkingLevel":"MINIMAL",
-                            "languages":["en","ko"]},
-                        "bounds":[{"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"fixture-evidence",
-                            "configDigest":"fixture-config"}]}""")
+                    val config = syntheticQuestionConfiguration()
                     val host = object : MemoedPorts {
                         override suspend fun authority() = JSONObject(scope.toString()).apply {
                             remove("digest")
@@ -394,6 +389,136 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
         }
     }
+
+    fun testVoiceQuestionRejectsPartialCaptureAfterSystemInterruption() = runBlocking {
+        for (readError in listOf(false, true)) {
+            var reads = 0
+            val result = runCatching {
+                collectVoiceQuestion(stop = { false }, interrupted = { !readError && reads == 1 }) { samples, _ ->
+                    if (++reads == 1) {
+                        samples[0] = 0x1234
+                        1
+                    } else {
+                        -6
+                    }
+                }
+            }
+            assertTrue(result.exceptionOrNull() is VoiceQuestionInterrupted)
+            assertEquals(if (readError) 2 else 1, reads)
+        }
+        var finish = false
+        val completed = collectVoiceQuestion(stop = { finish }, interrupted = { false }) { samples, _ ->
+            samples[0] = 0x1234
+            finish = true
+            1
+        }
+        assertTrue((recordingWavHeader(2) + byteArrayOf(0x34, 0x12)).contentEquals(checkNotNull(completed)))
+        val limited = collectVoiceQuestion(stop = { false }, interrupted = { false }) { _, limit -> limit }
+        assertEquals(960_044, checkNotNull(limited).size)
+    }
+
+    fun testInFlightQuestionRevocationDropsLateSdkWork() = runBlocking {
+        for ((phase, kind, beforeDispatch) in listOf(
+            Triple("before measurement", "measure_input", true),
+            Triple("after measurement", "measure_input", false),
+            Triple("after generation", "invoke_sdk", false),
+        )) {
+            withStoreFixture { context ->
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                    val consent = store.setPurposeConsent("cloudAi", true)
+                    val entered = CompletableDeferred<String>()
+                    val resume = CompletableDeferred<Unit>()
+                    val dispatched = mutableListOf<String>()
+                    val questions = Questions(store, { true }) { digest ->
+                        val scope = JSONObject("""{"digest":"$digest","epoch":${consent.revision},"sourceRevision":1,
+                            "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                        val host = object : MemoedPorts {
+                            override suspend fun authority() = JSONObject(scope.toString()).apply {
+                                remove("digest")
+                                remove("sources")
+                                put("scopeDigest", digest)
+                                put("ownerId", AppServices.OWNER)
+                                put("leaseGeneration", store.generation())
+                                put("deleted", false)
+                                put("observedAtMs", System.currentTimeMillis())
+                            }.toString()
+                            override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                                val command = JSONObject(effect)
+                                val event = JSONObject().put("effectId", command.getString("id"))
+                                return when (command.getString("kind")) {
+                                    "reserve_attempts" -> event.put("type", "reservation_committed")
+                                        .put("receiptId", "synthetic-question-reservation").toString()
+                                    "release_reservation", "cancel_operation" -> event.put("type", "cleanup_finished")
+                                        .put("success", true).toString()
+                                    else -> error("UNEXPECTED_HOST_EFFECT")
+                                }
+                            }
+                        }
+                        Questions.Route(scope, syntheticQuestionConfiguration(), host) { effect, _, authorize ->
+                            val command = JSONObject(effect)
+                            val effectKind = command.getString("kind")
+                            if (effectKind == kind && beforeDispatch) {
+                                entered.complete(command.getString("id"))
+                                resume.await()
+                            }
+                            authorize()
+                            dispatched += effectKind
+                            if (effectKind == kind && !beforeDispatch) {
+                                entered.complete(command.getString("id"))
+                                resume.await()
+                            }
+                            val request = command.getJSONObject("request")
+                            val event = JSONObject().put("effectId", command.getString("id"))
+                            if (effectKind == "measure_input") {
+                                val profile = request.getJSONObject("modelProfile")
+                                val time = System.currentTimeMillis()
+                                val measure = JSONObject().put("method", "firebase_cloud_count_tokens")
+                                    .put("sdkVersion", request.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                    .put("modelConfigDigest", profile.getString("configDigest"))
+                                    .put("payloadSha256", request.getJSONObject("payload").getString("sha256"))
+                                    .put("mediaSha256", JSONObject.NULL).put("totalTokens", 120)
+                                    .put("startedAtMs", time).put("finishedAtMs", time)
+                                    .put("completeEnvelope", true).put("responseSha256", "f".repeat(64))
+                                event.put("type", "input_measured").put("measurements", JSONArray().put(measure)).toString()
+                            } else {
+                                event.put("type", "sdk_returned").put("rawOutput", "Synthetic late response").toString()
+                            }
+                        }
+                    }
+                    withTimeout(10_000) {
+                        val pending = async { questions.text("Synthetic in-flight question", "en") }
+                        val effect = entered.await()
+                        store.setPurposeConsent("cloudAi", false)
+                        resume.complete(Unit)
+                        val result = pending.await()
+                        val expected = when {
+                            beforeDispatch -> emptyList()
+                            kind == "measure_input" -> listOf("measure_input")
+                            else -> listOf("measure_input", "invoke_sdk")
+                        }
+                        assertEquals(phase, expected, dispatched)
+                        assertNull(phase, result.artifact)
+                        val stored = store.questionJournal(result.id, store.generation()).loadOutcome(effect, kind)
+                        assertEquals(phase, "effect_failed", JSONObject(checkNotNull(stored)).getString("type"))
+                        assertNull(phase, questions.restore()?.artifact)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syntheticQuestionConfiguration() = JSONObject("""{
+        "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",
+            "localApi":false,"localReady":false,"secureContext":true,"userActivation":false,
+            "noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
+        "mode":"only_in_cloud","localAllowed":false,"transportId":"android-question-fixture",
+        "modelProfile":{"id":"android-fixture","cloudModel":"gemini-3.5-flash-lite","localModel":null,
+            "configDigest":"fixture-config","evidenceId":"fixture-evidence","inputTokenLimit":4096,
+            "outputTokenLimit":1024,"modalities":["text","audio"],"features":[],"thinkingLevel":"MINIMAL",
+            "languages":["en","ko"]},
+        "bounds":[{"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"fixture-evidence",
+            "configDigest":"fixture-config"}]}""")
 
     private fun AppServices.readSmallMedia(item: AppServices.SavedMedia): ByteArray = openMedia(item).use { reader ->
         ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }

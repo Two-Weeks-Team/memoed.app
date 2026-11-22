@@ -75,7 +75,7 @@ internal class Questions(
         }
         val journal = store.questionJournal(id, generation)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
-            journal.adapter(audio), this)
+            journal.adapter(audio, consent.revision.takeIf { route != null }), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
         result(kind, checkNotNull(runtime.run()))
     }
@@ -156,7 +156,7 @@ internal class Questions(
                         check(audio != null && handle.getString("id") == id && handle.getString("sha256") == hash &&
                             handle.getString("mimeType") == "audio/wav") { "FOREIGN_QUESTION_INPUT" }
                         audio
-                    }, ::authorize)
+                    }, ::authorize).also { authorize() }
                 }
                 "reserve_attempts" -> {
                     authorize()
@@ -175,12 +175,12 @@ internal class Questions(
         }
     }
 
-    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null) = object : MemoedJournal {
+    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null, consentRevision: Long? = null) = object : MemoedJournal {
         override suspend fun commit(expectedRevision: Long, result: String) =
-            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L })
+            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L }, consentRevision)
         override suspend fun load(runId: String) = this@adapter.load()
         override suspend fun claim(effectId: String, expectedRevision: Long) = this@adapter.claim(effectId, expectedRevision)
-        override suspend fun recordOutcome(effect: String, event: String) = this@adapter.recordOutcome(effect, event)
+        override suspend fun recordOutcome(effect: String, event: String) = this@adapter.recordOutcome(effect, event, consentRevision)
         override suspend fun loadOutcome(effectId: String, kind: String) = this@adapter.loadOutcome(effectId, kind)
     }
 

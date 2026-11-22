@@ -47,9 +47,18 @@ class MemoedApplication : Application() {
 
     internal fun record(stop: () -> Boolean) = localWrites.async { captureMicrophone(this@MemoedApplication, stop) }
 
+    internal suspend fun askText(input: String, locale: String) = withContext(Dispatchers.IO) {
+        useStore { questions }.text(input, locale)
+    }
+
     internal fun askVoice(locale: String, stop: () -> Boolean, discard: () -> Boolean) = localWrites.async {
         val audio = captureVoiceQuestion(this@MemoedApplication, stop) ?: return@async null
-        try { if (discard()) null else useStore { questions.voice(audio, locale) } } finally { audio.fill(0) }
+        try {
+            val questions = useStore { questions }
+            if (discard()) null else questions.voice(audio, locale)
+        } finally {
+            audio.fill(0)
+        }
     }
 
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =

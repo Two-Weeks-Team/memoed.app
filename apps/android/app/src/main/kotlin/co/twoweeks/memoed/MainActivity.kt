@@ -257,7 +257,7 @@ class MainActivity : Activity() {
     private fun submitQuestion(input: String) {
         perform(R.string.question_failed) {
             val locale = resources.configuration.locales[0].language
-            memory.question.show(memoed.useStore { questions.text(input, locale) }, clearInput = true)
+            memory.question.show(memoed.askText(input, locale), clearInput = true)
         }
     }
 
@@ -289,6 +289,8 @@ class MainActivity : Activity() {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: VoiceQuestionInterrupted) {
+                memory.question.status(if (capture.discard.get()) R.string.question_cancelled else R.string.question_interrupted)
             } catch (_: Exception) {
                 memory.question.status(R.string.question_failed)
             } finally {
@@ -308,9 +310,15 @@ class MainActivity : Activity() {
     }
 
     private fun setPurposeConsent(purpose: String, allowed: Boolean) {
-        perform(R.string.question_failed) {
-            memory.question.purposes(memoed.useStore { setPurposeConsent(purpose, allowed) })
-            memory.question.status(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
+        screenScope.launch {
+            try {
+                memory.question.purposes(memoed.useStore { setPurposeConsent(purpose, allowed) })
+                memory.question.status(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                memory.question.status(R.string.question_failed)
+            }
         }
     }
 

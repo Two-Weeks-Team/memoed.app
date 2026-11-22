@@ -56,6 +56,7 @@
     <string name="question_finish_voice">음성 질문을 마치고 저장</string>
     <string name="question_cancel">음성 질문 취소</string>
     <string name="question_cancelled">음성 질문을 취소했어요.</string>
+    <string name="question_interrupted">녹음이 중단되어 음성 질문을 저장하지 않았어요.</string>
     <string name="question_recording_voice">음성 질문을 최대 30초 동안 녹음합니다.</string>
     <string name="question_text_saved">텍스트 질문을 저장했어요. 이 기기에서는 분석할 수 없어요.</string>
     <string name="question_voice_saved">음성 질문을 저장했어요. 이 기기에서는 분석할 수 없어요.</string>

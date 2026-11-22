@@ -92,7 +92,7 @@ internal class QuestionView(
         send.isEnabled = !locked && !voiceActive
         input.isEnabled = !locked && !voiceActive
         mic.isEnabled = !locked || voiceActive
-        settings.isEnabled = !locked && !voiceActive && purposes != null
+        settings.isEnabled = !voiceActive && purposes != null
     }
 
     private fun showPurposes() {
