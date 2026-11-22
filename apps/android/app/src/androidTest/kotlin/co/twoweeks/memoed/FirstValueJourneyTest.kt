@@ -339,7 +339,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 var revoked = false
                 var routes = 0
                 var measured = 0
-                val questions = Questions(store, { online }) { scopeDigest ->
+                val questions = Questions(store, { online }) { (scopeDigest) ->
                     routes++
                     val scope = JSONObject("""{"digest":"$scopeDigest","epoch":1,"sourceRevision":1,"serverSequence":1,
                         "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
@@ -431,7 +431,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val entered = CompletableDeferred<String>()
                     val resume = CompletableDeferred<Unit>()
                     val dispatched = mutableListOf<String>()
-                    val questions = Questions(store, { true }) { digest ->
+                    val questions = Questions(store, { true }) { (digest) ->
                         val scope = JSONObject("""{"digest":"$digest","epoch":${consent.revision},"sourceRevision":1,
                             "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
                         val host = object : MemoedPorts {
@@ -529,32 +529,50 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             var online = true
             var configured = false
             var authorityTime: (() -> Long)? = null
+            var authorityOwner = AppServices.OWNER
+            var leaseGeneration = 1L
+            var revoked = false
             var routes = 0
             var authorities = 0
             var dispatched = 0
             var beforeDispatch: suspend () -> Unit = {}
             val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
                 as SyntheticQuestionsApplication
-            app.host = Questions.Host(online = { online }) { digest ->
+            app.host = Questions.Host(online = { online }) { question ->
+                val digest = question.scopeDigest
                 routes++
                 val config = syntheticQuestionConfiguration()
                 config.getJSONObject("host").put("appCheckReady", configured)
                 val scope = JSONObject("""{"digest":"$digest","epoch":1,"sourceRevision":1,"serverSequence":1,
                     "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
-                val host = object : MemoedPorts {
-                    override suspend fun authority(): String {
-                        authorities++
-                        val time = checkNotNull(authorityTime) { "SYNTHETIC_AUTHORITY_UNAVAILABLE" }()
-                        return JSONObject(scope.toString()).apply {
+                val authority = M103QuestionAuthority { path, body ->
+                    assertEquals("/v0/authority", path)
+                    val request = JSONObject(body)
+                    assertEquals(setOf("operation", "workspaceId", "scopeId", "runId"), request.keys().asSequence().toSet())
+                    assertEquals("snapshot", request.getString("operation"))
+                    assertEquals("workspace-fixture", request.getString("workspaceId"))
+                    assertEquals("scope-fixture", request.getString("scopeId"))
+                    assertEquals(question.runId, request.getString("runId"))
+                    authorities++
+                    val time = authorityTime?.invoke()
+                    if (time == null) {
+                        JSONObject().put("error", "authority_denied").toString()
+                    } else {
+                        val result = JSONObject(scope.toString()).apply {
                             remove("digest")
                             remove("sources")
                             put("scopeDigest", digest)
-                            put("ownerId", AppServices.OWNER)
-                            put("leaseGeneration", 1)
-                            put("deleted", false)
+                            put("ownerId", authorityOwner)
+                            put("leaseGeneration", leaseGeneration)
+                            put("cloudAi", !revoked)
+                            put("deleted", revoked)
                             put("observedAtMs", time)
-                        }.toString()
+                        }
+                        JSONObject().put("result", result).toString()
                     }
+                }
+                val host = object : MemoedPorts {
+                    override suspend fun authority() = authority.snapshot("workspace-fixture", "scope-fixture", question)
 
                     override suspend fun execute(effect: String, context: MemoedExecutionContext): String =
                         error("UNEXPECTED_HOST_EFFECT")
@@ -596,6 +614,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(0, dispatched)
 
                 authorityTime = System::currentTimeMillis
+                authorityOwner = "foreign-emulator-uid"
+                askAndCheckSaved("wrong authority owner")
+                authorityOwner = AppServices.OWNER
+                leaseGeneration = 0
+                askAndCheckSaved("scope snapshot without active lease")
+                leaseGeneration = 1
+                revoked = true
+                askAndCheckSaved("server revoked scope")
+                revoked = false
+                assertEquals(0, dispatched)
+
                 askAndCheckSaved("fresh authority")
                 assertEquals(1, dispatched)
 
@@ -605,9 +634,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 withTimeout(10_000) {
                     val pending = async { askAndCheckSaved("revoked during run") }
                     entered.await()
+                    val readsBeforeRevoke = authorities
                     app.useStore { setPurposeConsent("cloudAi", false) }
                     resume.complete(Unit)
                     pending.await()
+                    assertEquals(readsBeforeRevoke, authorities)
                 }
                 assertEquals(1, dispatched)
             } finally {

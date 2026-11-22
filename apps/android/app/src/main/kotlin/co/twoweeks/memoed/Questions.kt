@@ -19,9 +19,11 @@ import java.util.UUID
 internal class Questions(
     private val store: ProtectedStore,
     private val online: () -> Boolean,
-    private val routeFor: suspend (String) -> Route? = { null },
+    private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
-    class Host(val online: () -> Boolean = { false }, val routeFor: suspend (String) -> Route? = { null })
+    data class RouteRequest(val scopeDigest: String, val runId: String)
+
+    class Host(val online: () -> Boolean = { false }, val routeFor: suspend (RouteRequest) -> Route? = { null })
 
     class Route(
         val scope: JSONObject,
@@ -59,7 +61,8 @@ internal class Questions(
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
-        val route = if (cloudAllowed(generation, consent.revision)) available { routeFor(scopeDigest) }?.takeIf {
+        val request = RouteRequest(scopeDigest, id)
+        val route = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest)
         } else null
         val now = System.currentTimeMillis()
