@@ -493,6 +493,29 @@ actor AppServices {
 
 #if DEBUG
 extension AppServices {
+    func seedAudioPlaybackFixture() async throws {
+        guard try library().entries.isEmpty else { return }
+        let payloadSize: UInt32 = 96_000
+        var bytes = Data("RIFF".utf8)
+        func append<T: FixedWidthInteger>(_ number: T) {
+            var value = number.littleEndian
+            Swift.withUnsafeBytes(of: &value) { bytes.append(contentsOf: $0) }
+        }
+        append(36 + payloadSize)
+        bytes.append(contentsOf: "WAVEfmt ".utf8)
+        append(UInt32(16))
+        append(UInt16(1))
+        append(UInt16(1))
+        append(UInt32(16_000))
+        append(UInt32(32_000))
+        append(UInt16(2))
+        append(UInt16(16))
+        bytes.append(contentsOf: "data".utf8)
+        append(payloadSize)
+        bytes.append(Data(repeating: 0, count: Int(payloadSize)))
+        _ = try await saveMedia(bytes, kind: .audio, ownRecording: true)
+    }
+
     // Each scenario uses a fresh UI test Store and applies one confirmed response.
     func seedReconnectFixture() async throws {
         for (word, body) in [
