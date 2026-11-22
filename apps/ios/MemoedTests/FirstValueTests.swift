@@ -1,6 +1,8 @@
 import AVFAudio
 import CryptoKit
+import FirebaseAILogic
 import Foundation
+import MemoedFirebase
 import MemoedStore
 import Testing
 import UIKit
@@ -8,6 +10,175 @@ import UIKit
 
 @Suite("Protected iOS first value")
 struct FirstValueTests {
+    @Test func testProductQuestionRoutesApprovedPayloadThroughAppleSDKPort() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = AppleQuestionFixture(.permitted)
+        let app = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+        let result = try await app.startQuestion(.text("Where is the synthetic lighthouse?"), locale: .en)
+
+        #expect(result.ledger.limit == 2)
+        #expect(result.ledger.committed == 2)
+        #expect(result.ledger.observedCloud == 2)
+        #expect(await fixture.effects == ["reserve_attempts", "reserve_attempts"])
+        let payloads = await fixture.payloads
+        #expect(payloads.map(\.kind) == ["measure", "generate", "measure", "generate"])
+        #expect(payloads.first?.text.contains("Where is the synthetic lighthouse?") == true)
+
+        try await app.close()
+        let reopened = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+        let restored = try await reopened.restoreQuestion()
+        #expect(restored?.runID == result.runID)
+        #expect(restored?.ledger == result.ledger)
+        #expect(await fixture.payloads.count == 4)
+        try await reopened.close()
+    }
+
+    @Test func testProductQuestionStopsModelPayloadWhenScopeOrHostIsUnavailable() async throws {
+        for scenario in [AppleQuestionFixture.Scenario.denied, .revoked, .staleRevision, .unconfigured, .wrongInputScope] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = AppleQuestionFixture(scenario)
+            let app = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+            let result = try await app.startQuestion(.text("Synthetic lighthouse"), locale: .en)
+            #expect(await fixture.payloads.isEmpty, "\(scenario)")
+            #expect(result.ledger.observedCloud == 0)
+            #expect(result.ledger.logicalCalls == 0)
+            #expect(!["ready", "in_flight", "completed"].contains(result.status))
+            try await app.close()
+        }
+    }
+
+    @Test func testProductVoiceQuestionSendsOnlyTheBoundWAVToTheASRStep() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = AppleQuestionFixture(.permitted)
+        let app = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+        let wave = Self.waveFixture()
+        let result = try await app.startQuestion(.voice(wave), locale: .ko)
+        let sent = await fixture.payloads
+
+        #expect(result.ledger.limit == 3)
+        #expect(result.ledger.committed == 3)
+        #expect(result.ledger.observedCloud == 3)
+        #expect(sent.map(\.kind) == ["measure", "generate", "measure", "generate", "measure", "generate"])
+        #expect(sent.map(\.audio) == [[wave], [wave], [], [], [], []])
+        #expect(try await app.library().entries.isEmpty)
+        try await app.close()
+    }
+
+    @Test func testProductQuestionRequiresBudgetAndRechecksBeforeGeneration() async throws {
+        for scenario in [AppleQuestionFixture.Scenario.budgetRejected, .revokedBeforeGeneration] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = AppleQuestionFixture(scenario)
+            let app = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+            let result = try await app.startQuestion(.text("Synthetic lighthouse"), locale: .en)
+
+            #expect(await fixture.payloads.map(\.kind) == ["measure"], "\(scenario)")
+            #expect(result.ledger.observedCloud == 0)
+            #expect(result.ledger.committed == 0)
+            #expect((await fixture.effects).first == "reserve_attempts")
+            try await app.close()
+        }
+    }
+
+    @Test @MainActor func testQuestionButtonEntryPointCanCancelBeforeSDKPayload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = AppleQuestionFixture(.cancelled)
+        let model = MemoryModel(questionRoute: { try await fixture.route(for: $0) }, storeRoot: root)
+        await model.load()
+        try #require(model.ready)
+        model.query = "Synthetic lighthouse"
+        let submission = Task { await model.submitTextQuestion() }
+        await fixture.waitUntilTransportPreparation()
+        #expect(model.questionBusy)
+        model.cancelQuestion()
+        await fixture.waitUntilCancellation()
+        await fixture.finishTransportPreparation()
+        await submission.value
+
+        #expect(await fixture.payloads.isEmpty)
+        #expect(await fixture.effects == ["cancel_operation"])
+        #expect(!model.questionBusy)
+        #expect(model.questionMessage == "Question cancelled.")
+    }
+
+    @Test(arguments: [false, true])
+    func testRestoreDoesNotRedispatchAClaimedModelMeasurement(_ recorded: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ProtectedStore(root: root, ownerID: "device-local")
+        try store.recover(authority: JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "policyVersion": 1, "ownerId": "device-local", "sequence": 0,
+            "confirmed": true, "tombstones": [],
+        ]))
+        let staging = try store.recordingStaging()
+        let key = UUID()
+        let runID = UUID().uuidString
+        let text = "Synthetic lighthouse"
+        let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let fixture = AppleQuestionFixture(.permitted)
+        let route = try await fixture.route(for: .init(key: key, ownerID: "device-local",
+            generation: staging.generation, kind: .text, inputSHA256: digest, inputBytes: text.utf8.count))
+        let scope = try #require(route).scope
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        let spec = try JSONSerialization.data(withJSONObject: [
+            "runId": runID, "requestKey": key.uuidString, "ownerId": "device-local", "kind": "text_goal",
+            "scope": JSONSerialization.jsonObject(with: scope),
+            "lease": ["generation": staging.generation, "expiresAtMs": now + 90_000],
+            "locale": "en", "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            "inputRef": key.uuidString, "inputText": text, "records": [],
+        ])
+        let journal = try store.workflowJournal(runID: runID, generation: staging.generation)
+        let runtime = MemoedRuntime(core: MemoedNative.process, ports: fixture, journal: journal)
+        _ = try await runtime.start(spec: spec, configuration: try #require(route).configuration)
+        let started = try #require(await runtime.snapshot())
+        let initial = try #require(JSONSerialization.jsonObject(with: started) as? [String: Any])
+        let refresh = try #require(initial["effect"] as? [String: Any])
+        let refreshID = try #require(refresh["id"] as? String)
+        _ = try await runtime.send(event: JSONSerialization.data(withJSONObject: [
+            "type": "authority_refreshed", "effectId": refreshID,
+        ]))
+        let queued = try #require(await runtime.snapshot())
+        let state = try #require((JSONSerialization.jsonObject(with: queued) as? [String: Any])?["state"] as? [String: Any])
+        let measure = try #require(state["pending"] as? [String: Any])
+        let id = try #require(measure["id"] as? String)
+        let revision = try #require(state["revision"] as? UInt64)
+        #expect(measure["kind"] as? String == "measure_input")
+        try #require(await journal.claim(effectID: id, expectedRevision: revision))
+        if recorded {
+            let request = try #require(measure["request"] as? [String: Any])
+            let payload = try #require(request["payload"] as? [String: Any])
+            let stamp = Int64(Date().timeIntervalSince1970 * 1_000)
+            let measurement: [String: Any] = [
+                "method": "firebase_cloud_count_tokens", "sdkVersion": "13.2.0", "modelId": "gemini-3.5-flash-lite",
+                "modelConfigDigest": "synthetic-ios-config", "payloadSha256": try #require(payload["sha256"]),
+                "mediaSha256": NSNull(), "totalTokens": 24, "completeEnvelope": true,
+                "startedAtMs": stamp, "finishedAtMs": stamp, "responseSha256": String(repeating: "a", count: 64),
+            ]
+            try await journal.recordOutcome(effect: JSONSerialization.data(withJSONObject: measure),
+                event: JSONSerialization.data(withJSONObject: [
+                    "type": "input_measured", "effectId": id, "measurements": [measurement],
+                ]))
+        }
+        try JSONSerialization.data(withJSONObject: [
+            "latest": ["id": key.uuidString, "kind": "text", "inputSHA256": digest, "inputBytes": text.utf8.count],
+        ])
+            .write(to: staging.directory.appendingPathComponent("LatestQuestion.json"))
+        try store.close()
+
+        let app = try AppServices(root: root, questionRoute: { try await fixture.route(for: $0) })
+        let restored = try #require(try await app.restoreQuestion())
+        #expect(restored.runID == runID)
+        #expect(restored.ledger.reserved == (recorded ? 1 : 0))
+        #expect(restored.ledger.committed == 0)
+        #expect(await fixture.payloads.isEmpty)
+        #expect(await fixture.effects.isEmpty)
+        try await app.close()
+    }
+
     @Test func testFirstValueJourneyPersistsAfterRelaunch() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("memoed-ios-test-" + UUID().uuidString)
@@ -687,6 +858,157 @@ struct FirstValueTests {
         append(payloadSize)
         bytes.append(Data(repeating: 0, count: Int(payloadSize)))
         return bytes
+    }
+}
+
+private actor AppleQuestionFixture: MemoedPorts {
+    enum Scenario: Sendable {
+        case permitted, denied, revoked, staleRevision, unconfigured, wrongInputScope
+        case budgetRejected, revokedBeforeGeneration, cancelled
+    }
+    struct Payload: Sendable {
+        let kind: String
+        let text: String
+        let audio: [Data]
+    }
+
+    private let scenario: Scenario
+    private var request: AppServices.QuestionIdentity?
+    private var cloudAllowed: Bool
+    private var sourceRevision = 1
+    private let transportPreparing = AsyncStream<Void>.makeStream()
+    private let cancellationObserved = AsyncStream<Void>.makeStream()
+    private var pendingTransport: CheckedContinuation<Void, Never>?
+    private(set) var payloads: [Payload] = []
+    private(set) var effects: [String] = []
+
+    init(_ scenario: Scenario) {
+        self.scenario = scenario
+        cloudAllowed = scenario != .denied
+    }
+
+    func route(for request: AppServices.QuestionIdentity) throws -> AppServices.QuestionCloudRoute? {
+        self.request = request
+        let appCheckReady = scenario != .unconfigured
+        let configuration = try Self.encode([
+            "host": [
+                "platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
+                "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
+                "noCloudGuardVerified": false, "cloudApi": true, "appCheckReady": appCheckReady,
+            ],
+            "mode": "only_in_cloud", "localAllowed": false, "transportId": "synthetic-ios-transport",
+            "modelProfile": [
+                "id": "synthetic-ios-profile", "cloudModel": "gemini-3.5-flash-lite", "localModel": NSNull(),
+                "configDigest": "synthetic-ios-config", "evidenceId": "synthetic-ios-evidence",
+                "inputTokenLimit": 4_096, "outputTokenLimit": 1_024,
+                "modalities": ["text", "audio"], "features": [], "thinkingLevel": "MINIMAL", "languages": ["en", "ko"],
+            ],
+            "bounds": [["mode": "only_in_cloud", "maximum": 1, "cloudMaximum": 1,
+                        "evidenceId": "synthetic-ios-evidence", "configDigest": "synthetic-ios-config"]],
+        ])
+        let digest = try #require(request.cloudScopeDigest)
+        let scope = try Self.encode([
+            "digest": scenario == .wrongInputScope ? "different-input" : digest,
+            "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
+            "cloudAi": cloudAllowed, "sync": scenario == .denied, "share": scenario == .denied,
+            "sources": [], "sourceVersions": [],
+        ])
+        let sdk = MemoedAppleSdkPort(transport: { _, _, _ in
+            await self.applyChangeBeforeTransport()
+            return .init(countTokens: { await self.measure($0) }, generate: { try await self.generate($0) })
+        })
+        return .init(scope: scope, configuration: configuration, host: self, sdk: sdk)
+    }
+
+    func authority() throws -> Data {
+        let identity = try #require(request)
+        let digest = try #require(identity.cloudScopeDigest)
+        return try Self.encode([
+            "ownerId": identity.ownerID, "scopeDigest": digest, "epoch": 1,
+            "sourceRevision": sourceRevision, "cloudAi": cloudAllowed,
+            "sync": scenario == .denied, "share": scenario == .denied,
+            "deleted": false, "observedAtMs": Int64(Date().timeIntervalSince1970 * 1_000),
+            "leaseGeneration": identity.generation, "serverSequence": 1, "sourceVersions": [],
+        ])
+    }
+
+    func execute(effect: Data, context: MemoedExecutionContext) throws -> Data {
+        let command = try #require(JSONSerialization.jsonObject(with: effect) as? [String: Any])
+        let kind = try #require(command["kind"] as? String)
+        let id = try #require(command["id"] as? String)
+        effects.append(kind)
+        switch kind {
+        case "reserve_attempts":
+            if scenario == .budgetRejected { return try Self.encode(["type": "reservation_rejected", "effectId": id]) }
+            return try Self.encode(["type": "reservation_committed", "effectId": id, "receiptId": "test-" + id])
+        case "cancel_operation":
+            cancellationObserved.continuation.yield(())
+            cancellationObserved.continuation.finish()
+            return try Self.encode(["type": "cleanup_finished", "effectId": id, "success": true])
+        case "release_reservation":
+            return try Self.encode(["type": "cleanup_finished", "effectId": id, "success": true])
+        default:
+            throw AppServices.Error.runtimeRejected
+        }
+    }
+
+    private func applyChangeBeforeTransport() async {
+        if scenario == .revoked { cloudAllowed = false }
+        if scenario == .revokedBeforeGeneration, !payloads.isEmpty { cloudAllowed = false }
+        if scenario == .staleRevision { sourceRevision = 2 }
+        if scenario == .cancelled {
+            await withCheckedContinuation {
+                pendingTransport = $0
+                transportPreparing.continuation.yield(())
+                transportPreparing.continuation.finish()
+            }
+        }
+    }
+
+    func waitUntilTransportPreparation() async {
+        for await _ in transportPreparing.stream { return }
+    }
+
+    func waitUntilCancellation() async {
+        for await _ in cancellationObserved.stream { return }
+    }
+
+    func finishTransportPreparation() {
+        pendingTransport?.resume()
+        pendingTransport = nil
+    }
+
+    private func measure(_ contents: [ModelContent]) -> Int {
+        payloads.append(payload("measure", contents))
+        return 24
+    }
+
+    private func generate(_ contents: [ModelContent]) throws -> MemoedAppleSdkPort.ModelResponse {
+        let sent = payload("generate", contents)
+        let generations = payloads.filter { $0.kind == "generate" && $0.audio.isEmpty }.count
+        payloads.append(sent)
+        if !sent.audio.isEmpty {
+            let identity = try #require(request)
+            let transcript = try Self.encode([
+                "type": "transcript", "inputRef": identity.key.uuidString, "text": "등대에 무엇을 챙길까요?",
+                "uncertainty": "low", "method": "speech_transcription",
+            ])
+            return .init(rawOutput: String(decoding: transcript, as: UTF8.self), finishReason: "stop")
+        }
+        let raw = generations == 0
+            ? #"{"type":"plan","steps":[]}"#
+            : #"{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"#
+        return .init(rawOutput: raw, finishReason: "stop")
+    }
+
+    private func payload(_ kind: String, _ contents: [ModelContent]) -> Payload {
+        let parts = contents.flatMap(\.parts)
+        return Payload(kind: kind, text: parts.compactMap { ($0 as? TextPart)?.text }.joined(separator: "\n"),
+                       audio: parts.compactMap { ($0 as? InlineDataPart)?.data })
+    }
+
+    private static func encode(_ value: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
     }
 }
 

@@ -66,7 +66,11 @@ struct MemoryView: View {
                           model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("memory.question.submit")
                 voiceQuestionButton
-                if model.questionBusy { ProgressView("Saving question") }
+                if model.questionBusy {
+                    ProgressView("Saving question")
+                    Button("Cancel question", action: model.cancelQuestion)
+                        .accessibilityIdentifier("memory.question.cancel")
+                }
                 if let status = model.questionMessage {
                     Text(status)
                         .foregroundStyle(.secondary)
