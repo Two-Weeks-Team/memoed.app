@@ -22,4 +22,11 @@
     <item name="recording_timer" type="id" />
     <item name="media_original" type="id" />
     <item name="play_original" type="id" />
+    <item name="question_input" type="id" />
+    <item name="question_label" type="id" />
+    <item name="question_submit" type="id" />
+    <item name="question_voice" type="id" />
+    <item name="question_cancel" type="id" />
+    <item name="question_status" type="id" />
+    <item name="question_purposes" type="id" />
 </resources>

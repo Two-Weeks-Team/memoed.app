@@ -35,6 +35,7 @@
     <string name="record_media">Record audio</string>
     <string name="stop_recording">Stop recording</string>
     <string name="recording_timer_format">Recording · %s</string>
+    <string name="recording_started">Recording a memory.</string>
     <string name="microphone_denied">Microphone access is off. You can still save other memories.</string>
     <string name="recording_empty">No audio was captured.</string>
     <string name="media_picker_unavailable">The system media picker is unavailable.</string>
@@ -52,4 +53,32 @@
         <item quantity="one">Searched %d memory</item>
         <item quantity="other">Searched %d memories</item>
     </plurals>
+    <string name="question_hint">Ask a question</string>
+    <string name="question_submit">Send text question</string>
+    <string name="question_voice">Start voice question</string>
+    <string name="question_finish_voice">Finish and save voice question</string>
+    <string name="question_cancel">Cancel voice question</string>
+    <string name="question_cancelled">Voice question cancelled.</string>
+    <string name="question_recording_voice">Recording a voice question, up to 30 seconds.</string>
+    <string name="question_text_saved">Text question saved. Analysis is unavailable on this device.</string>
+    <string name="question_voice_saved">Voice question saved. Analysis is unavailable on this device.</string>
+    <string name="question_failed">Could not save this change. Try again.</string>
+    <string name="question_purposes">Data permissions</string>
+    <string name="purpose_sync">Sync</string>
+    <string name="purpose_ai">Cloud AI</string>
+    <string name="purpose_share">Share</string>
+    <string name="purpose_sync_reason">Allow eligible data to sync between your devices. Sync is unavailable in this build.</string>
+    <string name="purpose_ai_reason">Allow approved question data to be processed by Cloud AI. Cloud analysis is unavailable in this build.</string>
+    <string name="purpose_share_reason">Allow selected data to be shared with recipients you choose. Sharing is unavailable in this build.</string>
+    <string name="purpose_state">%1$s: %2$s</string>
+    <string name="purpose_allowed">Allowed</string>
+    <string name="purpose_not_allowed">Not allowed</string>
+    <string name="purpose_allow">Allow this purpose</string>
+    <string name="purpose_revoke">Revoke this permission</string>
+    <string name="purpose_keep_current">Keep current choice</string>
+    <string name="purpose_saved">Permission saved. No data was sent.</string>
+    <string name="purpose_revoked">Permission revoked.</string>
+    <string name="capture_recovered">Saved recordings or media recovered.</string>
+    <string name="purpose_deny">Don’t allow</string>
+    <string name="purpose_denied">Permission not granted.</string>
 </resources>

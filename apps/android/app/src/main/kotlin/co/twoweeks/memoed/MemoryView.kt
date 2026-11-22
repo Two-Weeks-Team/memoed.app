@@ -22,6 +22,7 @@ internal class MemoryView(
     private val openMedia: (AppServices.SavedMedia) -> Unit,
     save: (String, Boolean, UUID) -> Unit,
     search: (String) -> Unit,
+    val question: QuestionView,
     private val openOriginal: (AppServices.Evidence) -> Unit,
     private val prepare: (AppServices.Evidence) -> Unit,
     correct: (AppServices.Evidence, String) -> Unit,
@@ -102,7 +103,7 @@ internal class MemoryView(
         val inset = (24 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, inset)
         listOf(query, searchButton, note, reference, saveButton, pickButton, recordButton, timer,
-            status, mediaList, mediaOriginal, results, original).forEach(::addView)
+            status, question, mediaList, mediaOriginal, results, original).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
@@ -114,10 +115,12 @@ internal class MemoryView(
         original.setBusy(busy)
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
+        question.lock(busy || mediaWriting)
     }
 
     fun setMediaWriting(writing: Boolean) {
         mediaWriting = writing
+        question.lock(busy || mediaWriting)
         updateCaptureControls()
     }
 
@@ -129,6 +132,7 @@ internal class MemoryView(
         if (active) {
             timer.base = SystemClock.elapsedRealtime()
             timer.start()
+            showStatus(R.string.recording_started)
         } else timer.stop()
         updateCaptureControls()
     }

@@ -40,6 +40,9 @@ class MainActivity : Activity() {
     private var activeRecording: AtomicBoolean? = null
     private var foreground = false
     private var startOnResume = false
+    private var voiceOnResume = false
+    private var voiceCapture: VoiceCapture? = null
+    private class VoiceCapture(val stop: AtomicBoolean = AtomicBoolean(), val discard: AtomicBoolean = AtomicBoolean())
     private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<String?>?)
     private val memoed get() = application as MemoedApplication
 
@@ -61,6 +64,7 @@ class MainActivity : Activity() {
             context = this,
             pickMedia = ::pickMedia,
             toggleRecording = ::toggleRecording,
+            question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion, ::setPurposeConsent),
             openMedia = { selection ->
                 perform(R.string.original_unavailable) {
                     memory.clearOriginal()
@@ -151,14 +155,21 @@ class MainActivity : Activity() {
             perform(R.string.note_save_failed) { finishNoteWrite(resumedWrite) }
         } else {
             perform(R.string.store_unavailable) {
-                val (saved, items, unresolved) = memoed.useStore {
-                    Triple(hasSavedSources(), preparations(), unresolvedCaptures)
+                val (saved, items, recoveryStatus) = memoed.useStore {
+                    Triple(hasSavedSources(), preparations(), when {
+                        unresolvedCaptures > 0 -> R.string.capture_recovery_pending
+                        recoveredCaptures > 0 -> R.string.capture_recovered
+                        else -> null
+                    })
                 }
                 hasSources = saved
                 preparation.show(items)
                 refreshMedia()
+                val (latest, consent) = memoed.useStore { questions.restore() to purposeConsent() }
+                memory.question.purposes(consent)
+                memory.question.show(latest)
                 renderTab()
-                if (unresolved > 0) memory.showStatus(R.string.capture_recovery_pending)
+                recoveryStatus?.let(memory::showStatus)
             }
         }
         retained?.media?.let(::observeMediaWrite)
@@ -174,11 +185,16 @@ class MainActivity : Activity() {
             startOnResume = false
             startRecording()
         }
+        if (voiceOnResume) {
+            voiceOnResume = false
+            startVoiceQuestion()
+        }
     }
 
     override fun onPause() {
         foreground = false
         stopRecording()
+        cancelVoiceQuestion()
         memory.clearMediaOriginal()
         super.onPause()
     }
@@ -213,6 +229,11 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == VOICE_AUDIO) {
+            if (grantResults.isEmpty() || !hasMicrophone()) memory.question.status(R.string.microphone_denied)
+            else if (foreground) startVoiceQuestion() else voiceOnResume = true
+            return
+        }
         if (requestCode != RECORD_AUDIO) return
         if (grantResults.isEmpty() || !hasMicrophone()) memory.showStatus(R.string.microphone_denied)
         else if (foreground) startRecording() else startOnResume = true
@@ -230,6 +251,66 @@ class MainActivity : Activity() {
         activeRecording?.let {
             it.set(true)
             memory.recording(false)
+        }
+    }
+
+    private fun submitQuestion(input: String) {
+        perform(R.string.question_failed) {
+            val locale = resources.configuration.locales[0].language
+            memory.question.show(memoed.useStore { questions.text(input, locale) }, clearInput = true)
+        }
+    }
+
+    private fun toggleVoiceQuestion() {
+        val current = voiceCapture
+        if (current != null) {
+            current.stop.set(true)
+            memory.question.recording(false)
+            return
+        }
+        if (hasMicrophone()) startVoiceQuestion()
+        else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), VOICE_AUDIO)
+    }
+
+    private fun startVoiceQuestion() {
+        if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
+        val capture = VoiceCapture()
+        voiceCapture = capture
+        memory.setBusy(true)
+        memory.question.recording(true)
+        val write = memoed.askVoice(resources.configuration.locales[0].language, capture.stop::get, capture.discard::get)
+        screenScope.launch {
+            try {
+                val result = write.await()
+                when {
+                    capture.discard.get() -> memory.question.status(R.string.question_cancelled)
+                    result == null -> memory.question.status(R.string.recording_empty)
+                    else -> memory.question.show(result)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                memory.question.status(R.string.question_failed)
+            } finally {
+                voiceCapture = null
+                memory.question.recording(false)
+                memory.setBusy(false)
+            }
+        }
+    }
+
+    private fun cancelVoiceQuestion() {
+        voiceCapture?.let {
+            if (!it.stop.get()) it.discard.set(true)
+            it.stop.set(true)
+            memory.question.recording(false)
+        }
+    }
+
+    private fun setPurposeConsent(purpose: String, allowed: Boolean) {
+        perform(R.string.question_failed) {
+            memory.question.purposes(memoed.useStore { setPurposeConsent(purpose, allowed) })
+            memory.question.status(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
         }
     }
 
@@ -285,6 +366,7 @@ class MainActivity : Activity() {
     private fun renderTab() {
         if (showingPreparation) {
             stopRecording()
+            cancelVoiceQuestion()
             memory.clearMediaOriginal()
         }
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
@@ -298,7 +380,7 @@ class MainActivity : Activity() {
     }
 
     private fun perform(failureMessage: Int, action: suspend () -> Unit) {
-        if (busy) return
+        if (busy || voiceCapture != null) return
         busy = true
         memory.setBusy(true)
         screenScope.launch {
@@ -307,7 +389,8 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                memory.showStatus(failureMessage)
+                if (failureMessage == R.string.question_failed) memory.question.status(failureMessage)
+                else memory.showStatus(failureMessage)
             } finally {
                 busy = false
                 memory.setBusy(false)
@@ -333,5 +416,6 @@ class MainActivity : Activity() {
         const val SELECTED_PREPARATION = "selectedPreparation"
         const val PICK_MEDIA = 101
         const val RECORD_AUDIO = 102
+        const val VOICE_AUDIO = 103
     }
 }

@@ -47,6 +47,11 @@ class MemoedApplication : Application() {
 
     internal fun record(stop: () -> Boolean) = localWrites.async { captureMicrophone(this@MemoedApplication, stop) }
 
+    internal fun askVoice(locale: String, stop: () -> Boolean, discard: () -> Boolean) = localWrites.async {
+        val audio = captureVoiceQuestion(this@MemoedApplication, stop) ?: return@async null
+        try { if (discard()) null else useStore { questions.voice(audio, locale) } } finally { audio.fill(0) }
+    }
+
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
@@ -65,6 +70,9 @@ class MemoedApplication : Application() {
 }
 
 internal class AppServices private constructor(private val store: ProtectedStore) : Closeable {
+    val questions = Questions(store, online = { false })
+    fun purposeConsent() = store.purposeConsent()
+    fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(
         val sourceId: String,
         val excerpt: String,
@@ -84,6 +92,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     private var searchRecoveryPending = false
     var unresolvedCaptures: Int = 0
+        private set
+    var recoveredCaptures: Int = 0
         private set
 
     data class Preparation(val sourceId: String, val excerpt: String, val purpose: String)
@@ -240,6 +250,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     suspend fun recoverCaptures() {
         unresolvedCaptures = 0
+        recoveredCaptures = 0
         val staged = store.stagedIngests()
         for (capture in staged) {
             if (store.source(capture.sourceId) != null) continue
@@ -262,6 +273,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
                 false
             }
             if (saved) {
+                if (!text) recoveredCaptures++
                 try {
                     if (text) {
                         ensureSearchable(capture.sourceId, capture.generation)
@@ -278,6 +290,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
             if (capture.id in journalSources) continue
             try {
                 publishMedia(capture)
+                recoveredCaptures++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -286,7 +299,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
         }
         for (draft in store.pendingRecordings()) {
             try {
-                finishRecording(draft)
+                if (finishRecording(draft) != null) recoveredCaptures++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

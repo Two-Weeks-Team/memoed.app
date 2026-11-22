@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.TextView
 
@@ -65,5 +67,29 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         assertTrue(memory.isChecked)
         assertFalse(preparation.isChecked)
         assertEquals(initialHeading, heading.text.toString())
+    }
+
+    fun testQuestionControlsAreLabeledAndStatusIsLive() {
+        val app = launch()
+        val input = app.view<EditText>("question_input")
+        val submit = app.view<TextView>("question_submit")
+        val voice = app.view<TextView>("question_voice")
+        val settings = app.view<TextView>("question_purposes")
+        val label = app.view<TextView>("question_label")
+        val status = app.view<TextView>("question_status")
+        instrumentation.runOnMainSync {
+            assertEquals(input.id, label.labelFor)
+            assertEquals(app.getString(R.string.question_hint), input.hint.toString())
+            val parent = input.parent as ViewGroup
+            val controls = listOf(label, input, submit, voice, status, settings)
+            assertEquals(controls.map(parent::indexOfChild).sorted(), controls.map(parent::indexOfChild))
+            for (button in listOf(submit, voice, settings)) {
+                val node = button.createAccessibilityNodeInfo()
+                assertTrue(node.isClickable)
+                assertTrue(node.text.isNotBlank())
+                assertTrue(button.height >= (48 * app.resources.displayMetrics.density).toInt())
+            }
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.accessibilityLiveRegion)
+        }
     }
 }

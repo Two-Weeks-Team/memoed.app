@@ -1133,6 +1133,62 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun collectionJournal(contextId: String, generation: Long) =
         SourceJournal(this, opaque(contextId), contextId, generation, collection = true)
 
+    fun latestQuestion(generation: Long): String? = transaction {
+        checkGeneration(generation)
+        readObject("question_pointer", ownerId)?.getString("runId")
+    }
+
+    private fun saveQuestionAudio(runId: String, audio: ByteArray) {
+        requireStore(audio.size in 46..960_044, "INVALID_QUESTION_AUDIO")
+        for (offset in audio.indices step CaptureChunkBytes) {
+            val index = offset / CaptureChunkBytes
+            val chunk = audio.copyOfRange(offset, minOf(offset + CaptureChunkBytes, audio.size))
+            try { put("question_audio", "$runId:$index", runId, index + 1L, chunk) } finally { chunk.fill(0) }
+        }
+    }
+
+    inner class QuestionJournal internal constructor(private val runId: String, private val generation: Long) {
+        private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input, false, true)
+        fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null) =
+            journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
+                "result" to JSONObject(result)), false, true, initialAudio) as Boolean
+        fun load() = operation("load", JSONObject()) as String?
+        fun claim(effectId: String, expectedRevision: Long) =
+            operation("claim", obj("effectId" to effectId, "expected" to expectedRevision)) as Boolean
+        fun recordOutcome(effect: String, event: String) {
+            operation("recordOutcome", obj("effect" to JSONObject(effect), "event" to JSONObject(event)))
+        }
+        fun loadOutcome(effectId: String, kind: String) =
+            operation("loadOutcome", obj("effectId" to effectId, "kind" to kind)) as String?
+    }
+
+    fun questionJournal(runId: String, generation: Long) = QuestionJournal(opaque(runId), generation)
+
+    data class PurposeConsent(val revision: Long, val sync: Boolean, val cloudAi: Boolean, val share: Boolean)
+
+    private fun purposeConsentLocked(): PurposeConsent {
+        val record = readObject("purpose_consent", ownerId) ?: return PurposeConsent(0, false, false, false)
+        return PurposeConsent(record.getLong("revision"), record.getBoolean("sync"), record.getBoolean("cloudAi"),
+            record.getBoolean("share"))
+    }
+
+    fun purposeConsent(): PurposeConsent = transaction { purposeConsentLocked() }
+
+    fun setPurposeConsent(purpose: String, allowed: Boolean): PurposeConsent = transaction {
+        val current = purposeConsentLocked()
+        val updated = when (purpose) {
+            "sync" -> current.copy(sync = allowed)
+            "cloudAi" -> current.copy(cloudAi = allowed)
+            "share" -> current.copy(share = allowed)
+            else -> throw StoreException("INVALID_PURPOSE")
+        }
+        if (updated == current) return@transaction current
+        val revision = current.revision + 1
+        put("purpose_consent", ownerId, ownerId, revision, canonical(obj("revision" to revision,
+            "sync" to updated.sync, "cloudAi" to updated.cloudAi, "share" to updated.share)).encodeToByteArray())
+        updated.copy(revision = revision)
+    }
+
     private fun requireCollectionReady() {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         keyStore.key(activeKey(), false)
@@ -1422,19 +1478,26 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         canonical(event)
     }
 
-    internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,collection: Boolean): Any? = transaction {
+    internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
+        collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
         fun scoped(kind: String, id: String): JSONObject? {
             if (collection) return collectionRow(kind, id, sourceId, generation)
-            stored(kind,id)?.let { requireStore(it.getString("sourceId")==sourceId,"FOREIGN_JOURNAL") }
-            return readObject(kind,id)
+            val recordKind = if (question) "question_$kind" else kind
+            val row = stored(recordKind,id) ?: return null
+            requireStore(row.getString("sourceId")==sourceId && (!question || row.getLong("generation")==generation),"FOREIGN_JOURNAL")
+            return JSONObject(unseal(row).decodeToString())
         }
         fun matches(state: JSONObject): Boolean {
             if (collection) return matchesCollection(state, runId)
             val spec = state.getJSONObject("spec")
-            return spec.getString("ownerId")==ownerId && spec.getString("runId")==runId && state.getJSONObject("source").getString("id")==sourceId
+            return spec.getString("ownerId")==ownerId && spec.getString("runId")==runId &&
+                if (question) spec.getJSONObject("lease").getLong("generation") == generation
+                else state.getJSONObject("source").getString("id")==sourceId
         }
+        fun write(kind: String, id: String, revision: Long, value: JSONObject) =
+            put(if (question) "question_$kind" else kind, id, sourceId, revision, canonical(value).encodeToByteArray())
         val saved=scoped("journal",runId)
         val dead=contextRemoved(sourceId)
         if (collection) requireStore(!dead, "SOURCE_REMOVED")
@@ -1449,7 +1512,15 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(collection) requireStore(hasAndroidMemberLimit(state),"CONTEXT_MEMBER_LIMIT_REQUIRED")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
-            put("journal",runId,sourceId,revision,canonical(result).toByteArray());return@transaction true
+            if (question && initialAudio != null) {
+                requireStore(expected == 0L && state.getJSONObject("spec").getString("kind") == "ptt_goal",
+                    "INVALID_QUESTION_AUDIO")
+                saveQuestionAudio(runId, initialAudio)
+            }
+            write("journal",runId,revision,result)
+            if (question && expected == 0L) put("question_pointer", ownerId, ownerId, 1,
+                canonical(obj("runId" to runId)).encodeToByteArray())
+            return@transaction true
         }
         val effect=input.optJSONObject("effect");val id=opaque(input.optString("effectId",effect?.getString("id") ?: ""));requireStore(id.startsWith(runId+":"),"FOREIGN_EFFECT")
         when(operation) {
@@ -1457,7 +1528,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 val state=saved?.getJSONObject("state");val expected=input.getLong("expected")
                 if(state?.getLong("revision")!=expected||state.optJSONObject("pending")?.getString("id")!=id) return@transaction false
                 if(scoped("claim",id)!=null) return@transaction false
-                put("claim",id,sourceId,expected,canonical(obj("runId" to runId,"effect" to state.getJSONObject("pending"))).toByteArray());true
+                write("claim",id,expected,obj("runId" to runId,"effect" to state.getJSONObject("pending")));true
             }
             "recordOutcome" -> {
                 val event=input.getJSONObject("event");val claim=scoped("claim",id)
@@ -1465,7 +1536,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 val record=obj("effect" to effect,"event" to event);val old=scoped("outcome",id)
                 if (collection && effect?.opt("kind") == "store_context" && event.opt("type") == "command_completed" && event.opt("success") == true)
                     requireStore(old != null, "CONTEXT_SUCCESS_NOT_ATOMIC")
-                if(old!=null) requireStore(same(old,record),"OUTCOME_CONFLICT") else put("outcome",id,sourceId,1,canonical(record).toByteArray());null
+                if(old!=null) requireStore(same(old,record),"OUTCOME_CONFLICT") else write("outcome",id,1,record);null
             }
             "loadOutcome" -> {
                 val out=scoped("outcome",id) ?: return@transaction null

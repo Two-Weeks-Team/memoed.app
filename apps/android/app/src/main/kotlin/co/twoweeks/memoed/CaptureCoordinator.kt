@@ -127,6 +127,42 @@ internal fun recordingWavHeader(pcmBytes: Int): ByteArray {
         .put("data".encodeToByteArray()).putInt(pcmBytes).array()
 }
 
+@SuppressLint("MissingPermission")
+internal suspend fun captureVoiceQuestion(context: Context, stop: () -> Boolean): ByteArray? {
+    if (stop() || !context.hasMicrophone()) return null
+    val minimum = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT)
+    check(minimum > 0) { "MICROPHONE_UNAVAILABLE" }
+    val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHECKPOINT_BYTES))
+    val input = ByteArray(30 * CHECKPOINT_BYTES + WAV_HEADER_BYTES)
+    val samples = ShortArray(1_600)
+    var used = WAV_HEADER_BYTES
+    try {
+        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
+        if (stop() || !context.hasMicrophone()) return null
+        recorder.startRecording()
+        while (!stop() && context.hasMicrophone() && used < input.size) {
+            if (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true) break
+            val count = recorder.read(samples, 0, minOf(samples.size, (input.size - used) / 2), AudioRecord.READ_NON_BLOCKING)
+            if (count < 0) break
+            for (i in 0 until count) {
+                input[used++] = samples[i].toByte()
+                input[used++] = (samples[i].toInt() shr 8).toByte()
+            }
+            if (count == 0) delay(20)
+        }
+        if (used == WAV_HEADER_BYTES) return null
+        recordingWavHeader(used - WAV_HEADER_BYTES).copyInto(input)
+        return input.copyOf(used)
+    } finally {
+        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { recorder.stop() }
+        recorder.release()
+        input.fill(0)
+        samples.fill(0)
+    }
+}
+
 internal class ProtectedMediaDataSource(private val reader: ProtectedStore.MediaReader) : MediaDataSource() {
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
         try { reader.readAt(position, buffer, offset, size) }

@@ -14,6 +14,8 @@ import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
+import example.memoed.MemoedExecutionContext
+import example.memoed.MemoedPorts
 import example.memoed.MemoedRuntime
 import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
@@ -251,6 +253,104 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     }
                     assertEquals(-1, reader.readAt(size.toLong(), chunk, 0, 1))
                 }
+            }
+        }
+    }
+
+    fun testQuestionsAndConsentRemainLocalAcrossStoreReopen() = runBlocking {
+        withStoreFixture { context ->
+            val voice = AppServices.open(context).use { services ->
+                assertFalse(services.purposeConsent().cloudAi)
+                assertEquals("text_goal", services.questions.text("Where is the synthetic lighthouse?", "en").kind)
+                for (mask in 0..7) {
+                    services.setPurposeConsent("sync", mask and 1 != 0)
+                    services.setPurposeConsent("cloudAi", mask and 2 != 0)
+                    val state = services.setPurposeConsent("share", mask and 4 != 0)
+                    assertEquals(mask and 1 != 0, state.sync)
+                    assertEquals(mask and 2 != 0, state.cloudAi)
+                    assertEquals(mask and 4 != 0, state.share)
+                }
+                assertFalse(services.setPurposeConsent("cloudAi", false).cloudAi)
+                val pcm = ByteArray(3_200)
+                services.questions.voice(recordingWavHeader(pcm.size) + pcm, "ko").also { assertNull(it.artifact) }
+            }
+            AppServices.open(context).use { services ->
+                assertEquals(voice.id, services.questions.restore()?.id)
+                assertEquals("ptt_goal", services.questions.restore()?.kind)
+                assertTrue(services.purposeConsent().sync)
+                assertTrue(services.purposeConsent().share)
+                assertFalse(services.purposeConsent().cloudAi)
+                assertFalse(services.hasSavedSources())
+            }
+        }
+    }
+
+    fun testQuestionPortRequiresCloudPurposeAndCurrentAuthority() = runBlocking {
+        withStoreFixture { context ->
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                var online = true
+                var revoked = false
+                var routes = 0
+                var measured = 0
+                val questions = Questions(store, { online }) { scopeDigest ->
+                    routes++
+                    val scope = JSONObject("""{"digest":"$scopeDigest","epoch":1,"sourceRevision":1,"serverSequence":1,
+                        "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                    val config = JSONObject("""{
+                        "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",
+                            "localApi":false,"localReady":false,"secureContext":true,"userActivation":false,
+                            "noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
+                        "mode":"only_in_cloud","localAllowed":false,"transportId":"android-question-fixture",
+                        "modelProfile":{"id":"android-fixture","cloudModel":"gemini-3.5-flash-lite","localModel":null,
+                            "configDigest":"fixture-config","evidenceId":"fixture-evidence","inputTokenLimit":4096,
+                            "outputTokenLimit":1024,"modalities":["text","audio"],"features":[],"thinkingLevel":"MINIMAL",
+                            "languages":["en","ko"]},
+                        "bounds":[{"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"fixture-evidence",
+                            "configDigest":"fixture-config"}]}""")
+                    val host = object : MemoedPorts {
+                        override suspend fun authority() = JSONObject(scope.toString()).apply {
+                            remove("digest")
+                            remove("sources")
+                            put("scopeDigest", scopeDigest)
+                            put("ownerId", AppServices.OWNER)
+                            put("leaseGeneration", store.generation())
+                            put("deleted", false)
+                            put("observedAtMs", System.currentTimeMillis())
+                            put("cloudAi", !revoked)
+                        }.toString()
+                        override suspend fun execute(effect: String, context: MemoedExecutionContext) = error("UNEXPECTED_HOST_EFFECT")
+                    }
+                    Questions.Route(scope, config, host) { effect, _, authorize ->
+                        authorize()
+                        measured++
+                        val command = JSONObject(effect)
+                        assertEquals("measure_input", command.getString("kind"))
+                        JSONObject().put("type", "input_measurement_failed").put("effectId", command.getString("id"))
+                            .put("error", "unknown").toString()
+                    }
+                }
+                store.setPurposeConsent("sync", true)
+                store.setPurposeConsent("share", true)
+                questions.text("Synthetic consent denial", "en")
+                assertEquals(0, routes)
+                assertEquals(0, measured)
+                store.setPurposeConsent("cloudAi", true)
+                online = false
+                questions.text("Synthetic offline denial", "en")
+                assertEquals(0, routes)
+                online = true
+                revoked = true
+                questions.text("Synthetic authoritative revocation", "en")
+                assertEquals(1, routes)
+                assertEquals(0, measured)
+                revoked = false
+                questions.text("Synthetic permitted route", "en")
+                assertEquals(2, routes)
+                assertEquals(1, measured)
+                questions.restore()
+                assertEquals(2, routes)
+                assertEquals(1, measured)
             }
         }
     }
