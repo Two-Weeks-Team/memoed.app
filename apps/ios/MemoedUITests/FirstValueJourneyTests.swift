@@ -123,6 +123,37 @@ final class FirstValueJourneyTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioOriginalReturnsToReplayAfterNaturalEnd() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MemoedUITestStore", UUID().uuidString, "-AppleLanguages", "(en)",
+                               "-MemoedUITestAudio", "YES"]
+        app.launch()
+        let original = app.buttons["View original"]
+        XCTAssertTrue(original.waitForExistence(timeout: 12))
+        original.tap()
+        let play = app.buttons["memory.original.audio.play"]
+        let stop = app.buttons["memory.original.audio.stop"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertFalse(stop.exists)
+        play.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        app.buttons["memory.original.done"].tap()
+        original.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertFalse(stop.exists)
+    }
+
+    @MainActor
     func testOfflineThenReconnectRevalidatesBeforeFreshDisplay() {
         let app = XCUIApplication()
         app.launchArguments = [
