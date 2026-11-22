@@ -201,6 +201,46 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testOlderUnanalyzedOriginalOpensFromMemoryList() = runBlocking {
+        withStoreFixture { context ->
+            val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            val original = ByteArrayOutputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it))
+                it.toByteArray()
+            }
+            bitmap.recycle()
+            val stage = stageCapture(context, "", sourceCommitted = false, photo = original)
+            AppServices.open(context).use { services ->
+                services.recoverCaptures()
+                repeat(129) { services.saveNote("Newer synthetic note ${it + 1}") }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                assertFalse(store.localSourceWindow().ids.contains(stage.sourceId))
+            }
+            AppServices.open(context).use { services ->
+                val items = services.savedMedia()
+                val item = items.single()
+                assertEquals(stage.sourceId, item.id)
+                var clicked: AppServices.SavedMedia? = null
+                instrumentation.runOnMainSync {
+                    val memory = MemoryView(context, {}, {}, { clicked = it }, { _, _, _ -> }, {},
+                        {}, {}, { _, _ -> })
+                    memory.showMedia(items)
+                    val date = java.util.Date(item.recordedAtMs)
+                    val label = context.getString(R.string.media_original_label, context.getString(item.kind.label),
+                        android.text.format.DateFormat.getDateFormat(context).format(date),
+                        android.text.format.DateFormat.getTimeFormat(context).format(date))
+                    val candidates = ArrayList<View>()
+                    memory.findViewsWithText(candidates, label, View.FIND_VIEWS_WITH_TEXT)
+                    assertTrue(candidates.single().performClick())
+                }
+                assertEquals(item, clicked)
+                assertTrue(original.contentEquals(services.readSmallMedia(checkNotNull(clicked))))
+            }
+        }
+    }
+
     fun testExpiredMediaRunRetainsSourceIdentityAndOriginal() = runBlocking {
         withStoreFixture { context ->
             val original = byteArrayOf(4, 3, 2, 1)

@@ -899,7 +899,26 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun localSourceWindow(): LocalSourceWindow = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
-        val recent = db.rawQuery("SELECT id FROM records WHERE kind='source'", null).use { rows ->
+        val recent = personalSourcesLocked(generation) {
+            it.getString("status") in setOf("active", "origin_missing")
+        }
+        LocalSourceWindow(recent.take(128), generation, recent.size > 128)
+    }
+
+    data class LocalMediaSources(val ids: List<String>, val generation: Long)
+
+    fun localMediaSources(): LocalMediaSources = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        val ids = personalSourcesLocked(generation) {
+            it.getString("status") == "active" && it.getString("kind") in setOf("photo", "video", "audio") &&
+                it.getJSONObject("original").getString("availability") == "local"
+        }
+        LocalMediaSources(ids, generation)
+    }
+
+    private fun personalSourcesLocked(generation: Long, include: (JSONObject) -> Boolean): List<String> =
+        db.rawQuery("SELECT id FROM records WHERE kind='source'", null).use { rows ->
             buildList {
                 while (rows.moveToNext()) {
                     val id = rows.getString(0)
@@ -907,15 +926,12 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                     val source = entry.value
                     if (entry.row.getLong("generation") != generation || tombstoneLocked(id) != null) continue
                     if (source.getBoolean("isSample") || source.getString("origin") == "shared") continue
-                    val status = source.getString("status")
-                    if (status == "active" || status == "origin_missing") {
+                    if (include(source)) {
                         add(id to source.getLong("recordedAtMs"))
                     }
                 }
             }
-        }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first })
-        LocalSourceWindow(recent.take(128).map { it.first }, generation, recent.size > 128)
-    }
+        }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first }).map { it.first }
 
     private fun activeLocalSourceLocked(id: String): JSONObject? = searchableSourceLocked(id)?.takeIf {
         it.getString("status") == "active" && !it.getBoolean("isSample") && it.getString("origin") != "shared"

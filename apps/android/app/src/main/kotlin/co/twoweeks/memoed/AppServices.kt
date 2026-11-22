@@ -142,8 +142,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     fun savedMedia(): List<SavedMedia> {
-        val window = store.localSourceWindow()
-        return window.ids.mapNotNull { id -> mediaSelection(id, window.generation) }
+        val media = store.localMediaSources()
+        return media.ids.mapNotNull { id -> mediaSelection(id, media.generation) }
     }
 
     private fun mediaSelection(id: String, generation: Long): SavedMedia? {
