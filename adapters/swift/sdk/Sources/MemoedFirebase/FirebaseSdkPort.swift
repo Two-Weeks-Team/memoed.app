@@ -192,7 +192,7 @@ public struct MemoedAppleSdkPort: Sendable {
             }
             let config = try GenerationConfig(maxOutputTokens: maxTokens, responseMIMEType: "application/json", responseSchema: schema(rawSchema), thinkingConfig: thinking)
             let sender = try await transport(modelID, config, Double(try Self.remaining(until: deadline)) / 1_000)
-            if !measuring { try await beforeDispatch() }
+            try await beforeDispatch()
             let left = try Self.remaining(until: deadline)
             let contents = [ModelContent(role: "user", parts: parts)]
             if measuring {
