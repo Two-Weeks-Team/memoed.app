@@ -40,7 +40,7 @@ internal class OriginalView(context: Context, correct: ((AppServices.Evidence, S
         correction?.let(::addView)
     }
 
-    fun show(selection: AppServices.Evidence, text: String) {
+    fun show(selection: AppServices.Evidence?, text: String) {
         evidence = selection
         quote.text = text
         visibility = VISIBLE
@@ -60,12 +60,13 @@ internal class OriginalView(context: Context, correct: ((AppServices.Evidence, S
     }
 }
 
-internal class MediaOriginalView(context: Context) : LinearLayout(context) {
+internal class MediaOriginalView(context: Context, rootId: Int = R.id.media_original, playId: Int = R.id.play_original) :
+    LinearLayout(context) {
     private var player: MediaPlayer? = null
     private var source: ProtectedMediaDataSource? = null
     private var ready = false
     private val play = Button(context).apply {
-        id = R.id.play_original
+        id = playId
         setText(R.string.play_original)
         isEnabled = false
         setOnClickListener {
@@ -82,7 +83,7 @@ internal class MediaOriginalView(context: Context) : LinearLayout(context) {
     }
 
     init {
-        id = R.id.media_original
+        id = rootId
         orientation = VERTICAL
         visibility = GONE
     }
