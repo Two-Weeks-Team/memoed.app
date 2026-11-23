@@ -60,11 +60,13 @@ open class MemoedApplication internal constructor(
         }
     }
 
-    internal fun askVoice(locale: String, stop: () -> Boolean, discard: () -> Boolean) = localWrites.async {
-        val audio = captureVoiceQuestion(this@MemoedApplication, stop) ?: return@async null
+    internal open suspend fun captureQuestionAudio(stop: () -> Boolean) = captureVoiceQuestion(this, stop)
+
+    internal fun askVoice(locale: String, stop: () -> Boolean, submit: suspend () -> Boolean) = localWrites.async {
+        val audio = captureQuestionAudio(stop) ?: return@async null
         try {
             val questions = useStore { questions }
-            if (discard()) null else questions.voice(audio, locale)
+            if (submit()) questions.voice(audio, locale) else null
         } finally {
             audio.fill(0)
         }

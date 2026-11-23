@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -17,13 +18,13 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -42,7 +43,17 @@ class MainActivity : Activity() {
     private var startOnResume = false
     private var voiceOnResume = false
     private var voiceCapture: VoiceCapture? = null
-    private class VoiceCapture(val stop: AtomicBoolean = AtomicBoolean(), val discard: AtomicBoolean = AtomicBoolean())
+    private class VoiceCapture(val hold: Boolean) {
+        val end = CompletableDeferred<Boolean>()
+        var message: Int? = null
+            private set
+
+        fun finish(message: Int?) {
+            if (end.isCompleted) return
+            this.message = message
+            end.complete(message == null)
+        }
+    }
     private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<MediaWriteResult>?)
     private val memoed get() = application as MemoedApplication
 
@@ -65,7 +76,7 @@ class MainActivity : Activity() {
             pickMedia = ::pickMedia,
             toggleRecording = ::toggleRecording,
             question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion,
-                ::setPurposeConsent, ::openQuestionOriginal),
+                ::setPurposeConsent, ::openQuestionOriginal, ::startVoiceHold, ::finishVoiceHold),
             openMedia = { selection ->
                 perform(R.string.original_unavailable) {
                     memory.clearOriginal()
@@ -196,7 +207,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         foreground = false
         stopRecording(interrupted = true)
-        cancelVoiceQuestion()
+        interruptVoiceQuestion()
         memory.clearMediaOriginal()
         memory.question.closeOriginal()
         super.onPause()
@@ -232,9 +243,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == VOICE_AUDIO) {
-            if (grantResults.isEmpty() || !hasMicrophone()) memory.question.status(R.string.microphone_denied)
-            else if (foreground) startVoiceQuestion() else voiceOnResume = true
+        if (requestCode == VOICE_AUDIO || requestCode == HOLD_VOICE_AUDIO) {
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED || !hasMicrophone()) {
+                memory.question.status(R.string.microphone_denied)
+            } else if (requestCode == VOICE_AUDIO) {
+                if (foreground) startVoiceQuestion() else voiceOnResume = true
+            }
             return
         }
         if (requestCode != RECORD_AUDIO) return
@@ -283,34 +297,48 @@ class MainActivity : Activity() {
     private fun toggleVoiceQuestion() {
         val current = voiceCapture
         if (current != null) {
-            current.stop.set(true)
-            memory.question.recording(false)
+            if (!current.hold) finishVoiceQuestion(current)
             return
         }
         if (hasMicrophone()) startVoiceQuestion()
         else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), VOICE_AUDIO)
     }
 
-    private fun startVoiceQuestion() {
+    private fun startVoiceHold() {
+        if (voiceCapture != null) return
+        if (hasMicrophone()) startVoiceQuestion(hold = true)
+        else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), HOLD_VOICE_AUDIO)
+    }
+
+    private fun finishVoiceHold(cancelled: Boolean) {
+        voiceCapture?.takeIf { it.hold }?.let {
+            finishVoiceQuestion(it, if (cancelled) R.string.question_interrupted else null)
+        }
+    }
+
+    private fun startVoiceQuestion(hold: Boolean = false) {
         if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
-        val capture = VoiceCapture()
+        val capture = VoiceCapture(hold)
         voiceCapture = capture
         memory.setBusy(true)
         memory.question.clearLocalResults()
         memory.question.recording(true)
-        val write = memoed.askVoice(resources.configuration.locales[0].language, capture.stop::get, capture.discard::get)
+        val write = memoed.askVoice(resources.configuration.locales[0].language, { capture.end.isCompleted }) {
+            (!hold && !capture.end.isCompleted) || capture.end.await()
+        }
         screenScope.launch {
             try {
                 val result = write.await()
+                val message = capture.message
                 when {
-                    capture.discard.get() -> memory.question.status(R.string.question_cancelled)
-                    result == null -> memory.question.status(R.string.recording_empty)
-                    else -> memory.question.show(result)
+                    message != null -> memory.question.status(message)
+                    result != null -> memory.question.show(result)
+                    else -> memory.question.status(R.string.recording_empty)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: VoiceQuestionInterrupted) {
-                memory.question.status(if (capture.discard.get()) R.string.question_cancelled else R.string.question_interrupted)
+                memory.question.status(capture.message ?: R.string.question_interrupted)
             } catch (_: Exception) {
                 memory.question.status(R.string.question_failed)
             } finally {
@@ -322,11 +350,18 @@ class MainActivity : Activity() {
     }
 
     private fun cancelVoiceQuestion() {
+        voiceCapture?.let { finishVoiceQuestion(it, R.string.question_cancelled) }
+    }
+
+    private fun interruptVoiceQuestion() {
         voiceCapture?.let {
-            if (!it.stop.get()) it.discard.set(true)
-            it.stop.set(true)
-            memory.question.recording(false)
+            finishVoiceQuestion(it, if (it.hold) R.string.question_interrupted else R.string.question_cancelled)
         }
+    }
+
+    private fun finishVoiceQuestion(capture: VoiceCapture, message: Int? = null) {
+        capture.finish(message)
+        memory.question.recording(false)
     }
 
     private fun setPurposeConsent(purpose: String, allowed: Boolean) {
@@ -394,7 +429,7 @@ class MainActivity : Activity() {
     private fun renderTab() {
         if (showingPreparation) {
             stopRecording(interrupted = true)
-            cancelVoiceQuestion()
+            interruptVoiceQuestion()
             memory.clearMediaOriginal()
             memory.question.closeOriginal()
         }
@@ -446,5 +481,6 @@ class MainActivity : Activity() {
         const val PICK_MEDIA = 101
         const val RECORD_AUDIO = 102
         const val VOICE_AUDIO = 103
+        const val HOLD_VOICE_AUDIO = 104
     }
 }

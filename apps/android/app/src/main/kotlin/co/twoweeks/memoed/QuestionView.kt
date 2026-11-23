@@ -3,6 +3,8 @@ package co.twoweeks.memoed
 import android.app.AlertDialog
 import android.content.Context
 import android.text.InputType
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -18,6 +20,8 @@ internal class QuestionView(
     cancel: () -> Unit,
     private val consent: (String, Boolean) -> Unit,
     private val open: (Questions.LocalOriginal) -> Unit = {},
+    private val startHold: () -> Unit,
+    private val finishHold: (Boolean) -> Unit,
 ) : LinearLayout(context) {
     private val input = EditText(context).apply {
         id = R.id.question_input
@@ -32,7 +36,34 @@ internal class QuestionView(
         if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
     private val send = button(R.id.question_submit, R.string.question_submit) { submit(input.text.toString()) }
-    private val mic = button(R.id.question_voice, R.string.question_voice, voice)
+    private val mic = button(R.id.question_voice, R.string.question_voice, voice).apply {
+        var pointer = -1
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pointer = event.getPointerId(0)
+                    view.isPressed = true
+                    startHold()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                    val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
+                    if (pointer != -1 && (cancelled || event.getPointerId(event.actionIndex) == pointer)) {
+                        pointer = -1
+                        view.isPressed = false
+                        finishHold(cancelled)
+                    }
+                }
+            }
+            true
+        }
+        setOnKeyListener { view, key, event ->
+            if (key != KeyEvent.KEYCODE_SPACE) false
+            else {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) view.performClick()
+                true
+            }
+        }
+    }
     private val stop = button(R.id.question_cancel, R.string.question_cancel, cancel).apply { visibility = GONE }
     private val status = TextView(context).apply {
         id = R.id.question_status

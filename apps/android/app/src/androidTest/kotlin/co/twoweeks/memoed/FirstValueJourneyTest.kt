@@ -381,7 +381,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(stage.sourceId, item.id)
                 var clicked: AppServices.SavedMedia? = null
                 instrumentation.runOnMainSync {
-                    val question = QuestionView(context, {}, {}, {}, { _, _ -> })
+                    val question = QuestionView(context, {}, {}, {}, { _, _ -> }, startHold = {}, finishHold = {})
                     val memory = MemoryView(context, {}, {}, { clicked = it }, { _, _, _ -> }, {},
                         question, {}, {}, { _, _ -> })
                     memory.showMedia(items)

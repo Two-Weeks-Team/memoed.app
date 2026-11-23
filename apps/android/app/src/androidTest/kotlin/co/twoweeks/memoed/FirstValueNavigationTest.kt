@@ -1,13 +1,20 @@
 package co.twoweeks.memoed
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.util.SparseArray
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.TextView
@@ -150,6 +157,120 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             !original.isShown && original.text.isEmpty() && list.isShown &&
                 status.text.toString() == screen.getString(R.string.question_text_saved)
         }
+    }
+
+    fun testVoiceQuestionTouchHoldInterruptionAndAccessibleToggle() {
+        val screen = launch()
+        val application = screen.application as NavigationTestApplication
+        val mic = screen.view<View>("question_voice")
+        val status = screen.view<TextView>("question_status")
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        fun statusIs(message: Int) = status.text.toString() == screen.getString(message)
+        fun snapshot() = runBlocking {
+            application.useStore { questions.restore()?.id to savedMedia().map { it.id } }
+        }
+        fun touch(action: Int, down: Long) {
+            instrumentation.runOnMainSync {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, mic.width / 2f, mic.height / 2f, 0)
+                try { assertTrue(mic.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+        }
+        fun press(): Long {
+            val count = application.voiceCaptures.get()
+            val down = SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, down)
+            await("press to record synthetic PCM") {
+                statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == count + 1
+            }
+            return down
+        }
+        fun saved() = await("voice question saved locally") { statusIs(R.string.question_voice_saved) && mic.isEnabled }
+        fun interrupted() = await("voice question interrupted and not saved") {
+            statusIs(R.string.question_interrupted) && mic.isEnabled
+        }
+
+        await("voice question control ready") { mic.isEnabled }
+        val before = snapshot()
+        assertFalse("Use a test install with the existing microphone permission not granted", screen.hasMicrophone())
+        val deniedDown = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, deniedDown)
+        touch(MotionEvent.ACTION_UP, deniedDown)
+        val limit = SystemClock.uptimeMillis() + 10_000
+        var denied = false
+        do {
+            val root = automation.rootInActiveWindow
+            val deny = root?.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
+                ?.firstOrNull()
+            denied = deny?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            if (!denied) SystemClock.sleep(50)
+        } while (!denied && SystemClock.uptimeMillis() < limit)
+        assertTrue("Denied the microphone permission in the system dialog", denied)
+        await("existing permission denied message") { statusIs(R.string.microphone_denied) }
+        assertEquals(0, application.voiceCaptures.get())
+        assertEquals(before, snapshot())
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+            "pm grant ${screen.packageName} android.permission.RECORD_AUDIO"
+        )).use { it.readBytes() }
+        assertTrue(screen.hasMicrophone())
+
+        val down = press()
+        assertEquals("No question before release", before, snapshot())
+        touch(MotionEvent.ACTION_UP, down)
+        saved()
+        val firstRun = snapshot()
+        assertNotNull(firstRun.first)
+        assertFalse(before.first == firstRun.first)
+        assertEquals(before.second, firstRun.second)
+        runBlocking {
+            val restored = AppServices.open(screen.applicationContext).use { checkNotNull(it.questions.restore()) }
+            assertEquals(firstRun.first, restored.id)
+            assertEquals("ptt_goal", restored.kind)
+            val statusBeforeReopen = application.useStore { questions.restore()?.status }
+            assertEquals(statusBeforeReopen, restored.status)
+            instrumentation.sendStatus(0, Bundle().apply {
+                putString("offline-voice-restore", "${restored.id} ${restored.kind} ${restored.status}")
+            })
+        }
+
+        touch(MotionEvent.ACTION_CANCEL, press())
+        interrupted()
+        assertEquals(firstRun, snapshot())
+
+        val captures = application.voiceCaptures.get()
+        instrumentation.runOnMainSync {
+            assertTrue(mic.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        }
+        await("accessibility click starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == captures + 1
+        }
+        instrumentation.runOnMainSync {
+            assertTrue(mic.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        }
+        saved()
+        val accessibleRun = snapshot()
+        assertFalse(firstRun.first == accessibleRun.first)
+        assertEquals(before.second, accessibleRun.second)
+
+        instrumentation.runOnMainSync { assertTrue(mic.requestFocusFromTouch()) }
+        val keyboardCaptures = application.voiceCaptures.get()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        await("Enter starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == keyboardCaptures + 1
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_SPACE)
+        saved()
+        val keyboardRun = snapshot()
+        assertFalse(accessibleRun.first == keyboardRun.first)
+        assertEquals(before.second, keyboardRun.second)
+
+        press()
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME"))
+            .use { it.readBytes() }
+        interrupted()
+        assertEquals(keyboardRun, snapshot())
     }
 
     fun testQuestionWithoutEvidenceReplacesPreviousLinks() {
