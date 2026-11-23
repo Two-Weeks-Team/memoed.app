@@ -110,7 +110,9 @@ open class MemoedApplication internal constructor(
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
                 val local = services ?: AppServices.open(this@MemoedApplication,
-                    questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(online = ::validatedNetwork)).also { opened ->
+                    questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(
+                        online = ::validatedNetwork, localText = ::firebaseTextDevice,
+                    )).also { opened ->
                     try {
                         opened.recoverCaptures()
                         services = opened
@@ -132,7 +134,7 @@ open class MemoedApplication internal constructor(
 }
 
 internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
-    val questions = Questions(store, questionHost.online, questionHost.routeFor)
+    val questions = Questions(store, questionHost.online, questionHost.localText, questionHost.routeFor)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(

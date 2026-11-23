@@ -1665,6 +1665,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
                 "result" to JSONObject(result)), false, true, initialAudio, consentRevision) as Boolean
         fun load() = operation("load", JSONObject()) as String?
+        fun matchesPending(effect: String): Boolean =
+            load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
         fun claim(effectId: String, expectedRevision: Long) =
             operation("claim", obj("effectId" to effectId, "expected" to expectedRevision)) as Boolean
         fun recordOutcome(effect: String, event: String, consentRevision: Long? = null) {

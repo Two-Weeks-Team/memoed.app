@@ -19,21 +19,33 @@ import java.util.UUID
 internal class Questions(
     private val store: ProtectedStore,
     private val online: () -> Boolean,
+    private val localText: suspend () -> TextDevice? = { null },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
     data class RouteRequest(val scopeDigest: String, val runId: String)
 
-    class Host(val online: () -> Boolean = { false }, val routeFor: suspend (RouteRequest) -> Route? = { null })
+    class Host(
+        val online: () -> Boolean = { false },
+        val localText: suspend () -> TextDevice? = { null },
+        val routeFor: suspend (RouteRequest) -> Route? = { null },
+    )
+
+    class TextDevice(
+        val model: String,
+        val transport: suspend (effect: String, authorize: suspend () -> Unit) -> String,
+    )
 
     class Route(
         val scope: JSONObject,
         val configuration: JSONObject,
         val host: MemoedPorts,
+        val admitCloud: (suspend (String) -> Unit)? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
-            sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort) :
-            this(scope, configuration, host, { effect, media, authorize ->
+            sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort,
+            admitCloud: suspend (String) -> Unit) :
+            this(scope, configuration, host, admitCloud, { effect, media, authorize ->
                 sdk(media).let { port ->
                     if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
                     else port.invoke(effect, authorizeDispatch = authorize)
@@ -81,9 +93,11 @@ internal class Questions(
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
         val request = RouteRequest(scopeDigest, id)
-        val route = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
-            cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest)
+        val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
+            cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest, text != null)
         } else null
+        val device = if (text != null && cloudRoute == null) available { localText() } else null
+        val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
         val now = System.currentTimeMillis()
         val scope = route?.scope ?: localScope(scopeDigest, consent.revision)
         val spec = json("runId" to id, "requestKey" to id, "ownerId" to AppServices.OWNER, "kind" to kind,
@@ -101,7 +115,7 @@ internal class Questions(
         }
         val journal = store.questionJournal(id, generation)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
-            journal.adapter(audio, consent.revision.takeIf { route != null }), this)
+            journal.adapter(audio, consent.revision.takeIf { cloudRoute != null }), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
         result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(
             localOriginals = localOriginals,
@@ -136,20 +150,65 @@ internal class Questions(
         store.generation() == generation && online() &&
             store.purposeConsent().let { it.cloudAi && it.revision == revision }
 
-    private fun routeMatches(route: Route, digest: String): Boolean {
+    private fun routeMatches(route: Route, digest: String, text: Boolean): Boolean {
         val host = route.configuration.optJSONObject("host") ?: return false
+        val localAllowed = route.configuration.optBoolean("localAllowed")
+        val modeAllowed = when (route.configuration.optString("mode")) {
+            "only_in_cloud" -> !localAllowed
+            "prefer_on_device" -> text && route.admitCloud != null && localAllowed &&
+                host.optBoolean("localApi") && host.optBoolean("localReady") && host.optBoolean("noCloudGuardVerified")
+            else -> false
+        }
         return host.optString("platform") == "android" && host.optString("surface") == "firebase_android" &&
             host.optString("sdkVersion") == SDK && host.optBoolean("cloudApi") && host.optBoolean("appCheckReady") &&
-            route.configuration.optString("mode") == "only_in_cloud" && !route.configuration.optBoolean("localAllowed") &&
+            modeAllowed &&
             route.scope.optString("digest") == digest && route.scope.optBoolean("cloudAi") &&
             !route.scope.optBoolean("sync") && !route.scope.optBoolean("share") &&
             route.scope.optJSONArray("sources")?.length() == 0 && route.scope.optJSONArray("sourceVersions")?.length() == 0
     }
 
+    private fun deviceRoute(device: TextDevice, digest: String, revision: Long): Route? {
+        if (!device.model.matches(Regex("[A-Za-z0-9._:-]{1,128}"))) return null
+        val config = JSONObject(configuration()).apply {
+            put("mode", "only_on_device")
+            put("localAllowed", true)
+            put("transportId", "android-question-device-text")
+            getJSONObject("host").put("localApi", true).put("localReady", true).put("noCloudGuardVerified", true)
+            getJSONObject("modelProfile").apply {
+                put("id", "android-question-device-text")
+                put("localModel", device.model)
+                put("configDigest", "android-question-device-text-v1")
+                put("evidenceId", "android-sdk-only-on-device")
+                put("modalities", JSONArray(listOf("text")))
+                put("thinkingLevel", JSONObject.NULL)
+            }
+            put("bounds", JSONArray().put(json("mode" to "only_on_device", "maximum" to 1, "cloudMaximum" to 0,
+                "evidenceId" to "android-sdk-only-on-device", "configDigest" to "android-question-device-text-v1")))
+        }
+        val localHost = object : MemoedPorts {
+            override suspend fun authority() = error("LOCAL_AUTHORITY_IS_STORE_BOUND")
+            override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                val command = JSONObject(effect)
+                val result = json("effectId" to command.getString("id"))
+                when (command.getString("kind")) {
+                    "reserve_attempts" -> result.put("type", "reservation_committed")
+                        .put("receiptId", "android-local-${digest(effect.encodeToByteArray())}")
+                    "release_reservation", "cancel_operation" -> result.put("type", "cleanup_finished").put("success", true)
+                    else -> error("UNSUPPORTED_LOCAL_QUESTION_EFFECT")
+                }
+                return result.toString()
+            }
+        }
+        return Route(localScope(digest, revision), config, localHost) { effect, _, authorize ->
+            check(JSONObject(effect).getJSONObject("request").getString("mode") == "only_on_device")
+            device.transport(effect, authorize)
+        }
+    }
+
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
         revision: Long, route: Route?, audio: ByteArray?, hash: String): MemoedPorts = object : MemoedPorts {
         override suspend fun authority(): String {
-            if (route != null && cloudAllowed(generation, revision)) {
+            if (route != null && scope.getBoolean("cloudAi") && cloudAllowed(generation, revision)) {
                 val value = available { JSONObject(route.host.authority()) }
                 if (value != null && cloudAllowed(generation, revision) && authorised(value)) return value.toString()
             }
@@ -178,7 +237,10 @@ internal class Questions(
 
         private suspend fun authorize() {
             currentCoroutineContext().ensureActive()
-            check(cloudAllowed(generation, revision) && authorised(JSONObject(authority()))) { "QUESTION_SCOPE_DENIED" }
+            val allowed = if (scope.getBoolean("cloudAi")) {
+                cloudAllowed(generation, revision) && authorised(JSONObject(authority()))
+            } else route != null && store.generation() == generation
+            check(allowed) { "QUESTION_SCOPE_DENIED" }
             currentCoroutineContext().ensureActive()
         }
 
@@ -191,7 +253,12 @@ internal class Questions(
                 "refresh_authority" -> event("authority_refreshed").toString()
                 "measure_input", "invoke_sdk" -> {
                     authorize()
-                    checkNotNull(route).transport(effect, { raw ->
+                    val selected = checkNotNull(route)
+                    if (scope.getBoolean("cloudAi")) {
+                        selected.admitCloud?.invoke(effect)
+                        authorize()
+                    }
+                    selected.transport(effect, { raw ->
                         val handle = JSONObject(raw)
                         check(audio != null && handle.getString("id") == id && handle.getString("sha256") == hash &&
                             handle.getString("mimeType") == "audio/wav") { "FOREIGN_QUESTION_INPUT" }
@@ -205,8 +272,7 @@ internal class Questions(
                 "release_reservation", "cancel_operation" -> checkNotNull(route).host.execute(effect, context)
                 "commit_artifact" -> {
                     authorize()
-                    val pending = JSONObject(checkNotNull(journal.load())).getJSONObject("state").getJSONObject("pending")
-                    check(pending.toString() == command.toString()) { "FOREIGN_QUESTION_ARTIFACT" }
+                    check(journal.matchesPending(effect)) { "FOREIGN_QUESTION_ARTIFACT" }
                     event("host_completed").put("success", true).put("receiptId", "android-question-${digest(effect.encodeToByteArray())}")
                         .put("records", JSONArray()).toString()
                 }

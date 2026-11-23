@@ -860,6 +860,179 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testProductTextQuestionLocalAndGuardedHybrid() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            val token = "localquestion" + UUID.randomUUID().toString().replace("-", "")
+            val expectedTraces = mutableListOf<Triple<Questions.Result, Int, String>>()
+            var localMeasures = 0
+            var cloudMeasures = 0
+            var cloudInvokes = 0
+            var allowHybrid = true
+            var appCheck = true
+            var authority = true
+            var budget = true
+            var revokeAtAdmission = false
+            var localUnavailable = false
+            fun dispatch(command: JSONObject, cloud: Boolean, localMeasure: Boolean = true): String {
+                val request = command.getJSONObject("request")
+                val effectId = command.getString("id")
+                val profile = request.getJSONObject("modelProfile")
+                val time = System.currentTimeMillis()
+                val event = JSONObject().put("effectId", effectId)
+                fun model(local: Boolean) = profile.getString(if (local) "localModel" else "cloudModel")
+                if (command.getString("kind") == "measure_input") {
+                    if (localMeasure) localMeasures++
+                    if (cloud) cloudMeasures++
+                    val measures = JSONArray()
+                    for (local in listOfNotNull(true.takeIf { localMeasure }, false.takeIf { cloud })) {
+                        measures.put(JSONObject().put("method", if (local) "firebase_android_on_device_count_tokens"
+                            else "firebase_cloud_count_tokens").put("sdkVersion", request.getString("sdkVersion"))
+                            .put("modelId", model(local)).put("modelConfigDigest", profile.getString("configDigest"))
+                            .put("payloadSha256", request.getJSONObject("payload").getString("sha256"))
+                            .put("mediaSha256", JSONObject.NULL).put("totalTokens", 120)
+                            .put("startedAtMs", time).put("finishedAtMs", time)
+                            .put("completeEnvelope", true).put("responseSha256", "f".repeat(64)))
+                    }
+                    return event.put("type", "input_measured").put("measurements", measures).toString()
+                }
+                assertEquals("invoke_sdk", command.getString("kind"))
+                if (cloud) cloudInvokes++
+                val output = when (request.getString("task")) {
+                    "plan" -> """{"type":"plan","steps":[]}"""
+                    "explain" -> """{"type":"explain","claim":{"placeId":"gangmun","visited":false,"sources":[]}}"""
+                    else -> error("UNEXPECTED_QUESTION_TASK")
+                }
+                return event.put("type", "sdk_returned").put("request", request)
+                    .put("provenance", if (cloud) "in_cloud" else "on_device")
+                    .put("observedLocal", if (cloud) 0 else 1).put("observedCloud", if (cloud) 1 else 0)
+                    .put("verifiedUnused", 0).put("finishReason", "stop").put("rawOutput", output)
+                    .put("observation", JSONObject().put("sdkVersion", request.getString("sdkVersion"))
+                        .put("modelId", model(!cloud)).put("startedAtMs", time).put("finishedAtMs", time)
+                        .put("traceId", effectId).put("usage", JSONObject().put("inputTokens", 120).put("outputTokens", 18)))
+                    .toString()
+            }
+            app.host = Questions.Host(online = { true }, localText = {
+                Questions.TextDevice("gemini-nano") { effect, authorize ->
+                    authorize()
+                    val command = JSONObject(effect)
+                    assertEquals("only_on_device", command.getJSONObject("request").getString("mode"))
+                    dispatch(command, false)
+                }
+            }) { request ->
+                if (!allowHybrid) return@Host null
+                val config = syntheticQuestionConfiguration().apply {
+                    put("mode", "prefer_on_device").put("localAllowed", true)
+                    getJSONObject("host").put("localApi", true).put("localReady", true)
+                        .put("noCloudGuardVerified", true).put("appCheckReady", appCheck)
+                    getJSONObject("modelProfile").put("localModel", "gemini-nano")
+                        .put("thinkingLevel", JSONObject.NULL).put("modalities", JSONArray(listOf("text")))
+                    getJSONArray("bounds").getJSONObject(0).put("mode", "prefer_on_device").put("maximum", 2)
+                }
+                val scope = JSONObject("""{"digest":"${request.scopeDigest}","epoch":1,"sourceRevision":1,
+                    "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                val host = object : MemoedPorts {
+                    override suspend fun authority() = JSONObject(scope.toString()).apply {
+                        remove("sources")
+                        put("scopeDigest", remove("digest"))
+                        put("ownerId", if (authority) AppServices.OWNER else "foreign-owner")
+                        put("leaseGeneration", 1).put("deleted", false).put("observedAtMs", System.currentTimeMillis())
+                    }.toString()
+
+                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                        val command = JSONObject(effect)
+                        val result = JSONObject().put("effectId", command.getString("id"))
+                        return when (command.getString("kind")) {
+                            "reserve_attempts" -> result.put("type", "reservation_committed")
+                                .put("receiptId", "fixture-${command.getString("id")}")
+                            "release_reservation", "cancel_operation" -> result.put("type", "cleanup_finished").put("success", true)
+                            else -> error("UNEXPECTED_QUESTION_EFFECT")
+                        }.toString()
+                    }
+                }
+                Questions.Route(scope, config, host, admitCloud = {
+                    check(budget)
+                    if (revokeAtAdmission) app.useStore { setPurposeConsent("cloudAi", false) }
+                }) { effect, _, authorize ->
+                    authorize()
+                    val command = JSONObject(effect)
+                    val mode = command.getJSONObject("request").getString("mode")
+                    if (localUnavailable && mode == "prefer_on_device") {
+                        assertEquals("measure_input", command.getString("kind"))
+                        JSONObject().put("effectId", command.getString("id"))
+                            .put("type", "input_measurement_failed").put("error", "unsupported")
+                            .put("localUnavailable", true).toString()
+                    } else {
+                        assertEquals(if (localUnavailable) "only_in_cloud" else "prefer_on_device", mode)
+                        dispatch(command, true, localMeasure = !localUnavailable)
+                    }
+                }
+            }
+            try {
+                val source = app.saveNote("Synthetic local note $token", false, UUID.randomUUID())
+                suspend fun ask(label: String, cloud: Int, provenance: String?, complete: Boolean = provenance != null) {
+                    localMeasures = 0
+                    cloudMeasures = 0
+                    cloudInvokes = 0
+                    val saved = app.askText(token, "en")
+                    assertEquals("$label cloud measure", cloud, cloudMeasures)
+                    assertEquals("$label cloud invoke", cloud, cloudInvokes)
+                    assertEquals(label, listOf(source), saved.localOriginals.map { it.evidence.sourceId })
+                    if (complete) {
+                        assertEquals(label, "completed", saved.status)
+                        assertNotNull(label, saved.artifact)
+                    } else if (provenance != null) {
+                        assertEquals(label, "partial", saved.status)
+                        val omission = JSONObject(checkNotNull(saved.artifact)).getJSONArray("omissions").getJSONObject(0)
+                        assertEquals("explain_attempt_budget_exhausted", omission.getString("reason"))
+                    } else {
+                        assertNull(label, saved.artifact)
+                    }
+                    if (provenance != null) {
+                        val count = if (complete) 2 else 1
+                        assertEquals(label, if (localUnavailable) 0 else count, localMeasures)
+                        expectedTraces += Triple(saved, count, provenance)
+                    }
+                }
+                ask("no consent", 0, "on_device")
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                allowHybrid = false
+                ask("only on device", 0, "on_device")
+                allowHybrid = true
+                appCheck = false
+                ask("no App Check", 0, "on_device")
+                appCheck = true
+                authority = false
+                ask("no authority", 0, null)
+                authority = true
+                budget = false
+                ask("no budget", 0, null)
+                budget = true
+                // The pinned SDK's two-attempt hybrid bound consumes the text goal budget on plan.
+                ask("SDK cloud fallback", 1, "in_cloud", complete = false)
+                localUnavailable = true
+                ask("Core-selected cloud preflight route", 2, "in_cloud")
+                localUnavailable = false
+                revokeAtAdmission = true
+                ask("revoked", 0, null)
+            } finally {
+                app.useStore { close() }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                for ((saved, count, provenance) in expectedTraces) {
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                        .getJSONObject("state")
+                    val traces = state.getJSONArray("traces")
+                    assertEquals(count, traces.length())
+                    for (index in 0 until traces.length()) {
+                        assertEquals(provenance, traces.getJSONObject(index).getString("provenance"))
+                    }
+                }
+            }
+        }
+    }
+
     class SyntheticQuestionsApplication : MemoedApplication({ (it as SyntheticQuestionsApplication).host }) {
         internal lateinit var host: Questions.Host
     }

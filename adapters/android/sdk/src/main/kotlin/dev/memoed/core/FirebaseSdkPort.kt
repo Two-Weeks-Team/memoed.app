@@ -5,6 +5,7 @@ import com.google.firebase.ai.FirebaseAI
 import com.google.firebase.ai.InferenceMode
 import com.google.firebase.ai.InferenceSource
 import com.google.firebase.ai.OnDeviceConfig
+import com.google.firebase.ai.OnDeviceModelStatus
 import com.google.firebase.ai.type.*
 import java.security.MessageDigest
 import kotlinx.coroutines.*
@@ -52,6 +53,30 @@ class MemoedFirebaseSdkPort(
     private val sdkVersion: String = "18.2.0+ondevice16.0.0-beta08",
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    companion object {
+        @OptIn(PublicPreviewAPI::class)
+        suspend fun readyTextDevice(): Pair<String, MemoedFirebaseSdkPort>? = withTimeoutOrNull(2_000) {
+            val app = try { FirebaseApp.getInstance() } catch (_: IllegalStateException) {
+                return@withTimeoutOrNull null
+            }
+            val model = FirebaseAI.getInstance(app, GenerativeBackend.googleAI()).generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                onDeviceConfig = OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE),
+            ).onDeviceExtension ?: return@withTimeoutOrNull null
+            if (model.checkStatus() != OnDeviceModelStatus.AVAILABLE) return@withTimeoutOrNull null
+            val name = model.getModelName()
+            name to MemoedFirebaseSdkPort(
+                app = { app },
+                localGuard = { request ->
+                    val selected = JSONObject(request)
+                    selected.getString("mode") == "only_on_device" && selected.isNull("media") &&
+                        model.checkStatus() == OnDeviceModelStatus.AVAILABLE &&
+                        model.getModelName() == name
+                },
+            )
+        }
+    }
+
     private class DeadlineClosed : Exception()
     /** Mechanical conversion of the A1 schemas (plan@1, asr@1, ocr@1, explain@1,
      * memo-draft@2, extract@1). Integer enum (`revision`), minLength and
