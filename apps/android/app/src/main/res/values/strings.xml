@@ -58,6 +58,8 @@
     <string name="question_hint">Ask a question</string>
     <string name="question_submit">Send text question</string>
     <string name="question_voice">Start voice question</string>
+    <string name="question_hold_voice">Hold to ask a voice question</string>
+    <string name="question_release_voice">Release to ask your question</string>
     <string name="question_finish_voice">Finish and save voice question</string>
     <string name="question_cancel">Cancel voice question</string>
     <string name="question_cancelled">Voice question cancelled.</string>

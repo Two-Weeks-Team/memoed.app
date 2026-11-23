@@ -55,6 +55,8 @@
     <string name="question_hint">질문 입력</string>
     <string name="question_submit">텍스트 질문 보내기</string>
     <string name="question_voice">음성 질문 시작</string>
+    <string name="question_hold_voice">길게 눌러 음성 질문하기</string>
+    <string name="question_release_voice">손을 떼어 질문하기</string>
     <string name="question_finish_voice">음성 질문을 마치고 저장</string>
     <string name="question_cancel">음성 질문 취소</string>
     <string name="question_cancelled">음성 질문을 취소했어요.</string>

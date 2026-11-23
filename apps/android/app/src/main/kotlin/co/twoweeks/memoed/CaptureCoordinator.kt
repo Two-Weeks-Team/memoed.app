@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import co.twoweeks.memoed.store.ProtectedStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -206,9 +207,23 @@ internal fun recordingWavHeader(pcmBytes: Int): ByteArray {
 
 internal class VoiceQuestionInterrupted : Exception()
 
+internal enum class VoiceQuestionEnd { SUBMIT, CANCELLED, INTERRUPTED }
+
+internal class VoiceQuestionSession(val hold: Boolean) {
+    private val decision = CompletableDeferred<VoiceQuestionEnd>()
+
+    fun stopped() = decision.isCompleted
+    fun finish(end: VoiceQuestionEnd) = decision.complete(end)
+    fun limitReached() {
+        if (!hold) finish(VoiceQuestionEnd.SUBMIT)
+    }
+    suspend fun awaitEnd() = decision.await()
+    suspend fun endIfDecided() = if (stopped()) awaitEnd() else null
+}
+
 @SuppressLint("MissingPermission")
-internal suspend fun captureVoiceQuestion(context: Context, stop: () -> Boolean): ByteArray? {
-    if (stop()) return null
+internal suspend fun captureVoiceQuestion(context: Context, session: VoiceQuestionSession): ByteArray? {
+    if (session.stopped()) return null
     if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
     val minimum = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT)
@@ -217,15 +232,16 @@ internal suspend fun captureVoiceQuestion(context: Context, stop: () -> Boolean)
         AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHECKPOINT_BYTES))
     try {
         check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
-        if (stop()) return null
+        if (session.stopped()) return null
         if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
         recorder.startRecording()
         return collectVoiceQuestion(
-            stop = stop,
+            stop = session::stopped,
             interrupted = {
                 !context.hasMicrophone() || recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING ||
                     (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true)
             },
+            onLimit = session::limitReached,
             read = { samples, limit -> recorder.read(samples, 0, limit, AudioRecord.READ_NON_BLOCKING) },
         )
     } catch (_: SecurityException) {
@@ -239,6 +255,7 @@ internal suspend fun captureVoiceQuestion(context: Context, stop: () -> Boolean)
 internal suspend fun collectVoiceQuestion(
     stop: () -> Boolean,
     interrupted: () -> Boolean,
+    onLimit: () -> Unit = {},
     read: (ShortArray, Int) -> Int,
 ): ByteArray? {
     val input = ByteArray(30 * CHECKPOINT_BYTES + WAV_HEADER_BYTES)
@@ -257,6 +274,7 @@ internal suspend fun collectVoiceQuestion(
             if (count == 0) delay(20)
         }
         if (interrupted()) throw VoiceQuestionInterrupted()
+        if (used == input.size) onLimit()
         if (used == WAV_HEADER_BYTES) return null
         recordingWavHeader(used - WAV_HEADER_BYTES).copyInto(input)
         return input.copyOf(used)

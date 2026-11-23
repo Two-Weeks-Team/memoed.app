@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
@@ -24,10 +25,16 @@ import example.memoed.MemoedEngine
 import example.memoed.MemoedRuntime
 import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 class FirstValueNavigationTest : InstrumentationTestCase() {
@@ -163,6 +170,8 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         val screen = launch()
         val application = screen.application as NavigationTestApplication
         val mic = screen.view<View>("question_voice")
+        val toggle = screen.view<View>("question_voice_toggle")
+        val cancel = screen.view<View>("question_cancel")
         val status = screen.view<TextView>("question_status")
         val automation = instrumentation.uiAutomation
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -172,10 +181,26 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         fun snapshot() = runBlocking {
             application.useStore { questions.restore()?.id to savedMedia().map { it.id } }
         }
-        fun touch(action: Int, down: Long) {
+        fun touch(action: Int, down: Long, control: View = mic) {
             instrumentation.runOnMainSync {
-                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, mic.width / 2f, mic.height / 2f, 0)
-                try { assertTrue(mic.dispatchTouchEvent(event)) } finally { event.recycle() }
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    control.width / 2f, control.height / 2f, 0)
+                try { assertTrue(control.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+        }
+        fun tap(control: View) {
+            val down = SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, down, control)
+            touch(MotionEvent.ACTION_UP, down, control)
+            instrumentation.waitForIdleSync()
+        }
+        fun journalCount(): Int {
+            val database = File(screen.filesDir, "MemoedStore/main.sqlite")
+            return SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT COUNT(*) FROM records WHERE kind=?", arrayOf("question_journal")).use { rows ->
+                    check(rows.moveToFirst())
+                    rows.getInt(0)
+                }
             }
         }
         fun press(): Long {
@@ -266,11 +291,72 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         assertFalse(accessibleRun.first == keyboardRun.first)
         assertEquals(before.second, keyboardRun.second)
 
+        val beforeTaps = journalCount()
+        val tapCaptures = application.voiceCaptures.get()
+        tap(toggle)
+        await("ordinary tap starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == tapCaptures + 1
+        }
+        assertEquals(beforeTaps, journalCount())
+        tap(toggle)
+        saved()
+        assertEquals("Two taps commit exactly one question", beforeTaps + 1, journalCount())
+        assertEquals(tapCaptures + 1, application.voiceCaptures.get())
+
+        fun verifyLimitRace(cancelFirst: Boolean) {
+            val beforeRace = snapshot()
+            val beforeCount = journalCount()
+            val fixture = VoiceLimitFixture()
+            runBlocking {
+                val lockHeld = CompletableDeferred<Unit>()
+                val releaseStore = CompletableDeferred<Unit>()
+                val blocker = launch(Dispatchers.IO) {
+                    application.useStore {
+                        lockHeld.complete(Unit)
+                        releaseStore.await()
+                    }
+                }
+                try {
+                    withTimeout(10_000) { lockHeld.await() }
+                    application.voiceLimit = fixture
+                    tap(toggle)
+                    assertTrue("Reached the last synthetic PCM read", fixture.finalRead.await(10, TimeUnit.SECONDS))
+                    if (cancelFirst) {
+                        tap(cancel)
+                        await("cancel wins while the last read is pending") { !cancel.isShown }
+                    }
+                    fixture.finishRead.countDown()
+                    assertTrue("Reached the 30-second sample cap", fixture.limitReached.await(10, TimeUnit.SECONDS))
+                    if (!cancelFirst) tap(cancel)
+                    assertEquals("No commit while the Store is held", beforeCount, journalCount())
+                } finally {
+                    fixture.finishRead.countDown()
+                    releaseStore.complete(Unit)
+                    blocker.join()
+                    application.voiceLimit = null
+                }
+            }
+            if (cancelFirst) {
+                await("cancel before limit reports cancellation") { statusIs(R.string.question_cancelled) && toggle.isEnabled }
+                assertEquals(beforeCount, journalCount())
+                assertEquals(beforeRace, snapshot())
+            } else {
+                saved()
+                assertEquals("limit before cancel commits exactly once", beforeCount + 1, journalCount())
+                val savedRun = snapshot()
+                assertFalse(beforeRace.first == savedRun.first)
+                assertEquals(beforeRace.second, savedRun.second)
+            }
+        }
+        verifyLimitRace(cancelFirst = false)
+        verifyLimitRace(cancelFirst = true)
+
+        val beforeHome = snapshot()
         press()
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME"))
             .use { it.readBytes() }
         interrupted()
-        assertEquals(keyboardRun, snapshot())
+        assertEquals(beforeHome, snapshot())
     }
 
     fun testQuestionWithoutEvidenceReplacesPreviousLinks() {

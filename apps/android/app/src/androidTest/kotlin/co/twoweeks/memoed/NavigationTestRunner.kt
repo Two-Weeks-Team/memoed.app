@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.test.InstrumentationTestRunner
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @Suppress("DEPRECATION")
@@ -41,17 +43,32 @@ class NavigationTestRunner : InstrumentationTestRunner() {
 
 class NavigationTestApplication : MemoedApplication() {
     val voiceCaptures = AtomicInteger()
+    @Volatile var voiceLimit: VoiceLimitFixture? = null
 
-    override suspend fun captureQuestionAudio(stop: () -> Boolean): ByteArray? {
-        var seeded = false
-        return collectVoiceQuestion(stop, { false }) { samples, limit ->
-            if (seeded) 0
+    override suspend fun captureQuestionAudio(session: VoiceQuestionSession): ByteArray? {
+        val fixture = voiceLimit
+        var samplesRead = 0
+        return collectVoiceQuestion(session::stopped, { false }, onLimit = {
+            session.limitReached()
+            fixture?.limitReached?.countDown()
+        }) { samples, limit ->
+            if (fixture == null && samplesRead > 0) 0
             else {
-                seeded = true
+                if (fixture != null && samplesRead + limit == 30 * RECORDING_SAMPLE_RATE) {
+                    fixture.finalRead.countDown()
+                    check(fixture.finishRead.await(10, TimeUnit.SECONDS)) { "Final synthetic read did not resume" }
+                }
                 samples.fill(73, toIndex = limit)
-                voiceCaptures.incrementAndGet()
+                if (samplesRead == 0) voiceCaptures.incrementAndGet()
+                samplesRead += limit
                 limit
             }
         }
     }
+}
+
+class VoiceLimitFixture {
+    val finalRead = CountDownLatch(1)
+    val finishRead = CountDownLatch(1)
+    val limitReached = CountDownLatch(1)
 }

@@ -36,7 +36,7 @@ internal class QuestionView(
         if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
     private val send = button(R.id.question_submit, R.string.question_submit) { submit(input.text.toString()) }
-    private val mic = button(R.id.question_voice, R.string.question_voice, voice).apply {
+    private val mic = button(R.id.question_voice, R.string.question_hold_voice, voice).apply {
         var pointer = -1
         setOnTouchListener { view, event ->
             when (event.actionMasked) {
@@ -64,6 +64,7 @@ internal class QuestionView(
             }
         }
     }
+    private val tapToggle = button(R.id.question_voice_toggle, R.string.question_voice, voice)
     private val stop = button(R.id.question_cancel, R.string.question_cancel, cancel).apply { visibility = GONE }
     private val status = TextView(context).apply {
         id = R.id.question_status
@@ -71,6 +72,7 @@ internal class QuestionView(
         visibility = GONE
     }
     private var voiceActive = false
+    private var voiceHoldActive = false
     private var locked = false
     private var purposes: ProtectedStore.PurposeConsent? = null
     private val items = listOf(
@@ -96,7 +98,7 @@ internal class QuestionView(
 
     init {
         orientation = VERTICAL
-        listOf(label, input, send, mic, stop, status, settings, localResults, original, originalStatus, close).forEach(::addView)
+        listOf(label, input, send, mic, tapToggle, stop, status, settings, localResults, original, originalStatus, close).forEach(::addView)
         updateControls()
     }
 
@@ -105,9 +107,15 @@ internal class QuestionView(
         updateControls()
     }
 
-    fun recording(active: Boolean) {
+    fun recording(active: Boolean, hold: Boolean = false) {
         voiceActive = active
-        mic.setText(if (active) R.string.question_finish_voice else R.string.question_voice)
+        voiceHoldActive = active && hold
+        mic.setText(when {
+            voiceHoldActive -> R.string.question_release_voice
+            active -> R.string.question_finish_voice
+            else -> R.string.question_hold_voice
+        })
+        tapToggle.setText(if (active && !hold) R.string.question_finish_voice else R.string.question_voice)
         stop.visibility = if (active) VISIBLE else GONE
         if (active) status(R.string.question_recording_voice)
         updateControls()
@@ -183,6 +191,7 @@ internal class QuestionView(
         send.isEnabled = !locked && !voiceActive
         input.isEnabled = !locked && !voiceActive
         mic.isEnabled = !locked || voiceActive
+        tapToggle.isEnabled = !locked || (voiceActive && !voiceHoldActive)
         settings.isEnabled = !voiceActive && purposes != null
         for (index in 0 until localResults.childCount) {
             localResults.getChildAt(index).isEnabled = !locked && !voiceActive

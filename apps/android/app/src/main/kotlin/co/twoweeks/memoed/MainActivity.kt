@@ -18,7 +18,6 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -42,18 +41,7 @@ class MainActivity : Activity() {
     private var foreground = false
     private var startOnResume = false
     private var voiceOnResume = false
-    private var voiceCapture: VoiceCapture? = null
-    private class VoiceCapture(val hold: Boolean) {
-        val end = CompletableDeferred<Boolean>()
-        var message: Int? = null
-            private set
-
-        fun finish(message: Int?) {
-            if (end.isCompleted) return
-            this.message = message
-            end.complete(message == null)
-        }
-    }
+    private var voiceCapture: VoiceQuestionSession? = null
     private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<MediaWriteResult>?)
     private val memoed get() = application as MemoedApplication
 
@@ -311,25 +299,24 @@ class MainActivity : Activity() {
     }
 
     private fun finishVoiceHold(cancelled: Boolean) {
-        voiceCapture?.takeIf { it.hold }?.let {
-            finishVoiceQuestion(it, if (cancelled) R.string.question_interrupted else null)
+        voiceCapture?.let {
+            if (it.hold) finishVoiceQuestion(it, if (cancelled) VoiceQuestionEnd.INTERRUPTED else VoiceQuestionEnd.SUBMIT)
+            else if (!cancelled) finishVoiceQuestion(it)
         }
     }
 
     private fun startVoiceQuestion(hold: Boolean = false) {
         if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
-        val capture = VoiceCapture(hold)
+        val capture = VoiceQuestionSession(hold)
         voiceCapture = capture
         memory.setBusy(true)
         memory.question.clearLocalResults()
-        memory.question.recording(true)
-        val write = memoed.askVoice(resources.configuration.locales[0].language, { capture.end.isCompleted }) {
-            (!hold && !capture.end.isCompleted) || capture.end.await()
-        }
+        memory.question.recording(true, hold)
+        val write = memoed.askVoice(resources.configuration.locales[0].language, capture)
         screenScope.launch {
             try {
                 val result = write.await()
-                val message = capture.message
+                val message = voiceEndMessage(capture)
                 when {
                     message != null -> memory.question.status(message)
                     result != null -> memory.question.show(result)
@@ -338,9 +325,9 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: VoiceQuestionInterrupted) {
-                memory.question.status(capture.message ?: R.string.question_interrupted)
+                memory.question.status(voiceEndMessage(capture) ?: R.string.question_interrupted)
             } catch (_: Exception) {
-                memory.question.status(R.string.question_failed)
+                memory.question.status(voiceEndMessage(capture) ?: R.string.question_failed)
             } finally {
                 voiceCapture = null
                 memory.question.recording(false)
@@ -350,18 +337,23 @@ class MainActivity : Activity() {
     }
 
     private fun cancelVoiceQuestion() {
-        voiceCapture?.let { finishVoiceQuestion(it, R.string.question_cancelled) }
+        voiceCapture?.let { finishVoiceQuestion(it, VoiceQuestionEnd.CANCELLED) }
     }
 
     private fun interruptVoiceQuestion() {
         voiceCapture?.let {
-            finishVoiceQuestion(it, if (it.hold) R.string.question_interrupted else R.string.question_cancelled)
+            finishVoiceQuestion(it, if (it.hold) VoiceQuestionEnd.INTERRUPTED else VoiceQuestionEnd.CANCELLED)
         }
     }
 
-    private fun finishVoiceQuestion(capture: VoiceCapture, message: Int? = null) {
-        capture.finish(message)
-        memory.question.recording(false)
+    private fun finishVoiceQuestion(capture: VoiceQuestionSession, end: VoiceQuestionEnd = VoiceQuestionEnd.SUBMIT) {
+        if (capture.finish(end)) memory.question.recording(false)
+    }
+
+    private suspend fun voiceEndMessage(capture: VoiceQuestionSession): Int? = when (capture.endIfDecided()) {
+        VoiceQuestionEnd.CANCELLED -> R.string.question_cancelled
+        VoiceQuestionEnd.INTERRUPTED -> R.string.question_interrupted
+        else -> null
     }
 
     private fun setPurposeConsent(purpose: String, allowed: Boolean) {
