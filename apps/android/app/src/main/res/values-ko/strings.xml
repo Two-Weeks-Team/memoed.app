@@ -51,6 +51,8 @@
     <string name="media_video">영상</string>
     <string name="media_audio">녹음</string>
     <string name="media_original_label">원본 열기 · %1$s · %2$s %3$s</string>
+    <string name="memory_feed_title">시간순 기억</string>
+    <string name="memory_feed_older">이전 기억 더 보기</string>
     <string name="play_original">원본 재생</string>
     <string name="pause_original">원본 일시정지</string>
     <plurals name="search_scope">

@@ -21,7 +21,6 @@ internal class MemoryView(
     pickMedia: () -> Unit,
     captureMedia: (MediaKind) -> Unit,
     toggleRecording: () -> Unit,
-    private val openMedia: (AppServices.SavedMedia) -> Unit,
     save: (String, Boolean, UUID) -> Unit,
     search: (String) -> Unit,
     val question: QuestionView,
@@ -29,6 +28,8 @@ internal class MemoryView(
     private val prepare: (AppServices.Evidence) -> Unit,
     correct: (AppServices.Evidence, String) -> Unit,
     private val openLatest: (AppServices.LatestRecord) -> Unit = {},
+    openFeedOriginal: (AppServices.LatestRecord, View) -> Unit,
+    loadOlder: () -> Unit,
 ) : LinearLayout(context) {
     data class Draft(
         val id: UUID, val body: String, val reference: Boolean,
@@ -105,8 +106,7 @@ internal class MemoryView(
         format = resources.getString(R.string.recording_timer_format)
         visibility = GONE
     }
-    private val mediaList = LinearLayout(context).apply { orientation = VERTICAL }
-    private val mediaOriginal = MediaOriginalView(context)
+    val feed = MemoryFeedView(context, openFeedOriginal, loadOlder)
     private val latestHeading = TextView(context).apply {
         setText(R.string.latest_record)
         textSize = 18f
@@ -149,7 +149,7 @@ internal class MemoryView(
             addView(videoButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         listOf(note, reference, saveButton, recordButton, camera, pickButton, timer, query, searchButton,
-            status, latest, question, mediaList, mediaOriginal, results, original).forEach(::addView)
+            status, latest, question, results, original, feed).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
@@ -162,11 +162,13 @@ internal class MemoryView(
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
         latestButton.isEnabled = !busy
+        feed.setBusy(busy || mediaWriting)
         question.lock(busy || mediaWriting)
     }
 
     fun setMediaWriting(writing: Boolean) {
         mediaWriting = writing
+        feed.setBusy(busy || mediaWriting)
         question.lock(busy || mediaWriting)
         updateCaptureControls()
     }
@@ -190,24 +192,6 @@ internal class MemoryView(
         videoButton.isEnabled = pickButton.isEnabled
         recordButton.isEnabled = recording || (!busy && !mediaWriting)
     }
-
-    fun showMedia(items: List<AppServices.SavedMedia>) {
-        mediaList.removeAllViews()
-        val date = android.text.format.DateFormat.getDateFormat(context)
-        val time = android.text.format.DateFormat.getTimeFormat(context)
-        for (item in items) {
-            val timestamp = Date(item.recordedAtMs)
-            mediaList.addView(Button(context).apply {
-                setText(resources.getString(R.string.media_original_label, resources.getString(item.kind.label),
-                    date.format(timestamp), time.format(timestamp)))
-                setOnClickListener { openMedia(item) }
-            })
-        }
-    }
-
-    fun showMediaOriginal(kind: MediaKind, reader: ProtectedStore.MediaReader) = mediaOriginal.show(kind, reader)
-
-    fun clearMediaOriginal() = mediaOriginal.clear()
 
     fun showLatest(record: AppServices.LatestRecord?) {
         clearLatestOriginal()
@@ -274,7 +258,6 @@ internal class MemoryView(
 
     fun clearOriginal() {
         original.clear()
-        clearMediaOriginal()
         clearLatestOriginal()
     }
 

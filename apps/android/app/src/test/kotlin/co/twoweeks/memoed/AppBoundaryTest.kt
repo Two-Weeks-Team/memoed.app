@@ -10,6 +10,15 @@ import java.nio.ByteOrder
 
 class AppBoundaryTest {
     @Test
+    fun olderPageFromInvalidatedTimelineCannotAppend() {
+        val requests = FeedRequests()
+        val older = requests.current
+        val replacement = requests.invalidate()
+        assertFalse(requests.isCurrent(older))
+        assertTrue(requests.isCurrent(replacement))
+    }
+
+    @Test
     fun acceptsMultilineNotesWithUnicodeAndChecksTheUtf8Budget() {
         assertTrue(AppServices.validNote("한국어 🏖️ e\u0301\n다음 줄"))
         assertTrue(AppServices.validNote("🌊".repeat(8_192)))

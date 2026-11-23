@@ -55,3 +55,9 @@
 합성 수용 시험 `CameraNavigationTest`는 별도 UID의 테스트 카메라가 사진에는 쓰기만, 영상에는 `openFileDescriptor(uri, "rw")`를 사용할 수 있는지 확인한다. 각 요청의 새 빈 파일에만 접근을 부여하고, 반환·취소·실패 후 회수한다. 촬영 성공·취소·미지원 대체·빈 출력 처리 뒤 임시 파일이 없는지 확인한다. 사진과 영상은 최신 카드에서 열고, 프로세스를 강제 종료한 뒤 별도 계측 `CameraProcessReadbackTest`에서 보호 원본의 크기·SHA-256·전체 바이트를 재확인한다.
 
 프로세스 중단 회귀는 일반 제품 APK와 별도로 `-I "$PWD/apps/android/camera-lifecycle.init.gradle"`을 붙여 Debug 및 AndroidTest APK를 빌드한다(출력: `apps/android/app/build/camera-lifecycle/outputs/apk/`). 이 시험 빌드는 카메라 인텐트의 수신자만 지정한다. 일회용 AVD에 두 APK를 설치한 뒤 `python3 apps/android/test_camera_lifecycle.py --serial emulator-PORT --clear-fixtures`를 실행한다. Android가 저장한 요청을 복원하면 같은 파일로 완료하고, 복원할 요청이 없으면 첫 앱 실행에서 임시 파일을 즉시 지우며 아무 원본도 저장하지 않는다. 앱에서 저장 중인 출력도 정리 대상이 아니다. 시험은 두 Debug 패키지의 데이터를 지운다. API별 실행과 한계는 [M2-02 인계 기록](../../docs/execution/v5.5/reports/M2-02.md)에 있다. 통합 피드와 범위 필터는 이 후속에 포함되지 않는다.
+
+## #142 Android 후속 3 — 통합 시간순 기억 피드
+
+기억 화면의 시간순 목록은 로컬 메모·참고 발췌·사진·영상·음성을 함께 표시한다. 보호 Store는 기록 시각 내림차순, 같은 시각은 소스 ID 오름차순으로 128건씩 반환한다. **이전 기억 더 보기**를 누를 때 이미 읽은 범위가 정정·철회·세대 변경으로 달라졌으면 현재 첫 페이지로 돌아간다. 검색의 최근 128건 범위는 그대로다.
+
+원본을 열 때 현재 버전과 Store 접근 권한을 다시 확인한다. 원본 창을 닫으면 아래 목록의 같은 행과 위치로 돌아가며 행에 포커스가 돌아온다. 표시된 정정은 원본을 덮어쓰지 않는다. 범위 필터, 준비 계획, 스키마와 시스템 권한은 변경하지 않았다. 실행 근거는 [M2-02 인계 기록](../../docs/execution/v5.5/reports/M2-02.md)에 분리해 기록한다.

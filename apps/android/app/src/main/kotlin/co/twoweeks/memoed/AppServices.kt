@@ -155,30 +155,38 @@ internal class AppServices private constructor(private val store: ProtectedStore
     data class SavedMedia(val id: String, val kind: MediaKind, val generation: Long, val digest: String, val recordedAtMs: Long)
     data class LatestRecord(
         val id: String, val generation: Long, val label: Int, val recordedAtMs: Long,
-        val version: String, val media: SavedMedia?,
+        val version: String, val media: SavedMedia?, val preview: String?,
     )
 
-    fun latestRecord(): LatestRecord? {
-        val window = store.localSourceWindow()
-        for (id in window.ids) {
-            val source = store.source(id)?.let(::JSONObject) ?: continue
+    data class FeedPage(
+        val records: List<LatestRecord>, val next: ProtectedStore.LocalSourceCursor?, val restarted: Boolean,
+    )
+
+    fun feedPage(after: ProtectedStore.LocalSourceCursor? = null): FeedPage {
+        val page = store.localSourcePage(after)
+        val records = page.sources.mapNotNull { source ->
+            val id = source.getString("id")
             val time = source.getLong("recordedAtMs")
             val kind = source.getString("kind")
             val mediaKind = MediaKind.entries.find { it.wire == kind }
             val label = when (kind) {
                 "note" -> R.string.memory_own_record
                 "web" -> R.string.memory_reference
-                else -> mediaKind?.label ?: continue
+                else -> mediaKind?.label ?: return@mapNotNull null
             }
             val version = json("rowRevision" to source.getLong("rowRevision"),
                 "contentRevision" to source.getLong("contentRevision"), "sourceEpoch" to source.getLong("sourceEpoch"))
             val media = mediaKind?.let {
-                SavedMedia(id, it, window.generation, source.optJSONObject("original")?.optString("sha256").orEmpty(), time)
+                SavedMedia(id, it, page.generation, source.optJSONObject("original")?.optString("sha256").orEmpty(), time)
             }
-            return LatestRecord(id, window.generation, label, time, version.toString(), media)
+            val preview = (source.optJSONObject("correction") ?: source.optJSONObject("content"))
+                ?.optString("body")?.takeIf(String::isNotBlank)
+            LatestRecord(id, page.generation, label, time, version.toString(), media, preview)
         }
-        return null
+        return FeedPage(records, page.next, page.restarted)
     }
+
+    fun latestRecord(): LatestRecord? = feedPage().records.firstOrNull()
 
     fun openOriginalText(record: LatestRecord): String {
         check(record.media == null)
@@ -264,7 +272,10 @@ internal class AppServices private constructor(private val store: ProtectedStore
         return store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
     }
 
-    suspend fun saveNote(body: String, reference: Boolean = false, id: UUID = UUID.randomUUID()): String {
+    suspend fun saveNote(
+        body: String, reference: Boolean = false, id: UUID = UUID.randomUUID(),
+        timestamp: Long = System.currentTimeMillis(),
+    ): String {
         val bytes = body.encodeToByteArray()
         require(validNote(body, bytes.size)) { "INVALID_NOTE" }
         val sourceId = id.toString()
@@ -278,7 +289,6 @@ internal class AppServices private constructor(private val store: ProtectedStore
         }
 
         val handle = UUID.randomUUID().toString()
-        val timestamp = System.currentTimeMillis()
         val content = json(
             "schemaVersion" to 1, "contentRevision" to 1, "purpose" to purpose,
             "originalSha256" to digest, "body" to body, "method" to "original_text", "methodVersion" to "utf8-v1",

@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.Manifest
 import android.app.Activity
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,11 +13,13 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import co.twoweeks.memoed.store.ProtectedStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -33,6 +36,11 @@ class MainActivity : Activity() {
     private lateinit var heading: TextView
     private lateinit var preparation: PreparationView
     private lateinit var tabs: RadioGroup
+    private lateinit var content: ScrollView
+    private var feedCursor: ProtectedStore.LocalSourceCursor? = null
+    private val feedRequests = FeedRequests()
+    private var feedOriginal: Dialog? = null
+    private var restoreFeedFocus: (() -> Unit)? = null
     private var showingPreparation = false
     private var hasSources: Boolean? = null
     private var busy = false
@@ -75,13 +83,6 @@ class MainActivity : Activity() {
             toggleRecording = ::toggleRecording,
             question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion,
                 ::setPurposeConsent, ::openQuestionOriginal, ::startVoiceHold, ::finishVoiceHold),
-            openMedia = { selection ->
-                perform(R.string.original_unavailable) {
-                    memory.clearOriginal()
-                    val reader = memoed.useStore { openMedia(selection) }
-                    if (foreground && !showingPreparation) memory.showMediaOriginal(selection.kind, reader) else reader.close()
-                }
-            },
             save = { body, reference, draft ->
                 perform(R.string.note_save_failed) {
                     finishNoteWrite(memoed.writeNote(body, reference, draft))
@@ -91,7 +92,7 @@ class MainActivity : Activity() {
                 perform(R.string.search_failed) {
                     memory.clearResults()
                     val results = memoed.useStore { search(query) }
-                    refreshLatest()
+                    refreshFeed()
                     memory.showResults(results)
                 }
             },
@@ -121,7 +122,7 @@ class MainActivity : Activity() {
                         false
                     }
                     memory.clearResults()
-                    refreshLatest()
+                    refreshFeed()
                     if (corrected) preparation.show(memoed.useStore { preparations() })
                     else preparation.showUnavailable()
                     renderTab()
@@ -129,6 +130,8 @@ class MainActivity : Activity() {
                 }
             },
             openLatest = ::openLatest,
+            openFeedOriginal = ::openFeedOriginal,
+            loadOlder = ::loadOlder,
         )
         retained?.draft?.let(memory::restore)
         val section = LinearLayout(this).apply {
@@ -137,7 +140,10 @@ class MainActivity : Activity() {
             addView(memory, MATCH_PARENT, WRAP_CONTENT)
             addView(preparation, MATCH_PARENT, WRAP_CONTENT)
         }
-        val content = ScrollView(this).apply { addView(section, MATCH_PARENT, WRAP_CONTENT) }
+        content = ScrollView(this).apply {
+            id = R.id.memory_scroll
+            addView(section, MATCH_PARENT, WRAP_CONTENT)
+        }
         tabs = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             addTab(R.id.memory_tab, R.string.memory_tab)
@@ -180,7 +186,7 @@ class MainActivity : Activity() {
                 try {
                     finishNoteWrite(resumedWrite)
                 } finally {
-                    if (hasSources != true) refreshLatest()
+                    if (hasSources != true) refreshFeed()
                 }
             }
         } else {
@@ -194,8 +200,7 @@ class MainActivity : Activity() {
                 }
                 hasSources = saved
                 preparation.show(items)
-                refreshMedia()
-                refreshLatest()
+                refreshFeed()
                 memory.question.show(memoed.useStore { questions.restore() })
                 renderTab()
                 recoveryStatus?.let(memory::showStatus)
@@ -229,12 +234,18 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        restoreFeedFocus = null
         stopRecording(interrupted = true)
         interruptVoiceQuestion()
-        memory.clearMediaOriginal()
+        feedOriginal?.dismiss()
         memory.clearLatestOriginal()
         memory.question.closeOriginal()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) restoreFeedFocus?.invoke()
     }
 
     @Suppress("DEPRECATION")
@@ -446,12 +457,11 @@ class MainActivity : Activity() {
         screenScope.launch {
             try {
                 val result = write.await()
-                refreshMedia()
                 if (result.id != null) {
                     hasSources = true
                     renderTab()
                 }
-                if (result.id != null) refreshLatest()
+                if (result.id != null) refreshFeed()
                 memory.showStatus(result.status())
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -466,19 +476,115 @@ class MainActivity : Activity() {
         }
     }
 
-    private suspend fun refreshMedia() {
-        memory.showMedia(memoed.useStore { savedMedia() })
-    }
-
-    private suspend fun refreshLatest() {
-        val latest = try {
-            memoed.useStore { latestRecord() }
+    private suspend fun refreshFeed() {
+        val epoch = feedRequests.invalidate()
+        feedCursor = null
+        feedOriginal?.dismiss()
+        memory.clearLatestOriginal()
+        memory.feed.show(emptyList(), false)
+        val page = try {
+            memoed.useStore { feedPage() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
         }
-        memory.showLatest(latest)
+        if (!feedRequests.isCurrent(epoch)) return
+        memory.showLatest(page?.records?.firstOrNull())
+        memory.feed.show(page?.records.orEmpty(), page?.next != null)
+        feedCursor = page?.next
+    }
+
+    private fun loadOlder() {
+        val cursor = feedCursor ?: return
+        perform(R.string.store_unavailable) {
+            val epoch = feedRequests.current
+            val page = try {
+                memoed.useStore { feedPage(cursor) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (feedRequests.isCurrent(epoch)) refreshFeed()
+                throw failure
+            }
+            if (!feedRequests.isCurrent(epoch)) return@perform
+            if (page.restarted) memory.showLatest(page.records.firstOrNull())
+            memory.feed.show(page.records, page.next != null, append = !page.restarted)
+            feedCursor = page.next
+        }
+    }
+
+    private fun openFeedOriginal(record: AppServices.LatestRecord, row: View) {
+        val offset = content.scrollY
+        val accessibilityFocused = row.isAccessibilityFocused
+        perform(R.string.original_unavailable) {
+            val epoch = feedRequests.current
+            val text = OriginalView(this, quoteId = R.id.feed_text_original)
+            val media = MediaOriginalView(this, R.id.feed_media_original, View.NO_ID)
+            val status = TextView(this).apply { id = R.id.feed_original_status }
+            val dialog = Dialog(this)
+            val close = Button(this).apply {
+                id = R.id.feed_close_original
+                setText(R.string.question_close_original)
+                setOnClickListener { dialog.dismiss() }
+            }
+            fun canOpen() = foreground && !showingPreparation && feedRequests.isCurrent(epoch)
+            var pendingReader: ProtectedStore.MediaReader? = null
+            try {
+                val selection = record.media
+                if (selection == null) {
+                    val original = memoed.useStore { openOriginalText(record) }
+                    if (!canOpen()) return@perform
+                    text.show(null, original)
+                } else {
+                    val reader = memoed.useStore {
+                        openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
+                    }
+                    if (!canOpen()) return@perform
+                    pendingReader = null
+                    media.show(selection.kind, reader)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (!canOpen()) return@perform
+                media.clear()
+                status.setText(R.string.original_unavailable)
+            } finally {
+                pendingReader?.close()
+            }
+            dialog.setTitle(record.label)
+            dialog.setContentView(ScrollView(this).apply {
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(16), dp(20), dp(16))
+                    listOf(close, status, text, media).forEach(::addView)
+                }, MATCH_PARENT, WRAP_CONTENT)
+            })
+            feedOriginal = dialog
+            dialog.setOnDismissListener {
+                media.clear()
+                text.clear()
+                feedOriginal = null
+                restoreFeedFocus = {
+                    restoreFeedFocus = null
+                    if (canOpen() && row.isAttachedToWindow) {
+                        row.isFocusableInTouchMode = true
+                        row.requestFocus()
+                        content.scrollTo(0, offset)
+                        content.postOnAnimation {
+                            if (canOpen() && row.hasFocus() && feedOriginal == null) content.scrollTo(0, offset)
+                        }
+                        if (accessibilityFocused) row.performAccessibilityAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                    }
+                }
+                if (hasWindowFocus()) restoreFeedFocus?.invoke()
+            }
+            dialog.show()
+            dialog.window?.setLayout(MATCH_PARENT, WRAP_CONTENT)
+            close.requestFocus()
+        }
     }
 
     private fun openLatest(record: AppServices.LatestRecord) {
@@ -510,7 +616,7 @@ class MainActivity : Activity() {
             } catch (_: AppServices.SavedSearchPending) {
                 false
             }
-            refreshLatest()
+            refreshFeed()
             hasSources = true
             renderTab()
             memory.noteSaved(searchable)
@@ -529,7 +635,7 @@ class MainActivity : Activity() {
         if (showingPreparation) {
             stopRecording(interrupted = true)
             interruptVoiceQuestion()
-            memory.clearMediaOriginal()
+            feedOriginal?.dismiss()
             memory.clearLatestOriginal()
             memory.question.closeOriginal()
         }

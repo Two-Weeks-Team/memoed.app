@@ -53,6 +53,8 @@
     <string name="media_video">Video</string>
     <string name="media_audio">Recording</string>
     <string name="media_original_label">Open original · %1$s · %2$s %3$s</string>
+    <string name="memory_feed_title">Memory timeline</string>
+    <string name="memory_feed_older">Show older memories</string>
     <string name="play_original">Play original</string>
     <string name="pause_original">Pause original</string>
     <plurals name="search_scope">

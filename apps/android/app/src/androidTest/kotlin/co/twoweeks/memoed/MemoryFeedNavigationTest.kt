@@ -1,0 +1,167 @@
+package co.twoweeks.memoed
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.content.Intent
+import android.os.SystemClock
+import android.test.InstrumentationTestCase
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ScrollView
+import co.twoweeks.memoed.store.ProtectedStore
+import example.memoed.MemoedCore
+import example.memoed.MemoedEngine
+import example.memoed.MemoedRuntime
+import example.memoed.MemoedSourceStorePorts
+import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import java.util.UUID
+
+@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+class MemoryFeedNavigationTest : InstrumentationTestCase() {
+    private var app: Activity? = null
+
+    private fun launch(): Activity {
+        val context = instrumentation.targetContext
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        return instrumentation.startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            .also { app = it }
+    }
+
+    override fun tearDown() {
+        instrumentation.runOnMainSync { app?.finish() }
+        super.tearDown()
+    }
+
+    fun testTimelineRestartsAfterCorrectionAndRevocationThenReturnsToOriginalRow() {
+        val screen = launch()
+        val application = screen.application as MemoedApplication
+        val token = "timelinerecord" + UUID.randomUUID().toString().replace("-", "")
+        val original = "Synthetic original $token"
+        val (evidence, revoked, olderId) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val older = saveNote("Synthetic older timeline original", timestamp = time - 1)
+                saveNote(original, timestamp = time)
+                val evidence = search(token).cards.single()
+                repeat(128) { saveNote("Synthetic timeline fixture ${it + 1}", timestamp = time + 1) }
+                val initial = feedPage()
+                assertFalse(initial.records.any { it.id == evidence.sourceId })
+                assertNotNull(initial.next)
+                Triple(evidence, initial.records[1], older)
+            }
+        }
+        val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
+        val scroll = screen.findViewById<ScrollView>(R.id.memory_scroll)
+        fun row(id: String) = rows.findViewWithTag<View>(id)
+        fun dialogNode(id: String) = instrumentation.uiAutomation.rootInActiveWindow
+            ?.findAccessibilityNodeInfosByViewId("${screen.packageName}:id/$id")?.firstOrNull()
+        instrumentation.uiAutomation.serviceInfo = instrumentation.uiAutomation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        fun awaitDialogText(id: String, expected: String) {
+            val limit = SystemClock.uptimeMillis() + 10_000
+            do {
+                if (dialogNode(id)?.text?.toString() == expected) return
+                SystemClock.sleep(25)
+            } while (SystemClock.uptimeMillis() < limit)
+            fail("Timeline original dialog did not show $id")
+        }
+        fun closeDialog() {
+            assertTrue(checkNotNull(dialogNode("feed_close_original")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        click(screen, R.id.search_memories)
+        await("128 timeline rows") { rows.childCount == 128 && row(revoked.id)?.isEnabled == true }
+        runBlocking { application.useStore { correct(evidence, "Corrected synthetic $token") } }
+        ProtectedStore(screen.applicationContext, AppServices.OWNER).use { store ->
+            store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+            runBlocking { revoke(store, revoked.id) }
+        }
+        instrumentation.runOnMainSync { assertTrue(checkNotNull(row(revoked.id)).performClick()) }
+        awaitDialogText("feed_original_status", screen.getString(R.string.original_unavailable))
+        assertNull(dialogNode("feed_text_original"))
+        closeDialog()
+        await("revoked row dialog closed") { row(revoked.id)?.hasFocus() == true }
+        click(screen, R.id.memory_feed_older)
+        await("timeline refreshed rather than appending stale rows") {
+            rows.getChildAt(0)?.tag == evidence.sourceId && row(revoked.id) == null
+        }
+        val selection = runBlocking {
+            application.useStore { feedPage().records.first { it.id == evidence.sourceId } }
+        }
+        assertEquals("Corrected synthetic $token", selection.preview)
+        assertTrue(selection.recordedAtMs > revoked.recordedAtMs)
+        instrumentation.runOnMainSync { assertTrue(checkNotNull(row(selection.id)).performClick()) }
+        awaitDialogText("feed_text_original", original)
+        closeDialog()
+        await("corrected row original dialog closed") { row(selection.id)?.hasFocus() == true }
+        click(screen, R.id.memory_feed_older)
+        await("older row on page two") { row(olderId)?.isEnabled == true }
+        val identity = checkNotNull(row(olderId))
+        val loadedCount = rows.childCount
+        for (back in listOf(false, true)) {
+            var offset = 0
+            var top = 0
+            instrumentation.runOnMainSync {
+                val relative = android.graphics.Rect()
+                identity.getDrawingRect(relative)
+                scroll.offsetDescendantRectToMyCoords(identity, relative)
+                scroll.scrollTo(0, relative.top - 30)
+                offset = scroll.scrollY
+                top = IntArray(2).also(identity::getLocationOnScreen)[1]
+                assertTrue(offset > 0)
+                assertTrue(identity.performClick())
+            }
+            awaitDialogText("feed_text_original", "Synthetic older timeline original")
+            if (back) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) else closeDialog()
+            await("opener gets focus after closing with back=$back") { identity.hasWindowFocus() && identity.hasFocus() }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                assertSame(identity, row(olderId))
+                assertEquals(loadedCount, rows.childCount)
+                assertEquals(offset.toDouble(), scroll.scrollY.toDouble(), 2.0)
+                assertEquals(top.toDouble(), IntArray(2).also(identity::getLocationOnScreen)[1].toDouble(), 2.0)
+            }
+        }
+    }
+
+    private fun click(screen: Activity, id: Int) {
+        instrumentation.runOnMainSync { assertTrue(screen.findViewById<View>(id).performClick()) }
+    }
+
+    private fun await(description: String, check: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 10_000
+        do {
+            var satisfied = false
+            instrumentation.runOnMainSync { satisfied = check() }
+            if (satisfied) return
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Timed out waiting for $description")
+    }
+
+    private suspend fun revoke(store: ProtectedStore, id: String) = coroutineScope {
+        val source = JSONObject(checkNotNull(store.source(id)))
+        val generation = store.generation()
+        val runId = UUID.randomUUID().toString()
+        val clock = SystemClock::elapsedRealtime
+        val runtime = MemoedRuntime(
+            core = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+            ports = MemoedSourceStorePorts(store, id, generation, source.getLong("sourceEpoch"), clock) {
+                error("No original acquisition expected")
+            },
+            journal = MemoedStoreJournal(store.journal(runId, id, generation)),
+            scope = this, engine = MemoedEngine.SOURCE, clockDomain = "question-revoke-test", clock = clock,
+        )
+        val now = clock()
+        val mutation = JSONObject().put("type", "revoke").put("source", source)
+            .put("recordedAtMs", source.getLong("recordedAtMs"))
+        runtime.start(JSONObject().put("runId", runId).put("clockDomain", "question-revoke-test")
+            .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", mutation).toString())
+        assertNotNull(runtime.run())
+    }
+}
