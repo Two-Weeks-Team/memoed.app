@@ -1,3 +1,6 @@
+import com.android.build.api.variant.ResValue
+import groovy.json.JsonSlurper
+
 plugins { id("com.android.application") }
 
 val repoRoot = rootDir.resolve("../..").canonicalFile
@@ -18,6 +21,7 @@ android {
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
     }
+    buildFeatures { resValues = true }
     packaging {
         jniLibs { keepDebugSymbols += "**/libmemoed_jni.so" }
     }
@@ -54,6 +58,39 @@ val stageMemoedJni = tasks.register<StageMemoedJni>("stageMemoedJni") {
 
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(stageMemoedJni) { it.outputDirectory }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    val localFirebase = providers.fileContents(layout.projectDirectory.file("google-services.json")).asText.orNull
+        ?: return@onVariants
+    val packageName = variant.applicationId.get()
+    fun obj(value: Any?) = value as? Map<*, *> ?: emptyMap<Any, Any>()
+    fun list(value: Any?) = value as? List<*> ?: emptyList<Any>()
+    fun entries(value: Any?) = list(value).map(::obj)
+    val config = try {
+        JsonSlurper().parseText(localFirebase) as? Map<*, *>
+    } catch (_: Exception) {
+        null
+    } ?: throw GradleException("Invalid local Android Firebase JSON.")
+    val project = obj(config["project_info"])
+    val client = entries(config["client"]).singleOrNull {
+        obj(obj(it["client_info"])["android_client_info"])["package_name"] == packageName
+    } ?: throw GradleException("Local Firebase config must contain one Android client for $packageName.")
+    val sender = project["project_number"] as? String ?: ""
+    val projectId = project["project_id"] as? String ?: ""
+    val appId = obj(client["client_info"])["mobilesdk_app_id"] as? String ?: ""
+    val apiKey = entries(client["api_key"]).firstOrNull()?.get("current_key") as? String ?: ""
+    if (!sender.matches(Regex("[0-9]+")) ||
+        !projectId.matches(Regex("[a-z][a-z0-9-]{4,62}")) ||
+        !appId.matches(Regex("1:$sender:android:[0-9a-fA-F]+")) ||
+        !apiKey.matches(Regex("AIza[A-Za-z0-9_-]{35}"))
+    ) throw GradleException("Invalid local Android Firebase project, app ID or API key.")
+    for ((name, value) in mapOf(
+        "google_app_id" to appId, "google_api_key" to apiKey,
+        "project_id" to projectId, "gcm_defaultSenderId" to sender,
+    )) {
+        variant.resValues.put(variant.makeResValueKey("string", name), ResValue(value))
+    }
 }
 
 dependencies {

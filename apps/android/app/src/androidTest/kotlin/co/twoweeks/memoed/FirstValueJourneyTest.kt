@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
+import dev.memoed.core.MemoedFirebaseSdkPort
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
 import example.memoed.MemoedExecutionContext
@@ -734,6 +735,35 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 app.useStore { close() }
             }
             AppServices.open(context).use { assertNotNull(it.questions.restore()) }
+        }
+    }
+
+    fun testProductFirebaseConfigurationBoundary() = runBlocking {
+        val configured = (instrumentation as NavigationTestRunner).expectFirebaseDefault
+        assertEquals(configured, MemoedFirebaseSdkPort.hasDefaultApp())
+        if (configured) return@runBlocking
+
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            val token = "localquestion" + UUID.randomUUID().toString().replace("-", "")
+            val saved = try {
+                val source = app.saveNote("Synthetic note $token", false, UUID.randomUUID())
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                app.askText(token, "en").also {
+                    assertEquals(listOf(source), it.localOriginals.map { match -> match.evidence.sourceId })
+                    assertNull(it.artifact)
+                    assertEquals("deferred", it.status)
+                }
+            } finally {
+                app.useStore { close() }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                    .getJSONObject("state")
+                assertEquals("cloud_not_allowed", state.getString("reason"))
+                assertEquals("cloud measure", 0, state.optJSONArray("inputMeasurements")?.length() ?: 0)
+                assertEquals("cloud invoke", 0, state.getJSONObject("ledger").getInt("logicalCalls"))
+            }
         }
     }
 

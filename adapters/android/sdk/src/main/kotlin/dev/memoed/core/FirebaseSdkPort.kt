@@ -54,11 +54,17 @@ class MemoedFirebaseSdkPort(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     companion object {
+        private fun defaultApp(): FirebaseApp? = try {
+            FirebaseApp.getInstance()
+        } catch (_: IllegalStateException) {
+            null
+        }
+
+        fun hasDefaultApp(): Boolean = defaultApp() != null
+
         @OptIn(PublicPreviewAPI::class)
         suspend fun readyTextDevice(): Pair<String, MemoedFirebaseSdkPort>? = withTimeoutOrNull(2_000) {
-            val app = try { FirebaseApp.getInstance() } catch (_: IllegalStateException) {
-                return@withTimeoutOrNull null
-            }
+            val app = defaultApp() ?: return@withTimeoutOrNull null
             val model = FirebaseAI.getInstance(app, GenerativeBackend.googleAI()).generativeModel(
                 modelName = "gemini-3.5-flash-lite",
                 onDeviceConfig = OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE),
