@@ -22,8 +22,8 @@ import kotlin.coroutines.startCoroutine
 import java.security.KeyStore as JavaKeyStore
 
 @Suppress("DEPRECATION")
-class RecoveryTests : InstrumentationTestCase() {
-    private class CaseContext(base: Context) : ContextWrapper(base) {
+abstract class StoreFixtureTest : InstrumentationTestCase() {
+    protected class CaseContext(base: Context) : ContextWrapper(base) {
         private val caseId="m101-"+UUID.randomUUID()
         val stores=mutableListOf<ProtectedStore>()
         val providers=mutableListOf<TrackingKeys>()
@@ -55,7 +55,7 @@ class RecoveryTests : InstrumentationTestCase() {
             private fun aliases(): Set<String> = JavaKeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList().toSet()
         }
     }
-    private class TrackingKeys(val namespace: String) : StoreKeyProvider {
+    protected class TrackingKeys(val namespace: String) : StoreKeyProvider {
         private val delegate=KeyStore(namespace)
         val attempted=mutableSetOf<Int>();val returned=mutableSetOf<Int>();val cleaned=mutableSetOf<Int>()
         @Synchronized override fun key(version: Int,create: Boolean): SecretKey {
@@ -64,16 +64,56 @@ class RecoveryTests : InstrumentationTestCase() {
         }
         @Synchronized override fun deleteVersion(version: Int) { delegate.deleteVersion(version) }
     }
-    private fun fixtureStore(context: Context,ownerId: String="owner-synthetic"): ProtectedStore {
+    protected fun fixtureStore(context: Context,ownerId: String="owner-synthetic"): ProtectedStore {
         val c=context as CaseContext
         val store=ProtectedStore(c,ownerId) { namespace -> TrackingKeys(namespace).also { c.providers.add(it) } }
         c.stores.add(store);return store
     }
-    private fun withCase(block: (Context) -> Unit) {
+    protected fun withCase(block: (Context) -> Unit) {
         val context=CaseContext(instrumentation.targetContext);var original: Throwable?=null
         try { block(context) } catch(error:Throwable) { original=error;throw error }
         finally { try { context.cleanup() } catch(cleanup:Throwable) { if(original!=null) original.addSuppressed(cleanup) else throw cleanup } }
     }
+    protected fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
+    protected fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
+    protected fun core(request: String) = MemoedCore.process(request.toByteArray()).decodeToString()
+    protected fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
+        .bufferedReader().use { it.readText() })
+
+    protected fun coreResult(operation: String, vararg fields: Pair<String, Any?>): JSONObject {
+        val request = obj("schemaVersion" to 1, "operation" to operation, *fields)
+        val response = JSONObject(core(request.toString()))
+        assertTrue(response.toString(), response.getBoolean("ok"))
+        return response.getJSONObject("result")
+    }
+
+    protected fun runSourceFixture(store: ProtectedStore, runId: String, mutation: JSONObject, original: ByteArray? = null): JSONObject {
+        val source = mutation.getJSONObject("source")
+        val id = source.getString("id")
+        val epoch = source.getLong("sourceEpoch")
+        var result = coreResult("source_begin", "spec" to obj(
+            "runId" to runId, "clockDomain" to "search-fixture",
+            "startedAtMs" to 10, "stopAtMs" to 1000,
+            "mutation" to mutation
+        ))
+        fun fields(result: JSONObject): Array<Pair<String, Any?>> {
+            val state = result.getJSONObject("state")
+            return arrayOf("state" to state, "expectedRevision" to state.getLong("revision"),
+                "nowMs" to 20, "clockDomain" to "search-fixture",
+                "authority" to JSONObject(store.authority(id, epoch, 20)))
+        }
+        while (!result.getJSONObject("state").isNull("pending")) {
+            val prepared = coreResult("source_prepare_effect", *fields(result))
+            val effect = prepared.getJSONObject("effect")
+            val event = JSONObject(store.execute(effect.toString(), id, store.generation(), original))
+            result = coreResult("source_advance", *fields(prepared), "event" to event)
+        }
+        return result
+    }
+}
+
+@Suppress("DEPRECATION")
+class RecoveryTests : StoreFixtureTest() {
     private fun assertJson(expected: Any?,actual: Any?) {
         if(expected is JSONObject) {
             assertTrue(actual is JSONObject);actual as JSONObject
@@ -85,9 +125,6 @@ class RecoveryTests : InstrumentationTestCase() {
         }else if(expected is Number&&actual is Number) assertEquals(expected.toLong(),actual.toLong())
         else assertEquals(expected,actual)
     }
-    private fun expect(code: String,block: () -> Unit) { try { block();fail("expected $code") } catch(e: StoreException) { assertEquals(code,e.code) } }
-    private fun authority(sequence: Long=0,count: Int=0) = obj("schemaVersion" to 1,"policyVersion" to 1,"ownerId" to "owner-synthetic","confirmed" to true,"sequence" to sequence,"tombstones" to JSONArray().apply { for(i in 0 until count) put(obj("sourceId" to "deleted-$i","sourceEpoch" to 2,"rowRevision" to 2)) }).toString()
-    private fun core(request: String) = MemoedCore.process(request.toByteArray()).decodeToString()
     private fun originalCore(request: String, raw: ByteArray) = MemoedCore.processOriginal(request.toByteArray(), raw).decodeToString()
     private fun searchSpec(query: String, vararg ids: String) = obj(
         "ownerId" to "owner-synthetic", "query" to query, "sourceIds" to JSONArray(ids.toList()),
@@ -99,9 +136,6 @@ class RecoveryTests : InstrumentationTestCase() {
         assertTrue(response.toString(), response.getBoolean("ok"))
         return response.getJSONObject("result")
     }
-
-    private fun vectors() = JSONObject(instrumentation.context.assets.open("store-vectors.json")
-        .bufferedReader().use { it.readText() })
 
     private fun prepareCollectionStore(store: ProtectedStore, id: String, domain: String, target: String,
         wav: ByteArray? = null, wavHandle: String = "protected-wav", images: List<JSONObject> = emptyList(),
@@ -1382,39 +1416,8 @@ class RecoveryTests : InstrumentationTestCase() {
         }
     }
 
-    private fun coreResult(operation: String, vararg fields: Pair<String, Any?>): JSONObject {
-        val request = obj("schemaVersion" to 1, "operation" to operation, *fields)
-        val response = JSONObject(core(request.toString()))
-        assertTrue(response.toString(), response.getBoolean("ok"))
-        return response.getJSONObject("result")
-    }
-
     private fun saveLargeFixture(store: ProtectedStore, source: JSONObject) {
         runSourceFixture(store, "large-${source.getString("id")}", obj("type" to "ingest", "source" to source))
-    }
-
-    private fun runSourceFixture(store: ProtectedStore, runId: String, mutation: JSONObject, original: ByteArray? = null): JSONObject {
-        val source = mutation.getJSONObject("source")
-        val id = source.getString("id")
-        val epoch = source.getLong("sourceEpoch")
-        var result = coreResult("source_begin", "spec" to obj(
-            "runId" to runId, "clockDomain" to "search-fixture",
-            "startedAtMs" to 10, "stopAtMs" to 1000,
-            "mutation" to mutation
-        ))
-        fun fields(result: JSONObject): Array<Pair<String, Any?>> {
-            val state = result.getJSONObject("state")
-            return arrayOf("state" to state, "expectedRevision" to state.getLong("revision"),
-                "nowMs" to 20, "clockDomain" to "search-fixture",
-                "authority" to JSONObject(store.authority(id, epoch, 20)))
-        }
-        while (!result.getJSONObject("state").isNull("pending")) {
-            val prepared = coreResult("source_prepare_effect", *fields(result))
-            val effect = prepared.getJSONObject("effect")
-            val event = JSONObject(store.execute(effect.toString(), id, store.generation(), original))
-            result = coreResult("source_advance", *fields(prepared), "event" to event)
-        }
-        return result
     }
 
     fun testProtectedSearchKeepsGlobalRankAndCoverageWithinJniByteLimit() = withCase { context ->

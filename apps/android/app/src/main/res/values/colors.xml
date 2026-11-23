@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg">#FAF9F6</color>
+    <color name="ic_launcher_fg">#20211F</color>
+    <color name="memoed_paper">#FFFFFF</color>
+    <color name="memoed_surface">#FAF9F6</color>
+    <color name="memoed_ink">#20211F</color>
+    <color name="memoed_muted">#606660</color>
+    <color name="memoed_line">#D7DCD6</color>
+    <color name="memoed_accent">#264DAE</color>
+    <color name="memoed_accent_wash">#EDF2FC</color>
+    <color name="memoed_verified_ink">#1F6B43</color>
+    <color name="memoed_caution_ink">#9A4D18</color>
+    <color name="memoed_caution_wash">#FDF4EC</color>
+    <color name="memoed_conflict_ink">#A62C2B</color>
+    <color name="memoed_conflict_wash">#FCEFEF</color>
+</resources>

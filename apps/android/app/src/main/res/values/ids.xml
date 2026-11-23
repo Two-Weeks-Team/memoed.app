@@ -1,11 +1,16 @@
 <resources>
+    <item name="capture_tab" type="id" />
     <item name="memory_tab" type="id" />
     <item name="preparation_tab" type="id" />
     <item name="screen_heading" type="id" />
     <item name="memory_query" type="id" />
     <item name="search_memories" type="id" />
+    <item name="search_scope_button" type="id" />
+    <item name="search_scope_chip" type="id" />
     <item name="note_input" type="id" />
     <item name="save_note" type="id" />
+    <item name="open_note_composer" type="id" />
+    <item name="open_reading_composer" type="id" />
     <item name="memory_status" type="id" />
     <item name="memory_result" type="id" />
     <item name="open_original" type="id" />
@@ -14,6 +19,16 @@
     <item name="prepare_memory" type="id" />
     <item name="preparation_list" type="id" />
     <item name="preparation_item" type="id" />
+    <item name="preparation_create_button" type="id" />
+    <item name="preparation_badge" type="id" />
+    <item name="preparation_attention_banner" type="id" />
+    <item name="plan_detail_edit" type="id" />
+    <item name="plan_detail_add" type="id" />
+    <item name="plan_detail_delete" type="id" />
+    <item name="plan_edit_title" type="id" />
+    <item name="plan_edit_goal" type="id" />
+    <item name="plan_edit_save" type="id" />
+    <item name="plan_edit_cancel" type="id" />
     <item name="correct_memory" type="id" />
     <item name="correction_input" type="id" />
     <item name="save_correction" type="id" />
@@ -37,17 +52,27 @@
     <item name="question_original" type="id" />
     <item name="question_original_status" type="id" />
     <item name="question_close_original" type="id" />
+    <item name="saved_question_card" type="id" />
     <item name="latest_record" type="id" />
     <item name="latest_open_original" type="id" />
     <item name="latest_close_original" type="id" />
     <item name="latest_original_status" type="id" />
     <item name="latest_text_original" type="id" />
     <item name="latest_media_original" type="id" />
+    <item name="latest_see_all" type="id" />
     <item name="memory_scroll" type="id" />
+    <item name="capture_scroll" type="id" />
+    <item name="preparation_scroll" type="id" />
     <item name="memory_feed_rows" type="id" />
     <item name="memory_feed_older" type="id" />
     <item name="feed_close_original" type="id" />
     <item name="feed_text_original" type="id" />
     <item name="feed_media_original" type="id" />
     <item name="feed_original_status" type="id" />
+    <item name="settings_button" type="id" />
+    <item name="settings_large_text" type="id" />
+    <item name="original_add_to_plan" type="id" />
+    <item name="original_correct_action" type="id" />
+    <item name="media_correction_notice" type="id" />
+    <item name="settings_licenses_row" type="id" />
 </resources>

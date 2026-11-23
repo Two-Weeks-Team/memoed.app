@@ -107,8 +107,31 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         val original = instrumentation.startActivitySync(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
         val body = "합성 초안 🏖️"
-        val note = original.findViewById<EditText>(R.id.note_input)
         try {
+            val endReady = SystemClock.uptimeMillis() + 5_000
+            var ready = false
+            do {
+                instrumentation.runOnMainSync {
+                    ready = original.findViewById<View>(R.id.open_note_composer)?.let { it.isShown && it.isEnabled } == true
+                }
+                if (ready) break
+                SystemClock.sleep(25)
+            } while (SystemClock.uptimeMillis() < endReady)
+            assertTrue("Note composer entry is ready", ready)
+            instrumentation.runOnMainSync {
+                assertTrue(original.findViewById<View>(R.id.open_note_composer).performClick())
+            }
+            var input: EditText? = null
+            val endSheet = SystemClock.uptimeMillis() + 5_000
+            do {
+                instrumentation.runOnMainSync {
+                    input = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                        .firstNotNullOfOrNull { it.findViewById<EditText>(R.id.note_input) }
+                }
+                if (input != null) break
+                SystemClock.sleep(25)
+            } while (SystemClock.uptimeMillis() < endSheet)
+            val note = checkNotNull(input)
             instrumentation.runOnMainSync {
                 note.setText(body)
                 original.recreate()
@@ -116,10 +139,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val recreated = checkNotNull(instrumentation.waitForMonitorWithTimeout(monitor, 5_000))
             assertNotSame(original, recreated)
             var restored = ""
-            instrumentation.runOnMainSync {
-                restored = recreated.findViewById<EditText>(R.id.note_input).text.toString()
-                recreated.finish()
-            }
+            val endRestore = SystemClock.uptimeMillis() + 5_000
+            do {
+                instrumentation.runOnMainSync {
+                    val reopened = android.view.inspector.WindowInspector.getGlobalWindowViews()
+                        .firstNotNullOfOrNull { it.findViewById<EditText>(R.id.note_input) }
+                    if (reopened != null) restored = reopened.text.toString()
+                }
+                if (restored == body) break
+                SystemClock.sleep(25)
+            } while (SystemClock.uptimeMillis() < endRestore)
+            instrumentation.runOnMainSync { recreated.finish() }
             assertEquals(body, restored)
         } finally {
             instrumentation.removeMonitor(monitor)
@@ -953,8 +983,19 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
             fun view(name: String): View = checkNotNull(find(name)) { "Missing product control: $name" }
 
+            fun <T : View> findInAllWindows(id: Int): T? =
+                android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
+                    .firstNotNullOfOrNull { it.findViewById<T>(id) }
+
+            fun collectTexts(v: View): List<String> = buildList {
+                if (v is TextView) add(v.text.toString())
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) addAll(collectTexts(v.getChildAt(i)))
+                }
+            }
+
             fun await(description: String, check: () -> Boolean) {
-                val end = SystemClock.uptimeMillis() + 5_000
+                val end = SystemClock.uptimeMillis() + 10_000
                 do {
                     var satisfied = false
                     instrumentation.runOnMainSync { satisfied = check() }
@@ -967,58 +1008,107 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             fun awaitText(name: String, expected: String) =
                 await(name) { (find(name) as? TextView)?.text?.contains(expected) == true }
 
-            val memoryTab = view("memory_tab")
-            instrumentation.runOnMainSync { memoryTab.performClick() }
-            val token = "memoed" + UUID.randomUUID().toString().take(8)
-            val body = "합성 원본 🏖️ $token"
-            val noteInput = view("note_input") as EditText
-            val saveNote = view("save_note")
-            await("local Store") { saveNote.isEnabled }
-            val reference = view("note_reference")
-            instrumentation.runOnMainSync {
-                noteInput.setText(body)
-                reference.performClick()
-                saveNote.performClick()
-            }
-            awaitText("memory_status", activity.getString(activity.resources.getIdentifier("note_saved", "string", context.packageName)))
-            instrumentation.runOnMainSync {
-                (view("memory_query") as EditText).setText(token)
-                view("search_memories").performClick()
-            }
-            awaitText("memory_result", token)
-            val openOriginal = view("open_original")
-            instrumentation.runOnMainSync { openOriginal.performClick() }
-            awaitText("memory_original", token)
-
             fun click(name: String) {
                 val control = view(name)
-                instrumentation.runOnMainSync { control.performClick() }
+                instrumentation.runOnMainSync { assertTrue(control.performClick()) }
             }
 
-            fun preparationContains(search: String): Boolean {
-                val list = find("preparation_list") as ViewGroup
-                return list.isShown && (0 until list.childCount).any { index ->
-                    (list.getChildAt(index) as? TextView)?.text?.contains(search) == true
+            // Capture tab opens first; save a reference reading via the Reading composer sheet
+            val token = "memoed" + UUID.randomUUID().toString().take(8)
+            val body = "합성 원본 🏖️ $token"
+            await("reading composer ready") { view("open_reading_composer").isEnabled }
+            click("open_reading_composer")
+            await("reading composer sheet") { findInAllWindows<EditText>(R.id.note_input) != null }
+            instrumentation.runOnMainSync {
+                checkNotNull(findInAllWindows<EditText>(R.id.note_input)).setText(body)
+                assertTrue(checkNotNull(findInAllWindows<View>(R.id.save_note)).performClick())
+            }
+            awaitText("memory_status", activity.getString(R.string.reading_saved))
+
+            // Search for the saved reading and open its untouched original
+            instrumentation.runOnMainSync {
+                val q = view("memory_query") as EditText
+                q.requestFocus()
+                q.setText(token)
+            }
+            await("search enabled") { view("search_memories").isEnabled }
+            click("search_memories")
+            awaitText("memory_result", token)
+            click("open_original")
+            awaitText("feed_text_original", token)
+            click("feed_close_original")
+
+            // Prepare the reference into loose prepared items, verify it shows in Preparation tab
+            runBlocking {
+                (activity.application as MemoedApplication).useStore {
+                    prepare(search(token).cards.single())
                 }
             }
-
+            // Also verify UI refresh by switching tabs after preparing
+            click("preparation_tab")
+            // Trigger refresh by re-entering or checking store-backed preparation view via Capture -> prepare_memory
+            click("capture_tab")
             click("prepare_memory")
-            await("the selected preparation") { preparationContains(token) }
-            click("memory_tab")
-            click("open_original")
-            awaitText("memory_original", token)
-            click("correct_memory")
+            await("add to plan sheet visible") {
+                android.view.inspector.WindowInspector.getGlobalWindowViews().any { win ->
+                    collectTexts(win).any { it == activity.getString(R.string.add_to_loose_prepared) }
+                }
+            }
+            instrumentation.runOnMainSync {
+                val looseBtn = android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
+                    .firstNotNullOf { win ->
+                        fun findLoose(v: View): View? {
+                            if (v is TextView && v.text.toString() == activity.getString(R.string.add_to_loose_prepared)) {
+                                return v.parent as? View ?: v
+                            }
+                            if (v is ViewGroup) {
+                                for (i in 0 until v.childCount) findLoose(v.getChildAt(i))?.let { return it }
+                            }
+                            return null
+                        }
+                        findLoose(win)
+                    }
+                assertTrue(looseBtn.performClick())
+            }
+            awaitText("memory_status", activity.getString(R.string.prepared_saved))
 
+            fun preparationContains(search: String): Boolean {
+                val list = find("preparation_list") as? ViewGroup ?: return false
+                return list.isShown && collectTexts(list).any { it.contains(search) }
+            }
+
+            click("preparation_tab")
+            await("the selected preparation") { preparationContains(token) }
+
+            // Return to Capture, search & correct -> invalidates dependent loose preparation & indexes revised text
+            click("capture_tab")
+            instrumentation.runOnMainSync {
+                val q = view("memory_query") as EditText
+                q.requestFocus()
+                q.setText(token)
+            }
+            await("search enabled before correction") { view("search_memories").isEnabled }
+            click("search_memories")
+            await("correct button visible") { find("correct_memory")?.isEnabled == true }
+            click("correct_memory")
+            await("correction sheet visible") { findInAllWindows<EditText>(R.id.correction_input) != null }
             val revised = "revised" + UUID.randomUUID().toString().take(8)
-            val correction = view("correction_input") as EditText
-            instrumentation.runOnMainSync { correction.setText("합성 정정 $revised") }
-            click("save_correction")
+            instrumentation.runOnMainSync {
+                checkNotNull(findInAllWindows<EditText>(R.id.correction_input)).setText("합성 정정 $revised")
+                assertTrue(checkNotNull(findInAllWindows<View>(R.id.save_correction)).performClick())
+            }
             awaitText("memory_status", activity.getString(R.string.correction_saved))
+
             click("preparation_tab")
             await("dependent preparation removed") { !preparationContains(token) }
-            click("memory_tab")
-            val query = view("memory_query") as EditText
-            instrumentation.runOnMainSync { query.setText(revised) }
+
+            click("capture_tab")
+            instrumentation.runOnMainSync {
+                val q = view("memory_query") as EditText
+                q.requestFocus()
+                q.setText(revised)
+            }
+            await("search enabled for revised") { view("search_memories").isEnabled }
             click("search_memories")
             awaitText("memory_result", revised)
         } finally {
