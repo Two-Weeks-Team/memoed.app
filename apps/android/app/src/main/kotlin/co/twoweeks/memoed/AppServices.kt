@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -55,6 +56,21 @@ open class MemoedApplication internal constructor(
                 checkNotNull(contentResolver.openInputStream(uri)).use { it.copyTo(output) }
             }
             MediaWriteResult(id)
+        }
+    }
+
+    internal open fun cameraIntent(intent: Intent): Intent = intent
+
+    internal fun saveCameraOutput(capture: CameraOutput) = localWrites.async {
+        try {
+            capture.revoke(this@MemoedApplication)
+            useStore {
+                MediaWriteResult(saveMedia(capture.kind, id = capture.id, ownCapture = true) { output ->
+                    capture.copyTo(this@MemoedApplication, output)
+                })
+            }
+        } finally {
+            capture.delete(this@MemoedApplication)
         }
     }
 
@@ -173,14 +189,15 @@ internal class AppServices private constructor(private val store: ProtectedStore
         kind: MediaKind,
         id: String = UUID.randomUUID().toString(),
         time: Long = System.currentTimeMillis(),
+        ownCapture: Boolean = false,
         write: (OutputStream) -> Unit,
-    ): String = publishMedia(store.stageCapturedMedia(id, kind.wire, time, write))
+    ): String = publishMedia(store.stageCapturedMedia(id, kind.wire, time, ownCapture, write))
 
     private suspend fun publishMedia(capture: ProtectedStore.CapturedMedia): String {
         val (id, generation, kind, time, size, digest) = capture
         val source = json(
             "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind,
-            "origin" to if (kind == MediaKind.AUDIO.wire) "own_capture" else "unknown_import",
+            "origin" to if (capture.ownCapture || kind == MediaKind.AUDIO.wire) "own_capture" else "unknown_import",
             "isSample" to false, "status" to "active", "uploadStatus" to "pending",
             "rowRevision" to 1, "contentRevision" to 1, "sourceEpoch" to 1,
             "original" to json("sha256" to digest, "bytes" to size, "availability" to "local", "handle" to id),

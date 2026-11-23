@@ -382,7 +382,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 var clicked: AppServices.SavedMedia? = null
                 instrumentation.runOnMainSync {
                     val question = QuestionView(context, {}, {}, {}, { _, _ -> }, startHold = {}, finishHold = {})
-                    val memory = MemoryView(context, {}, {}, { clicked = it }, { _, _, _ -> }, {},
+                    val memory = MemoryView(context, {}, {}, {}, { clicked = it }, { _, _, _ -> }, {},
                         question, {}, {}, { _, _ -> })
                     memory.showMedia(items)
                     val date = java.util.Date(item.recordedAtMs)

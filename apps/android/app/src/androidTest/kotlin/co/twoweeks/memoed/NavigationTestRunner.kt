@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.Instrumentation
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -48,6 +49,13 @@ class NavigationTestApplication : MemoedApplication() {
     @Volatile var voiceLimit: VoiceLimitFixture? = null
     @Volatile var noteWrite: NoteWriteFixture? = null
     @Volatile var correctionSearchPending = false
+    @Volatile var cameraFixture: Pair<String, String>? = null
+
+    override fun cameraIntent(intent: Intent): Intent {
+        val (testPackage, mode) = cameraFixture ?: return super.cameraIntent(intent)
+        val activity = if (mode == "missing") "MissingCameraActivity" else SyntheticCameraActivity::class.java.name
+        return intent.setComponent(ComponentName(testPackage, activity)).putExtra("syntheticCameraMode", mode)
+    }
 
     override suspend fun correct(evidence: AppServices.Evidence, body: String) {
         super.correct(evidence, body)

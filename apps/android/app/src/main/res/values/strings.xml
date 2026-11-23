@@ -33,6 +33,9 @@
     <string name="correction_failed">Couldn’t save the correction.</string>
     <string name="correction_saved">Correction saved.</string>
     <string name="pick_media">Choose photo or video</string>
+    <string name="capture_photo">Take photo</string>
+    <string name="capture_video">Record video</string>
+    <string name="camera_save_failed">Could not save the capture. Try again or choose a photo or video.</string>
     <string name="record_media">Record audio</string>
     <string name="stop_recording">Stop recording</string>
     <string name="recording_timer_format">Recording · %s</string>
