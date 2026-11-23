@@ -914,11 +914,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         Unit
     }
 
+    enum class LocalSourceScope { ALL, MINE, SAVED }
+
     data class LocalSourceWindow(val ids: List<String>, val generation: Long, val hasMore: Boolean)
 
     class LocalSourceCursor internal constructor(
         internal val generation: Long, internal val time: Long, internal val id: String,
         internal val prefixSize: Int, internal val prefixHash: String,
+        internal val scope: LocalSourceScope = LocalSourceScope.ALL,
     )
 
     data class LocalSourcePage(
@@ -926,18 +929,23 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     )
 
     /** Recent personal sources, including originals that have not been analyzed. */
-    fun localSourceWindow(): LocalSourceWindow = transaction {
+    fun localSourceWindow(): LocalSourceWindow = localSourceWindow(LocalSourceScope.ALL)
+
+    fun localSourceWindow(scope: LocalSourceScope): LocalSourceWindow = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
-        val recent = localSourcesLocked(generation)
+        val recent = localSourcesLocked(generation, scope)
         LocalSourceWindow(recent.take(128).map { it.getString("id") }, generation, recent.size > 128)
     }
 
-    fun localSourcePage(after: LocalSourceCursor? = null): LocalSourcePage = transaction {
+    fun localSourcePage(after: LocalSourceCursor? = null): LocalSourcePage =
+        localSourcePage(after, LocalSourceScope.ALL)
+
+    fun localSourcePage(after: LocalSourceCursor?, scope: LocalSourceScope): LocalSourcePage = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
-        val ordered = localSourcesLocked(generation)
-        val anchor = after?.takeIf { it.generation == generation }?.let { cursor ->
+        val ordered = localSourcesLocked(generation, scope)
+        val anchor = after?.takeIf { it.generation == generation && it.scope == scope }?.let { cursor ->
             ordered.indexOfFirst { it.getLong("recordedAtMs") == cursor.time && it.getString("id") == cursor.id }
         } ?: -1
         val start = if (after != null && anchor >= 0 && anchor + 1 == after.prefixSize &&
@@ -946,7 +954,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val next = if (end < ordered.size) {
             val last = ordered[end - 1]
             LocalSourceCursor(generation, last.getLong("recordedAtMs"), last.getString("id"), end,
-                localSourcePrefixHash(ordered, end))
+                localSourcePrefixHash(ordered, end), scope)
         } else null
         val page = ordered.subList(start, end).map { source ->
             if (source.getString("kind") in setOf("note", "web")) {
@@ -957,9 +965,18 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         LocalSourcePage(page, generation, next, after != null && start == 0)
     }
 
-    private fun localSourcesLocked(generation: Long) = personalSourcesLocked(generation) {
-        it.getString("status") in setOf("active", "origin_missing")
-    }
+    private fun localSourcesLocked(generation: Long, scope: LocalSourceScope = LocalSourceScope.ALL) =
+        personalSourcesLocked(generation) { source ->
+            if (source.getString("status") !in setOf("active", "origin_missing")) return@personalSourcesLocked false
+            if (scope == LocalSourceScope.ALL) return@personalSourcesLocked true
+            val isReading = if (source.getString("kind") == "web") {
+                true
+            } else {
+                val meta = sourceMetadataLocked(source.getString("id")) ?: return@personalSourcesLocked false
+                materializedSourceLocked(meta).optJSONObject("content")?.optString("purpose") == "reference"
+            }
+            (scope == LocalSourceScope.SAVED) == isReading
+        }
 
     private fun localSourcePrefixHash(ordered: List<JSONObject>, size: Int): String {
         val prefix = JSONArray()
@@ -1030,6 +1047,382 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val source = activeLocalSourceLocked(id) ?: return@mapNotNull null
             if (same(version(source), expected)) canonical(source) else null
         }
+    }
+
+    data class PreparationSourceSelection(
+        val sourceId: String,
+        val expectedVersion: String,
+    )
+
+    data class LocalPreparationPlan(
+        val id: String,
+        val title: String,
+        val goal: String,
+        val createdAtMs: Long,
+        val sourceIds: List<String>,
+        val changedSourceIds: List<String>,
+        val missingCount: Int,
+    ) {
+        val needsReviewCount: Int
+            get() = changedSourceIds.size + missingCount
+    }
+
+    private data class PreparationSourceVersion(
+        val rowRevision: Long,
+        val contentRevision: Long,
+        val sourceEpoch: Long,
+    ) {
+        fun toJson(): JSONObject = obj(
+            "rowRevision" to rowRevision,
+            "contentRevision" to contentRevision,
+            "sourceEpoch" to sourceEpoch,
+        )
+    }
+
+    private data class PreparationSourceEntry(
+        val sourceId: String,
+        val version: PreparationSourceVersion,
+    ) {
+        fun toJson(): JSONObject = obj("sourceId" to sourceId, "version" to version.toJson())
+    }
+
+    private data class StoredPreparationPlan(
+        val id: String,
+        val title: String,
+        val goal: String,
+        val createdAtMs: Long,
+        val revision: Long,
+        val entries: List<PreparationSourceEntry>,
+    )
+
+    private fun planRecordSource(planId: String): String =
+        "local_preparation_plan:" + hash(planId.encodeToByteArray())
+
+    private fun normalizedPreparationText(value: String, required: Boolean, maxBytes: Int): String {
+        val utf8 = value.encodeToByteArray()
+        requireStore(utf8.size <= maxBytes, "INVALID_PREPARATION_PLAN")
+        requireStore(value.none { it.isISOControl() && it !in "\t\n\r" }, "INVALID_PREPARATION_PLAN")
+        val trimmed = value.trim()
+        if (required) requireStore(trimmed.isNotEmpty(), "INVALID_PREPARATION_PLAN")
+        return trimmed
+    }
+
+    private fun parsePreparationVersion(obj: JSONObject, errorCode: String = "INVALID_PREPARATION_PLAN"): PreparationSourceVersion {
+        requireStore(obj.length() == 3, errorCode)
+        fun positiveLong(key: String): Long {
+            val raw = obj.opt(key) as? Number ?: throw StoreException(errorCode)
+            val d = raw.toDouble()
+            val v = raw.toLong()
+            requireStore(d.isFinite() && d == v.toDouble() && v in 1L..9_007_199_254_740_991L, errorCode)
+            return v
+        }
+        return PreparationSourceVersion(
+            rowRevision = positiveLong("rowRevision"),
+            contentRevision = positiveLong("contentRevision"),
+            sourceEpoch = positiveLong("sourceEpoch"),
+        )
+    }
+
+    private fun sourcePreparationVersion(metadata: JSONObject): PreparationSourceVersion? = runCatching {
+        PreparationSourceVersion(
+            rowRevision = metadata.getLong("rowRevision"),
+            contentRevision = metadata.getLong("contentRevision"),
+            sourceEpoch = metadata.getLong("sourceEpoch"),
+        )
+    }.getOrNull()
+
+    private fun validatePreparationSelections(sources: List<PreparationSourceSelection>): List<PreparationSourceEntry> {
+        requireStore(sources.size <= 1_024, "INVALID_PREPARATION_PLAN")
+        val entries = mutableListOf<PreparationSourceEntry>()
+        val seen = mutableMapOf<String, PreparationSourceVersion>()
+        for (selection in sources) {
+            opaque(selection.sourceId)
+            requireStore(selection.expectedVersion.encodeToByteArray().size <= 4_096, "INVALID_PREPARATION_PLAN")
+            val versionObj = try { JSONObject(selection.expectedVersion) } catch (_: Exception) {
+                throw StoreException("INVALID_PREPARATION_PLAN")
+            }
+            val expected = parsePreparationVersion(versionObj)
+            val existing = seen[selection.sourceId]
+            if (existing != null) {
+                requireStore(existing == expected, "STALE_PREPARATION")
+                continue
+            }
+            seen[selection.sourceId] = expected
+            entries.add(PreparationSourceEntry(selection.sourceId, expected))
+        }
+        return entries
+    }
+
+    private enum class PlanSourceState { CURRENT, CHANGED, UNAVAILABLE }
+
+    private fun classifyLocalPreparationSourceLocked(
+        sourceId: String,
+        expectedVersion: PreparationSourceVersion,
+        generation: Long,
+    ): PlanSourceState {
+        if (tombstoneLocked(sourceId) != null) return PlanSourceState.UNAVAILABLE
+        val meta = sourceMetadataLocked(sourceId) ?: return PlanSourceState.UNAVAILABLE
+        if (meta.row.getLong("generation") != generation) return PlanSourceState.UNAVAILABLE
+        val value = meta.value
+        if (value.optString("status") != "active") return PlanSourceState.UNAVAILABLE
+        if (value.opt("isSample") != false) return PlanSourceState.UNAVAILABLE
+        val origin = value.optString("origin")
+        if (origin !in setOf("own_capture", "attested_own_import", "unknown_import")) return PlanSourceState.UNAVAILABLE
+        val currentVersion = sourcePreparationVersion(value) ?: return PlanSourceState.UNAVAILABLE
+        return if (currentVersion == expectedVersion) PlanSourceState.CURRENT else PlanSourceState.CHANGED
+    }
+
+    private fun localPreparationPlanRecordLocked(planId: String, generation: Long): StoredPreparationPlan? {
+        val saved = stored("local_preparation_plan", planId) ?: return null
+        requireStore(
+            saved.getString("sourceId") == planRecordSource(planId) && saved.getLong("generation") == generation,
+            "RECORD_BINDING_FAILED",
+        )
+        val payload = try { JSONObject(unseal(saved).decodeToString(throwOnInvalidSequence = true)) } catch (e: StoreException) {
+            throw e
+        } catch (_: Exception) {
+            throw StoreException("RECORD_BINDING_FAILED")
+        }
+        requireStore(
+            payload.optInt("schemaVersion", -1) == 1 &&
+                payload.optString("ownerId") == ownerId &&
+                payload.optString("id") == planId &&
+                payload.optLong("revision", -1L) == saved.getLong("rowRevision"),
+            "RECORD_BINDING_FAILED",
+        )
+        val rawTitle = payload.opt("title") as? String ?: throw StoreException("RECORD_BINDING_FAILED")
+        val rawGoal = payload.opt("goal") as? String ?: throw StoreException("RECORD_BINDING_FAILED")
+        val title = try { normalizedPreparationText(rawTitle, required = true, maxBytes = 1_024) } catch (_: Exception) {
+            throw StoreException("RECORD_BINDING_FAILED")
+        }
+        val goal = try { normalizedPreparationText(rawGoal, required = false, maxBytes = 4_096) } catch (_: Exception) {
+            throw StoreException("RECORD_BINDING_FAILED")
+        }
+        requireStore(title == rawTitle && goal == rawGoal, "RECORD_BINDING_FAILED")
+        val createdRaw = payload.opt("createdAtMs") as? Number ?: throw StoreException("RECORD_BINDING_FAILED")
+        val createdAtMs = createdRaw.toLong()
+        requireStore(createdRaw.toDouble().isFinite() && createdRaw.toDouble() == createdAtMs.toDouble() &&
+            createdAtMs in 0L..9_007_199_254_740_991L, "RECORD_BINDING_FAILED")
+        val rawSources = payload.optJSONArray("sources") ?: throw StoreException("RECORD_BINDING_FAILED")
+        requireStore(rawSources.length() <= 1_024, "RECORD_BINDING_FAILED")
+        val entries = mutableListOf<PreparationSourceEntry>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until rawSources.length()) {
+            val item = rawSources.optJSONObject(i) ?: throw StoreException("RECORD_BINDING_FAILED")
+            requireStore(item.length() == 2, "RECORD_BINDING_FAILED")
+            val sourceId = item.opt("sourceId") as? String ?: throw StoreException("RECORD_BINDING_FAILED")
+            val verObj = item.optJSONObject("version") ?: throw StoreException("RECORD_BINDING_FAILED")
+            opaque(sourceId)
+            requireStore(seen.add(sourceId), "RECORD_BINDING_FAILED")
+            entries.add(PreparationSourceEntry(sourceId, parsePreparationVersion(verObj, "RECORD_BINDING_FAILED")))
+        }
+        return StoredPreparationPlan(planId, title, goal, createdAtMs, saved.getLong("rowRevision"), entries)
+    }
+
+    private fun saveLocalPreparationPlanLocked(plan: StoredPreparationPlan) {
+        val sourcesArray = JSONArray().apply { plan.entries.forEach { put(it.toJson()) } }
+        val payload = obj(
+            "schemaVersion" to 1,
+            "ownerId" to ownerId,
+            "id" to plan.id,
+            "title" to plan.title,
+            "goal" to plan.goal,
+            "createdAtMs" to plan.createdAtMs,
+            "revision" to plan.revision,
+            "sources" to sourcesArray,
+        )
+        put("local_preparation_plan", plan.id, planRecordSource(plan.id), plan.revision, canonical(payload).encodeToByteArray())
+    }
+
+    /** Returns durable owner-local preparation plans ordered by ascending createdAtMs (id tie-breaker). */
+    fun localPreparationPlans(): List<LocalPreparationPlan> = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        val plans = recordKeys("kind='local_preparation_plan' ORDER BY id").mapNotNull { (_, id) ->
+            opaque(id)
+            val record = localPreparationPlanRecordLocked(id, generation) ?: return@mapNotNull null
+            val currentIds = mutableListOf<String>()
+            val changedIds = mutableListOf<String>()
+            var missing = 0
+            for (entry in record.entries) {
+                when (classifyLocalPreparationSourceLocked(entry.sourceId, entry.version, generation)) {
+                    PlanSourceState.CURRENT -> currentIds.add(entry.sourceId)
+                    PlanSourceState.CHANGED -> changedIds.add(entry.sourceId)
+                    PlanSourceState.UNAVAILABLE -> missing++
+                }
+            }
+            LocalPreparationPlan(
+                id = record.id,
+                title = record.title,
+                goal = record.goal,
+                createdAtMs = record.createdAtMs,
+                sourceIds = currentIds,
+                changedSourceIds = changedIds,
+                missingCount = missing,
+            )
+        }
+        plans.sortedWith(compareBy<LocalPreparationPlan> { it.createdAtMs }.thenBy { it.id })
+    }
+
+    fun createLocalPreparationPlan(
+        id: String,
+        title: String,
+        goal: String,
+        createdAtMs: Long,
+        sources: List<PreparationSourceSelection>,
+        generation: Long,
+    ) = transaction {
+        opaque(id)
+        val normalizedTitle = normalizedPreparationText(title, required = true, maxBytes = 1_024)
+        val normalizedGoal = normalizedPreparationText(goal, required = false, maxBytes = 4_096)
+        requireStore(createdAtMs in 0L..9_007_199_254_740_991L, "INVALID_PREPARATION_PLAN")
+        val entries = validatePreparationSelections(sources)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        localPreparationPlanRecordLocked(id, generation)?.let { existing ->
+            requireStore(
+                existing.revision == 1L &&
+                    existing.title == normalizedTitle &&
+                    existing.goal == normalizedGoal &&
+                    existing.createdAtMs == createdAtMs &&
+                    existing.entries == entries,
+                "STALE_PREPARATION",
+            )
+            return@transaction
+        }
+        for (entry in entries) {
+            requireStore(
+                classifyLocalPreparationSourceLocked(entry.sourceId, entry.version, generation) == PlanSourceState.CURRENT,
+                "STALE_PREPARATION",
+            )
+        }
+        saveLocalPreparationPlanLocked(
+            StoredPreparationPlan(id, normalizedTitle, normalizedGoal, createdAtMs, 1L, entries)
+        )
+    }
+
+    fun updateLocalPreparationPlan(id: String, title: String, goal: String, generation: Long) = transaction {
+        opaque(id)
+        val normalizedTitle = normalizedPreparationText(title, required = true, maxBytes = 1_024)
+        val normalizedGoal = normalizedPreparationText(goal, required = false, maxBytes = 4_096)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(id, generation) ?: throw StoreException("STALE_PREPARATION")
+        if (existing.title == normalizedTitle && existing.goal == normalizedGoal) return@transaction
+        val nextRevision = existing.revision + 1L
+        requireStore(nextRevision <= 9_007_199_254_740_991L, "REVISION_EXHAUSTED")
+        saveLocalPreparationPlanLocked(existing.copy(title = normalizedTitle, goal = normalizedGoal, revision = nextRevision))
+    }
+
+    fun addLocalPreparationSources(
+        sources: List<PreparationSourceSelection>,
+        planId: String,
+        generation: Long,
+    ) = transaction {
+        opaque(planId)
+        val entries = validatePreparationSelections(sources)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(planId, generation) ?: throw StoreException("STALE_PREPARATION")
+        for (entry in entries) {
+            requireStore(
+                classifyLocalPreparationSourceLocked(entry.sourceId, entry.version, generation) == PlanSourceState.CURRENT,
+                "STALE_PREPARATION",
+            )
+        }
+        val merged = existing.entries.toMutableList()
+        val indexById = merged.mapIndexed { idx, e -> e.sourceId to idx }.toMap().toMutableMap()
+        var changed = false
+        for (entry in entries) {
+            val idx = indexById[entry.sourceId]
+            if (idx != null) {
+                if (merged[idx].version != entry.version) {
+                    merged[idx] = entry
+                    changed = true
+                }
+            } else {
+                indexById[entry.sourceId] = merged.size
+                merged.add(entry)
+                changed = true
+            }
+        }
+        requireStore(merged.size <= 1_024, "INVALID_PREPARATION_PLAN")
+        if (!changed) return@transaction
+        val nextRevision = existing.revision + 1L
+        requireStore(nextRevision <= 9_007_199_254_740_991L, "REVISION_EXHAUSTED")
+        saveLocalPreparationPlanLocked(existing.copy(revision = nextRevision, entries = merged))
+    }
+
+    /** Acknowledge ONE changed source in ONE plan without touching any other entry or plan. */
+    fun acknowledgeLocalPreparationSource(
+        planId: String,
+        sourceId: String,
+        expectedCurrentVersion: String,
+        generation: Long,
+    ) = transaction {
+        opaque(planId)
+        opaque(sourceId)
+        val versionObj = try { JSONObject(expectedCurrentVersion) } catch (_: Exception) {
+            throw StoreException("INVALID_PREPARATION_PLAN")
+        }
+        val targetVersion = parsePreparationVersion(versionObj)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(planId, generation) ?: throw StoreException("STALE_PREPARATION")
+        val idx = existing.entries.indexOfFirst { it.sourceId == sourceId }
+        requireStore(idx >= 0, "STALE_PREPARATION")
+        requireStore(
+            classifyLocalPreparationSourceLocked(sourceId, targetVersion, generation) == PlanSourceState.CURRENT,
+            "STALE_PREPARATION",
+        )
+        if (existing.entries[idx].version == targetVersion) return@transaction
+        val updated = existing.entries.toMutableList().apply {
+            this[idx] = PreparationSourceEntry(sourceId, targetVersion)
+        }
+        val nextRevision = existing.revision + 1L
+        requireStore(nextRevision <= 9_007_199_254_740_991L, "REVISION_EXHAUSTED")
+        saveLocalPreparationPlanLocked(existing.copy(revision = nextRevision, entries = updated))
+    }
+
+    /** Prune ONLY deleted/revoked source references from one plan, keeping active (current + changed) links. */
+    fun pruneUnavailableLocalPreparationSources(planId: String, generation: Long) = transaction {
+        opaque(planId)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(planId, generation) ?: throw StoreException("STALE_PREPARATION")
+        val remaining = existing.entries.filter { entry ->
+            classifyLocalPreparationSourceLocked(entry.sourceId, entry.version, generation) != PlanSourceState.UNAVAILABLE
+        }
+        if (remaining.size == existing.entries.size) return@transaction
+        val nextRevision = existing.revision + 1L
+        requireStore(nextRevision <= 9_007_199_254_740_991L, "REVISION_EXHAUSTED")
+        saveLocalPreparationPlanLocked(existing.copy(revision = nextRevision, entries = remaining))
+    }
+
+    fun removeLocalPreparationSource(sourceId: String, planId: String, generation: Long) = transaction {
+        opaque(sourceId)
+        opaque(planId)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(planId, generation) ?: throw StoreException("STALE_PREPARATION")
+        val remaining = existing.entries.filterNot { it.sourceId == sourceId }
+        if (remaining.size == existing.entries.size) return@transaction
+        val nextRevision = existing.revision + 1L
+        requireStore(nextRevision <= 9_007_199_254_740_991L, "REVISION_EXHAUSTED")
+        saveLocalPreparationPlanLocked(existing.copy(revision = nextRevision, entries = remaining))
+    }
+
+    fun deleteLocalPreparationPlan(id: String, generation: Long) = transaction {
+        opaque(id)
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        checkGeneration(generation)
+        val existing = localPreparationPlanRecordLocked(id, generation) ?: return@transaction
+        db.delete(
+            "records",
+            "kind='local_preparation_plan' AND id=? AND source=? AND revision=? AND generation=?",
+            arrayOf(existing.id, planRecordSource(existing.id), existing.revision.toString(), generation.toString()),
+        )
+        Unit
     }
 
     internal fun <T> withSearchSnapshot(
@@ -1225,6 +1618,44 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             val index = offset / CaptureChunkBytes
             val chunk = audio.copyOfRange(offset, minOf(offset + CaptureChunkBytes, audio.size))
             try { put("question_audio", "$runId:$index", runId, index + 1L, chunk) } finally { chunk.fill(0) }
+        }
+    }
+
+    /** Reads encrypted voice-question WAV bytes for in-memory playback; caller must zero the returned array. */
+    fun openQuestionAudio(runId: String, generation: Long): ByteArray? = transaction {
+        opaque(runId)
+        checkGeneration(generation)
+        val chunks = mutableListOf<ByteArray>()
+        var total = 0
+        var index = 0
+        try {
+            while (true) {
+                val row = stored("question_audio", "$runId:$index") ?: break
+                requireStore(
+                    row.getString("sourceId") == runId &&
+                        row.getLong("generation") == generation &&
+                        row.getLong("rowRevision") == index + 1L,
+                    "RECORD_BINDING_FAILED",
+                )
+                val part = unseal(row)
+                if (total + part.size > 960_044) {
+                    part.fill(0)
+                    throw StoreException("INVALID_QUESTION_AUDIO")
+                }
+                chunks.add(part)
+                total += part.size
+                index++
+            }
+            if (chunks.isEmpty()) return@transaction null
+            val out = ByteArray(total)
+            var at = 0
+            for (part in chunks) {
+                part.copyInto(out, at)
+                at += part.size
+            }
+            out
+        } finally {
+            chunks.forEach { it.fill(0) }
         }
     }
 

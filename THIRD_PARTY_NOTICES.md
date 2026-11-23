@@ -2,7 +2,8 @@
 
 The root MIT license applies to project-authored material. External SDKs, model files, fonts, runtimes and supplied media retain their respective licenses and service terms.
 
-- The iOS app bundles Nanum Myeongjo Regular by NHN Corporation under the SIL Open Font License 1.1. The complete notice accompanies the font in `apps/ios/Memoed/Fonts/OFL.txt`.
+- The iOS and Android apps bundle Nanum Myeongjo Regular by NHN Corporation under the SIL Open Font License 1.1. The complete notices accompany the font in `apps/ios/Memoed/Fonts/OFL.txt` and `apps/android/app/src/main/assets/licenses/OFL.txt`.
+- The Android app uses vector drawables adapted from [Google Material Icons](https://github.com/google/material-design-icons) under the Apache License 2.0. The full license is included in `apps/android/app/src/main/assets/licenses/Material-Icons-LICENSE.txt`.
 
 - Firebase Apple SDK and its resolved packages: licenses in the exact upstream revision recorded by `Package.resolved`.
 - GRDB.swift, Argmax/WhisperKit and LiteRT-LM: use their exact package revisions and upstream license files.

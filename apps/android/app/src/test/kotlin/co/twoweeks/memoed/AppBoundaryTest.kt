@@ -56,4 +56,11 @@ class AppBoundaryTest {
         assertArrayEquals(samples, wav.copyOfRange(44, wav.size))
         assertTrue(runCatching { recordingWavHeader(1) }.isFailure)
     }
+
+    @Test
+    fun durationFormattingCoversZeroSecondsAndMinutes() {
+        assertEquals("00:01", MemoedFormatting.durationLabel(0L))
+        assertEquals("00:07", MemoedFormatting.durationLabel(7_400L))
+        assertEquals("02:05", MemoedFormatting.durationLabel(125_000L))
+    }
 }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Memoed" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/memoed_paper</item>
+        <item name="android:statusBarColor">@color/memoed_paper</item>
+        <item name="android:navigationBarColor">@color/memoed_paper</item>
+        <item name="android:colorAccent">@color/memoed_accent</item>
+        <item name="android:textColorPrimary">@color/memoed_ink</item>
+        <item name="android:textColorSecondary">@color/memoed_muted</item>
+    </style>
+
+    <style name="Theme.Memoed.Sheet" parent="@android:style/Theme.Material.Dialog">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/memoed_accent</item>
+        <item name="android:textColorPrimary">@color/memoed_ink</item>
+        <item name="android:textColorSecondary">@color/memoed_muted</item>
+    </style>
+</resources>

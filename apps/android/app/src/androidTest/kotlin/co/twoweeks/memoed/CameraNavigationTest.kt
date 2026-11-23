@@ -36,11 +36,13 @@ class CameraNavigationTest : InstrumentationTestCase() {
             finishScreen()
             launch()
             await("reopened latest card") {
-                view<TextView>(R.id.latest_open_original).text.contains(view<View>(R.id.latest_record).resources.getString(kind.label))
+                val card = screen?.findViewById<ViewGroup>(R.id.latest_open_original)
+                card != null && card.isShown && card.isEnabled &&
+                    collectTexts(card).any { it.contains(card.resources.getString(kind.label), ignoreCase = true) }
             }
             tap(R.id.latest_open_original)
             await("the protected camera original") {
-                view<ViewGroup>(R.id.latest_media_original).let { it.isShown && it.childCount > 0 }
+                screen?.findViewById<ViewGroup>(R.id.feed_media_original)?.let { it.isShown && it.childCount > 0 } == true
             }
             runBlocking {
                 application.useStore {
@@ -51,7 +53,7 @@ class CameraNavigationTest : InstrumentationTestCase() {
                     assertCameraOriginal(selection)
                 }
             }
-            tap(R.id.latest_close_original)
+            tap(R.id.feed_close_original)
             finishScreen()
         }
     }
@@ -137,11 +139,26 @@ class CameraNavigationTest : InstrumentationTestCase() {
 
     private fun <V : View> view(id: Int): V = checkNotNull(checkNotNull(screen).findViewById(id))
 
+    private fun collectTexts(view: View): List<String> = buildList {
+        if (view is TextView) add(view.text.toString())
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) addAll(collectTexts(view.getChildAt(i)))
+        }
+    }
+
     private fun await(description: String, check: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + 15_000
         do {
             var satisfied = false
-            instrumentation.runOnMainSync { satisfied = check() }
+            var failure: Throwable? = null
+            instrumentation.runOnMainSync {
+                try {
+                    satisfied = check()
+                } catch (t: Throwable) {
+                    failure = t
+                }
+            }
+            failure?.let { throw it }
             if (satisfied) return
             SystemClock.sleep(25)
         } while (SystemClock.uptimeMillis() < end)

@@ -52,6 +52,9 @@ open class MemoedApplication internal constructor(
     internal open suspend fun correct(evidence: AppServices.Evidence, body: String) =
         useStore { correct(evidence, body) }
 
+    internal open suspend fun correctRecord(record: AppServices.LatestRecord, body: String) =
+        useStore { correctRecord(record, body) }
+
     internal open suspend fun readFeedTextOriginal(record: AppServices.LatestRecord) =
         useStore { openOriginalText(record) }
 
@@ -155,42 +158,113 @@ internal class AppServices private constructor(private val store: ProtectedStore
     var recoveredCaptures: Int = 0
         private set
 
-    data class Preparation(val sourceId: String, val excerpt: String, val purpose: String)
+    data class Preparation(
+        val sourceId: String,
+        val excerpt: String,
+        val purpose: String,
+        val record: LatestRecord? = null,
+    )
+    data class PlanEntry(
+        val record: LatestRecord,
+        val needsReview: Boolean,
+    )
+    data class Plan(
+        val id: String,
+        val title: String,
+        val goal: String,
+        val createdAtMs: Long,
+        val entries: List<PlanEntry>,
+        val missingCount: Int,
+    ) {
+        val records: List<LatestRecord> get() = entries.map { it.record }
+        val needsReviewCount: Int get() = entries.count { it.needsReview } + missingCount
+    }
     data class SavedMedia(val id: String, val kind: MediaKind, val generation: Long, val digest: String, val recordedAtMs: Long)
     data class LatestRecord(
-        val id: String, val generation: Long, val label: Int, val recordedAtMs: Long,
-        val version: String, val media: SavedMedia?, val preview: String?,
-    )
+        val id: String,
+        val generation: Long,
+        val label: Int,
+        val recordedAtMs: Long,
+        val version: String,
+        val media: SavedMedia?,
+        val preview: String?,
+        val kind: String = "",
+        val purpose: String = "own_record",
+        val isOwnCapture: Boolean = true,
+        val originalBody: String? = null,
+        val correctionBody: String? = null,
+    ) {
+        val isSavedReading: Boolean get() = kind == "web" || purpose == "reference"
+        val mediaVersionKey: String get() = "$id:$generation:$version"
+    }
 
     data class FeedPage(
         val records: List<LatestRecord>, val next: ProtectedStore.LocalSourceCursor?, val restarted: Boolean,
     )
 
-    fun feedPage(after: ProtectedStore.LocalSourceCursor? = null): FeedPage {
-        val page = store.localSourcePage(after)
-        val records = page.sources.mapNotNull { source ->
-            val id = source.getString("id")
-            val time = source.getLong("recordedAtMs")
-            val kind = source.getString("kind")
-            val mediaKind = MediaKind.entries.find { it.wire == kind }
-            val label = when (kind) {
-                "note" -> R.string.memory_own_record
-                "web" -> R.string.memory_reference
-                else -> mediaKind?.label ?: return@mapNotNull null
-            }
-            val version = json("rowRevision" to source.getLong("rowRevision"),
-                "contentRevision" to source.getLong("contentRevision"), "sourceEpoch" to source.getLong("sourceEpoch"))
-            val media = mediaKind?.let {
-                SavedMedia(id, it, page.generation, source.optJSONObject("original")?.optString("sha256").orEmpty(), time)
-            }
-            val preview = (source.optJSONObject("correction") ?: source.optJSONObject("content"))
-                ?.optString("body")?.takeIf(String::isNotBlank)
-            LatestRecord(id, page.generation, label, time, version.toString(), media, preview)
+    private fun toLatestRecord(source: JSONObject, generation: Long): LatestRecord? {
+        val id = source.getString("id")
+        val time = source.getLong("recordedAtMs")
+        val kind = source.getString("kind")
+        val mediaKind = MediaKind.entries.find { it.wire == kind }
+        val content = source.optJSONObject("content")
+        val correction = source.optJSONObject("correction")
+        val purpose = content?.optString("purpose")?.takeIf(String::isNotBlank)
+            ?: if (kind == "web") "reference" else "own_record"
+        val label = when (kind) {
+            "note" -> if (purpose == "reference") R.string.memory_reference else R.string.memory_own_record
+            "web" -> R.string.memory_reference
+            else -> mediaKind?.label ?: return null
         }
+        val version = json(
+            "rowRevision" to source.getLong("rowRevision"),
+            "contentRevision" to source.getLong("contentRevision"),
+            "sourceEpoch" to source.getLong("sourceEpoch"),
+        )
+        val media = mediaKind?.let {
+            SavedMedia(id, it, generation, source.optJSONObject("original")?.optString("sha256").orEmpty(), time)
+        }
+        val originalBody = content?.optString("body")?.takeIf(String::isNotBlank)
+        val correctionBody = correction?.optString("body")?.takeIf(String::isNotBlank)
+        val preview = correctionBody ?: originalBody
+        val isOwnCapture = source.optString("origin") == "own_capture"
+        return LatestRecord(
+            id = id,
+            generation = generation,
+            label = label,
+            recordedAtMs = time,
+            version = version.toString(),
+            media = media,
+            preview = preview,
+            kind = kind,
+            purpose = purpose,
+            isOwnCapture = isOwnCapture,
+            originalBody = originalBody,
+            correctionBody = correctionBody,
+        )
+    }
+
+    fun feedPage(
+        after: ProtectedStore.LocalSourceCursor? = null,
+        scope: ProtectedStore.LocalSourceScope = ProtectedStore.LocalSourceScope.ALL,
+    ): FeedPage {
+        val page = store.localSourcePage(after, scope)
+        val records = page.sources.mapNotNull { source -> toLatestRecord(source, page.generation) }
         return FeedPage(records, page.next, page.restarted)
     }
 
     fun latestRecord(): LatestRecord? = feedPage().records.firstOrNull()
+
+    fun currentRecord(sourceId: String): LatestRecord? {
+        val generation = store.generation()
+        val raw = store.source(sourceId) ?: return null
+        val source = JSONObject(raw)
+        if (source.optString("status") !in setOf("active", "origin_missing") ||
+            source.optBoolean("isSample", true) ||
+            source.optString("origin") == "shared"
+        ) return null
+        return toLatestRecord(source, generation)
+    }
 
     fun openOriginalText(record: LatestRecord): String {
         check(record.media == null)
@@ -272,7 +346,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun openMedia(selection: SavedMedia, expectedVersion: JSONObject? = null): ProtectedStore.MediaReader {
         if (store.generation() != selection.generation ||
-            mediaSelection(selection.id, selection.generation) != selection) throw StoreException("STALE_ORIGINAL")
+            mediaSelection(selection.id, selection.generation) != selection
+        ) throw StoreException("STALE_ORIGINAL")
         return store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
     }
 
@@ -447,13 +522,13 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun hasSavedSources(): Boolean = store.localSourceWindow().ids.isNotEmpty()
 
-    fun search(query: String): Lookup {
+    fun search(query: String, scopeFilter: ProtectedStore.LocalSourceScope = ProtectedStore.LocalSourceScope.ALL): Lookup {
         require(query.encodeToByteArray().size <= 1024) { "INVALID_QUERY" }
         if (searchRecoveryPending) {
             store.recover(localAuthority())
             searchRecoveryPending = false
         }
-        val scope = store.localSourceWindow()
+        val scope = store.localSourceWindow(scopeFilter)
         val spec = json("ownerId" to OWNER, "sourceIds" to JSONArray(scope.ids), "query" to query, "limit" to 8)
         val response = JSONObject(store.searchSources(spec.toString()))
         val result = coreResult(response)
@@ -503,18 +578,110 @@ internal class AppServices private constructor(private val store: ProtectedStore
         store.recordLocalPreparation(evidence.sourceId, evidence.generation, evidence.version.toString())
     }
 
-    fun preparations(): List<Preparation> = store.localPreparationSources().map { raw ->
-        val source = JSONObject(raw)
-        val content = source.getJSONObject("content")
-        val excerpt = (source.optJSONObject("correction") ?: content).getString("body")
-        Preparation(source.getString("id"), excerpt, content.getString("purpose"))
+    fun prepareRecord(record: LatestRecord) {
+        if (record.media == null) {
+            openOriginalText(record)
+        } else {
+            openMedia(record.media, JSONObject(record.version)).close()
+        }
+        store.recordLocalPreparation(record.id, record.generation, record.version)
+    }
+
+    fun preparations(): List<Preparation> {
+        val generation = store.generation()
+        return store.localPreparationSources().map { raw ->
+            val source = JSONObject(raw)
+            val content = source.optJSONObject("content")
+            val correction = source.optJSONObject("correction")
+            val excerpt = (correction ?: content)?.optString("body").orEmpty()
+            val purpose = content?.optString("purpose")?.takeIf(String::isNotBlank)
+                ?: if (source.optString("kind") == "web") "reference" else "own_record"
+            Preparation(source.getString("id"), excerpt, purpose, toLatestRecord(source, generation))
+        }
+    }
+
+    fun plans(): List<Plan> {
+        val generation = store.generation()
+        return store.localPreparationPlans().map { stored ->
+            val currentEntries = stored.sourceIds.mapNotNull { id ->
+                store.source(id)?.let { toLatestRecord(JSONObject(it), generation) }
+                    ?.let { PlanEntry(it, needsReview = false) }
+            }
+            val changedEntries = stored.changedSourceIds.mapNotNull { id ->
+                store.source(id)?.let { toLatestRecord(JSONObject(it), generation) }
+                    ?.let { PlanEntry(it, needsReview = true) }
+            }
+            val unresolved = (stored.sourceIds.size - currentEntries.size) +
+                (stored.changedSourceIds.size - changedEntries.size)
+            Plan(
+                id = stored.id,
+                title = stored.title,
+                goal = stored.goal,
+                createdAtMs = stored.createdAtMs,
+                entries = currentEntries + changedEntries,
+                missingCount = stored.missingCount + unresolved,
+            )
+        }
+    }
+
+    private fun planSelections(records: List<LatestRecord>, generation: Long): List<ProtectedStore.PreparationSourceSelection> =
+        records.map { record ->
+            check(record.generation == generation) { "STALE_PREPARATION" }
+            ProtectedStore.PreparationSourceSelection(record.id, record.version)
+        }
+
+    fun createPlan(
+        id: UUID = UUID.randomUUID(),
+        title: String,
+        goal: String,
+        records: List<LatestRecord>,
+        createdAtMs: Long = System.currentTimeMillis(),
+    ): String {
+        val generation = store.generation()
+        val planId = id.toString()
+        store.createLocalPreparationPlan(planId, title, goal, createdAtMs, planSelections(records, generation), generation)
+        return planId
+    }
+
+    fun updatePlan(planId: String, title: String, goal: String) {
+        store.updateLocalPreparationPlan(planId, title, goal, store.generation())
+    }
+
+    fun addRecordsToPlan(planId: String, records: List<LatestRecord>) {
+        val generation = store.generation()
+        store.addLocalPreparationSources(planSelections(records, generation), planId, generation)
+    }
+
+    fun acknowledgePlanRecord(planId: String, record: LatestRecord) {
+        val generation = store.generation()
+        check(record.generation == generation) { "STALE_PREPARATION" }
+        store.acknowledgeLocalPreparationSource(planId, record.id, record.version, generation)
+    }
+
+    fun pruneUnavailablePlanRecords(planId: String) {
+        store.pruneUnavailableLocalPreparationSources(planId, store.generation())
+    }
+
+    fun removeRecordFromPlan(planId: String, sourceId: String) {
+        store.removeLocalPreparationSource(sourceId, planId, store.generation())
+    }
+
+    fun deletePlan(planId: String) {
+        store.deleteLocalPreparationPlan(planId, store.generation())
     }
 
     suspend fun correct(evidence: Evidence, body: String) {
+        correctSource(evidence.sourceId, evidence.generation, evidence.version, body)
+    }
+
+    suspend fun correctRecord(record: LatestRecord, body: String) {
+        check(record.media == null) { "INVALID_CORRECTION" }
+        correctSource(record.id, record.generation, JSONObject(record.version), body)
+    }
+
+    private suspend fun correctSource(sourceId: String, generation: Long, expected: JSONObject, body: String) {
         require(validNote(body)) { "INVALID_CORRECTION" }
-        val generation = evidence.generation
-        val expected = evidence.version
-        val source = store.source(evidence.sourceId)?.let(::JSONObject) ?: error("STALE_SOURCE")
+        val source = store.source(sourceId)?.let(::JSONObject) ?: error("STALE_SOURCE")
         check(store.generation() == generation && source.getString("status") == "active" &&
             source.getLong("rowRevision") == expected.getLong("rowRevision") &&
             source.getLong("contentRevision") == expected.getLong("contentRevision") &&
@@ -527,7 +694,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
             throw cancelled
         } catch (error: Exception) {
             val committed = runCatching {
-                val current = store.source(evidence.sourceId)?.let(::JSONObject)
+                val current = store.source(sourceId)?.let(::JSONObject)
                 store.generation() == generation && current != null && current.getString("status") == "active" &&
                     current.getLong("rowRevision") == expected.getLong("rowRevision") + 1 &&
                     current.getLong("contentRevision") == expected.getLong("contentRevision") &&
@@ -536,7 +703,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
             }.getOrDefault(false)
             if (!committed) throw error
         }
-        ensureSearchable(evidence.sourceId, generation)
+        ensureSearchable(sourceId, generation)
     }
 
     private val Evidence.generation get() = JSONObject(access).getLong("generation")

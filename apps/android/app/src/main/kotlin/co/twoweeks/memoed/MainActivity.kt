@@ -6,19 +6,27 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.StoreException
 import kotlinx.coroutines.CancellationException
@@ -29,222 +37,711 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import kotlin.math.roundToInt
+import java.util.UUID
 
 class MainActivity : Activity() {
+    private enum class AppTab(val prefValue: String) {
+        CAPTURE("capture"),
+        MEMORY("memory"),
+        PREPARATION("preparation");
+
+        companion object {
+            fun fromPref(raw: String?): AppTab = entries.firstOrNull { it.prefValue == raw } ?: CAPTURE
+        }
+    }
+
+    private data class DraftNote(
+        val id: UUID,
+        val body: String,
+        val reference: Boolean,
+        val composerOpen: Boolean,
+    )
+
+    private data class ScreenState(
+        val draft: DraftNote?,
+        val write: Deferred<String>?,
+        val media: Deferred<MediaWriteResult>?,
+        val mediaFailureMessage: Int,
+        val searchScope: ProtectedStore.LocalSourceScope,
+        val feedScope: ProtectedStore.LocalSourceScope,
+        val openPlanId: String?,
+    )
+
+    private data class FeedReturnState(
+        val scrollY: Int,
+        val rowIndex: Int,
+        val recordId: String,
+        val accessibilityFocused: Boolean,
+        val row: View?,
+    )
+
+    private data class OriginalOrigin(
+        val tab: AppTab,
+        val planId: String?,
+    )
+
+    private data class StartupSnapshot(
+        val recoveryStatus: Int?,
+        val latest: AppServices.LatestRecord?,
+        val page: AppServices.FeedPage?,
+        val plans: List<AppServices.Plan>?,
+        val preparations: List<AppServices.Preparation>?,
+        val restoredQuestion: Questions.Result?,
+        val purposes: ProtectedStore.PurposeConsent?,
+    )
+
     private val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var memory: MemoryView
-    private lateinit var heading: TextView
-    private lateinit var preparation: PreparationView
-    private lateinit var tabs: RadioGroup
-    private lateinit var content: ScrollView
+    private lateinit var palette: MemoedPalette
+    private lateinit var captureTab: CaptureTabView
+    private lateinit var memoryFeed: MemoryFeedView
+    private lateinit var preparationView: PreparationView
+    private lateinit var planDetailView: PlanDetailView
+    private lateinit var originalDetailView: OriginalDetailView
+    private lateinit var bottomBarContainer: LinearLayout
+    private lateinit var tabItems: Map<AppTab, TabNavItem>
+
+    private var selectedTab = AppTab.CAPTURE
+    private var searchScope = ProtectedStore.LocalSourceScope.ALL
+    private var feedScope = ProtectedStore.LocalSourceScope.ALL
+    private var largerReadingText = false
+
     private var feedCursor: ProtectedStore.LocalSourceCursor? = null
     private var feedPages = 1
     private val feedRequests = FeedRequests()
     private var pendingFeedReload: Long? = null
-    private var feedOriginal: Pair<String, Dialog>? = null
+    private var feedReturnState: FeedReturnState? = null
     private var restoreFeedFocus: (() -> Unit)? = null
-    private var showingPreparation = false
-    private var hasSources: Boolean? = null
+    private var cachedFeedRecords: List<AppServices.LatestRecord> = emptyList()
+    private var cachedPlans: List<AppServices.Plan> = emptyList()
+    private var cachedPreparations: List<AppServices.Preparation> = emptyList()
+    private var cachedPurposes: ProtectedStore.PurposeConsent? = null
+
+    private var activeSheetDialog: Dialog? = null
+    private var noteDraft: DraftNote? = null
+    private var openPlanId: String? = null
+    private var originalOpen = false
+
     private var busy = false
     private var noteWrite: Deferred<String>? = null
     private var mediaWrite: Deferred<MediaWriteResult>? = null
     private var mediaFailureMessage = R.string.media_import_failed
     private var cameraOutput: CameraOutput? = null
     private var activeRecording: RecordingSession? = null
+    private var voiceCapture: VoiceQuestionSession? = null
     private var foreground = false
     private var startOnResume = false
     private var voiceOnResume = false
-    private var voiceCapture: VoiceQuestionSession? = null
-    private data class ScreenState(
-        val draft: MemoryView.Draft,
-        val write: Deferred<String>?,
-        val media: Deferred<MediaWriteResult>?,
-        val mediaFailureMessage: Int,
-    )
+    private var backCallback: OnBackInvokedCallback? = null
+
     private val memoed get() = application as MemoedApplication
+
+    private class TabNavItem(
+        val root: LinearLayout,
+        val pill: FrameLayout,
+        val icon: ImageView,
+        val label: TextView,
+        val badge: TextView?,
+    )
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val navigation = getPreferences(MODE_PRIVATE)
-        val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
-        val retained = lastNonConfigurationInstance as? ScreenState
-        cameraOutput = memoed.cameraOutputs.restoreAndPrune(savedInstanceState?.getBundle(PENDING_CAMERA))
+        palette = MemoedPalette(this)
+        val prefs = getPreferences(MODE_PRIVATE)
+        largerReadingText = prefs.getBoolean(LARGER_READING_TEXT, false)
 
-        heading = TextView(this).apply {
-            id = R.id.screen_heading
-            textSize = 28f
-            setPadding(dp(24), dp(32), dp(24), dp(24))
-            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        // Fresh launcher start opens Capture (`기록`) by default.
+        // Rotation, OS Activity restoration, and returning from external camera preserve context via savedInstanceState.
+        selectedTab = savedInstanceState?.getString(SELECTED_TAB)?.let(AppTab::fromPref) ?: AppTab.CAPTURE
+        savedInstanceState?.getString(SEARCH_SCOPE)?.let { name ->
+            ProtectedStore.LocalSourceScope.entries.firstOrNull { it.name == name }?.let { searchScope = it }
         }
-        preparation = PreparationView(this)
-        memory = MemoryView(
-            context = this,
-            pickMedia = ::pickMedia,
-            captureMedia = ::captureMedia,
-            toggleRecording = ::toggleRecording,
-            question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion,
-                ::setPurposeConsent, ::openQuestionOriginal, ::startVoiceHold, ::finishVoiceHold),
-            save = { body, reference, draft ->
-                perform(R.string.note_save_failed) {
-                    finishNoteWrite(memoed.writeNote(body, reference, draft))
-                }
-            },
-            search = { query ->
-                perform(R.string.search_failed) {
-                    memory.clearResults()
-                    val results = memoed.useStore { search(query) }
-                    refreshFeed()
-                    memory.showResults(results)
-                }
-            },
-            openOriginal = ::openSearchOriginal,
-            prepare = { evidence ->
-                perform(R.string.prepare_failed) {
-                    preparation.show(memoed.useStore {
-                        prepare(evidence)
-                        preparations()
-                    })
-                    tabs.check(R.id.preparation_tab)
-                    renderTab()
-                }
-            },
-            correct = { evidence, body ->
-                perform(R.string.correction_failed) {
-                    memory.question.closeOriginal()
-                    val corrected = try {
-                        memoed.correct(evidence, body)
-                        true
-                    } catch (_: AppServices.SavedSearchPending) {
-                        false
-                    }
-                    memory.clearResults()
-                    refreshFeed()
-                    if (corrected) preparation.show(memoed.useStore { preparations() })
-                    else preparation.showUnavailable()
-                    renderTab()
-                    memory.showStatus(if (corrected) R.string.correction_saved else R.string.note_saved_search_pending)
-                }
-            },
-            openLatest = ::openLatest,
-            openFeedOriginal = ::openFeedOriginal,
-            loadOlder = ::loadOlder,
-        )
-        retained?.draft?.let(memory::restore)
-        val section = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(heading, MATCH_PARENT, WRAP_CONTENT)
-            addView(memory, MATCH_PARENT, WRAP_CONTENT)
-            addView(preparation, MATCH_PARENT, WRAP_CONTENT)
+        savedInstanceState?.getString(FEED_SCOPE)?.let { name ->
+            ProtectedStore.LocalSourceScope.entries.firstOrNull { it.name == name }?.let { feedScope = it }
         }
-        content = ScrollView(this).apply {
-            id = R.id.memory_scroll
-            addView(section, MATCH_PARENT, WRAP_CONTENT)
+        openPlanId = savedInstanceState?.getString(OPEN_PLAN_ID)
+
+        val retained = lastNonConfigurationInstance as? ScreenState
+        if (retained != null) {
+            searchScope = retained.searchScope
+            feedScope = retained.feedScope
+            noteDraft = retained.draft
+            openPlanId = retained.openPlanId ?: openPlanId
         }
-        tabs = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            addTab(R.id.memory_tab, R.string.memory_tab)
-            addTab(R.id.preparation_tab, R.string.preparation_tab)
-            setOnCheckedChangeListener { _, tab ->
-                showingPreparation = tab == R.id.preparation_tab
-                navigation.edit().putBoolean(SELECTED_PREPARATION, showingPreparation).apply()
-                renderTab()
-            }
-            check(if (savedTab) R.id.preparation_tab else R.id.memory_tab)
-        }
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(tabs, MATCH_PARENT, WRAP_CONTENT)
-        }
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            layout.setOnApplyWindowInsetsListener { view, insets ->
-                val safeArea = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
-                view.setPadding(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom)
-                insets
-            }
-        }
-        setContentView(layout)
-        screenScope.launch {
-            try {
-                memory.question.purposes(memoed.useStore { purposeConsent() })
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                memory.question.status(R.string.question_failed)
-            }
-        }
+        cameraOutput = memoed.cameraOutputs.restoreAndPrune(savedInstanceState?.getBundle(PENDING_CAMERA))
+        startOnResume = savedInstanceState?.getBoolean(PENDING_RECORD_RESUME, false) == true
+        voiceOnResume = savedInstanceState?.getBoolean(PENDING_VOICE_RESUME, false) == true
+
+        buildViews()
+        configureSystemBars()
+        registerBackNavigation()
+
+        captureTab.setScope(searchScope)
+        memoryFeed.setScope(feedScope)
+        applyLargerReadingText(largerReadingText)
+
         val resumedWrite = retained?.write
         if (resumedWrite != null) {
+            screenScope.launch {
+                try {
+                    cachedPurposes = memoed.useStore { purposeConsent() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Handled gracefully when user opens Settings
+                }
+            }
             perform(R.string.note_save_failed) {
                 try {
-                    finishNoteWrite(resumedWrite)
+                    finishNoteWrite(resumedWrite, isReading = noteDraft?.reference == true)
                 } finally {
-                    if (hasSources != true) refreshFeed()
+                    refreshAllData()
                 }
             }
         } else {
             perform(R.string.store_unavailable) {
-                val (saved, items, recoveryStatus) = memoed.useStore {
-                    Triple(hasSavedSources(), preparations(), when {
+                val epoch = feedRequests.invalidate()
+                val snapshot = memoed.useStore {
+                    val status = when {
                         unresolvedCaptures > 0 -> R.string.capture_recovery_pending
                         recoveredCaptures > 0 -> R.string.capture_recovered
                         else -> null
-                    })
+                    }
+                    val page = runCatching { feedPage(after = null, scope = feedScope) }.getOrNull()
+                    val latest = if (feedScope == ProtectedStore.LocalSourceScope.ALL) {
+                        page?.records?.firstOrNull()
+                    } else {
+                        runCatching { latestRecord() }.getOrNull()
+                    }
+                    val plans = runCatching { plans() }.getOrNull()
+                    val preps = runCatching { preparations() }.getOrNull()
+                    val restoredQ = runCatching { questions.restore() }.getOrNull()
+                    val consents = runCatching { purposeConsent() }.getOrNull()
+                    StartupSnapshot(status, latest, page, plans, preps, restoredQ, consents)
                 }
-                hasSources = saved
-                preparation.show(items)
-                refreshFeed()
-                memory.question.show(memoed.useStore { questions.restore() })
-                renderTab()
-                recoveryStatus?.let(memory::showStatus)
+                cachedPurposes = snapshot.purposes
+                if (feedRequests.isCurrent(epoch)) {
+                    cachedFeedRecords = snapshot.page?.records.orEmpty()
+                    captureTab.showLatest(snapshot.latest)
+                    memoryFeed.show(cachedFeedRecords, snapshot.page?.next != null)
+                    feedCursor = snapshot.page?.next
+                    feedPages = 1
+                }
+                if (snapshot.plans != null && snapshot.preparations != null) {
+                    cachedPlans = snapshot.plans
+                    cachedPreparations = snapshot.preparations
+                    preparationView.showAll(snapshot.plans, snapshot.preparations)
+                } else {
+                    preparationView.showUnavailable()
+                }
+                captureTab.showSavedQuestion(snapshot.restoredQuestion)
+                snapshot.recoveryStatus?.let { captureTab.showStatus(it) }
+                openPlanId?.let { pid ->
+                    cachedPlans.firstOrNull { it.id == pid }?.let(planDetailView::show)
+                        ?: run { openPlanId = null }
+                }
+                renderChrome()
             }
         }
+
         retained?.media?.let { observeMediaWrite(it, retained.mediaFailureMessage) }
-        if (cameraOutput != null) memory.setMediaWriting(true)
+        if (cameraOutput != null) captureTab.setMediaWriting(true)
+
+        // Reopen draft composer sheet across Activity recreation if user had an unsent note/reading open
+        val retainedDraft = noteDraft
+        if (retainedDraft != null && retainedDraft.composerOpen && resumedWrite == null) {
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    openNoteOrReadingComposer(isReading = retainedDraft.reference, restoreDraft = retainedDraft)
+                }
+            }
+        }
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        cameraOutput?.let { outState.putBundle(PENDING_CAMERA, it.state()) }
+    private fun buildViews() {
+        captureTab = CaptureTabView(
+            context = this,
+            palette = palette,
+            onSettings = ::openSettingsSheet,
+            onToggleRecording = ::toggleRecording,
+            onCapturePhoto = { captureMedia(MediaKind.PHOTO) },
+            onCaptureVideo = { captureMedia(MediaKind.VIDEO) },
+            onPickLibrary = ::pickMedia,
+            onOpenNoteComposer = { openNoteOrReadingComposer(isReading = false) },
+            onOpenReadingComposer = { openNoteOrReadingComposer(isReading = true) },
+            onSearch = ::runKeywordSearch,
+            onAskTextQuestion = ::submitTextQuestion,
+            onToggleVoiceQuestion = ::toggleVoiceQuestion,
+            onStartVoiceHold = ::startVoiceHold,
+            onFinishVoiceHold = ::finishVoiceHold,
+            onCancelVoiceQuestion = ::cancelVoiceQuestion,
+            onOpenScopeSheet = ::openSearchScopeSheet,
+            onClearScope = {
+                searchScope = ProtectedStore.LocalSourceScope.ALL
+                captureTab.setScope(searchScope)
+            },
+            onSeeAllMemories = { switchTab(AppTab.MEMORY) },
+            onOpenLatest = { record -> openOriginalRecord(record, returnToFeed = null) },
+            onOpenSearchOriginal = ::openSearchEvidenceOriginal,
+            onAddEvidenceToPlan = ::openAddEvidenceToPlanSheet,
+            onCorrectEvidence = ::openCorrectionForEvidence,
+            onOpenQuestionOriginal = ::openQuestionOriginal,
+            onOpenAppSettings = ::openAppSystemSettings,
+            loadThumbnail = { record, cb -> decodeMediaPreviewAsync(record, maxDim = 256, cb = cb) },
+            loadQuestionAudio = ::loadQuestionAudioAsync,
+        )
+
+        memoryFeed = MemoryFeedView(
+            context = this,
+            open = { record, row ->
+                val ret = FeedReturnState(
+                    scrollY = memoryFeed.scrollView.scrollY,
+                    rowIndex = memoryFeed.rowIndex(row),
+                    recordId = record.id,
+                    accessibilityFocused = row.isAccessibilityFocused,
+                    row = row,
+                )
+                openOriginalRecord(record, returnToFeed = ret)
+            },
+            loadOlder = ::loadOlderFeedPage,
+            onScopeChanged = { newScope ->
+                feedScope = newScope
+                screenScope.launch { refreshFeed() }
+            },
+            onWriteNote = { openNoteOrReadingComposer(isReading = false) },
+            onSaveReading = { openNoteOrReadingComposer(isReading = true) },
+            onGoCapture = { switchTab(AppTab.CAPTURE) },
+            onSettings = ::openSettingsSheet,
+            loadFeedMedia = { record, cb -> decodeMediaPreviewAsync(record, maxDim = 1080, cb = cb) },
+        )
+
+        preparationView = PreparationView(
+            context = this,
+            onCreatePlan = { openCreatePlanSheet() },
+            onOpenPlan = { plan ->
+                openPlanId = plan.id
+                planDetailView.show(plan)
+                renderChrome()
+            },
+            onOpenPreparationOriginal = { prep ->
+                val rec = prep.record
+                if (rec != null) {
+                    openOriginalRecord(rec, returnToFeed = null)
+                } else {
+                    perform(R.string.original_unavailable) {
+                        val loaded = memoed.useStore { currentRecord(prep.sourceId) }
+                        if (loaded != null) openOriginalRecord(loaded, returnToFeed = null)
+                        else captureTab.showStatus(R.string.original_unavailable)
+                    }
+                }
+            },
+            onAddPreparationToPlan = ::openAddRecordToPlanSheet,
+            onGoSearch = {
+                switchTab(AppTab.CAPTURE)
+                captureTab.focusSearch()
+            },
+            onSettings = ::openSettingsSheet,
+        )
+
+        planDetailView = PlanDetailView(
+            context = this,
+            palette = palette,
+            onBack = ::closePlanDetail,
+            onAddMemories = ::openAddMemoriesToPlanSheet,
+            onEditPlan = ::openEditPlanSheet,
+            onDeletePlan = ::confirmDeletePlan,
+            onOpenRecord = { rec -> openOriginalRecord(rec, returnToFeed = null) },
+            onRemoveRecord = ::removeRecordFromPlan,
+            onAcknowledgeRecord = ::acknowledgePlanRecord,
+            onPruneMissing = ::pruneUnavailablePlanRecords,
+        )
+
+        originalDetailView = OriginalDetailView(
+            context = this,
+            palette = palette,
+            onBack = ::closeOriginalDetail,
+            onAddToPlan = ::openAddRecordToPlanSheet,
+            onCorrect = ::openCorrectionForRecord,
+        )
+
+        val stage = FrameLayout(this).apply {
+            addView(captureTab, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(memoryFeed, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(preparationView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(planDetailView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(originalDetailView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+
+        bottomBarContainer = buildBottomNavigationBar()
+
+        val rootLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.paper)
+            addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(bottomBarContainer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
+                val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, ime.bottom))
+                insets
+            }
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+        }
+        setContentView(rootLayout)
+        renderChrome()
     }
 
-    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onRetainNonConfigurationInstance(): Any =
-        ScreenState(memory.draft(), noteWrite, mediaWrite, mediaFailureMessage)
+    private fun buildBottomNavigationBar(): LinearLayout {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.paper)
+            addView(palette.hairline())
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = palette.dp(68)
+            setPadding(palette.dp(8), palette.dp(6), palette.dp(8), palette.dp(8))
+        }
 
-    override fun onResume() {
-        super.onResume()
-        foreground = true
+        val items = mutableMapOf<AppTab, TabNavItem>()
+        val specs = listOf(
+            Triple(AppTab.CAPTURE, R.id.capture_tab, R.string.capture_tab),
+            Triple(AppTab.MEMORY, R.id.memory_tab, R.string.memory_tab),
+            Triple(AppTab.PREPARATION, R.id.preparation_tab, R.string.preparation_tab),
+        )
+        for ((tab, viewId, labelRes) in specs) {
+            val icon = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val pill = FrameLayout(this).apply {
+                addView(icon, FrameLayout.LayoutParams(palette.dp(22), palette.dp(22), Gravity.CENTER))
+            }
+            var badge: TextView? = null
+            val iconHost: View = if (tab == AppTab.PREPARATION) {
+                badge = TextView(this).apply {
+                    id = R.id.preparation_badge
+                    setTextColor(palette.paper)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    background = palette.roundedBg(palette.cautionInk, 999f)
+                    setPadding(palette.dp(5), palette.dp(1), palette.dp(5), palette.dp(1))
+                    minWidth = palette.dp(18)
+                    visibility = View.GONE
+                }
+                FrameLayout(this).apply {
+                    addView(pill, FrameLayout.LayoutParams(palette.dp(56), palette.dp(32), Gravity.CENTER))
+                    addView(
+                        badge,
+                        FrameLayout.LayoutParams(WRAP_CONTENT, palette.dp(18), Gravity.TOP or Gravity.END).apply {
+                            marginEnd = palette.dp(4)
+                        },
+                    )
+                }
+            } else {
+                pill.apply { layoutParams = LinearLayout.LayoutParams(palette.dp(56), palette.dp(32)) }
+            }
+
+            val label = TextView(this).apply {
+                setText(labelRes)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }
+            val itemLayout = LinearLayout(this).apply {
+                id = viewId
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumHeight = palette.dp(56)
+                isClickable = true
+                isFocusable = true
+                addView(iconHost, LinearLayout.LayoutParams(palette.dp(64), palette.dp(34)))
+                addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = palette.dp(2) })
+                setOnClickListener { switchTab(tab) }
+            }
+            row.addView(itemLayout, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            items[tab] = TabNavItem(itemLayout, pill, icon, label, badge)
+        }
+        tabItems = items
+        wrapper.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return wrapper
+    }
+
+    private fun configureSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !palette.isDark
+        controller.isAppearanceLightNavigationBars = !palette.isDark
+    }
+
+    private fun registerBackNavigation() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val cb = OnBackInvokedCallback { handleBackNavigation() }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleBackNavigation()
+    }
+
+    private fun handleBackNavigation() {
+        when {
+            originalOpen -> closeOriginalDetail()
+            openPlanId != null -> closePlanDetail()
+            selectedTab == AppTab.CAPTURE && captureTab.isInSearchMode -> captureTab.clearSearch()
+            selectedTab != AppTab.CAPTURE -> switchTab(AppTab.CAPTURE)
+            else -> finish()
+        }
+    }
+
+    private fun switchTab(tab: AppTab) {
+        if (tab != AppTab.CAPTURE) {
+            stopRecording(interrupted = true)
+            interruptVoiceQuestion()
+            captureTab.stopQuestionAudio()
+            captureTab.clearSearchFocus()
+        }
+        closeOriginalDetail(restoreFocus = false)
+        closePlanDetail()
+        selectedTab = tab
+        renderChrome()
         reloadRefusedFeedIfActive()
-        if (startOnResume) {
-            startOnResume = false
-            startRecording()
-        }
-        if (voiceOnResume) {
-            voiceOnResume = false
-            startVoiceQuestion()
+    }
+
+    private fun renderChrome() {
+        val detailVisible = originalOpen || openPlanId != null
+        captureTab.visibility = if (!detailVisible && selectedTab == AppTab.CAPTURE) View.VISIBLE else View.GONE
+        memoryFeed.visibility = if (!detailVisible && selectedTab == AppTab.MEMORY) View.VISIBLE else View.GONE
+        preparationView.visibility = if (!detailVisible && selectedTab == AppTab.PREPARATION) View.VISIBLE else View.GONE
+        planDetailView.visibility = if (!originalOpen && openPlanId != null) View.VISIBLE else View.GONE
+        originalDetailView.visibility = if (originalOpen) View.VISIBLE else View.GONE
+        bottomBarContainer.visibility = if (detailVisible) View.GONE else View.VISIBLE
+
+        val reviewCount = cachedPlans.sumOf { it.needsReviewCount }
+        tabItems.forEach { (tab, nav) ->
+            val active = tab == selectedTab
+            val iconRes = when (tab) {
+                AppTab.CAPTURE -> if (active) R.drawable.ic_add_circle_filled else R.drawable.ic_add_circle_outline
+                AppTab.MEMORY -> if (active) R.drawable.ic_layers_filled else R.drawable.ic_layers_outline
+                AppTab.PREPARATION -> if (active) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark_outline
+            }
+            val tint = if (active) palette.accent else palette.ink
+            nav.pill.background = if (active) palette.roundedBg(palette.accentWash, 999f) else null
+            nav.icon.setImageDrawable(palette.tintedIcon(iconRes, tint))
+            nav.label.setTextColor(tint)
+            nav.label.setTypeface(Typeface.SANS_SERIF, if (active) Typeface.BOLD else Typeface.NORMAL)
+            nav.root.isSelected = active
+            nav.badge?.apply {
+                if (reviewCount > 0) {
+                    text = reviewCount.toString()
+                    visibility = View.VISIBLE
+                } else {
+                    visibility = View.GONE
+                }
+            }
         }
     }
 
-    override fun onPause() {
-        foreground = false
-        restoreFeedFocus = null
-        stopRecording(interrupted = true)
-        interruptVoiceQuestion()
-        feedOriginal?.second?.dismiss()
-        memory.clearLatestOriginal()
-        memory.question.closeOriginal()
-        super.onPause()
+    // ---------- Data Refresh ----------
+
+    private suspend fun refreshAllData() {
+        refreshFeed()
+        refreshPreparations()
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) restoreFeedFocus?.invoke()
+    private suspend fun refreshFeed() {
+        val epoch = feedRequests.invalidate()
+        clearFeed()
+        loadFeed(epoch)
+    }
+
+    private fun clearFeed() {
+        pendingFeedReload = null
+        feedCursor = null
+        feedPages = 1
+        cachedFeedRecords = emptyList()
+        memoryFeed.show(emptyList(), hasOlder = false)
+    }
+
+    private suspend fun loadFeed(epoch: Long, afterRefusal: Boolean = false) {
+        if (!feedRequests.isCurrent(epoch)) return
+        val pagesToLoad = if (afterRefusal) feedPages else 1
+        val (latest, page, pageCount) = try {
+            memoed.useStore {
+                var page = feedPage(after = null, scope = feedScope)
+                var count = 1
+                while (count < pagesToLoad) {
+                    val cursor = page.next ?: break
+                    val next = feedPage(cursor, feedScope)
+                    if (next.restarted) {
+                        page = next
+                        count = 1
+                        break
+                    }
+                    page = next.copy(records = page.records + next.records)
+                    count++
+                }
+                val latest = if (feedScope == ProtectedStore.LocalSourceScope.ALL) {
+                    page.records.firstOrNull()
+                } else {
+                    latestRecord()
+                }
+                Triple(latest, page, count)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (afterRefusal) return
+            Triple(null, null, 1)
+        }
+        if (!feedRequests.isCurrent(epoch)) return
+        cachedFeedRecords = page?.records.orEmpty()
+        captureTab.showLatest(latest)
+        memoryFeed.show(cachedFeedRecords, page?.next != null, keepHeadingVisible = afterRefusal)
+        feedCursor = page?.next
+        feedPages = pageCount
+    }
+
+    private suspend fun refreshPreparations() {
+        val (plans, preps) = try {
+            memoed.useStore { plans() to preparations() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            preparationView.showUnavailable()
+            return
+        }
+        cachedPlans = plans
+        cachedPreparations = preps
+        preparationView.showAll(plans, preps)
+        openPlanId?.let { pid ->
+            val current = plans.firstOrNull { it.id == pid }
+            if (current != null) planDetailView.show(current) else closePlanDetail()
+        }
+        renderChrome()
+    }
+
+    private fun currentOrigin() = OriginalOrigin(selectedTab, openPlanId)
+
+    private fun memoriesActive() = foreground && selectedTab != AppTab.PREPARATION
+
+    private fun canShowOriginal(epoch: Long, origin: OriginalOrigin) =
+        foreground && feedRequests.isCurrent(epoch) && currentOrigin() == origin
+
+    private fun reloadRefusedFeedIfActive() {
+        if (!memoriesActive()) return
+        val epoch = pendingFeedReload ?: return
+        pendingFeedReload = null
+        screenScope.launch { loadFeed(epoch, afterRefusal = true) }
+    }
+
+    private suspend fun refuseOriginal(sourceId: String, epoch: Long, failure: Exception): Long? {
+        if (failure is CancellationException) throw failure
+        if (!feedRequests.isCurrent(epoch)) return null
+        when ((failure as? StoreException)?.code) {
+            "ORIGINAL_UNAVAILABLE", "STALE_ORIGINAL", "STALE_WORK_GENERATION" -> Unit
+            else -> return epoch
+        }
+        val refreshedEpoch = feedRequests.invalidateIfCurrent(epoch) ?: return null
+        FeedMediaCache.invalidateAll()
+        cachedFeedRecords = cachedFeedRecords.filterNot { it.id == sourceId }
+        memoryFeed.removeSource(sourceId)
+        captureTab.invalidateOriginalSource(sourceId)
+        if (originalOpen && originalDetailView.currentRecordId == sourceId) {
+            closeOriginalDetail(restoreFocus = false)
+        }
+        if (memoriesActive()) {
+            loadFeed(refreshedEpoch, afterRefusal = true)
+        } else {
+            pendingFeedReload = refreshedEpoch
+        }
+        if (foreground) refreshPreparations()
+        return refreshedEpoch
+    }
+
+    private fun loadOlderFeedPage() {
+        val cursor = feedCursor ?: return
+        perform(R.string.store_unavailable) {
+            val epoch = feedRequests.current
+            val page = try {
+                memoed.useStore { feedPage(cursor, feedScope) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (feedRequests.isCurrent(epoch)) refreshFeed()
+                throw failure
+            }
+            if (!feedRequests.isCurrent(epoch)) return@perform
+            cachedFeedRecords = if (page.restarted) page.records else cachedFeedRecords + page.records
+            if (page.restarted) {
+                val latest = runCatching { memoed.useStore { latestRecord() } }.getOrNull()
+                captureTab.showLatest(latest)
+            }
+            memoryFeed.show(page.records, page.next != null, append = !page.restarted)
+            feedCursor = page.next
+            feedPages = if (page.restarted) 1 else feedPages + 1
+        }
+    }
+
+    // ---------- Capture, Note, Reading, Camera, Library, Mic ----------
+
+    private fun openNoteOrReadingComposer(isReading: Boolean, restoreDraft: DraftNote? = null) {
+        activeSheetDialog?.dismiss()
+        val draft = restoreDraft
+            ?: noteDraft?.takeIf { it.reference == isReading }?.copy(composerOpen = true)
+            ?: DraftNote(UUID.randomUUID(), "", isReading, composerOpen = true)
+        noteDraft = draft
+        activeSheetDialog = MemoedSheets.showNoteComposer(
+            context = this,
+            palette = palette,
+            isReading = isReading,
+            initialText = draft.body,
+            onTextChanged = { updated ->
+                noteDraft = noteDraft?.copy(body = updated)
+            },
+            onSave = { body ->
+                val current = noteDraft ?: DraftNote(UUID.randomUUID(), body, isReading, composerOpen = false)
+                noteDraft = current.copy(body = body, composerOpen = false)
+                perform(R.string.note_save_failed) {
+                    finishNoteWrite(memoed.writeNote(body, isReading, current.id), isReading = isReading)
+                }
+            },
+            onCancel = {
+                noteDraft = null
+            },
+        )
+    }
+
+    private suspend fun finishNoteWrite(write: Deferred<String>, isReading: Boolean) {
+        noteWrite = write
+        try {
+            val searchable = try {
+                write.await()
+                true
+            } catch (_: AppServices.SavedSearchPending) {
+                false
+            }
+            noteDraft = null
+            refreshAllData()
+            captureTab.showStatus(
+                when {
+                    !searchable -> R.string.note_saved_search_pending
+                    isReading -> R.string.reading_saved
+                    else -> R.string.note_saved
+                }
+            )
+        } finally {
+            noteWrite = null
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -252,7 +749,7 @@ class MainActivity : Activity() {
         try {
             startActivityForResult(CaptureCoordinator.picker(), PICK_MEDIA)
         } catch (_: ActivityNotFoundException) {
-            memory.showStatus(R.string.media_picker_unavailable)
+            captureTab.showStatus(R.string.media_picker_unavailable)
         }
     }
 
@@ -262,13 +759,13 @@ class MainActivity : Activity() {
         try {
             val output = memoed.cameraOutputs.create(kind)
             cameraOutput = output
-            memory.setMediaWriting(true)
+            captureTab.setMediaWriting(true)
             startActivityForResult(memoed.cameraIntent(output.intent(this)), CAPTURE_CAMERA)
         } catch (_: Exception) {
             val output = cameraOutput
             cameraOutput = null
             output?.let(memoed.cameraOutputs::release)
-            memory.setMediaWriting(false)
+            captureTab.setMediaWriting(false)
             pickMedia()
         }
     }
@@ -282,12 +779,12 @@ class MainActivity : Activity() {
             when {
                 resultCode != RESULT_OK -> {
                     output?.let(memoed.cameraOutputs::release)
-                    memory.setMediaWriting(false)
-                    memory.showStatus(R.string.media_picker_cancelled)
+                    captureTab.setMediaWriting(false)
+                    captureTab.showStatus(R.string.media_picker_cancelled)
                 }
                 output == null -> {
-                    memory.setMediaWriting(false)
-                    memory.showStatus(R.string.camera_save_failed)
+                    captureTab.setMediaWriting(false)
+                    captureTab.showStatus(R.string.camera_save_failed)
                 }
                 else -> observeMediaWrite(memoed.saveCameraOutput(output), R.string.camera_save_failed)
             }
@@ -295,11 +792,11 @@ class MainActivity : Activity() {
         }
         if (requestCode != PICK_MEDIA) return
         if (resultCode != RESULT_OK) {
-            memory.showStatus(R.string.media_picker_cancelled)
+            captureTab.showStatus(R.string.media_picker_cancelled)
             return
         }
         val uri = data?.data
-        if (uri == null) memory.showStatus(R.string.media_import_failed)
+        if (uri == null) captureTab.showStatus(R.string.media_import_failed)
         else observeMediaWrite(memoed.importMedia(uri))
     }
 
@@ -313,52 +810,94 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == VOICE_AUDIO || requestCode == HOLD_VOICE_AUDIO) {
             if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED || !hasMicrophone()) {
-                memory.question.status(R.string.microphone_denied)
+                captureTab.showStatus(R.string.microphone_denied, showAppSettings = true)
             } else if (requestCode == VOICE_AUDIO) {
                 if (foreground) startVoiceQuestion() else voiceOnResume = true
             }
             return
         }
         if (requestCode != RECORD_AUDIO) return
-        if (grantResults.isEmpty() || !hasMicrophone()) memory.showStatus(R.string.microphone_denied)
-        else if (foreground) startRecording() else startOnResume = true
+        if (grantResults.isEmpty() || !hasMicrophone()) {
+            captureTab.showStatus(R.string.microphone_denied, showAppSettings = true)
+        } else if (foreground) {
+            startRecording()
+        } else {
+            startOnResume = true
+        }
     }
 
     private fun startRecording() {
-        if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null) return
+        if (!foreground || selectedTab != AppTab.CAPTURE || !hasMicrophone() || mediaWrite != null) return
         val session = RecordingSession()
         activeRecording = session
-        memory.recording(true)
+        captureTab.setRecording(true)
+        captureTab.showStatus(R.string.recording_started)
         observeMediaWrite(memoed.record(session))
     }
 
     private fun stopRecording(interrupted: Boolean = false) {
         activeRecording?.let {
             it.stop(interrupted)
-            memory.recording(false)
+            captureTab.setRecording(false)
         }
     }
 
-    private fun submitQuestion(input: String) {
-        perform(R.string.question_failed) {
-            memory.question.clearLocalResults()
-            val locale = resources.configuration.locales[0].language
-            memory.question.show(memoed.askText(input, locale), clearInput = true)
-        }
-    }
-
-    private fun openQuestionOriginal(match: Questions.LocalOriginal) {
-        if (!memory.question.hasOriginal(match)) return
-        perform(R.string.original_unavailable) {
-            var epoch = feedRequests.current
-            memory.question.closeOriginal()
-            val quote = try {
-                memoed.useStore { openOriginalText(match.evidence) }
-            } catch (failure: Exception) {
-                epoch = refuseOriginal(match.evidence.sourceId, epoch, failure) ?: return@perform
-                null
+    private fun observeMediaWrite(write: Deferred<MediaWriteResult>, failureMessage: Int = R.string.media_import_failed) {
+        mediaWrite = write
+        mediaFailureMessage = failureMessage
+        captureTab.setMediaWriting(true)
+        screenScope.launch {
+            try {
+                val result = write.await()
+                if (result.id != null) refreshAllData()
+                captureTab.showStatus(result.status())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                captureTab.showStatus(failureMessage)
+            } finally {
+                activeRecording = null
+                mediaWrite = null
+                captureTab.setRecording(false)
+                captureTab.setMediaWriting(false)
             }
-            if (canShowOriginal(epoch)) memory.question.showOriginal(match, quote)
+        }
+    }
+
+    // ---------- Search & Questions ----------
+
+    private fun openSearchScopeSheet() {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showSearchScope(this, palette, searchScope) { chosen ->
+            searchScope = chosen
+            captureTab.setScope(chosen)
+        }
+    }
+
+    private fun runKeywordSearch(query: String) {
+        perform(R.string.search_failed) {
+            try {
+                val lookup = memoed.useStore { search(query, searchScope) }
+                captureTab.showSearchResults(lookup)
+                if (cachedFeedRecords.isEmpty() && lookup.cards.isNotEmpty()) {
+                    refreshFeed()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                captureTab.clearSearch()
+                captureTab.showLatest(null)
+                clearFeed()
+                throw failure
+            }
+        }
+    }
+
+    private fun submitTextQuestion(input: String) {
+        perform(R.string.question_failed) {
+            val locale = resources.configuration.locales[0].language
+            val result = memoed.askText(input, locale)
+            captureTab.showSavedQuestion(result, clearInput = true)
         }
     }
 
@@ -386,32 +925,31 @@ class MainActivity : Activity() {
     }
 
     private fun startVoiceQuestion(hold: Boolean = false) {
-        if (!foreground || showingPreparation || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
+        if (!foreground || selectedTab != AppTab.CAPTURE || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
         val capture = VoiceQuestionSession(hold)
         voiceCapture = capture
-        memory.setBusy(true)
-        memory.question.clearLocalResults()
-        memory.question.recording(true, hold)
+        setAllBusy(true)
+        captureTab.setVoiceQuestionRecording(true, hold)
         val write = memoed.askVoice(resources.configuration.locales[0].language, capture)
         screenScope.launch {
             try {
                 val result = write.await()
-                val message = voiceEndMessage(capture)
+                val msg = voiceEndMessage(capture)
                 when {
-                    message != null -> memory.question.status(message)
-                    result != null -> memory.question.show(result)
-                    else -> memory.question.status(R.string.recording_empty)
+                    msg != null -> captureTab.showStatus(msg)
+                    result != null -> captureTab.showSavedQuestion(result)
+                    else -> captureTab.showStatus(R.string.recording_empty)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: VoiceQuestionInterrupted) {
-                memory.question.status(voiceEndMessage(capture) ?: R.string.question_interrupted)
+                captureTab.showStatus(voiceEndMessage(capture) ?: R.string.question_interrupted)
             } catch (_: Exception) {
-                memory.question.status(voiceEndMessage(capture) ?: R.string.question_failed)
+                captureTab.showStatus(voiceEndMessage(capture) ?: R.string.question_failed)
             } finally {
                 voiceCapture = null
-                memory.question.recording(false)
-                memory.setBusy(false)
+                captureTab.setVoiceQuestionRecording(false)
+                setAllBusy(false)
             }
         }
     }
@@ -427,7 +965,7 @@ class MainActivity : Activity() {
     }
 
     private fun finishVoiceQuestion(capture: VoiceQuestionSession, end: VoiceQuestionEnd = VoiceQuestionEnd.SUBMIT) {
-        if (capture.finish(end)) memory.question.recording(false)
+        if (capture.finish(end)) captureTab.setVoiceQuestionRecording(false)
     }
 
     private suspend fun voiceEndMessage(capture: VoiceQuestionSession): Int? = when (capture.endIfDecided()) {
@@ -436,331 +974,516 @@ class MainActivity : Activity() {
         else -> null
     }
 
-    private fun setPurposeConsent(purpose: String, allowed: Boolean) {
+    private fun loadQuestionAudioAsync(result: Questions.Result, cb: (ByteArray?) -> Unit) {
         screenScope.launch {
-            try {
-                memory.question.purposes(memoed.useStore { setPurposeConsent(purpose, allowed) })
-                memory.question.status(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
+            val bytes = try {
+                memoed.useStore { questions.openVoiceAudio(result) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                memory.question.status(R.string.question_failed)
+                null
             }
+            if (foreground) cb(bytes) else bytes?.fill(0)
         }
     }
 
-    private fun observeMediaWrite(write: Deferred<MediaWriteResult>, failureMessage: Int = R.string.media_import_failed) {
-        mediaWrite = write
-        mediaFailureMessage = failureMessage
-        memory.setMediaWriting(true)
-        screenScope.launch {
-            try {
-                val result = write.await()
-                if (result.id != null) {
-                    hasSources = true
-                    renderTab()
-                }
-                if (result.id != null) refreshFeed()
-                memory.showStatus(result.status())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                memory.showStatus(failureMessage)
-            } finally {
-                activeRecording = null
-                mediaWrite = null
-                memory.recording(false)
-                memory.setMediaWriting(false)
-            }
-        }
-    }
+    // ---------- Originals & ProtectedStore Verification ----------
 
-    private suspend fun refreshFeed() {
-        val epoch = feedRequests.invalidate()
-        clearFeed()
-        loadFeed(epoch)
-    }
-
-    private fun clearFeed() {
-        pendingFeedReload = null
-        feedCursor = null
-        feedPages = 1
-        feedOriginal?.second?.dismiss()
-        memory.clearLatestOriginal()
-        memory.feed.show(emptyList(), false)
-    }
-
-    private suspend fun loadFeed(epoch: Long, afterRefusal: Boolean = false) {
-        if (!feedRequests.isCurrent(epoch)) return
-        val pagesToLoad = if (afterRefusal) feedPages else 1
-        val (page, pageCount) = try {
-            memoed.useStore {
-                var page = feedPage()
-                var count = 1
-                while (count < pagesToLoad) {
-                    val cursor = page.next ?: break
-                    val next = feedPage(cursor)
-                    if (next.restarted) {
-                        page = next
-                        count = 1
-                        break
-                    }
-                    page = next.copy(records = page.records + next.records)
-                    count++
-                }
-                page to count
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (afterRefusal) return
-            null to 1
-        }
-        if (!feedRequests.isCurrent(epoch)) return
-        memory.showLatest(page?.records?.firstOrNull())
-        memory.feed.show(page?.records.orEmpty(), page?.next != null, keepHeadingVisible = afterRefusal)
-        feedCursor = page?.next
-        feedPages = pageCount
-    }
-
-    private fun reloadRefusedFeedIfActive() {
-        if (!memoriesActive()) return
-        val epoch = pendingFeedReload ?: return
-        pendingFeedReload = null
-        screenScope.launch { loadFeed(epoch, afterRefusal = true) }
-    }
-
-    private fun memoriesActive() = foreground && !showingPreparation
-
-    private fun canShowOriginal(epoch: Long) = memoriesActive() && feedRequests.isCurrent(epoch)
-
-    private suspend fun refuseOriginal(sourceId: String, epoch: Long, failure: Exception): Long? {
-        if (failure is CancellationException) throw failure
-        if (!feedRequests.isCurrent(epoch)) return null
-        when ((failure as? StoreException)?.code) {
-            "ORIGINAL_UNAVAILABLE", "STALE_ORIGINAL", "STALE_WORK_GENERATION" -> Unit
-            else -> return epoch
-        }
-        val refreshedEpoch = feedRequests.invalidateIfCurrent(epoch) ?: return null
-        memory.invalidateOriginalSource(sourceId)
-        feedOriginal?.takeIf { it.first == sourceId }?.second?.dismiss()
-        if (memoriesActive()) loadFeed(refreshedEpoch, afterRefusal = true)
-        else pendingFeedReload = refreshedEpoch
-        return refreshedEpoch
-    }
-
-    private fun loadOlder() {
-        val cursor = feedCursor ?: return
-        perform(R.string.store_unavailable) {
-            val epoch = feedRequests.current
-            val page = try {
-                memoed.useStore { feedPage(cursor) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (feedRequests.isCurrent(epoch)) refreshFeed()
-                throw failure
-            }
-            if (!feedRequests.isCurrent(epoch)) return@perform
-            if (page.restarted) memory.showLatest(page.records.firstOrNull())
-            memory.feed.show(page.records, page.next != null, append = !page.restarted)
-            feedCursor = page.next
-            feedPages = if (page.restarted) 1 else feedPages + 1
-        }
-    }
-
-    private fun openFeedOriginal(record: AppServices.LatestRecord, row: View) {
-        val offset = content.scrollY
-        val index = memory.feed.rowIndex(row)
-        val accessibilityFocused = row.isAccessibilityFocused
+    private fun openOriginalRecord(record: AppServices.LatestRecord, returnToFeed: FeedReturnState?) {
+        val origin = currentOrigin()
+        feedReturnState = returnToFeed
         perform(R.string.original_unavailable) {
             var epoch = feedRequests.current
-            val text = OriginalView(this, quoteId = R.id.feed_text_original)
-            val media = MediaOriginalView(this, R.id.feed_media_original, View.NO_ID)
-            val status = TextView(this).apply { id = R.id.feed_original_status }
-            val dialog = Dialog(this)
-            val close = Button(this).apply {
-                id = R.id.feed_close_original
-                setText(R.string.question_close_original)
-                setOnClickListener { dialog.dismiss() }
-            }
-            fun canOpen() = canShowOriginal(epoch)
-            var refused = false
+            fun canOpen() = canShowOriginal(epoch, origin)
             var pendingReader: ProtectedStore.MediaReader? = null
             try {
                 val selection = record.media
                 if (selection == null) {
-                    val original = memoed.readFeedTextOriginal(record)
+                    val originalText = memoed.readFeedTextOriginal(record)
                     if (!canOpen()) return@perform
-                    text.show(null, original)
+                    originalDetailView.showTextOriginal(record, originalText, largerReadingText)
                 } else {
                     val reader = memoed.useStore {
                         openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
                     }
                     if (!canOpen()) return@perform
                     pendingReader = null
-                    media.show(selection.kind, reader)
+                    originalDetailView.showMediaOriginal(record, selection.kind, reader, largerReadingText)
                 }
+                originalOpen = true
+                captureTab.clearOriginalUnavailableStatus()
+                renderChrome()
             } catch (failure: Exception) {
                 epoch = refuseOriginal(record.id, epoch, failure) ?: return@perform
                 if (!canOpen()) return@perform
-                refused = true
-                status.setText(R.string.original_unavailable)
+                originalOpen = true
+                originalDetailView.showUnavailable()
+                renderChrome()
             } finally {
                 pendingReader?.close()
             }
-            dialog.setTitle(record.label)
-            dialog.setContentView(ScrollView(this).apply {
-                addView(LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(16), dp(20), dp(16))
-                    listOf(close, status, text, media).forEach(::addView)
-                }, MATCH_PARENT, WRAP_CONTENT)
-            })
-            feedOriginal = record.id to dialog
-            dialog.setOnDismissListener {
-                media.clear()
-                text.clear()
-                feedOriginal = null
-                restoreFeedFocus = {
-                    restoreFeedFocus = null
-                    if (canOpen() && refused) {
-                        memory.feed.focusAfterRefusal(record.id, index, accessibilityFocused)
-                    } else if (canOpen() && row.isAttachedToWindow) {
-                        row.isFocusableInTouchMode = true
-                        row.requestFocus()
-                        content.scrollTo(0, offset)
-                        content.postOnAnimation {
-                            if (canOpen() && row.hasFocus() && feedOriginal == null) content.scrollTo(0, offset)
+        }
+    }
+
+    private fun openSearchEvidenceOriginal(evidence: AppServices.Evidence) {
+        val origin = currentOrigin()
+        perform(R.string.original_unavailable) {
+            var epoch = feedRequests.current
+            try {
+                val (record, verifiedText) = memoed.useStore {
+                    val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
+                    current to openOriginalText(evidence)
+                }
+                if (!canShowOriginal(epoch, origin)) return@perform
+                feedReturnState = null
+                originalOpen = true
+                originalDetailView.showTextOriginal(record, verifiedText, largerReadingText)
+                captureTab.clearOriginalUnavailableStatus()
+                renderChrome()
+            } catch (failure: Exception) {
+                epoch = refuseOriginal(evidence.sourceId, epoch, failure) ?: return@perform
+                if (canShowOriginal(epoch, origin)) captureTab.showStatus(R.string.original_unavailable)
+            }
+        }
+    }
+
+    private fun openQuestionOriginal(match: Questions.LocalOriginal) {
+        openSearchEvidenceOriginal(match.evidence)
+    }
+
+    private fun closeOriginalDetail(restoreFocus: Boolean = true) {
+        if (!originalOpen) return
+        originalOpen = false
+        originalDetailView.close()
+        renderChrome()
+        val ret = feedReturnState
+        feedReturnState = null
+        if (restoreFocus && ret != null && selectedTab == AppTab.MEMORY) {
+            restoreFeedFocus = {
+                restoreFeedFocus = null
+                val targetRow = ret.row?.takeIf { it.isAttachedToWindow } ?: memoryFeed.rowById(ret.recordId)
+                if (targetRow != null) {
+                    targetRow.isFocusableInTouchMode = true
+                    targetRow.requestFocus()
+                    memoryFeed.scrollView.scrollTo(0, ret.scrollY)
+                    memoryFeed.scrollView.postOnAnimation {
+                        if (!originalOpen && selectedTab == AppTab.MEMORY) {
+                            memoryFeed.scrollView.scrollTo(0, ret.scrollY)
                         }
-                        if (accessibilityFocused) row.performAccessibilityAction(
-                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+                    }
+                    if (ret.accessibilityFocused) {
+                        targetRow.performAccessibilityAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+                            null,
+                        )
+                    }
+                } else {
+                    memoryFeed.focusAfterRefusal(ret.recordId, ret.rowIndex, ret.accessibilityFocused)
+                }
+            }
+            if (hasWindowFocus()) restoreFeedFocus?.invoke()
+        }
+    }
+
+    private fun decodeMediaPreviewAsync(record: AppServices.LatestRecord, maxDim: Int, cb: (Bitmap?) -> Unit) {
+        val media = record.media ?: return cb(null)
+        if (media.kind != MediaKind.PHOTO && media.kind != MediaKind.VIDEO) return cb(null)
+        val cacheKey = record.mediaVersionKey
+        FeedMediaCache.get(cacheKey)?.let { return cb(it) }
+        val epoch = feedRequests.current
+        screenScope.launch {
+            val bitmap = try {
+                memoed.useStore {
+                    openMedia(media, JSONObject(record.version)).use { reader ->
+                        if (media.kind == MediaKind.PHOTO) ProtectedMediaBitmaps.decodePhoto(reader, maxDim)
+                        else ProtectedMediaBitmaps.decodeVideoPoster(reader)
                     }
                 }
-                if (hasWindowFocus()) restoreFeedFocus?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-            dialog.show()
-            dialog.window?.setLayout(MATCH_PARENT, WRAP_CONTENT)
-            close.requestFocus()
+            if (bitmap != null && foreground && feedRequests.isCurrent(epoch)) {
+                FeedMediaCache.put(cacheKey, bitmap)
+                cb(bitmap)
+            } else {
+                cb(null)
+            }
         }
     }
 
-    private fun openLatest(record: AppServices.LatestRecord) {
-        perform(R.string.original_unavailable) {
-            val epoch = feedRequests.current
-            try {
-                val media = record.media
-                if (media == null) {
-                    val text = memoed.useStore { openOriginalText(record) }
-                    if (canShowOriginal(epoch)) memory.showLatestText(text)
-                } else {
-                    val reader = memoed.useStore { openMedia(media, JSONObject(record.version)) }
-                    if (canShowOriginal(epoch)) memory.showLatestMedia(media.kind, reader) else reader.close()
+    // ---------- Preparations, Plans & Corrections ----------
+
+    private fun loadNextPlanCandidatePage(cursor: ProtectedStore.LocalSourceCursor, cb: (AppServices.FeedPage?) -> Unit) {
+        screenScope.launch {
+            val page = try {
+                memoed.useStore { feedPage(after = cursor, scope = ProtectedStore.LocalSourceScope.ALL) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (foreground) cb(page)
+        }
+    }
+
+    private fun openCreatePlanSheet(preselected: List<AppServices.LatestRecord> = emptyList()) {
+        perform(R.string.prepare_failed) {
+            val page = memoed.useStore { feedPage(after = null, scope = ProtectedStore.LocalSourceScope.ALL) }
+            val freshPreselected = memoed.useStore {
+                preselected.mapNotNull { currentRecord(it.id) }
+            }
+            if (!foreground) return@perform
+            activeSheetDialog?.dismiss()
+            activeSheetDialog = MemoedSheets.showCreatePlan(
+                context = this,
+                palette = palette,
+                initialRecords = page.records,
+                initialCursor = page.next,
+                preselectedRecords = freshPreselected,
+                loadMore = ::loadNextPlanCandidatePage,
+            ) { title, goal, chosen ->
+                perform(R.string.prepare_failed) {
+                    val createdId = memoed.useStore { createPlan(title = title, goal = goal, records = chosen) }
+                    refreshPreparations()
+                    cachedPlans.firstOrNull { it.id == createdId }?.let { plan ->
+                        closeOriginalDetail(restoreFocus = false)
+                        selectedTab = AppTab.PREPARATION
+                        openPlanId = plan.id
+                        planDetailView.show(plan)
+                        renderChrome()
+                    }
+                    captureTab.showStatus(R.string.plan_created)
                 }
-            } catch (failure: Exception) {
-                val current = refuseOriginal(record.id, epoch, failure) ?: return@perform
-                if (canShowOriginal(current)) memory.showLatestUnavailable()
             }
         }
     }
 
-    private fun openSearchOriginal(evidence: AppServices.Evidence) {
-        perform(R.string.original_unavailable) {
-            val epoch = feedRequests.current
-            memory.clearSearchOriginal(evidence.sourceId)
-            try {
-                val text = memoed.useStore { openOriginalText(evidence) }
-                if (canShowOriginal(epoch)) memory.showOriginal(evidence, text)
-            } catch (failure: Exception) {
-                val current = refuseOriginal(evidence.sourceId, epoch, failure) ?: return@perform
-                if (canShowOriginal(current)) memory.showStatus(R.string.original_unavailable)
+    private fun openEditPlanSheet(plan: AppServices.Plan) {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showEditPlan(this, palette, plan) { newTitle, newGoal ->
+            perform(R.string.prepare_failed) {
+                memoed.useStore { updatePlan(plan.id, newTitle, newGoal) }
+                refreshPreparations()
+                captureTab.showStatus(R.string.plan_updated)
             }
         }
     }
 
-    private suspend fun finishNoteWrite(write: Deferred<String>) {
-        noteWrite = write
-        try {
-            val searchable = try {
-                write.await()
-                true
-            } catch (_: AppServices.SavedSearchPending) {
-                false
+    private fun openAddMemoriesToPlanSheet(plan: AppServices.Plan) {
+        perform(R.string.prepare_failed) {
+            val page = memoed.useStore { feedPage(after = null, scope = ProtectedStore.LocalSourceScope.ALL) }
+            if (!foreground) return@perform
+            activeSheetDialog?.dismiss()
+            activeSheetDialog = MemoedSheets.showAddMemoriesToPlan(
+                context = this,
+                palette = palette,
+                plan = plan,
+                initialRecords = page.records,
+                initialCursor = page.next,
+                loadMore = ::loadNextPlanCandidatePage,
+            ) { chosen ->
+                perform(R.string.prepare_failed) {
+                    memoed.useStore { addRecordsToPlan(plan.id, chosen) }
+                    refreshPreparations()
+                    captureTab.showStatus(R.string.prepared_saved)
+                }
             }
-            refreshFeed()
-            hasSources = true
-            renderTab()
-            memory.noteSaved(searchable)
-        } finally {
-            noteWrite = null
         }
+    }
+
+    private fun openAddRecordToPlanSheet(record: AppServices.LatestRecord) {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showAddRecordToPlan(
+            context = this,
+            palette = palette,
+            record = record,
+            plans = cachedPlans,
+            onTogglePlan = { plan, currentlyInPlan ->
+                perform(R.string.prepare_failed) {
+                    memoed.useStore {
+                        if (currentlyInPlan) {
+                            removeRecordFromPlan(plan.id, record.id)
+                        } else {
+                            val fresh = currentRecord(record.id) ?: record
+                            addRecordsToPlan(plan.id, listOf(fresh))
+                        }
+                    }
+                    refreshPreparations()
+                    captureTab.showStatus(if (currentlyInPlan) R.string.plan_memory_removed else R.string.prepared_saved)
+                }
+            },
+            onAddToLoosePrepared = {
+                perform(R.string.prepare_failed) {
+                    memoed.useStore {
+                        val fresh = currentRecord(record.id) ?: record
+                        prepareRecord(fresh)
+                    }
+                    refreshPreparations()
+                    captureTab.showStatus(R.string.prepared_saved)
+                }
+            },
+            onCreateNewPlanWithRecord = {
+                openCreatePlanSheet(preselected = listOf(record))
+            },
+        )
+    }
+
+    private fun openAddEvidenceToPlanSheet(evidence: AppServices.Evidence) {
+        perform(R.string.prepare_failed) {
+            val rec = memoed.useStore { currentRecord(evidence.sourceId) }
+            if (!foreground) return@perform
+            if (rec != null) {
+                openAddRecordToPlanSheet(rec)
+            } else {
+                memoed.useStore { prepare(evidence) }
+                refreshPreparations()
+                captureTab.showStatus(R.string.prepared_saved)
+            }
+        }
+    }
+
+    private fun removeRecordFromPlan(plan: AppServices.Plan, record: AppServices.LatestRecord) {
+        perform(R.string.prepare_failed) {
+            memoed.useStore { removeRecordFromPlan(plan.id, record.id) }
+            refreshPreparations()
+            captureTab.showStatus(R.string.plan_memory_removed)
+        }
+    }
+
+    private fun acknowledgePlanRecord(plan: AppServices.Plan, record: AppServices.LatestRecord) {
+        perform(R.string.prepare_failed) {
+            memoed.useStore { acknowledgePlanRecord(plan.id, record) }
+            refreshPreparations()
+            captureTab.showStatus(R.string.plan_updated_item)
+        }
+    }
+
+    private fun pruneUnavailablePlanRecords(plan: AppServices.Plan) {
+        perform(R.string.prepare_failed) {
+            memoed.useStore { pruneUnavailablePlanRecords(plan.id) }
+            refreshPreparations()
+        }
+    }
+
+    private fun confirmDeletePlan(plan: AppServices.Plan) {
+        MemoedSheets.showDeletePlanConfirm(this, plan) {
+            perform(R.string.prepare_failed) {
+                memoed.useStore { deletePlan(plan.id) }
+                closePlanDetail()
+                refreshPreparations()
+                captureTab.showStatus(R.string.plan_deleted)
+            }
+        }
+    }
+
+    private fun closePlanDetail() {
+        openPlanId = null
+        planDetailView.close()
+        renderChrome()
+    }
+
+    private fun openCorrectionForRecord(record: AppServices.LatestRecord) {
+        val excerpt = record.originalBody ?: record.preview.orEmpty()
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showCorrection(this, palette, excerpt, record.correctionBody) { body ->
+            perform(R.string.correction_failed) {
+                val searchable = try {
+                    memoed.correctRecord(record, body)
+                    true
+                } catch (_: AppServices.SavedSearchPending) {
+                    false
+                }
+                refreshAllData()
+                // Refresh currently open Original detail with untouched original + new correction!
+                if (originalOpen) {
+                    val fresh = memoed.useStore { currentRecord(record.id) }
+                    if (fresh != null) {
+                        val media = fresh.media
+                        if (media == null) {
+                            val verifiedText = memoed.readFeedTextOriginal(fresh)
+                            if (foreground) originalDetailView.showTextOriginal(fresh, verifiedText, largerReadingText)
+                        } else {
+                            val reader = memoed.useStore { openMedia(media, JSONObject(fresh.version)) }
+                            if (foreground) {
+                                originalDetailView.showMediaOriginal(fresh, media.kind, reader, largerReadingText)
+                            } else {
+                                reader.close()
+                            }
+                        }
+                    } else {
+                        closeOriginalDetail(restoreFocus = false)
+                    }
+                }
+                captureTab.showStatus(if (searchable) R.string.correction_saved else R.string.note_saved_search_pending)
+            }
+        }
+    }
+
+    private fun openCorrectionForEvidence(evidence: AppServices.Evidence) {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showCorrection(this, palette, evidence.excerpt) { body ->
+            perform(R.string.correction_failed) {
+                val searchable = try {
+                    memoed.correct(evidence, body)
+                    true
+                } catch (_: AppServices.SavedSearchPending) {
+                    false
+                }
+                captureTab.clearSearch()
+                refreshAllData()
+                captureTab.showStatus(if (searchable) R.string.correction_saved else R.string.note_saved_search_pending)
+            }
+        }
+    }
+
+    // ---------- Settings & Purpose Consent ----------
+
+    private fun openSettingsSheet() {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = MemoedSheets.showSettings(
+            context = this,
+            palette = palette,
+            largerReading = largerReadingText,
+            purposes = cachedPurposes,
+            onToggleLargerReading = { enabled ->
+                largerReadingText = enabled
+                getPreferences(MODE_PRIVATE).edit().putBoolean(LARGER_READING_TEXT, enabled).apply()
+                applyLargerReadingText(enabled)
+            },
+            onUpdatePurpose = { purpose, allowed ->
+                screenScope.launch {
+                    try {
+                        cachedPurposes = memoed.useStore { setPurposeConsent(purpose, allowed) }
+                        captureTab.showStatus(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        captureTab.showStatus(R.string.question_failed)
+                    }
+                }
+            },
+            onOpenAppSettings = ::openAppSystemSettings,
+        )
+    }
+
+    private fun applyLargerReadingText(enabled: Boolean) {
+        captureTab.setLargerReading(enabled)
+        memoryFeed.setLargerReading(enabled)
+        preparationView.setLargerReading(enabled)
+        planDetailView.setLargerReading(enabled)
+    }
+
+    private fun openAppSystemSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+        runCatching { startActivity(intent) }
+    }
+
+    // ---------- Lifecycle ----------
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(SELECTED_TAB, selectedTab.prefValue)
+        outState.putString(SEARCH_SCOPE, searchScope.name)
+        outState.putString(FEED_SCOPE, feedScope.name)
+        openPlanId?.let { outState.putString(OPEN_PLAN_ID, it) }
+        cameraOutput?.let { outState.putBundle(PENDING_CAMERA, it.state()) }
+        outState.putBoolean(PENDING_RECORD_RESUME, startOnResume)
+        outState.putBoolean(PENDING_VOICE_RESUME, voiceOnResume)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any =
+        ScreenState(noteDraft, noteWrite, mediaWrite, mediaFailureMessage, searchScope, feedScope, openPlanId)
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        reloadRefusedFeedIfActive()
+        maybeResumePendingMicAction()
+    }
+
+    private fun maybeResumePendingMicAction() {
+        if (!foreground || busy) return
+        if (startOnResume) {
+            startOnResume = false
+            startRecording()
+        } else if (voiceOnResume) {
+            voiceOnResume = false
+            startVoiceQuestion()
+        }
+    }
+
+    override fun onPause() {
+        foreground = false
+        restoreFeedFocus = null
+        stopRecording(interrupted = true)
+        interruptVoiceQuestion()
+        captureTab.stopQuestionAudio()
+        FeedMediaCache.invalidateAll()
+        closeOriginalDetail(restoreFocus = false)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) restoreFeedFocus?.invoke()
     }
 
     override fun onDestroy() {
+        activeSheetDialog?.dismiss()
+        activeSheetDialog = null
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        }
         if (isFinishing) cameraOutput?.let(memoed.cameraOutputs::release)
         screenScope.cancel()
         super.onDestroy()
     }
 
-    private fun renderTab() {
-        if (showingPreparation) {
-            stopRecording(interrupted = true)
-            interruptVoiceQuestion()
-            feedOriginal?.second?.dismiss()
-            memory.clearLatestOriginal()
-            memory.question.closeOriginal()
-        }
-        memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
-        preparation.visibility = if (showingPreparation) View.VISIBLE else View.GONE
-        heading.setText(when {
-            showingPreparation && preparation.hasItems == false -> R.string.preparation_empty
-            showingPreparation -> R.string.preparation_tab
-            hasSources == false -> R.string.memory_empty
-            else -> R.string.memory_tab
-        })
-        reloadRefusedFeedIfActive()
+    private fun setAllBusy(value: Boolean) {
+        busy = value
+        captureTab.setBusy(value)
+        memoryFeed.setBusy(value)
+        preparationView.setBusy(value)
+        planDetailView.setBusy(value)
+        originalDetailView.setBusy(value)
+        if (!value) maybeResumePendingMicAction()
     }
 
     private fun perform(failureMessage: Int, action: suspend () -> Unit) {
         if (busy || voiceCapture != null) return
-        busy = true
-        memory.setBusy(true)
+        setAllBusy(true)
         screenScope.launch {
             try {
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (failureMessage == R.string.question_failed) memory.question.status(failureMessage)
-                else memory.showStatus(failureMessage)
+                captureTab.showStatus(failureMessage)
             } finally {
-                busy = false
-                memory.setBusy(false)
+                setAllBusy(false)
             }
         }
     }
 
-    private fun RadioGroup.addTab(viewId: Int, label: Int) {
-        val tab = RadioButton(context).apply {
-            id = viewId
-            setText(label)
-            minHeight = dp(48)
-            gravity = Gravity.CENTER_VERTICAL
-            textSize = 16f
-            isSaveEnabled = false
-        }
-        addView(tab, RadioGroup.LayoutParams(0, WRAP_CONTENT, 1f))
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-
     private companion object {
-        const val SELECTED_PREPARATION = "selectedPreparation"
+        const val SELECTED_TAB = "selectedTab"
+        const val SEARCH_SCOPE = "searchScope"
+        const val FEED_SCOPE = "feedScope"
+        const val OPEN_PLAN_ID = "openPlanId"
+        const val LARGER_READING_TEXT = "memoed.largerReadingText"
         const val PICK_MEDIA = 101
         const val RECORD_AUDIO = 102
         const val VOICE_AUDIO = 103
         const val HOLD_VOICE_AUDIO = 104
         const val CAPTURE_CAMERA = 105
         const val PENDING_CAMERA = "pendingCamera"
+        const val PENDING_RECORD_RESUME = "pendingRecordResume"
+        const val PENDING_VOICE_RESUME = "pendingVoiceResume"
     }
 }

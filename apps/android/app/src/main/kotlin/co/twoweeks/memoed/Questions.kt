@@ -43,8 +43,21 @@ internal class Questions(
 
     data class LocalOriginal(val runId: String, val evidence: AppServices.Evidence)
 
-    data class Result(val kind: String, val id: String, val status: String, val artifact: String?,
-        val localOriginals: List<LocalOriginal> = emptyList())
+    data class Result(
+        val kind: String,
+        val id: String,
+        val status: String,
+        val artifact: String?,
+        val localOriginals: List<LocalOriginal> = emptyList(),
+        val inputText: String? = null,
+        val createdAtMs: Long = 0L,
+        val durationMs: Long? = null,
+        val generation: Long = 0L,
+    )
+
+    fun openVoiceAudio(result: Result): ByteArray? =
+        if (result.kind == "ptt_goal" && result.generation > 0L) store.openQuestionAudio(result.id, result.generation)
+        else null
 
     suspend fun text(input: String, locale: String,
         lookup: suspend (Long) -> List<AppServices.Evidence> = { emptyList() }): Result {
@@ -78,8 +91,9 @@ internal class Questions(
             "locale" to if (locale == "ko") "ko" else "en", "nowMs" to now, "deadlineMs" to now + 45_000,
             "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray())
         if (text != null) spec.put("inputText", text)
+        val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
         if (audio != null) {
-            val duration = ((audio.size - 44L) + 31L) / 32L
+            val duration = checkNotNull(durationMs)
             spec.put("media", json("contextRef" to id, "clockDomain" to "android-question-samples",
                 "acquisitionStartMs" to 0, "acquisitionEndMs" to duration, "frames" to JSONArray(),
                 "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
@@ -89,7 +103,13 @@ internal class Questions(
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
             journal.adapter(audio, consent.revision.takeIf { route != null }), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
-        result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(localOriginals = localOriginals)
+        result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(
+            localOriginals = localOriginals,
+            inputText = text,
+            createdAtMs = now,
+            durationMs = durationMs,
+            generation = generation,
+        )
     }
 
     suspend fun restore(): Result? = coroutineScope {
@@ -101,7 +121,15 @@ internal class Questions(
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, ""),
             journal.adapter(), this)
         runtime.restore(id)
-        result(spec.getString("kind"), checkNotNull(runtime.view()))
+        val inputText = spec.optString("inputText").takeIf(String::isNotBlank)
+        val createdAtMs = spec.optLong("nowMs", 0L)
+        val durationMs = spec.optJSONObject("media")?.optLong("acquisitionEndMs")?.takeIf { it > 0L }
+        result(spec.getString("kind"), checkNotNull(runtime.view())).copy(
+            inputText = inputText,
+            createdAtMs = createdAtMs,
+            durationMs = durationMs,
+            generation = generation,
+        )
     }
 
     private fun cloudAllowed(generation: Long, revision: Long): Boolean =
