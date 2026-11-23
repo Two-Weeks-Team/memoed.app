@@ -370,7 +370,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun putOriginal(sourceId: String,handle: String,bytes: ByteArray) = transaction { stage(sourceId,handle,bytes) }
 
     data class CapturedMedia internal constructor(val id: String, val generation: Long, val kind: String,
-        val time: Long, val bytes: Int, val digest: String)
+        val time: Long, val bytes: Int, val digest: String, val ownCapture: Boolean)
 
     private fun capturedMedia(row: JSONObject, manifest: JSONObject): CapturedMedia? {
         if (!manifest.has("captureKind")) return null
@@ -380,13 +380,16 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         requireStore(row.getString("sourceId") == id && kind in setOf("audio", "photo", "video") &&
             size in 1..MaxCaptureBytes, "RECORD_BINDING_FAILED")
         return CapturedMedia(id, row.getLong("generation"), kind, manifest.getLong("captureTime"),
-            size, manifest.getString("sha256"))
+            size, manifest.getString("sha256"), manifest.optBoolean("ownCapture"))
     }
 
     fun stageCapturedMedia(id: String, kind: String, time: Long, write: (OutputStream) -> Unit): CapturedMedia =
-        transaction { stageCapturedMediaLocked(id, kind, time, write) }
+        stageCapturedMedia(id, kind, time, false, write)
 
-    private fun stageCapturedMediaLocked(id: String, kind: String, time: Long, write: (OutputStream) -> Unit): CapturedMedia {
+    fun stageCapturedMedia(id: String, kind: String, time: Long, ownCapture: Boolean, write: (OutputStream) -> Unit): CapturedMedia =
+        transaction { stageCapturedMediaLocked(id, kind, time, ownCapture, write) }
+
+    private fun stageCapturedMediaLocked(id: String, kind: String, time: Long, ownCapture: Boolean = false, write: (OutputStream) -> Unit): CapturedMedia {
         opaque(id)
         requireStore(ready && id.length <= 240 && kind in setOf("audio", "photo", "video") && time >= 0 &&
             tombstoneLocked(id) == null && sourceLocked(id) == null && stored("media", id) == null, "INVALID_CAPTURE")
@@ -426,8 +429,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if (used > 0) flushChunk()
             val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             put("media", id, id, 1, canonical(obj("sha256" to sha, "bytes" to size,
-                "captureKind" to kind, "captureTime" to time)).encodeToByteArray())
-            return CapturedMedia(id, generationLocked(), kind, time, size, sha)
+                "captureKind" to kind, "captureTime" to time).apply {
+                if (ownCapture) put("ownCapture", true)
+            }).encodeToByteArray())
+            return CapturedMedia(id, generationLocked(), kind, time, size, sha, ownCapture)
         } finally { buffer.fill(0) }
     }
 

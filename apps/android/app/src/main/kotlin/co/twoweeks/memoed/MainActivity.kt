@@ -38,12 +38,19 @@ class MainActivity : Activity() {
     private var busy = false
     private var noteWrite: Deferred<String>? = null
     private var mediaWrite: Deferred<MediaWriteResult>? = null
+    private var mediaFailureMessage = R.string.media_import_failed
+    private var cameraOutput: CameraOutput? = null
     private var activeRecording: RecordingSession? = null
     private var foreground = false
     private var startOnResume = false
     private var voiceOnResume = false
     private var voiceCapture: VoiceQuestionSession? = null
-    private data class ScreenState(val draft: MemoryView.Draft, val write: Deferred<String>?, val media: Deferred<MediaWriteResult>?)
+    private data class ScreenState(
+        val draft: MemoryView.Draft,
+        val write: Deferred<String>?,
+        val media: Deferred<MediaWriteResult>?,
+        val mediaFailureMessage: Int,
+    )
     private val memoed get() = application as MemoedApplication
 
     @Suppress("DEPRECATION")
@@ -52,6 +59,7 @@ class MainActivity : Activity() {
         val navigation = getPreferences(MODE_PRIVATE)
         val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
         val retained = lastNonConfigurationInstance as? ScreenState
+        cameraOutput = memoed.cameraOutputs.restoreAndPrune(savedInstanceState?.getBundle(PENDING_CAMERA))
 
         heading = TextView(this).apply {
             id = R.id.screen_heading
@@ -63,6 +71,7 @@ class MainActivity : Activity() {
         memory = MemoryView(
             context = this,
             pickMedia = ::pickMedia,
+            captureMedia = ::captureMedia,
             toggleRecording = ::toggleRecording,
             question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion,
                 ::setPurposeConsent, ::openQuestionOriginal, ::startVoiceHold, ::finishVoiceHold),
@@ -192,11 +201,18 @@ class MainActivity : Activity() {
                 recoveryStatus?.let(memory::showStatus)
             }
         }
-        retained?.media?.let(::observeMediaWrite)
+        retained?.media?.let { observeMediaWrite(it, retained.mediaFailureMessage) }
+        if (cameraOutput != null) memory.setMediaWriting(true)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        cameraOutput?.let { outState.putBundle(PENDING_CAMERA, it.state()) }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onRetainNonConfigurationInstance(): Any = ScreenState(memory.draft(), noteWrite, mediaWrite)
+    override fun onRetainNonConfigurationInstance(): Any =
+        ScreenState(memory.draft(), noteWrite, mediaWrite, mediaFailureMessage)
 
     override fun onResume() {
         super.onResume()
@@ -230,9 +246,43 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun captureMedia(kind: MediaKind) {
+        if (busy || mediaWrite != null || cameraOutput != null) return
+        try {
+            val output = memoed.cameraOutputs.create(kind)
+            cameraOutput = output
+            memory.setMediaWriting(true)
+            startActivityForResult(memoed.cameraIntent(output.intent(this)), CAPTURE_CAMERA)
+        } catch (_: Exception) {
+            val output = cameraOutput
+            cameraOutput = null
+            output?.let(memoed.cameraOutputs::release)
+            memory.setMediaWriting(false)
+            pickMedia()
+        }
+    }
+
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CAPTURE_CAMERA) {
+            val output = cameraOutput
+            cameraOutput = null
+            when {
+                resultCode != RESULT_OK -> {
+                    output?.let(memoed.cameraOutputs::release)
+                    memory.setMediaWriting(false)
+                    memory.showStatus(R.string.media_picker_cancelled)
+                }
+                output == null -> {
+                    memory.setMediaWriting(false)
+                    memory.showStatus(R.string.camera_save_failed)
+                }
+                else -> observeMediaWrite(memoed.saveCameraOutput(output), R.string.camera_save_failed)
+            }
+            return
+        }
         if (requestCode != PICK_MEDIA) return
         if (resultCode != RESULT_OK) {
             memory.showStatus(R.string.media_picker_cancelled)
@@ -389,8 +439,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun observeMediaWrite(write: Deferred<MediaWriteResult>) {
+    private fun observeMediaWrite(write: Deferred<MediaWriteResult>, failureMessage: Int = R.string.media_import_failed) {
         mediaWrite = write
+        mediaFailureMessage = failureMessage
         memory.setMediaWriting(true)
         screenScope.launch {
             try {
@@ -405,7 +456,7 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                memory.showStatus(R.string.media_import_failed)
+                memory.showStatus(failureMessage)
             } finally {
                 activeRecording = null
                 mediaWrite = null
@@ -469,6 +520,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) cameraOutput?.let(memoed.cameraOutputs::release)
         screenScope.cancel()
         super.onDestroy()
     }
@@ -530,5 +582,7 @@ class MainActivity : Activity() {
         const val RECORD_AUDIO = 102
         const val VOICE_AUDIO = 103
         const val HOLD_VOICE_AUDIO = 104
+        const val CAPTURE_CAMERA = 105
+        const val PENDING_CAMERA = "pendingCamera"
     }
 }

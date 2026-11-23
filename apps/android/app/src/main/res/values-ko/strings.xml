@@ -32,6 +32,9 @@
     <string name="correction_failed">정정을 저장하지 못했어요.</string>
     <string name="correction_saved">정정을 저장했어요.</string>
     <string name="pick_media">사진 또는 영상 선택</string>
+    <string name="capture_photo">사진 촬영</string>
+    <string name="capture_video">영상 촬영</string>
+    <string name="camera_save_failed">촬영한 미디어를 저장하지 못했어요. 다시 촬영하거나 사진 또는 영상을 선택해 주세요.</string>
     <string name="record_media">음성 녹음</string>
     <string name="stop_recording">녹음 중지</string>
     <string name="recording_timer_format">녹음 중 · %s</string>

@@ -47,3 +47,11 @@
 - 같은 AVD에서 강제 종료 전후 서로 다른 앱 프로세스가 같은 합성 최신 메모를 열고 닫으면 원문을 제거함을 확인했다. 보호 Store 기존 원본 집중 회귀는 `OK (4 tests)`였다.
 - Strict Debug·Release·AndroidTest 빌드와 JVM 3/3 완료. 두 제품 APK 검사 모두 `"pass": true`; 병합 매니페스트 검사 완료. 첫 컴파일 실패는 `Unresolved reference 'openLatest'.`였고, 첫 전체 실행에 `Timed out waiting for memory_result`가 있었다. 메모 저장 완료 안내를 최신 기록 갱신 뒤로 옮겨, 안내 직후 검색이 무시되는 경합을 없앴다.
 - 이 후속의 음성 버튼은 진입점 노출을 확인했다. 새 마이크 센서 입력, 실제 picker 조작, 수동 시각 검사, TalkBack, Fold8, 운영 네트워크, OS 백업·복원은 이 후보에서 검증하지 않았다. 카메라, 통합 피드, 범위 필터, 이름 있는 준비 계획은 별도 후속이다.
+
+## #142 Android 후속 2 — 시스템 카메라
+
+기억 첫 화면에서 **사진 촬영**과 **영상 촬영**을 누르면 시스템 카메라를 연다. 카메라가 없거나 열리지 않으면 기존 보관함 선택기로 이어진다. 촬영 취소는 저장하지 않으며, 결과 파일이 비어 있거나 저장할 수 없으면 오류를 표시하고 보관함을 계속 제공한다. 정상 촬영은 보호 Store에 원본을 저장하고 최신 기록에서 다시 열 수 있다. 새 런타임 권한은 없다.
+
+합성 수용 시험 `CameraNavigationTest`는 별도 UID의 테스트 카메라가 사진에는 쓰기만, 영상에는 `openFileDescriptor(uri, "rw")`를 사용할 수 있는지 확인한다. 각 요청의 새 빈 파일에만 접근을 부여하고, 반환·취소·실패 후 회수한다. 촬영 성공·취소·미지원 대체·빈 출력 처리 뒤 임시 파일이 없는지 확인한다. 사진과 영상은 최신 카드에서 열고, 프로세스를 강제 종료한 뒤 별도 계측 `CameraProcessReadbackTest`에서 보호 원본의 크기·SHA-256·전체 바이트를 재확인한다.
+
+프로세스 중단 회귀는 일반 제품 APK와 별도로 `-I "$PWD/apps/android/camera-lifecycle.init.gradle"`을 붙여 Debug 및 AndroidTest APK를 빌드한다(출력: `apps/android/app/build/camera-lifecycle/outputs/apk/`). 이 시험 빌드는 카메라 인텐트의 수신자만 지정한다. 일회용 AVD에 두 APK를 설치한 뒤 `python3 apps/android/test_camera_lifecycle.py --serial emulator-PORT --clear-fixtures`를 실행한다. Android가 저장한 요청을 복원하면 같은 파일로 완료하고, 복원할 요청이 없으면 첫 앱 실행에서 임시 파일을 즉시 지우며 아무 원본도 저장하지 않는다. 앱에서 저장 중인 출력도 정리 대상이 아니다. 시험은 두 Debug 패키지의 데이터를 지운다. API별 실행과 한계는 [M2-02 인계 기록](../../docs/execution/v5.5/reports/M2-02.md)에 있다. 통합 피드와 범위 필터는 이 후속에 포함되지 않는다.

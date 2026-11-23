@@ -19,6 +19,7 @@ import java.util.Date
 internal class MemoryView(
     context: Context,
     pickMedia: () -> Unit,
+    captureMedia: (MediaKind) -> Unit,
     toggleRecording: () -> Unit,
     private val openMedia: (AppServices.SavedMedia) -> Unit,
     save: (String, Boolean, UUID) -> Unit,
@@ -84,6 +85,16 @@ internal class MemoryView(
         setText(R.string.pick_media)
         setOnClickListener { pickMedia() }
     }
+    private val photoButton = Button(context).apply {
+        id = R.id.capture_photo
+        setText(R.string.capture_photo)
+        setOnClickListener { captureMedia(MediaKind.PHOTO) }
+    }
+    private val videoButton = Button(context).apply {
+        id = R.id.capture_video
+        setText(R.string.capture_video)
+        setOnClickListener { captureMedia(MediaKind.VIDEO) }
+    }
     private val recordButton = Button(context).apply {
         id = R.id.record_media
         setText(R.string.record_media)
@@ -133,7 +144,11 @@ internal class MemoryView(
         orientation = VERTICAL
         val inset = (24 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, inset)
-        listOf(note, reference, saveButton, recordButton, pickButton, timer, query, searchButton,
+        val camera = LinearLayout(context).apply {
+            addView(photoButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(videoButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+        listOf(note, reference, saveButton, recordButton, camera, pickButton, timer, query, searchButton,
             status, latest, question, mediaList, mediaOriginal, results, original).forEach(::addView)
     }
 
@@ -171,6 +186,8 @@ internal class MemoryView(
 
     private fun updateCaptureControls() {
         pickButton.isEnabled = !busy && !mediaWriting
+        photoButton.isEnabled = pickButton.isEnabled
+        videoButton.isEnabled = pickButton.isEnabled
         recordButton.isEnabled = recording || (!busy && !mediaWriting)
     }
 

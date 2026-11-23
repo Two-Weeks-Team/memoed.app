@@ -57,6 +57,11 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
+    constraints {
+        implementation("androidx.annotation:annotation:1.8.1")
+        implementation("androidx.collection:collection:1.1.0")
+    }
     implementation("co.twoweeks.memoed:protected-store:1.0.0")
     implementation("co.twoweeks.memoed:firebase-port:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
