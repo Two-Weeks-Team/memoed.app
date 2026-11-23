@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memoed — Workspace</title>
+    <meta
+      name="description"
+      content="Memoed browser-local workspace: capture voice, photos, notes, and saved reading locally, browse chronological memories, inspect originals, and prepare with real consequences."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/workspace/workspace.css" />
+  </head>
+  <body class="workspace-body">
+    <a class="skip-link" href="#ws-main">Skip to workspace</a>
+
+    <!-- Mobile Sticky Top Bar -->
+    <header class="ws-mobile-header" aria-label="Memoed workspace header">
+      <a class="brand-lockup" href="/" aria-label="Back to Memoed landing">
+        <span class="brand-mark-box is-ink" data-brand-mark></span>
+        <span class="brand-wordmark">Memoed</span>
+      </a>
+      <div class="ws-mobile-header-actions">
+        <a class="ws-mobile-overview-link" href="/">Overview</a>
+        <details class="ws-options-menu" id="mobile-options-menu">
+          <summary class="ws-options-trigger" aria-label="Workspace options" data-testid="mobile-options-trigger">
+            <span data-ico="more"></span>
+          </summary>
+          <div class="ws-options-popover">
+            <div class="ws-options-note" id="mobile-storage-note">Stored locally in this browser · no sync</div>
+            <button
+              type="button"
+              class="ws-options-item"
+              id="mobile-empty-toggle"
+              data-testid="mobile-empty-toggle"
+            >
+              Start blank workspace
+            </button>
+            <button type="button" class="ws-options-item" id="mobile-reset-sample-btn">
+              Reset Gangneung sample
+            </button>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <div class="ws-shell" id="ws-shell">
+      <!-- Desktop Left Navigation Rail -->
+      <aside class="ws-nav-rail" aria-label="Workspace navigation">
+        <div class="ws-nav-brand">
+          <a class="brand-lockup" href="/" aria-label="Memoed landing">
+            <span class="brand-mark-box is-ink" data-brand-mark></span>
+            <span class="brand-wordmark">Memoed</span>
+          </a>
+        </div>
+
+        <nav class="ws-nav-list" aria-label="Sections">
+          <button
+            type="button"
+            class="ws-nav-btn"
+            data-nav-view="capture"
+            aria-current="page"
+            data-testid="nav-capture"
+          >
+            <span class="ws-nav-btn-left">
+              <span data-ico="plus"></span>
+              <span>Capture</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="ws-nav-btn"
+            data-nav-view="memories"
+            data-testid="nav-memories"
+          >
+            <span class="ws-nav-btn-left">
+              <span data-ico="layers"></span>
+              <span>Memories</span>
+            </span>
+            <span class="ws-nav-count tnum" id="nav-memories-count"></span>
+          </button>
+
+          <button
+            type="button"
+            class="ws-nav-btn"
+            data-nav-view="preparation"
+            data-testid="nav-preparation"
+          >
+            <span class="ws-nav-btn-left">
+              <span data-ico="bookmark"></span>
+              <span>Preparation</span>
+            </span>
+            <span class="ws-nav-count tnum" id="nav-prep-count"></span>
+          </button>
+        </nav>
+
+        <div class="ws-nav-foot">
+          <details class="ws-rail-options" id="desktop-options-menu">
+            <summary class="ws-foot-link" data-testid="desktop-options-trigger">
+              <span data-ico="more"></span>
+              <span>Workspace options</span>
+            </summary>
+            <div class="ws-rail-options-body">
+              <div class="ws-local-tag">
+                <span class="ws-local-dot" aria-hidden="true"></span>
+                <span id="desktop-storage-note">Stored locally · no sync</span>
+              </div>
+
+              <button
+                type="button"
+                class="ws-foot-link"
+                id="desktop-empty-toggle"
+                data-testid="toggle-empty-state"
+              >
+                <span data-ico="doc"></span>
+                <span id="desktop-empty-label">Start blank workspace</span>
+              </button>
+
+              <button type="button" class="ws-foot-link" id="reset-sample-btn" data-testid="reset-sample">
+                <span data-ico="rotate"></span>
+                <span>Reset Gangneung sample</span>
+              </button>
+            </div>
+          </details>
+
+          <a class="ws-foot-link" href="/" data-testid="link-public-landing">
+            <span data-ico="arrowLeft"></span>
+            <span>Public overview</span>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Center Workspace Canvas -->
+      <main class="ws-main" id="ws-main" tabindex="-1">
+        <div class="ws-main-inner" id="ws-canvas" data-testid="ws-canvas"></div>
+      </main>
+
+      <!-- Desktop Right Original Source Rail / Mobile Slide-Over Sheet -->
+      <aside
+        class="ws-source-rail"
+        id="ws-source-rail"
+        aria-label="Original source viewer"
+        data-testid="source-rail"
+      >
+        <div class="rail-header">
+          <button
+            type="button"
+            class="rail-back-btn"
+            id="rail-back-btn"
+            data-testid="rail-back-btn"
+          >
+            <span data-ico="arrowLeft"></span>
+            <span>Back</span>
+          </button>
+          <h2 class="rail-header-title" id="rail-header-title">Original source</h2>
+          <button
+            type="button"
+            class="rail-close-btn"
+            id="rail-close-btn"
+            aria-label="Close original source rail"
+            data-testid="rail-close-btn"
+          >
+            <span data-ico="close"></span>
+          </button>
+        </div>
+
+        <div class="rail-content" id="rail-content" data-testid="rail-content"></div>
+      </aside>
+    </div>
+
+    <!-- Mobile Fixed Bottom Navigation -->
+    <nav class="ws-mobile-nav" aria-label="Workspace sections">
+      <button
+        type="button"
+        class="ws-mobile-tab"
+        data-nav-view="capture"
+        aria-current="page"
+        data-testid="mobile-nav-capture"
+      >
+        <span data-ico="plus"></span>
+        <span>Capture</span>
+      </button>
+      <button
+        type="button"
+        class="ws-mobile-tab"
+        data-nav-view="memories"
+        data-testid="mobile-nav-memories"
+      >
+        <span data-ico="layers"></span>
+        <span>Memories</span>
+      </button>
+      <button
+        type="button"
+        class="ws-mobile-tab"
+        data-nav-view="preparation"
+        data-testid="mobile-nav-preparation"
+      >
+        <span data-ico="bookmark"></span>
+        <span>Preparation</span>
+        <span class="ws-mobile-dot" id="mobile-prep-dot" hidden></span>
+      </button>
+    </nav>
+
+    <!-- Modal Region (Share Summary / Delete Confirmation) -->
+    <div class="modal-backdrop" id="modal-root" hidden></div>
+
+    <!-- Polite Toast Region -->
+    <div class="toast-region" aria-live="polite" aria-atomic="true">
+      <div class="toast" id="toast" hidden data-testid="toast">
+        <span id="toast-text"></span>
+        <button type="button" class="toast-action" id="toast-action" hidden></button>
+      </div>
+    </div>
+
+    <script type="module" src="/workspace/workspace.js"></script>
+  </body>
+</html>

@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memoed — Say it once. Find it later.</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/landing.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <!-- Top Navigation -->
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#hero" aria-label="Memoed home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 100 100" fill="currentColor">
+              <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+              <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+              <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+            </svg>
+          </span>
+          <span>Memoed</span>
+        </a>
+
+        <nav class="chapter-nav" aria-label="Page chapters">
+          <a href="#capture">Capture</a>
+          <a href="#memory">Memory</a>
+          <a href="#preparation">Preparation</a>
+        </nav>
+
+        <a class="header-cta" href="/workspace/?view=capture" data-testid="header-workspace-cta">
+          Open workspace →
+        </a>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- =================================================================
+           CHAPTER 1 — UNIFIED HERO: Full-bleed coastal photograph with live voice-synced typography
+           ================================================================= -->
+      <section class="ch-hero" id="hero" aria-labelledby="hero-title">
+        <audio
+          id="vm-audio"
+          preload="none"
+          data-audio-src="/assets/audio/gangmun-voice.wav"
+          data-cues-src="/assets/audio/gangmun-cues.json"
+        ></audio>
+
+        <div class="hero-wrap">
+          <div
+            class="hero-canvas"
+            id="vm-stage"
+            data-state="looping"
+            data-phase="listening"
+            data-testid="motion-stage"
+          >
+            <!-- Editorial coastal speaker backdrop (face & phone hand stay unobstructed on right) -->
+            <div class="hero-media">
+              <img
+                class="hero-img"
+                src="/assets/images/voice-coast.webp"
+                alt="Woman speaking a brief voice memo beside an open coastal café window"
+              />
+              <div class="hero-scrim" aria-hidden="true"></div>
+
+              <!-- Live voice progress underline synced across the photo edge -->
+              <div class="photo-live-bar" aria-hidden="true">
+                <span class="photo-live-fill" id="vm-photo-fill"></span>
+              </div>
+            </div>
+
+            <!-- Live Typography & Interactive Voice Performance right on the hero canvas -->
+            <div class="hero-content">
+              <div class="hero-top-copy">
+                <h1 class="hero-title" id="hero-title">
+                  Say it once.<br />
+                  <em>Find it later.</em>
+                </h1>
+                <p class="hero-intro">Keep voice notes, photos, and highlights with their sources.</p>
+
+                <!-- Mutually clear, always-visible Sound & Motion controls -->
+                <div class="hero-controls" role="group" aria-label="Voice and motion controls">
+                  <button
+                    type="button"
+                    class="btn-voice"
+                    id="vm-play-btn"
+                    aria-pressed="false"
+                    data-testid="hero-play-voice"
+                  >
+                    <span class="btn-glyph" id="vm-play-icon" aria-hidden="true">▶</span>
+                    <span id="vm-play-label">Play demo</span>
+                    <span class="btn-time tnum" id="vm-play-time">0:04</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="btn-motion"
+                    id="vm-motion-toggle"
+                    aria-pressed="true"
+                    data-testid="hero-toggle-motion"
+                  >
+                    <span class="btn-glyph" id="vm-motion-icon" aria-hidden="true">❚❚</span>
+                    <span id="vm-motion-label">Pause</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="btn-icon"
+                    id="vm-motion-replay"
+                    aria-label="Replay motion"
+                    title="Replay motion"
+                    data-testid="hero-replay-motion"
+                  >
+                    ↻
+                  </button>
+
+                  <button
+                    type="button"
+                    class="btn-step"
+                    id="vm-motion-step"
+                    data-testid="hero-step-motion"
+                  >
+                    Step →
+                  </button>
+                </div>
+                <span class="sr-only" id="vm-status-note" aria-live="polite">
+                  Silent motion loop. Press Play demo to hear the recording.
+                </span>
+              </div>
+
+              <!-- Live Voice-to-Preparation Performance right inside the hero frame -->
+              <div class="live-stage" id="vm-live-stage">
+                <div class="wave-row">
+                  <div
+                    class="wave-track"
+                    id="vm-wave-track"
+                    role="slider"
+                    tabindex="0"
+                    aria-label="Voice memo timeline"
+                    aria-valuemin="0"
+                    aria-valuemax="3.76"
+                    aria-valuenow="0"
+                    data-testid="motion-waveform"
+                  >
+                    <div class="wave-bars" id="vm-wave-bars" aria-hidden="true"></div>
+                    <div class="wave-playhead" id="vm-playhead" aria-hidden="true"></div>
+                  </div>
+                  <span class="wave-clock tnum" id="vm-theater-clock">0:00 / 0:04</span>
+                </div>
+
+                <!-- Spoken original (intact) -->
+                <p class="spoken-line" id="vm-transcript" data-testid="motion-transcript"></p>
+
+                <!-- Clear air space for the flying word -->
+                <div class="flight-gap" aria-hidden="true"></div>
+
+                <!-- Derived Next Weekend arrival -->
+                <div
+                  class="prep-arrival"
+                  id="vm-prep-dock"
+                  data-landed="false"
+                  data-testid="motion-prep-dock"
+                >
+                  <span class="arrival-when">Next weekend</span>
+                  <p class="arrival-task">
+                    <span class="arrival-prefix">Pack a</span>
+                    <span
+                      class="arrival-word"
+                      id="vm-prep-notebook"
+                      data-testid="motion-prep-notebook"
+                    >notebook</span>
+                  </p>
+                </div>
+
+                <!-- Single flying typographic copy of "notebook" -->
+                <span
+                  class="fly-word"
+                  id="vm-fly-word"
+                  data-flying="false"
+                  aria-hidden="true"
+                  data-testid="motion-fly-word"
+                >notebook</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           CHAPTER 2 — CAPTURE & CHROME HIGHLIGHTER (Deep Forest-Ink Chapter)
+           Starts FRESH (empty side panel) and saves the EXACT dragged text!
+           ================================================================= -->
+      <section class="ch-capture reveal" id="capture" aria-labelledby="capture-title">
+        <div class="ch-inner">
+          <div class="capture-head">
+            <h2 class="ch-title is-light" id="capture-title">
+              Keep what you lived.<br />
+              <em>Clip what you read.</em>
+            </h2>
+
+            <div class="modality-tabs" role="tablist" aria-label="Capture modalities">
+              <button
+                type="button"
+                class="mod-tab"
+                role="tab"
+                aria-selected="true"
+                data-modality="chrome"
+                data-testid="mod-tab-chrome"
+              >
+                Chrome highlighter
+              </button>
+              <button
+                type="button"
+                class="mod-tab"
+                role="tab"
+                aria-selected="false"
+                data-modality="voice"
+                data-testid="mod-tab-voice"
+              >
+                Voice
+              </button>
+              <button
+                type="button"
+                class="mod-tab"
+                role="tab"
+                aria-selected="false"
+                data-modality="photo"
+                data-testid="mod-tab-photo"
+              >
+                Photo
+              </button>
+              <button
+                type="button"
+                class="mod-tab"
+                role="tab"
+                aria-selected="false"
+                data-modality="note"
+                data-testid="mod-tab-note"
+              >
+                Note
+              </button>
+            </div>
+          </div>
+
+          <!-- Chrome Highlighter: Drag ANY text (or tap a sentence on touch/keyboard) -> Save -> Appears in fresh side panel -->
+          <div class="chrome-demo" id="cap-panel-chrome" data-testid="chrome-highlighter-demo">
+            <div class="browser-sheet">
+              <div class="browser-bar">
+                <span class="browser-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="browser-url">tidewalk.example/gyeongpo-sunrise</span>
+              </div>
+
+              <div class="article-hero-img">
+                <img
+                  src="/media/web/sunrise.jpg"
+                  alt="Sunrise over wide East Sea shoreline and breakwater"
+                />
+              </div>
+
+              <div class="article-body" id="chrome-article-body">
+                <h3 class="article-title">Gyeongpo sunrise without the crowd</h3>
+
+                <p class="article-p" data-para="¶1">
+                  Most first-time visitors to Gangneung head straight for the central boardwalk in
+                  front of the pine forest, arriving ten minutes before sunrise.
+                </p>
+
+                <p class="article-p" data-para="¶2">
+                  In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach; the sky begins
+                  to shift from slate to pale apricot about thirty minutes earlier, and
+                  <span
+                    class="tap-sentence is-selected"
+                    role="button"
+                    tabindex="0"
+                    aria-pressed="true"
+                    data-sentence="s1"
+                    data-para="¶2"
+                    data-testid="clip-sentence-s1"
+                  >the breakwater at the north end stays quieter than the pine-grove boardwalk.</span>
+                </p>
+
+                <p class="article-p" data-para="¶3">
+                  By 6:25 a.m. the sea breeze off the breakwater feels sharper than the town
+                  forecast.
+                  <span
+                    class="tap-sentence"
+                    role="button"
+                    tabindex="0"
+                    aria-pressed="false"
+                    data-sentence="s2"
+                    data-para="¶3"
+                    data-testid="clip-sentence-s2"
+                  >The north public lot is the closest place to park, and a five-minute walk brings you straight onto the wet sand.</span>
+                </p>
+
+                <div class="clip-toolbar">
+                  <button
+                    type="button"
+                    class="clip-save-btn"
+                    id="clip-save-btn"
+                    data-testid="clip-save-btn"
+                  >
+                    Save highlight
+                  </button>
+                  <span class="clip-selection-preview" id="clip-selection-preview" aria-live="polite">
+                    Drag any phrase, or tap a line to clip
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Fresh Right-Side Memoed Clipping Panel (starts empty!) -->
+            <aside
+              class="clip-panel"
+              id="clip-panel"
+              data-has-clips="false"
+              aria-label="Memoed clipping side panel"
+              data-testid="clip-panel"
+            >
+              <div class="clip-panel-head">
+                <div class="clip-brand">
+                  <span class="clip-mark" aria-hidden="true">m</span>
+                  <strong>Memoed</strong>
+                </div>
+                <span class="clip-count tnum" id="clip-count" data-testid="clip-count">0 saved</span>
+              </div>
+
+              <div class="clip-list" id="clip-list" aria-live="polite"></div>
+
+              <a class="clip-ws-link" href="/workspace/?view=memories&open=src-w-sunrise">
+                Open saved article →
+              </a>
+            </aside>
+          </div>
+
+          <!-- Other Capture Modalities -->
+          <div class="modality-stage" id="cap-panel-other" hidden data-testid="capture-other-panel"></div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           CHAPTER 3 — MEMORY & ASK: Focused Question -> Dramatic Evidence Reveal
+           ================================================================= -->
+      <section class="ch-memory reveal" id="memory" aria-labelledby="memory-title">
+        <div class="ch-inner">
+          <div class="memory-head">
+            <h2 class="ch-title" id="memory-title">
+              Ask your memory.<br />
+              <em>Not your bookmarks.</em>
+            </h2>
+          </div>
+
+          <form class="ask-bar" id="mem-ask-form" novalidate data-testid="memory-ask-form">
+            <label class="sr-only" for="mem-ask-input">Ask your Gangneung memories</label>
+            <input
+              type="search"
+              id="mem-ask-input"
+              class="ask-input"
+              value="Which beach did I actually visit last summer?"
+              placeholder="Ask a memory…"
+              autocomplete="off"
+              data-testid="memory-ask-input"
+            />
+            <button type="submit" class="ask-submit" data-testid="memory-ask-submit">Ask</button>
+          </form>
+
+          <div class="ask-presets" role="group" aria-label="Example questions">
+            <button
+              type="button"
+              class="preset-btn is-active"
+              data-q="visited"
+              data-testid="memory-q-visited"
+            >
+              Which beach did I actually visit?
+            </button>
+            <button
+              type="button"
+              class="preset-btn"
+              data-q="parking"
+              data-testid="memory-q-parking"
+            >
+              Was the lodging car park narrow?
+            </button>
+            <button
+              type="button"
+              class="preset-btn"
+              data-q="sunrise"
+              data-testid="memory-q-sunrise"
+            >
+              Where should I watch sunrise?
+            </button>
+          </div>
+
+          <!-- Grounded Contrast Stage (Gangmun confirmed visit vs Sokcho friend's photo) -->
+          <div class="answer-grid" id="mem-answer-grid" aria-live="polite" data-testid="memory-answer-grid"></div>
+
+          <!-- Inline Evidence Drawer -->
+          <section
+            class="evidence-drawer"
+            id="mem-evidence-drawer"
+            aria-live="polite"
+            hidden
+            data-testid="memory-evidence-drawer"
+          ></section>
+
+          <!-- Chronological Rail -->
+          <ol class="timeline-rail" id="mem-timeline" aria-label="Chronological records" data-testid="memory-timeline"></ol>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           CHAPTER 4 — PREPARATION: Full-bleed field-notes.webp + Dramatic Plan Shift on Choice
+           ================================================================= -->
+      <section class="ch-prep reveal" id="preparation" aria-labelledby="prep-title">
+        <div class="ch-inner">
+          <div class="prep-head">
+            <h2 class="ch-title" id="prep-title">
+              Your originals,<br />
+              <em>ready for Saturday.</em>
+            </h2>
+            <a class="prep-head-link" href="/workspace/?view=preparation">
+              Open Preparation →
+            </a>
+          </div>
+
+          <!-- Generous Full-Width Editorial Spread: field-notes.webp -->
+          <figure class="field-notes-spread">
+            <img
+              src="/assets/images/field-notes.webp"
+              alt="Hand packing a worn blue notebook into a canvas tote bag on a sunlit coastal table"
+            />
+          </figure>
+
+          <!-- Dramatic Theme-Shifting Live Decision Stage -->
+          <div
+            class="prep-decision-stage"
+            id="prep-decision-stage"
+            data-choice-tone="mine"
+            data-testid="prep-board"
+          >
+            <div class="decision-top">
+              <div class="decision-copy">
+                <span class="decision-slot">Saturday · 6:30 AM · Gyeongpo Beach</span>
+                <h3 class="decision-title" id="prep-live-decision" data-testid="prep-live-decision">
+                  Watch sunrise from Gyeongpo South End
+                </h3>
+                <p class="decision-why" id="prep-live-why">
+                  Your Oct 25 dawn note overrides the saved Tidewalk guide.
+                </p>
+              </div>
+
+              <div class="choice-group" role="radiogroup" aria-label="Choose Saturday sunrise spot">
+                <button
+                  type="button"
+                  class="choice-btn"
+                  role="radio"
+                  aria-checked="true"
+                  data-choice="mine"
+                  data-testid="prep-choice-mine"
+                >
+                  <strong>My Oct 25 dawn note</strong>
+                  <span>South end</span>
+                </button>
+                <button
+                  type="button"
+                  class="choice-btn"
+                  role="radio"
+                  aria-checked="false"
+                  data-choice="read"
+                  data-testid="prep-choice-read"
+                >
+                  <strong>Tidewalk guide</strong>
+                  <span>North breakwater</span>
+                </button>
+                <button
+                  type="button"
+                  class="choice-btn"
+                  role="radio"
+                  aria-checked="false"
+                  data-choice="recheck"
+                  data-testid="prep-choice-recheck"
+                >
+                  <strong>Decide on site</strong>
+                  <span>Keep both open</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Preserved Originals (always intact regardless of choice) -->
+            <div class="preserved-pair" aria-label="Preserved original sources">
+              <div class="preserved-item is-lived is-active-source" id="prep-src-voice">
+                <div class="preserved-top">
+                  <span>My dawn note · Oct 25</span>
+                  <a href="/workspace/?view=preparation&open=src-gp-voice2">Open original →</a>
+                </div>
+                <blockquote>
+                  “Came at dawn and the north breakwater was packed with photographers. The south end would be better next time.”
+                </blockquote>
+              </div>
+
+              <div class="preserved-item is-reading" id="prep-src-article">
+                <div class="preserved-top">
+                  <span>Tidewalk · Saved reading</span>
+                  <a href="/workspace/?view=preparation&open=src-w-sunrise">Open article →</a>
+                </div>
+                <blockquote>
+                  “In mid-November the sun rises around 7:00 a.m. at Gyeongpo Beach… the breakwater at the north end stays quieter than the pine-grove boardwalk.”
+                </blockquote>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Companion Plan Row -->
+          <div class="prep-companions">
+            <a class="companion-card" href="/workspace/?view=preparation&open=src-gm-photo">
+              <span class="comp-slot">Saturday · 10:30 AM</span>
+              <strong>Revisit Gangmun seaside café before 2:00 p.m.</strong>
+              <span class="comp-meta">Confirmed Aug 17 visit + Slow Coast queue note →</span>
+            </a>
+
+            <a class="companion-card" href="/workspace/?view=preparation&open=src-wk-voice2" data-testid="prep-companion-packing">
+              <span class="comp-slot">Packing · Before Nov 14</span>
+              <strong>Pack a windbreaker with an adjustable hood and thermos lid</strong>
+              <span class="comp-meta">Oct 27 note + packing checklist →</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           CHAPTER 5 — CLOSING WORKSPACE FINALE (Deep Obsidian)
+           ================================================================= -->
+      <section class="ch-close" aria-labelledby="close-title">
+        <div class="close-inner">
+          <h2 class="close-title" id="close-title">
+            Speak now.<br />
+            <em>Arrive ready.</em>
+          </h2>
+
+          <a
+            class="close-cta"
+            href="/workspace/?view=capture"
+            data-testid="closing-workspace-cta"
+          >
+            Open sample workspace →
+          </a>
+
+          <div class="platform-strip">
+            <span class="platform-fact">Local web workspace · iOS · Android · Chrome · Desktop</span>
+            <nav class="workspace-jumps" aria-label="Workspace views">
+              <a href="/workspace/?view=capture">Capture</a>
+              <a href="/workspace/?view=memories">Memories</a>
+              <a href="/workspace/?view=preparation">Preparation</a>
+            </nav>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/landing.js"></script>
+  </body>
+</html>
