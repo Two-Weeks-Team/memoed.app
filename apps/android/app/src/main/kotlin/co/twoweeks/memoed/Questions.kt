@@ -41,11 +41,15 @@ internal class Questions(
             })
     }
 
-    data class Result(val kind: String, val id: String, val status: String, val artifact: String?)
+    data class LocalOriginal(val runId: String, val evidence: AppServices.Evidence)
 
-    suspend fun text(input: String, locale: String): Result {
+    data class Result(val kind: String, val id: String, val status: String, val artifact: String?,
+        val localOriginals: List<LocalOriginal> = emptyList())
+
+    suspend fun text(input: String, locale: String,
+        lookup: suspend (Long) -> List<AppServices.Evidence> = { emptyList() }): Result {
         require(AppServices.validNote(input) && input.encodeToByteArray().size <= 4096) { "INVALID_QUESTION" }
-        return run("text_goal", locale, input, null)
+        return run("text_goal", locale, input, null, lookup)
     }
 
     suspend fun voice(audio: ByteArray, locale: String): Result {
@@ -54,10 +58,12 @@ internal class Questions(
         return run("ptt_goal", locale, null, audio)
     }
 
-    private suspend fun run(kind: String, locale: String, text: String?, audio: ByteArray?): Result = coroutineScope {
+    private suspend fun run(kind: String, locale: String, text: String?, audio: ByteArray?,
+        lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = coroutineScope {
         val id = UUID.randomUUID().toString()
         val generation = store.generation()
         val consent = store.purposeConsent()
+        val localOriginals = available { lookup?.invoke(generation).orEmpty() }.orEmpty().map { LocalOriginal(id, it) }
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
@@ -83,7 +89,7 @@ internal class Questions(
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
             journal.adapter(audio, consent.revision.takeIf { route != null }), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
-        result(kind, checkNotNull(runtime.run()))
+        result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(localOriginals = localOriginals)
     }
 
     suspend fun restore(): Result? = coroutineScope {

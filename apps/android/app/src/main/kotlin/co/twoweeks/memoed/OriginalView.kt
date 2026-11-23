@@ -14,27 +14,30 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-internal class OriginalView(context: Context, correct: (AppServices.Evidence, String) -> Unit) : LinearLayout(context) {
+internal class OriginalView(context: Context, correct: ((AppServices.Evidence, String) -> Unit)? = null,
+    quoteId: Int = R.id.memory_original) : LinearLayout(context) {
     private var evidence: AppServices.Evidence? = null
     private val quote = TextView(context).apply {
-        id = R.id.memory_original
+        id = quoteId
         textSize = 18f
         setTextIsSelectable(true)
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val correctButton = Button(context).apply {
-        id = R.id.correct_memory
-        setText(R.string.correct_memory)
-        setOnClickListener { evidence?.let(correction::show) }
+    private val correction = correct?.let { CorrectionView(context, it) }
+    private val correctButton = correction?.let { editor ->
+        Button(context).apply {
+            id = R.id.correct_memory
+            setText(R.string.correct_memory)
+            setOnClickListener { evidence?.let(editor::show) }
+        }
     }
-    private val correction = CorrectionView(context, correct)
 
     init {
         visibility = GONE
         orientation = VERTICAL
         addView(quote)
-        addView(correctButton)
-        addView(correction)
+        correctButton?.let(::addView)
+        correction?.let(::addView)
     }
 
     fun show(selection: AppServices.Evidence, text: String) {
@@ -47,13 +50,13 @@ internal class OriginalView(context: Context, correct: (AppServices.Evidence, St
     fun clear() {
         evidence = null
         quote.text = ""
-        correction.clear()
+        correction?.clear()
         visibility = GONE
     }
 
     fun setBusy(busy: Boolean) {
-        correctButton.isEnabled = !busy
-        correction.setBusy(busy)
+        correctButton?.isEnabled = !busy
+        correction?.setBusy(busy)
     }
 }
 

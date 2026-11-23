@@ -569,12 +569,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
     }
 
     fun testInFlightQuestionRevocationDropsLateSdkWork() = runBlocking {
+        val question = "Synthetic in-flight question"
+        val privateText = "Exclusive local note body"
         for ((phase, kind, beforeDispatch) in listOf(
             Triple("before measurement", "measure_input", true),
             Triple("after measurement", "measure_input", false),
             Triple("after generation", "invoke_sdk", false),
         )) {
             withStoreFixture { context ->
+                val localSourceId = AppServices.open(context).use { it.saveNote("$question. $privateText") }
                 ProtectedStore(context, AppServices.OWNER).use { store ->
                     store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
                     val consent = store.setPurposeConsent("cloudAi", true)
@@ -620,6 +623,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 resume.await()
                             }
                             val request = command.getJSONObject("request")
+                            assertEquals(0, request.getJSONArray("sourceVersions").length())
+                            assertFalse(request.toString().contains(localSourceId))
+                            assertFalse(request.getJSONObject("payload").toString().contains(privateText))
                             val event = JSONObject().put("effectId", command.getString("id"))
                             if (effectKind == "measure_input") {
                                 val profile = request.getJSONObject("modelProfile")
@@ -638,7 +644,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }
                     }
                     withTimeout(10_000) {
-                        val pending = async { questions.text("Synthetic in-flight question", "en") }
+                        val pending = async {
+                            questions.text(question, "en") { generation ->
+                                AppServices.open(context).use { it.questionOriginals(question, generation) }
+                            }
+                        }
                         val effect = entered.await()
                         store.setPurposeConsent("cloudAi", false)
                         resume.complete(Unit)
@@ -650,6 +660,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }
                         assertEquals(phase, expected, dispatched)
                         assertNull(phase, result.artifact)
+                        assertEquals(result.id, result.localOriginals.single().runId)
+                        assertEquals(localSourceId, result.localOriginals.single().evidence.sourceId)
                         val stored = store.questionJournal(result.id, store.generation()).loadOutcome(effect, kind)
                         assertEquals(phase, "effect_failed", JSONObject(checkNotNull(stored)).getString("type"))
                         assertNull(phase, questions.restore()?.artifact)

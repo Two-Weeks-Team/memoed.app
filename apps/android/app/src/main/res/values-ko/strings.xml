@@ -64,6 +64,9 @@
     <string name="question_voice_saved">음성 질문을 저장했어요. 이 기기에서는 분석할 수 없어요.</string>
     <string name="question_failed">변경 내용을 저장하지 못했어요. 다시 시도해 주세요.</string>
     <string name="question_purposes">데이터 권한</string>
+    <string name="question_local_results">로컬 검색 결과</string>
+    <string name="question_open_original">로컬 원본 %1$d 보기</string>
+    <string name="question_close_original">닫기</string>
     <string name="purpose_sync">동기화</string>
     <string name="purpose_ai">클라우드 AI</string>
     <string name="purpose_share">공유</string>

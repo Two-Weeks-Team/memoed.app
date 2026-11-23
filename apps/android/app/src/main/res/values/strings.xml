@@ -67,6 +67,9 @@
     <string name="question_voice_saved">Voice question saved. Analysis is unavailable on this device.</string>
     <string name="question_failed">Could not save this change. Try again.</string>
     <string name="question_purposes">Data permissions</string>
+    <string name="question_local_results">Local search results</string>
+    <string name="question_open_original">View local original %1$d</string>
+    <string name="question_close_original">Close</string>
     <string name="purpose_sync">Sync</string>
     <string name="purpose_ai">Cloud AI</string>
     <string name="purpose_share">Share</string>

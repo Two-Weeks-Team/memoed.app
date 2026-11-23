@@ -9,6 +9,16 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.TextView
+import co.twoweeks.memoed.store.ProtectedStore
+import example.memoed.MemoedCore
+import example.memoed.MemoedEngine
+import example.memoed.MemoedRuntime
+import example.memoed.MemoedSourceStorePorts
+import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import java.util.UUID
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 class FirstValueNavigationTest : InstrumentationTestCase() {
@@ -91,5 +101,135 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             }
             assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.accessibilityLiveRegion)
         }
+    }
+
+    fun testQuestionLocalMatchOpensOnlyTheVerifiedPassageAndCloses() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        val list = screen.view<ViewGroup>("question_local_results")
+        val status = screen.view<TextView>("question_status")
+        val original = screen.view<TextView>("question_original")
+        instrumentation.runOnMainSync {
+            assertTrue(list.isShown)
+            assertEquals(screen.getString(R.string.question_local_results), (list.getChildAt(0) as TextView).text.toString())
+            assertEquals(screen.getString(R.string.question_text_saved), status.text.toString())
+            assertFalse(original.isShown)
+        }
+        click(screen, "question_open_original")
+        await("exact verified passage") { original.isShown && original.text.toString() == token }
+        click(screen, "question_close_original")
+        await("return to local search results without a passage") {
+            !original.isShown && original.text.isEmpty() && list.isShown &&
+                status.text.toString() == screen.getString(R.string.question_text_saved)
+        }
+    }
+
+    fun testQuestionWithoutEvidenceReplacesPreviousLinks() {
+        val screen = launch()
+        ask(screen, seedQuestionSource(screen))
+        assertNotNull(screen.findViewById<View>(R.id.question_open_original))
+        ask(screen, "unmatched" + UUID.randomUUID().toString().replace("-", ""))
+        instrumentation.runOnMainSync {
+            assertNull(screen.findViewById<View>(R.id.question_open_original))
+            assertFalse(screen.view<View>("question_local_results").isShown)
+            assertEquals("", screen.view<TextView>("question_original").text.toString())
+        }
+    }
+
+    fun testQuestionLocalOriginalRefusesRevisionChangedAfterDisplay() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        runBlocking {
+            (screen.application as MemoedApplication).useStore {
+                correct(search(token).cards.single(), "Corrected synthetic note")
+            }
+        }
+        assertOriginalUnavailable(screen)
+    }
+
+    fun testQuestionLocalOriginalRefusesRevocationAfterDisplay() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        runBlocking {
+            val id = (screen.application as MemoedApplication).useStore { search(token).cards.single().sourceId }
+            ProtectedStore(screen.applicationContext, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                revoke(store, id)
+                assertEquals("access_revoked", JSONObject(checkNotNull(store.source(id))).getString("status"))
+            }
+        }
+        assertOriginalUnavailable(screen)
+    }
+
+    private fun seedQuestionSource(screen: Activity): String {
+        val token = "localquestion" + UUID.randomUUID().toString().replace("-", "")
+        runBlocking {
+            (screen.application as MemoedApplication).useStore { saveNote("Synthetic prefix 🏖️ $token synthetic suffix") }
+        }
+        return token
+    }
+
+    private fun ask(screen: Activity, query: String) {
+        val submit = screen.view<View>("question_submit")
+        val input = screen.view<EditText>("question_input")
+        val status = screen.view<TextView>("question_status")
+        await("question controls available") { submit.isEnabled }
+        instrumentation.runOnMainSync {
+            input.setText(query)
+            assertTrue(submit.performClick())
+        }
+        await("saved question") {
+            submit.isEnabled && input.text.isEmpty() &&
+                status.text.toString() == screen.getString(R.string.question_text_saved)
+        }
+    }
+
+    private fun assertOriginalUnavailable(screen: Activity) {
+        click(screen, "question_open_original")
+        val original = screen.view<TextView>("question_original")
+        val unavailable = screen.view<TextView>("question_original_status")
+        await("unavailable with no passage") {
+            unavailable.isShown && unavailable.text.toString() == screen.getString(R.string.original_unavailable) &&
+                !original.isShown && original.text.isEmpty()
+        }
+    }
+
+    private fun click(screen: Activity, name: String) {
+        instrumentation.runOnMainSync { assertTrue(screen.view<View>(name).performClick()) }
+    }
+
+    private fun await(description: String, check: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 10_000
+        do {
+            var satisfied = false
+            instrumentation.runOnMainSync { satisfied = check() }
+            if (satisfied) return
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Timed out waiting for $description")
+    }
+
+    private suspend fun revoke(store: ProtectedStore, id: String) = coroutineScope {
+        val source = JSONObject(checkNotNull(store.source(id)))
+        val generation = store.generation()
+        val runId = UUID.randomUUID().toString()
+        val clock = SystemClock::elapsedRealtime
+        val runtime = MemoedRuntime(
+            core = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+            ports = MemoedSourceStorePorts(store, id, generation, source.getLong("sourceEpoch"), clock) {
+                error("No original acquisition expected")
+            },
+            journal = MemoedStoreJournal(store.journal(runId, id, generation)),
+            scope = this, engine = MemoedEngine.SOURCE, clockDomain = "question-revoke-test", clock = clock,
+        )
+        val now = clock()
+        val mutation = JSONObject().put("type", "revoke").put("source", source)
+            .put("recordedAtMs", source.getLong("recordedAtMs"))
+        runtime.start(JSONObject().put("runId", runId).put("clockDomain", "question-revoke-test")
+            .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", mutation).toString())
+        assertNotNull(runtime.run())
     }
 }

@@ -29,4 +29,9 @@
     <item name="question_cancel" type="id" />
     <item name="question_status" type="id" />
     <item name="question_purposes" type="id" />
+    <item name="question_local_results" type="id" />
+    <item name="question_open_original" type="id" />
+    <item name="question_original" type="id" />
+    <item name="question_original_status" type="id" />
+    <item name="question_close_original" type="id" />
 </resources>

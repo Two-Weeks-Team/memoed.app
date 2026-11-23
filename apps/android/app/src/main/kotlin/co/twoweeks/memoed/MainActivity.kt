@@ -64,7 +64,8 @@ class MainActivity : Activity() {
             context = this,
             pickMedia = ::pickMedia,
             toggleRecording = ::toggleRecording,
-            question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion, ::setPurposeConsent),
+            question = QuestionView(this, ::submitQuestion, ::toggleVoiceQuestion, ::cancelVoiceQuestion,
+                ::setPurposeConsent, ::openQuestionOriginal),
             openMedia = { selection ->
                 perform(R.string.original_unavailable) {
                     memory.clearOriginal()
@@ -101,6 +102,7 @@ class MainActivity : Activity() {
             },
             correct = { evidence, body ->
                 perform(R.string.correction_failed) {
+                    memory.question.closeOriginal()
                     val corrected = try {
                         memoed.useStore { correct(evidence, body) }
                         true
@@ -196,6 +198,7 @@ class MainActivity : Activity() {
         stopRecording(interrupted = true)
         cancelVoiceQuestion()
         memory.clearMediaOriginal()
+        memory.question.closeOriginal()
         super.onPause()
     }
 
@@ -256,8 +259,24 @@ class MainActivity : Activity() {
 
     private fun submitQuestion(input: String) {
         perform(R.string.question_failed) {
+            memory.question.clearLocalResults()
             val locale = resources.configuration.locales[0].language
             memory.question.show(memoed.askText(input, locale), clearInput = true)
+        }
+    }
+
+    private fun openQuestionOriginal(match: Questions.LocalOriginal) {
+        if (!memory.question.hasOriginal(match)) return
+        perform(R.string.original_unavailable) {
+            memory.question.closeOriginal()
+            val quote = try {
+                memoed.useStore { openOriginalText(match.evidence) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (foreground && !showingPreparation) memory.question.showOriginal(match, quote)
         }
     }
 
@@ -277,6 +296,7 @@ class MainActivity : Activity() {
         val capture = VoiceCapture()
         voiceCapture = capture
         memory.setBusy(true)
+        memory.question.clearLocalResults()
         memory.question.recording(true)
         val write = memoed.askVoice(resources.configuration.locales[0].language, capture.stop::get, capture.discard::get)
         screenScope.launch {
@@ -376,6 +396,7 @@ class MainActivity : Activity() {
             stopRecording(interrupted = true)
             cancelVoiceQuestion()
             memory.clearMediaOriginal()
+            memory.question.closeOriginal()
         }
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
         preparation.visibility = if (showingPreparation) View.VISIBLE else View.GONE

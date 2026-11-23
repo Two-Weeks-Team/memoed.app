@@ -55,7 +55,9 @@ open class MemoedApplication internal constructor(
     internal fun record(session: RecordingSession) = localWrites.async { captureMicrophone(this@MemoedApplication, session) }
 
     internal suspend fun askText(input: String, locale: String) = withContext(Dispatchers.IO) {
-        useStore { questions }.text(input, locale)
+        useStore { questions }.text(input, locale) { generation ->
+            useStore { questionOriginals(input, generation) }
+        }
     }
 
     internal fun askVoice(locale: String, stop: () -> Boolean, discard: () -> Boolean) = localWrites.async {
@@ -393,6 +395,15 @@ internal class AppServices private constructor(private val store: ProtectedStore
             missingText = result.getInt("sourcesWithoutText"),
             truncated = scope.hasMore || result.optBoolean("truncated"),
         )
+    }
+
+    fun questionOriginals(input: String, generation: Long): List<Evidence> {
+        val bytes = input.encodeToByteArray()
+        var end = minOf(bytes.size, 1024)
+        while (end < bytes.size && bytes[end].toInt() and 0xc0 == 0x80) end--
+        return search(bytes.decodeToString(endIndex = end)).cards.filter { evidence ->
+            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
+        }
     }
 
     fun openOriginalText(evidence: Evidence): String {

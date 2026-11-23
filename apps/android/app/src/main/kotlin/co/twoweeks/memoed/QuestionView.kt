@@ -17,6 +17,7 @@ internal class QuestionView(
     voice: () -> Unit,
     cancel: () -> Unit,
     private val consent: (String, Boolean) -> Unit,
+    private val open: (Questions.LocalOriginal) -> Unit = {},
 ) : LinearLayout(context) {
     private val input = EditText(context).apply {
         id = R.id.question_input
@@ -46,10 +47,24 @@ internal class QuestionView(
         Triple("share", R.string.purpose_share, R.string.purpose_share_reason),
     )
     private val settings = button(R.id.question_purposes, R.string.question_purposes, ::showPurposes)
+    private val localResults = LinearLayout(context).apply {
+        id = R.id.question_local_results
+        orientation = VERTICAL
+        visibility = GONE
+    }
+    private val original = OriginalView(context, quoteId = R.id.question_original)
+    private val originalStatus = TextView(context).apply {
+        id = R.id.question_original_status
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        visibility = GONE
+    }
+    private val close = button(R.id.question_close_original, R.string.question_close_original, ::closeOriginal)
+        .apply { visibility = GONE }
+    private var originals: List<Questions.LocalOriginal> = emptyList()
 
     init {
         orientation = VERTICAL
-        listOf(label, input, send, mic, stop, status, settings).forEach(::addView)
+        listOf(label, input, send, mic, stop, status, settings, localResults, original, originalStatus, close).forEach(::addView)
         updateControls()
     }
 
@@ -68,6 +83,7 @@ internal class QuestionView(
 
     fun show(result: Questions.Result?, clearInput: Boolean = false) {
         if (clearInput) input.text.clear()
+        clearLocalResults()
         if (result == null) return
         val artifact = result.artifact?.let(::artifactText)
         if (artifact.isNullOrBlank()) {
@@ -76,6 +92,49 @@ internal class QuestionView(
             status.visibility = VISIBLE
             status.text = artifact
         }
+        originals = result.localOriginals.filter { it.runId == result.id }
+        if (originals.isEmpty()) return
+        localResults.visibility = VISIBLE
+        localResults.addView(TextView(context).apply {
+            setText(R.string.question_local_results)
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        })
+        originals.forEachIndexed { index, match ->
+            localResults.addView(Button(context).apply {
+                if (index == 0) id = R.id.question_open_original
+                text = resources.getString(R.string.question_open_original, index + 1)
+                setOnClickListener { open(match) }
+            })
+        }
+        updateControls()
+    }
+
+    fun clearLocalResults() {
+        closeOriginal()
+        originals = emptyList()
+        localResults.removeAllViews()
+        localResults.visibility = GONE
+    }
+
+    fun hasOriginal(match: Questions.LocalOriginal): Boolean = match in originals
+
+    fun showOriginal(match: Questions.LocalOriginal, quote: String?) {
+        closeOriginal()
+        if (!hasOriginal(match)) return
+        if (quote == null) {
+            originalStatus.setText(R.string.original_unavailable)
+            originalStatus.visibility = VISIBLE
+        } else {
+            original.show(match.evidence, quote)
+            close.visibility = VISIBLE
+        }
+    }
+
+    fun closeOriginal() {
+        original.clear()
+        originalStatus.text = ""
+        originalStatus.visibility = GONE
+        close.visibility = GONE
     }
 
     fun status(message: Int) {
@@ -93,6 +152,9 @@ internal class QuestionView(
         input.isEnabled = !locked && !voiceActive
         mic.isEnabled = !locked || voiceActive
         settings.isEnabled = !voiceActive && purposes != null
+        for (index in 0 until localResults.childCount) {
+            localResults.getChildAt(index).isEnabled = !locked && !voiceActive
+        }
     }
 
     private fun showPurposes() {
