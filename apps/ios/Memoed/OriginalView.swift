@@ -9,7 +9,7 @@ struct OriginalView: View {
     @Environment(\.scenePhase) private var scenePhase
     let model: MemoryModel
     let item: MemoryModel.Opened
-    @State private var audioPlayer: AVAudioPlayer?
+    @State private var audioPlayback = OriginalAudioPlayback()
     @State private var videoPlayer: AVPlayer?
     @State private var videoStatus: AVPlayer.TimeControlStatus = .paused
     @State private var playbackFile: URL?
@@ -24,7 +24,7 @@ struct OriginalView: View {
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
-                if playbackFailed {
+                if playbackFailed || audioPlayback.failed {
                     Text("The original could not be displayed or played.").foregroundStyle(.secondary)
                 }
             }
@@ -67,10 +67,12 @@ struct OriginalView: View {
                 ProgressView()
             }
         case .audio:
-            if audioPlayer != nil {
+            if audioPlayback.isPlaying {
                 Button("Stop playback", systemImage: "stop.circle") { stopPlayback() }
+                    .accessibilityIdentifier("memory.original.audio.stop")
             } else {
                 Button("Play recording", systemImage: "play.circle") { Task { await openMedia(record) } }
+                    .accessibilityIdentifier("memory.original.audio.play")
             }
         case .video:
             if let videoPlayer, let item = videoPlayer.currentItem {
@@ -134,10 +136,7 @@ struct OriginalView: View {
     }
 
     private func playAudio(_ data: Data) throws {
-        let player = try AVAudioPlayer(data: data)
-        try activatePlaybackSession()
-        audioPlayer = player
-        guard player.play() else { throw AppServices.Error.missingOriginal }
+        try audioPlayback.play(data)
     }
 
     private func openVideo(_ data: Data) throws {
@@ -200,8 +199,7 @@ struct OriginalView: View {
     private func stopPlayback() {
         mediaRequest = UUID()
         photo = nil
-        audioPlayer?.stop()
-        audioPlayer = nil
+        audioPlayback.stop()
         videoPlayer?.pause()
         videoPlayer?.replaceCurrentItem(with: nil)
         videoPlayer = nil
@@ -214,5 +212,83 @@ struct OriginalView: View {
             try? FileManager.default.removeItem(at: file)
             playbackFile = nil
         }
+    }
+}
+
+@MainActor
+@Observable
+final class OriginalAudioPlayback {
+    private(set) var player: AVAudioPlayer?
+    private(set) var sessionActive = false
+    private(set) var failed = false
+    var isPlaying: Bool { player != nil }
+    private var playbackID = UUID()
+    private var delegate: AudioPlaybackDelegate?
+    private let activateSession: @MainActor () throws -> Void
+    private let deactivateSession: @MainActor () -> Void
+    private let startPlayer: @MainActor (AVAudioPlayer) -> Bool
+
+    init(activateSession: @escaping @MainActor () throws -> Void = {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setActive(true)
+    }, deactivateSession: @escaping @MainActor () -> Void = {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }, startPlayer: @escaping @MainActor (AVAudioPlayer) -> Bool = { $0.play() }) {
+        self.activateSession = activateSession
+        self.deactivateSession = deactivateSession
+        self.startPlayer = startPlayer
+    }
+
+    func play(_ data: Data) throws {
+        stop()
+        failed = false
+        do {
+            let player = try AVAudioPlayer(data: data)
+            try activateSession()
+            sessionActive = true
+            let id = playbackID
+            let delegate = AudioPlaybackDelegate { [weak self] success in
+                guard let self, self.playbackID == id else { return }
+                self.stop()
+                self.failed = !success
+            }
+            self.delegate = delegate
+            player.delegate = delegate
+            self.player = player
+            guard startPlayer(player) else { throw AppServices.Error.missingOriginal }
+        } catch {
+            stop()
+            failed = true
+            throw error
+        }
+    }
+
+    func stop() {
+        playbackID = UUID()
+        player?.delegate = nil
+        player?.stop()
+        player = nil
+        delegate = nil
+        if sessionActive {
+            deactivateSession()
+            sessionActive = false
+        }
+    }
+}
+
+private final class AudioPlaybackDelegate: NSObject, AVAudioPlayerDelegate {
+    let completion: @MainActor @Sendable (Bool) -> Void
+
+    init(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        self.completion = completion
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [completion] in completion(flag) }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        Task { @MainActor [completion] in completion(false) }
     }
 }

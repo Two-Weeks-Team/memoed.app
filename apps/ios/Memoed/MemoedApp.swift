@@ -297,6 +297,10 @@ final class MemoryModel {
             }.value
             #if DEBUG
             if reconnectFixtureEnabled { try await services.seedReconnectFixture() }
+            if UserDefaults.standard.bool(forKey: "MemoedUITestAudio"),
+               UserDefaults.standard.string(forKey: "MemoedUITestStore").flatMap(UUID.init(uuidString:)) != nil {
+                try await services.seedAudioPlaybackFixture()
+            }
             #endif
             apply(try await services.presentation())
             lastStoreCheck = .now

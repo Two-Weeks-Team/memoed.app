@@ -10,6 +10,96 @@ import UIKit
 
 @Suite("Protected iOS first value")
 struct FirstValueTests {
+    @Test @MainActor func testAudioOriginalCompletionReleasesPlayerAndSession() async throws {
+        let session = PlaybackSessionProbe()
+        let playback = session.playback()
+        try playback.play(Self.waveFixture(payloadSize: 3_200))
+        #expect(playback.isPlaying)
+        #expect(playback.sessionActive)
+        let player = try #require(playback.player)
+        player.delegate?.audioPlayerDidFinishPlaying?(player, successfully: true)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while playback.isPlaying, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(playback.player == nil)
+        #expect(!playback.sessionActive)
+        #expect(!playback.failed)
+        #expect(session.deactivations == 1)
+        try playback.play(Self.waveFixture(payloadSize: 32_000))
+        #expect(playback.isPlaying)
+        playback.stop()
+        #expect(session.deactivations == 2)
+    }
+
+    @Test @MainActor func testAudioOriginalIgnoresCompletionAfterStopAndReplay() async throws {
+        let session = PlaybackSessionProbe()
+        let playback = session.playback()
+        let data = Self.waveFixture(payloadSize: 160_000)
+        try playback.play(data)
+        let first = try #require(playback.player)
+        let oldDelegate = try #require(first.delegate)
+        playback.stop()
+        oldDelegate.audioPlayerDidFinishPlaying?(first, successfully: true)
+        await Task.yield()
+        #expect(!playback.isPlaying)
+        #expect(session.deactivations == 1)
+
+        try playback.play(data)
+        let second = try #require(playback.player)
+        oldDelegate.audioPlayerDidFinishPlaying?(first, successfully: false)
+        oldDelegate.audioPlayerDecodeErrorDidOccur?(first, error: AppServices.Error.invalidInput)
+        await Task.yield()
+        #expect(playback.player === second)
+        #expect(playback.sessionActive)
+        #expect(!playback.failed)
+        #expect(session.deactivations == 1)
+
+        let replayDelegate = try #require(second.delegate)
+        try playback.play(data)
+        let third = try #require(playback.player)
+        replayDelegate.audioPlayerDidFinishPlaying?(second, successfully: true)
+        await Task.yield()
+        #expect(playback.player === third)
+        #expect(playback.sessionActive)
+        #expect(session.deactivations == 2)
+        playback.stop()
+        #expect(session.deactivations == 3)
+    }
+
+    @Test @MainActor func testAudioOriginalInvalidDataAndDecodeFailureCleanUp() async throws {
+        let session = PlaybackSessionProbe()
+        let playback = session.playback()
+        #expect(throws: (any Error).self) { try playback.play(Data()) }
+        #expect(!playback.isPlaying)
+        #expect(!playback.sessionActive)
+        #expect(playback.failed)
+        #expect(session.deactivations == 0)
+
+        try playback.play(Self.waveFixture(payloadSize: 160_000))
+        let player = try #require(playback.player)
+        let delegate = try #require(player.delegate)
+        delegate.audioPlayerDecodeErrorDidOccur?(player, error: AppServices.Error.invalidInput)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while playback.isPlaying, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!playback.isPlaying)
+        #expect(!playback.sessionActive)
+        #expect(playback.failed)
+        #expect(session.deactivations == 1)
+        playback.stop()
+        #expect(session.deactivations == 1)
+
+        let rejectedSession = PlaybackSessionProbe()
+        let rejected = rejectedSession.playback(startSucceeds: false)
+        #expect(throws: AppServices.Error.self) { try rejected.play(Self.waveFixture()) }
+        #expect(!rejected.isPlaying)
+        #expect(!rejected.sessionActive)
+        #expect(rejected.failed)
+        #expect(rejectedSession.deactivations == 1)
+    }
+
     @Test func testProductQuestionRoutesApprovedPayloadThroughAppleSDKPort() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -858,6 +948,17 @@ struct FirstValueTests {
         append(payloadSize)
         bytes.append(Data(repeating: 0, count: Int(payloadSize)))
         return bytes
+    }
+}
+
+@MainActor
+private final class PlaybackSessionProbe {
+    private(set) var deactivations = 0
+
+    func playback(startSucceeds: Bool = true) -> OriginalAudioPlayback {
+        OriginalAudioPlayback(activateSession: {}, deactivateSession: {
+            self.deactivations += 1
+        }, startPlayer: { _ in startSucceeds })
     }
 }
 

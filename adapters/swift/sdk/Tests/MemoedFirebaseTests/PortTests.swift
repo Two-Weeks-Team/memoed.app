@@ -4,6 +4,7 @@ import Foundation
 
 private enum ExpectedNoApp: Error { case unavailable }
 private actor Counter { var count=0; func increment() { count += 1 } }
+private actor DispatchOrder { var events: [String] = []; func record(_ event: String) { events.append(event) } }
 @MainActor final class PortTests: XCTestCase {
     private func effect() throws -> [String: Any] {
         let path = try XCTUnwrap(ProcessInfo.processInfo.environment["MEMOED_APPLE_EFFECT_FIXTURE"])
@@ -40,6 +41,49 @@ private actor Counter { var count=0; func increment() { count += 1 } }
         var e=try effect();e["inputVerified"]=false
         let calls=Counter(),result=try await invoke(e,calls:calls),count=await calls.count
         XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,"input_rejected")
+    }
+    func testThrowingMeasureHookPreventsCloudDispatch() async throws {
+        let order = DispatchOrder(), counts = Counter(), generations = Counter()
+        let port = MemoedAppleSdkPort(transport: { _, _, _ in
+            .init(countTokens: { _ in await counts.increment(); return 12 }, generate: { _ in
+                await generations.increment()
+                return .init(rawOutput: "{}", finishReason: "stop")
+            })
+        }, beforeDispatch: {
+            await order.record("hook")
+            throw ExpectedNoApp.unavailable
+        })
+        let result = try await port.measure(effect: JSONSerialization.data(withJSONObject: a1Effect("measure")),
+                                            confirmEffect: { await order.record("confirm") })
+        let event = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
+        let count = await counts.count, generated = await generations.count, events = await order.events
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(generated, 0)
+        XCTAssertEqual(events, ["hook"])
+        XCTAssertEqual(event["type"] as? String, "input_measurement_failed")
+        XCTAssertEqual(event["error"] as? String, "unknown")
+    }
+    func testPassingHookRunsBeforeMeasurementAndInvocation() async throws {
+        for measuring in [true, false] {
+            let order = DispatchOrder()
+            let port = MemoedAppleSdkPort(transport: { _, _, _ in
+                .init(countTokens: { _ in await order.record("countTokens"); return 12 }, generate: { _ in
+                    await order.record("generate")
+                    return .init(rawOutput: "{}", finishReason: "stop")
+                })
+            }, beforeDispatch: { await order.record("hook") })
+            let data = try JSONSerialization.data(withJSONObject: measuring ? a1Effect("measure") : effect())
+            let result: Data
+            if measuring {
+                result = try await port.measure(effect: data, confirmEffect: { await order.record("confirm") })
+            } else {
+                result = try await port.invoke(effect: data, confirmEffect: { await order.record("confirm") })
+            }
+            let event = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
+            let events = await order.events
+            XCTAssertEqual(events, ["hook", "confirm", measuring ? "countTokens" : "generate"])
+            XCTAssertEqual(event["type"] as? String, measuring ? "input_measured" : "sdk_returned")
+        }
     }
     // A1 effects written next to the env fixture by prepare_sdk_port_fixtures.py.
     private func sibling(_ name: String) throws -> URL {
