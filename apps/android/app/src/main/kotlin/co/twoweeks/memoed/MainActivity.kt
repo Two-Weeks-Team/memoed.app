@@ -476,12 +476,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private suspend fun refreshFeed() {
+    private suspend fun refreshFeed(keepHeadingVisible: Boolean = false): Long {
         val epoch = feedRequests.invalidate()
         feedCursor = null
         feedOriginal?.dismiss()
         memory.clearLatestOriginal()
-        memory.feed.show(emptyList(), false)
+        memory.feed.show(emptyList(), false, keepHeadingVisible = keepHeadingVisible)
         val page = try {
             memoed.useStore { feedPage() }
         } catch (cancelled: CancellationException) {
@@ -489,10 +489,11 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             null
         }
-        if (!feedRequests.isCurrent(epoch)) return
+        if (!feedRequests.isCurrent(epoch)) return epoch
         memory.showLatest(page?.records?.firstOrNull())
-        memory.feed.show(page?.records.orEmpty(), page?.next != null)
+        memory.feed.show(page?.records.orEmpty(), page?.next != null, keepHeadingVisible = keepHeadingVisible)
         feedCursor = page?.next
+        return epoch
     }
 
     private fun loadOlder() {
@@ -516,9 +517,10 @@ class MainActivity : Activity() {
 
     private fun openFeedOriginal(record: AppServices.LatestRecord, row: View) {
         val offset = content.scrollY
+        val index = memory.feed.rowIndex(row)
         val accessibilityFocused = row.isAccessibilityFocused
         perform(R.string.original_unavailable) {
-            val epoch = feedRequests.current
+            var epoch = feedRequests.current
             val text = OriginalView(this, quoteId = R.id.feed_text_original)
             val media = MediaOriginalView(this, R.id.feed_media_original, View.NO_ID)
             val status = TextView(this).apply { id = R.id.feed_original_status }
@@ -529,6 +531,7 @@ class MainActivity : Activity() {
                 setOnClickListener { dialog.dismiss() }
             }
             fun canOpen() = foreground && !showingPreparation && feedRequests.isCurrent(epoch)
+            var refused = false
             var pendingReader: ProtectedStore.MediaReader? = null
             try {
                 val selection = record.media
@@ -549,7 +552,11 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 if (!canOpen()) return@perform
                 media.clear()
+                text.clear()
+                refused = true
                 status.setText(R.string.original_unavailable)
+                epoch = refreshFeed(keepHeadingVisible = true)
+                if (!canOpen()) return@perform
             } finally {
                 pendingReader?.close()
             }
@@ -568,7 +575,9 @@ class MainActivity : Activity() {
                 feedOriginal = null
                 restoreFeedFocus = {
                     restoreFeedFocus = null
-                    if (canOpen() && row.isAttachedToWindow) {
+                    if (canOpen() && refused) {
+                        memory.feed.focusAfterRefusal(record.id, index, accessibilityFocused)
+                    } else if (canOpen() && row.isAttachedToWindow) {
                         row.isFocusableInTouchMode = true
                         row.requestFocus()
                         content.scrollTo(0, offset)

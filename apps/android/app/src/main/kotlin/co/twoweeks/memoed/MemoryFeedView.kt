@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.text.TextUtils
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -14,6 +15,11 @@ internal class MemoryFeedView(
     open: (AppServices.LatestRecord, View) -> Unit,
     loadOlder: () -> Unit,
 ) : LinearLayout(context) {
+    private val heading = TextView(context).apply {
+        setText(R.string.memory_feed_title)
+        textSize = 18f
+        if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
     private val rows = LinearLayout(context).apply {
         id = R.id.memory_feed_rows
         orientation = VERTICAL
@@ -29,16 +35,15 @@ internal class MemoryFeedView(
     init {
         orientation = VERTICAL
         visibility = GONE
-        addView(TextView(context).apply {
-            setText(R.string.memory_feed_title)
-            textSize = 18f
-            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
-        })
+        addView(heading)
         addView(rows)
         addView(older)
     }
 
-    fun show(records: List<AppServices.LatestRecord>, hasOlder: Boolean, append: Boolean = false) {
+    fun show(
+        records: List<AppServices.LatestRecord>, hasOlder: Boolean, append: Boolean = false,
+        keepHeadingVisible: Boolean = false,
+    ) {
         if (!append) rows.removeAllViews()
         val date = android.text.format.DateFormat.getDateFormat(context)
         val time = android.text.format.DateFormat.getTimeFormat(context)
@@ -59,7 +64,17 @@ internal class MemoryFeedView(
             })
         }
         older.visibility = if (hasOlder) VISIBLE else GONE
-        visibility = if (rows.childCount > 0 || hasOlder) VISIBLE else GONE
+        visibility = if (rows.childCount > 0 || hasOlder || keepHeadingVisible) VISIBLE else GONE
+    }
+
+    fun rowIndex(row: View) = rows.indexOfChild(row)
+
+    fun focusAfterRefusal(id: String, index: Int, accessibilityFocused: Boolean) {
+        val target = rows.findViewWithTag<View>(id)
+            ?: rows.getChildAt(index.coerceIn(0, maxOf(rows.childCount - 1, 0))) ?: heading
+        target.isFocusableInTouchMode = true
+        target.requestFocus()
+        if (accessibilityFocused) target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
     }
 
     fun setBusy(value: Boolean) {
