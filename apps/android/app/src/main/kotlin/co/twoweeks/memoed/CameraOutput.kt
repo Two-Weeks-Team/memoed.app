@@ -16,6 +16,8 @@ import java.io.File
 import java.io.OutputStream
 import java.util.UUID
 
+private const val CAMERA_URI_GRANTS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
 class CameraOutputProvider : FileProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         if (Binder.getCallingUid() != Process.myUid()) {
@@ -39,8 +41,7 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
 
     private fun file(context: Context) = File(directory(context), fileName)
 
-    private fun uri(context: Context) =
-        FileProvider.getUriForFile(context, "${context.packageName}.camera-output", file(context))
+    private fun uri(context: Context) = uriForFile(context, file(context))
 
     fun intent(context: Context): Intent {
         val output = uri(context)
@@ -54,15 +55,13 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
     }
 
     fun revoke(context: Context) {
-        context.revokeUriPermission(uri(context), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        context.revokeUriPermission(uri(context), CAMERA_URI_GRANTS)
     }
 
-    private fun grantFlags() = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-        (if (kind == MediaKind.VIDEO) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0)
+    private fun grantFlags() = if (kind == MediaKind.VIDEO) CAMERA_URI_GRANTS else Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     fun discard(context: Context) {
-        runCatching { revoke(context) }
-        file(context).delete()
+        discardFile(context, file(context))
     }
 
     fun copyTo(context: Context, output: OutputStream) {
@@ -97,6 +96,16 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
     }
 
     companion object {
+        private fun uriForFile(context: Context, file: File) =
+            FileProvider.getUriForFile(context, "${context.packageName}.camera-output", file)
+
+        fun discardFile(context: Context, file: File) {
+            runCatching {
+                context.revokeUriPermission(uriForFile(context, file), CAMERA_URI_GRANTS)
+            }
+            file.delete()
+        }
+
         fun directory(context: Context) = File(context.cacheDir, "camera-output")
 
         fun create(context: Context, kind: MediaKind): CameraOutput {
@@ -140,7 +149,7 @@ internal class CameraOutputs(private val context: Context) {
         val restored = CameraOutput.restore(state)
         if (restored != null) owned.add(restored.fileName)
         CameraOutput.directory(context).listFiles()?.forEach {
-            if (it.name !in owned) CameraOutput.fromFileName(it.name)?.discard(context)
+            if (it.isFile && it.name !in owned) CameraOutput.discardFile(context, it)
         }
         return restored
     }

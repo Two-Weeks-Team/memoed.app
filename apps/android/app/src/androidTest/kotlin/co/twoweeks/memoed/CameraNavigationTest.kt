@@ -64,6 +64,16 @@ class CameraNavigationTest : InstrumentationTestCase() {
         assertUnstoredCapture("empty", R.string.camera_save_failed)
     }
 
+    fun testFreshLaunchRemovesUnownedCameraCacheFile() {
+        val before = mediaIds()
+        val directory = CameraOutput.directory(application)
+        check(directory.isDirectory || directory.mkdir())
+        File(directory, "interrupted.mp4").writeBytes(ByteArray(31) { it.toByte() })
+        launch()
+        assertClean()
+        assertEquals(before, mediaIds())
+    }
+
     fun testUnavailableCameraFallsBackToExistingPicker() {
         val before = mediaIds()
         launch("missing")
