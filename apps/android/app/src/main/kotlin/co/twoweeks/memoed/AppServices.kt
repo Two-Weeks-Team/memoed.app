@@ -45,6 +45,9 @@ open class MemoedApplication internal constructor(
     internal open suspend fun saveNote(body: String, reference: Boolean, draft: UUID) =
         useStore { saveNote(body, reference = reference, id = draft) }
 
+    internal open suspend fun correct(evidence: AppServices.Evidence, body: String) =
+        useStore { correct(evidence, body) }
+
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {
@@ -129,6 +132,42 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     data class Preparation(val sourceId: String, val excerpt: String, val purpose: String)
     data class SavedMedia(val id: String, val kind: MediaKind, val generation: Long, val digest: String, val recordedAtMs: Long)
+    data class LatestRecord(
+        val id: String, val generation: Long, val label: Int, val recordedAtMs: Long,
+        val version: String, val media: SavedMedia?,
+    )
+
+    fun latestRecord(): LatestRecord? {
+        val window = store.localSourceWindow()
+        for (id in window.ids) {
+            val source = store.source(id)?.let(::JSONObject) ?: continue
+            val time = source.getLong("recordedAtMs")
+            val kind = source.getString("kind")
+            val mediaKind = MediaKind.entries.find { it.wire == kind }
+            val label = when (kind) {
+                "note" -> R.string.memory_own_record
+                "web" -> R.string.memory_reference
+                else -> mediaKind?.label ?: continue
+            }
+            val version = json("rowRevision" to source.getLong("rowRevision"),
+                "contentRevision" to source.getLong("contentRevision"), "sourceEpoch" to source.getLong("sourceEpoch"))
+            val media = mediaKind?.let {
+                SavedMedia(id, it, window.generation, source.optJSONObject("original")?.optString("sha256").orEmpty(), time)
+            }
+            return LatestRecord(id, window.generation, label, time, version.toString(), media)
+        }
+        return null
+    }
+
+    fun openOriginalText(record: LatestRecord): String {
+        check(record.media == null)
+        val bytes = store.openLocalTextOriginal(record.id, record.generation, JSONObject(record.version))
+        return try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } finally {
+            bytes.fill(0)
+        }
+    }
 
     suspend fun saveMedia(
         kind: MediaKind,
@@ -197,10 +236,10 @@ internal class AppServices private constructor(private val store: ProtectedStore
         return SavedMedia(id, kind, generation, original.getString("sha256"), source.getLong("recordedAtMs"))
     }
 
-    fun openMedia(selection: SavedMedia): ProtectedStore.MediaReader {
+    fun openMedia(selection: SavedMedia, expectedVersion: JSONObject? = null): ProtectedStore.MediaReader {
         check(store.generation() == selection.generation &&
             mediaSelection(selection.id, selection.generation) == selection) { "STALE_ORIGINAL" }
-        return store.openCapturedMedia(selection.id, selection.generation, selection.digest)
+        return store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
     }
 
     suspend fun saveNote(body: String, reference: Boolean = false, id: UUID = UUID.randomUUID()): String {

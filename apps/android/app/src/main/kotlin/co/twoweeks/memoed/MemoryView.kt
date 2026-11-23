@@ -3,6 +3,7 @@ package co.twoweeks.memoed
 import co.twoweeks.memoed.store.ProtectedStore
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.view.View
@@ -26,6 +27,7 @@ internal class MemoryView(
     private val openOriginal: (AppServices.Evidence) -> Unit,
     private val prepare: (AppServices.Evidence) -> Unit,
     correct: (AppServices.Evidence, String) -> Unit,
+    private val openLatest: (AppServices.LatestRecord) -> Unit = {},
 ) : LinearLayout(context) {
     data class Draft(
         val id: UUID, val body: String, val reference: Boolean,
@@ -94,6 +96,35 @@ internal class MemoryView(
     }
     private val mediaList = LinearLayout(context).apply { orientation = VERTICAL }
     private val mediaOriginal = MediaOriginalView(context)
+    private val latestHeading = TextView(context).apply {
+        setText(R.string.latest_record)
+        textSize = 18f
+        if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+    private val latestButton = Button(context).apply { id = R.id.latest_open_original }
+    private val latestClose = Button(context).apply {
+        id = R.id.latest_close_original
+        setText(R.string.question_close_original)
+        setOnClickListener {
+            clearLatestOriginal()
+            latestButton.requestFocus()
+        }
+        visibility = GONE
+    }
+    private val latestStatus = TextView(context).apply {
+        id = R.id.latest_original_status
+        setText(R.string.original_unavailable)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        visibility = GONE
+    }
+    private val latestText = OriginalView(context, quoteId = R.id.latest_text_original)
+    private val latestMedia = MediaOriginalView(context, R.id.latest_media_original, View.NO_ID)
+    private val latest = LinearLayout(context).apply {
+        id = R.id.latest_record
+        orientation = VERTICAL
+        visibility = GONE
+        listOf(latestHeading, latestButton, latestClose, latestStatus, latestText, latestMedia).forEach(::addView)
+    }
     private var recording = false
     private var mediaWriting = false
     private var busy = false
@@ -102,8 +133,8 @@ internal class MemoryView(
         orientation = VERTICAL
         val inset = (24 * resources.displayMetrics.density).toInt()
         setPadding(inset, 0, inset, inset)
-        listOf(query, searchButton, note, reference, saveButton, pickButton, recordButton, timer,
-            status, question, mediaList, mediaOriginal, results, original).forEach(::addView)
+        listOf(note, reference, saveButton, recordButton, pickButton, timer, query, searchButton,
+            status, latest, question, mediaList, mediaOriginal, results, original).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
@@ -115,6 +146,7 @@ internal class MemoryView(
         original.setBusy(busy)
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
+        latestButton.isEnabled = !busy
         question.lock(busy || mediaWriting)
     }
 
@@ -160,6 +192,42 @@ internal class MemoryView(
 
     fun clearMediaOriginal() = mediaOriginal.clear()
 
+    fun showLatest(record: AppServices.LatestRecord?) {
+        clearLatestOriginal()
+        latest.visibility = if (record == null) GONE else VISIBLE
+        latestButton.setOnClickListener(null)
+        if (record != null) {
+            val date = Date(record.recordedAtMs)
+            latestButton.text = resources.getString(R.string.media_original_label, resources.getString(record.label),
+                android.text.format.DateFormat.getDateFormat(context).format(date),
+                android.text.format.DateFormat.getTimeFormat(context).format(date))
+            latestButton.setOnClickListener { openLatest(record) }
+        }
+    }
+
+    fun showLatestText(text: String) {
+        latestClose.visibility = VISIBLE
+        latestText.show(null, text)
+    }
+
+    fun showLatestMedia(kind: MediaKind, reader: ProtectedStore.MediaReader) {
+        latestMedia.show(kind, reader)
+        latestClose.visibility = VISIBLE
+    }
+
+    fun showLatestUnavailable() {
+        clearLatestOriginal()
+        latestStatus.visibility = VISIBLE
+        latestClose.visibility = VISIBLE
+    }
+
+    fun clearLatestOriginal() {
+        latestClose.visibility = GONE
+        latestStatus.visibility = GONE
+        latestText.clear()
+        latestMedia.clear()
+    }
+
     fun showStatus(message: Int) {
         status.setText(message)
         status.visibility = View.VISIBLE
@@ -190,6 +258,7 @@ internal class MemoryView(
     fun clearOriginal() {
         original.clear()
         clearMediaOriginal()
+        clearLatestOriginal()
     }
 
     fun showResults(lookup: AppServices.Lookup) {

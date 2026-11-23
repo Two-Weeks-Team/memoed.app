@@ -487,9 +487,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         return size
     }
 
-    private fun localOriginal(sourceId: String): JSONObject {
+    private fun localOriginal(sourceId: String, expectedVersion: JSONObject? = null): JSONObject {
         val source = sourceLocked(sourceId)
         requireStore(tombstoneLocked(sourceId) == null && source != null && !removed(source), "ORIGINAL_UNAVAILABLE")
+        if (expectedVersion != null) {
+            requireStore(source!!.getString("status") == "active" && !source.getBoolean("isSample") &&
+                source.getString("origin") != "shared" && same(version(source), expectedVersion), "STALE_ORIGINAL")
+        }
         val original = source!!.getJSONObject("original")
         requireStore(original.getString("availability") == "local", "ORIGINAL_UNAVAILABLE")
         return original
@@ -500,9 +504,12 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
     }
 
-    fun openCapturedMedia(sourceId: String, generation: Long, digest: String): MediaReader = transaction {
+    fun openCapturedMedia(sourceId: String, generation: Long, digest: String): MediaReader =
+        openCapturedMedia(sourceId, generation, digest, null)
+
+    fun openCapturedMedia(sourceId: String, generation: Long, digest: String, expectedVersion: JSONObject?): MediaReader = transaction {
         checkGeneration(generation)
-        val original = localOriginal(sourceId)
+        val original = localOriginal(sourceId, expectedVersion)
         requireStore(original.getString("sha256") == digest, "STALE_ORIGINAL")
         val row = stored("media", original.getString("handle")) ?: throw StoreException("ORIGINAL_MISSING")
         requireStore(row.getString("sourceId") == sourceId && row.getLong("generation") == generation, "FOREIGN_ORIGINAL")
@@ -533,7 +540,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 if (position >= size) return -1
                 return transaction {
                     checkGeneration(generation)
-                    requireStore(same(localOriginal(sourceId), original), "STALE_ORIGINAL")
+                    requireStore(same(localOriginal(sourceId, expectedVersion), original), "STALE_ORIGINAL")
                     val count = minOf(length, size - position.toInt())
                     val start = position.toInt()
                     if (media == null) {
@@ -571,10 +578,19 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     }
     fun stagedOriginal(handle: String): ByteArray? = transaction { opaque(handle);stored("media",handle)?.let { requireStore(tombstoneLocked(it.getString("sourceId"))==null,"SOURCE_REMOVED") };originalLocked(handle) }
     fun original(sourceId: String): ByteArray = transaction {
-        val source=sourceLocked(sourceId);requireStore(tombstoneLocked(sourceId)==null&&source!=null&&!removed(source),"ORIGINAL_UNAVAILABLE")
-        val o=source!!.getJSONObject("original");requireStore(o.getString("availability")=="local","ORIGINAL_UNAVAILABLE")
+        readOriginalLocked(sourceId, localOriginal(sourceId))
+    }
+
+    fun openLocalTextOriginal(sourceId: String, generation: Long, expectedVersion: JSONObject): ByteArray = transaction {
+        checkGeneration(generation)
+        val original = localOriginal(sourceId, expectedVersion)
+        val media = originalMediaLocked(sourceId, original, generation, MaxTextOriginalBytes)
+        readOriginalLocked(sourceId, media)
+    }
+
+    private fun readOriginalLocked(sourceId: String, o: JSONObject): ByteArray {
         val row=stored("media",o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId,"FOREIGN_ORIGINAL")
-        val bytes=originalLocked(o.getString("handle"));requireStore(bytes!=null&&hash(bytes)==o.getString("sha256")&&bytes.size==o.getInt("bytes"),"ORIGINAL_INTEGRITY_FAILED");bytes!!
+        val bytes=originalLocked(o.getString("handle"));requireStore(bytes!=null&&hash(bytes)==o.getString("sha256")&&bytes.size==o.getInt("bytes"),"ORIGINAL_INTEGRITY_FAILED");return bytes!!
     }
     fun execute(effect: String,sourceId: String,generation: Long,originalBytes: ByteArray?=null): String = transaction {
         checkGeneration(generation);opaque(sourceId)

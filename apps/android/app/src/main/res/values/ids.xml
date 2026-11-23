@@ -35,4 +35,10 @@
     <item name="question_original" type="id" />
     <item name="question_original_status" type="id" />
     <item name="question_close_original" type="id" />
+    <item name="latest_record" type="id" />
+    <item name="latest_open_original" type="id" />
+    <item name="latest_close_original" type="id" />
+    <item name="latest_original_status" type="id" />
+    <item name="latest_text_original" type="id" />
+    <item name="latest_media_original" type="id" />
 </resources>

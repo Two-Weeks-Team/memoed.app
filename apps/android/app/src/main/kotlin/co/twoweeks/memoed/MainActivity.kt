@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -80,7 +81,9 @@ class MainActivity : Activity() {
             search = { query ->
                 perform(R.string.search_failed) {
                     memory.clearResults()
-                    memory.showResults(memoed.useStore { search(query) })
+                    val results = memoed.useStore { search(query) }
+                    refreshLatest()
+                    memory.showResults(results)
                 }
             },
             openOriginal = { evidence ->
@@ -103,18 +106,20 @@ class MainActivity : Activity() {
                 perform(R.string.correction_failed) {
                     memory.question.closeOriginal()
                     val corrected = try {
-                        memoed.useStore { correct(evidence, body) }
+                        memoed.correct(evidence, body)
                         true
                     } catch (_: AppServices.SavedSearchPending) {
                         false
                     }
                     memory.clearResults()
+                    refreshLatest()
                     if (corrected) preparation.show(memoed.useStore { preparations() })
                     else preparation.showUnavailable()
                     renderTab()
                     memory.showStatus(if (corrected) R.string.correction_saved else R.string.note_saved_search_pending)
                 }
             },
+            openLatest = ::openLatest,
         )
         retained?.draft?.let(memory::restore)
         val section = LinearLayout(this).apply {
@@ -162,7 +167,13 @@ class MainActivity : Activity() {
         }
         val resumedWrite = retained?.write
         if (resumedWrite != null) {
-            perform(R.string.note_save_failed) { finishNoteWrite(resumedWrite) }
+            perform(R.string.note_save_failed) {
+                try {
+                    finishNoteWrite(resumedWrite)
+                } finally {
+                    if (hasSources != true) refreshLatest()
+                }
+            }
         } else {
             perform(R.string.store_unavailable) {
                 val (saved, items, recoveryStatus) = memoed.useStore {
@@ -175,6 +186,7 @@ class MainActivity : Activity() {
                 hasSources = saved
                 preparation.show(items)
                 refreshMedia()
+                refreshLatest()
                 memory.question.show(memoed.useStore { questions.restore() })
                 renderTab()
                 recoveryStatus?.let(memory::showStatus)
@@ -204,6 +216,7 @@ class MainActivity : Activity() {
         stopRecording(interrupted = true)
         interruptVoiceQuestion()
         memory.clearMediaOriginal()
+        memory.clearLatestOriginal()
         memory.question.closeOriginal()
         super.onPause()
     }
@@ -387,6 +400,7 @@ class MainActivity : Activity() {
                     hasSources = true
                     renderTab()
                 }
+                if (result.id != null) refreshLatest()
                 memory.showStatus(result.status())
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -405,19 +419,53 @@ class MainActivity : Activity() {
         memory.showMedia(memoed.useStore { savedMedia() })
     }
 
+    private suspend fun refreshLatest() {
+        val latest = try {
+            memoed.useStore { latestRecord() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        memory.showLatest(latest)
+    }
+
+    private fun openLatest(record: AppServices.LatestRecord) {
+        perform(R.string.original_unavailable) {
+            memory.clearOriginal()
+            try {
+                val media = record.media
+                if (media == null) {
+                    val text = memoed.useStore { openOriginalText(record) }
+                    if (foreground && !showingPreparation) memory.showLatestText(text)
+                } else {
+                    val reader = memoed.useStore { openMedia(media, JSONObject(record.version)) }
+                    if (foreground && !showingPreparation) memory.showLatestMedia(media.kind, reader) else reader.close()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (foreground && !showingPreparation) memory.showLatestUnavailable()
+            }
+        }
+    }
+
     private suspend fun finishNoteWrite(write: Deferred<String>) {
         noteWrite = write
-        val searchable = try {
-            write.await()
-            true
-        } catch (_: AppServices.SavedSearchPending) {
-            false
+        try {
+            val searchable = try {
+                write.await()
+                true
+            } catch (_: AppServices.SavedSearchPending) {
+                false
+            }
+            refreshLatest()
+            hasSources = true
+            renderTab()
+            memory.noteSaved(searchable)
         } finally {
             noteWrite = null
         }
-        hasSources = true
-        renderTab()
-        memory.noteSaved(searchable)
     }
 
     override fun onDestroy() {
@@ -430,6 +478,7 @@ class MainActivity : Activity() {
             stopRecording(interrupted = true)
             interruptVoiceQuestion()
             memory.clearMediaOriginal()
+            memory.clearLatestOriginal()
             memory.question.closeOriginal()
         }
         memory.visibility = if (showingPreparation) View.GONE else View.VISIBLE
