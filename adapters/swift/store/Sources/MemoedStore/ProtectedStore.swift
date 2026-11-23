@@ -509,6 +509,7 @@ public final class ProtectedStore: @unchecked Sendable {
     }
     // These protected bookkeeping rows use an internal grouping key, not a Source ID.
     private static let workflowRunKinds = "('workflow_started','workflow_request','workflow_journal','workflow_claim','workflow_outcome')"
+    private static let internalGroupingKinds = "('workflow_started','workflow_request','workflow_journal','workflow_claim','workflow_outcome','local_preparation_plan')"
 
     func purgeLocked(_ sourceID: String) throws {
         try purgeWorkflowDependenciesLocked(sourceID)
@@ -542,7 +543,7 @@ public final class ProtectedStore: @unchecked Sendable {
         }
         for row in try rows("""
             SELECT kind,id FROM records WHERE source=? AND kind NOT IN ('source','tombstone','sentinel')
-            AND kind NOT IN \(Self.workflowRunKinds)
+            AND kind NOT IN \(Self.internalGroupingKinds)
             """, [sourceID]) {
             let kind = row[0] as! String, id = row[1] as! String
             if kind == "journal" && controls[id] != nil { continue }
@@ -709,8 +710,13 @@ public final class ProtectedStore: @unchecked Sendable {
         fileprivate let generation: Int64
     }
 
+    public enum LocalSourceScope: String, CaseIterable, Identifiable, Sendable {
+        case all, mine, saved
+        public var id: Self { self }
+    }
+
     /// A page of current owner-local Sources, including originals awaiting analysis.
-    public func localSourceWindow(after cursor: LocalSourceCursor? = nil) throws
+    public func localSourceWindow(after cursor: LocalSourceCursor? = nil, scope: LocalSourceScope = .all) throws
         -> (ids: [String], generation: Int64, next: LocalSourceCursor?) {
         try snapshot(checkingActiveKey: true) {
             try requireProjectionReady()
@@ -725,6 +731,16 @@ public final class ProtectedStore: @unchecked Sendable {
                 let time = try integer(source.value["recordedAtMs"], zero: true)
                 if let cursor, time > cursor.recordedAtMs || (time == cursor.recordedAtMs && id <= cursor.sourceID) {
                     return nil
+                }
+                if scope != .all {
+                    let isReading: Bool
+                    if source.value["kind"] as? String == "web" {
+                        isReading = true
+                    } else {
+                        let record = try materializedSourceLocked(source)
+                        isReading = (record["content"] as? Object)?["purpose"] as? String == "reference"
+                    }
+                    guard (scope == .saved) == isReading else { return nil }
                 }
                 return (id, time)
             }
@@ -806,6 +822,390 @@ public final class ProtectedStore: @unchecked Sendable {
                       same(version(source), expected) else { return nil }
                 return try bytes(source)
             }
+        }
+    }
+
+    public struct LocalPreparationPlan: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let goal: String
+        public let createdAtMs: Int64
+        public let sourceIDs: [String]
+        public let needsReviewCount: Int
+
+        public init(id: String, title: String, goal: String, createdAtMs: Int64, sourceIDs: [String], needsReviewCount: Int) {
+            self.id = id
+            self.title = title
+            self.goal = goal
+            self.createdAtMs = createdAtMs
+            self.sourceIDs = sourceIDs
+            self.needsReviewCount = needsReviewCount
+        }
+    }
+
+    public struct PreparationSourceSelection: Equatable, Sendable {
+        public let sourceID: String
+        public let expectedVersion: Data
+
+        public init(sourceID: String, expectedVersion: Data) {
+            self.sourceID = sourceID
+            self.expectedVersion = expectedVersion
+        }
+    }
+
+    private static let localPreparationPlanKind = "local_preparation_plan"
+    private static let maximumPreparationPlanTitleBytes = 1_024
+    private static let maximumPreparationPlanGoalBytes = 4_096
+    private static let maximumPreparationPlanSources = 1_024
+    private static let localPreparationOrigins: Set<String> = ["own_capture", "attested_own_import", "unknown_import"]
+
+    private struct PreparationSourceVersion: Equatable {
+        let rowRevision: Int64
+        let contentRevision: Int64
+        let sourceEpoch: Int64
+
+        var object: Object {
+            ["rowRevision": rowRevision, "contentRevision": contentRevision, "sourceEpoch": sourceEpoch]
+        }
+    }
+
+    private struct PreparationSourceEntry: Equatable {
+        let sourceID: String
+        let version: PreparationSourceVersion
+
+        var object: Object {
+            ["sourceId": sourceID, "version": version.object]
+        }
+    }
+
+    private struct StoredPreparationPlan {
+        let id: String
+        let title: String
+        let goal: String
+        let createdAtMs: Int64
+        let revision: Int64
+        let entries: [PreparationSourceEntry]
+    }
+
+    private static func planRecordSource(_ planID: String) -> String {
+        "local_preparation_plan:" + hash(Data(planID.utf8))
+    }
+
+    private static func normalizedPreparationText(_ value: String, required: Bool, maxBytes: Int) throws -> String {
+        guard value.utf8.count <= maxBytes,
+              !value.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) && ![9, 10, 13].contains($0.value)
+              }) else { throw StoreError.invalidInput }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if required { guard !trimmed.isEmpty else { throw StoreError.invalidInput } }
+        return trimmed
+    }
+
+    private static func preparationVersion(from object: Object) throws -> PreparationSourceVersion {
+        guard object.count == 3 else { throw StoreError.invalidInput }
+        return PreparationSourceVersion(
+            rowRevision: try integer(object["rowRevision"]),
+            contentRevision: try integer(object["contentRevision"]),
+            sourceEpoch: try integer(object["sourceEpoch"])
+        )
+    }
+
+    private static func sourceVersion(of metadata: Object) -> PreparationSourceVersion? {
+        guard let rowRevision = try? integer(metadata["rowRevision"]),
+              let contentRevision = try? integer(metadata["contentRevision"]),
+              let sourceEpoch = try? integer(metadata["sourceEpoch"]) else {
+            return nil
+        }
+        return PreparationSourceVersion(
+            rowRevision: rowRevision,
+            contentRevision: contentRevision,
+            sourceEpoch: sourceEpoch
+        )
+    }
+
+    private static func validatedPreparationSelections(_ sources: [PreparationSourceSelection]) throws -> [PreparationSourceEntry] {
+        guard sources.count <= maximumPreparationPlanSources else { throw StoreError.invalidInput }
+        var entries: [PreparationSourceEntry] = []
+        var seen: [String: PreparationSourceVersion] = [:]
+        for selection in sources {
+            try opaque(selection.sourceID)
+            guard selection.expectedVersion.count <= 4_096 else { throw StoreError.invalidInput }
+            let expected = try preparationVersion(from: json(selection.expectedVersion))
+            if let existing = seen[selection.sourceID] {
+                guard existing == expected else { throw StoreError.conflict }
+                continue
+            }
+            seen[selection.sourceID] = expected
+            entries.append(PreparationSourceEntry(sourceID: selection.sourceID, version: expected))
+        }
+        return entries
+    }
+
+    private func isCurrentLocalPreparationSourceLocked(_ sourceID: String, expectedVersion: PreparationSourceVersion,
+                                                       generation: Int64) throws -> Bool {
+        guard try tombstoneLocked(sourceID) == nil,
+              let metadata = try sourceMetadataLocked(sourceID),
+              metadata.row.generation == generation,
+              metadata.value["status"] as? String == "active",
+              let sample = metadata.value["isSample"] as? NSNumber,
+              CFGetTypeID(sample) == CFBooleanGetTypeID(), !sample.boolValue,
+              let origin = metadata.value["origin"] as? String,
+              Self.localPreparationOrigins.contains(origin),
+              Self.sourceVersion(of: metadata.value) == expectedVersion else {
+            return false
+        }
+        return true
+    }
+
+    private func localPreparationPlanRecordLocked(_ planID: String, generation: Int64) throws -> StoredPreparationPlan? {
+        guard let saved = try stored(Self.localPreparationPlanKind, planID) else { return nil }
+        guard saved.source == Self.planRecordSource(planID), saved.generation == generation else {
+            throw StoreError.authentication
+        }
+        let payload: Object
+        do { payload = try json(unseal(saved)) }
+        catch let error as StoreError { throw error }
+        catch { throw StoreError.authentication }
+        do {
+            guard try integer(payload["schemaVersion"]) == 1,
+                  payload["ownerId"] as? String == ownerID,
+                  payload["id"] as? String == planID,
+                  try integer(payload["revision"]) == saved.revision,
+                  let rawTitle = payload["title"] as? String,
+                  let rawGoal = payload["goal"] as? String,
+                  let rawSources = payload["sources"] as? [Object],
+                  rawSources.count <= Self.maximumPreparationPlanSources else {
+                throw StoreError.authentication
+            }
+            let title = try Self.normalizedPreparationText(rawTitle, required: true, maxBytes: Self.maximumPreparationPlanTitleBytes)
+            let goal = try Self.normalizedPreparationText(rawGoal, required: false, maxBytes: Self.maximumPreparationPlanGoalBytes)
+            guard title == rawTitle, goal == rawGoal else { throw StoreError.authentication }
+            let createdAtMs = try integer(payload["createdAtMs"], zero: true)
+            var entries: [PreparationSourceEntry] = []
+            var seen: Set<String> = []
+            for item in rawSources {
+                guard item.count == 2,
+                      let sourceID = item["sourceId"] as? String,
+                      let versionObject = item["version"] as? Object else {
+                    throw StoreError.authentication
+                }
+                try opaque(sourceID)
+                guard seen.insert(sourceID).inserted else { throw StoreError.authentication }
+                let version = try Self.preparationVersion(from: versionObject)
+                entries.append(PreparationSourceEntry(sourceID: sourceID, version: version))
+            }
+            return StoredPreparationPlan(id: planID, title: title, goal: goal, createdAtMs: createdAtMs,
+                                         revision: saved.revision, entries: entries)
+        } catch StoreError.invalidInput {
+            throw StoreError.authentication
+        }
+    }
+
+    private func saveLocalPreparationPlanLocked(_ plan: StoredPreparationPlan) throws {
+        let payload: Object = [
+            "schemaVersion": 1,
+            "ownerId": ownerID,
+            "id": plan.id,
+            "title": plan.title,
+            "goal": plan.goal,
+            "createdAtMs": plan.createdAtMs,
+            "revision": plan.revision,
+            "sources": plan.entries.map(\.object),
+        ]
+        try put(Self.localPreparationPlanKind, plan.id, source: Self.planRecordSource(plan.id),
+                revision: plan.revision, payload: bytes(payload))
+    }
+
+    /// Return durable owner-local preparation plans ordered by ascending `createdAtMs` (`id` tie-breaker).
+    /// Only current active, owner-local, non-sample exact-version metadata IDs are returned; others count toward `needsReviewCount`.
+    public func localPreparationPlans() throws -> [LocalPreparationPlan] {
+        try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            let generation = try generationLocked()
+            let plans: [LocalPreparationPlan] = try rows(
+                "SELECT id FROM records WHERE kind=? ORDER BY id",
+                [Self.localPreparationPlanKind]
+            ).compactMap { item in
+                let id: String
+                do {
+                    id = try text(item[0])
+                    try opaque(id)
+                } catch {
+                    throw StoreError.authentication
+                }
+                guard let record = try localPreparationPlanRecordLocked(id, generation: generation) else { return nil }
+                var sourceIDs: [String] = []
+                var needsReviewCount = 0
+                for entry in record.entries {
+                    if try isCurrentLocalPreparationSourceLocked(entry.sourceID, expectedVersion: entry.version, generation: generation) {
+                        sourceIDs.append(entry.sourceID)
+                    } else {
+                        needsReviewCount += 1
+                    }
+                }
+                return LocalPreparationPlan(
+                    id: record.id,
+                    title: record.title,
+                    goal: record.goal,
+                    createdAtMs: record.createdAtMs,
+                    sourceIDs: sourceIDs,
+                    needsReviewCount: needsReviewCount
+                )
+            }
+            return plans.sorted { left, right in
+                if left.createdAtMs == right.createdAtMs { return left.id < right.id }
+                return left.createdAtMs < right.createdAtMs
+            }
+        }
+    }
+
+    /// Atomically create a named owner-local preparation plan restricted to validated active exact versions.
+    /// Supports empty plans and idempotent retry with identical arguments.
+    public func createLocalPreparationPlan(id: String, title: String, goal: String, createdAtMs: Int64,
+                                           sources: [PreparationSourceSelection], generation: Int64) throws {
+        try opaque(id)
+        let normalizedTitle = try Self.normalizedPreparationText(title, required: true, maxBytes: Self.maximumPreparationPlanTitleBytes)
+        let normalizedGoal = try Self.normalizedPreparationText(goal, required: false, maxBytes: Self.maximumPreparationPlanGoalBytes)
+        guard createdAtMs >= 0 && createdAtMs <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+        let entries = try Self.validatedPreparationSelections(sources)
+        try write(reserving: 1) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            if let existing = try localPreparationPlanRecordLocked(id, generation: generation) {
+                guard existing.revision == 1,
+                      existing.title == normalizedTitle,
+                      existing.goal == normalizedGoal,
+                      existing.createdAtMs == createdAtMs,
+                      existing.entries == entries else {
+                    throw StoreError.conflict
+                }
+                return
+            }
+            for entry in entries {
+                guard try isCurrentLocalPreparationSourceLocked(entry.sourceID, expectedVersion: entry.version, generation: generation) else {
+                    throw StoreError.conflict
+                }
+            }
+            try saveLocalPreparationPlanLocked(StoredPreparationPlan(
+                id: id,
+                title: normalizedTitle,
+                goal: normalizedGoal,
+                createdAtMs: createdAtMs,
+                revision: 1,
+                entries: entries
+            ))
+        }
+    }
+
+    /// Atomically validate and merge source selections into an existing preparation plan without duplicates or lost concurrent adds.
+    public func addLocalPreparationSources(_ sources: [PreparationSourceSelection], to planID: String, generation: Int64) throws {
+        try opaque(planID)
+        let entries = try Self.validatedPreparationSelections(sources)
+        try write(reserving: 1) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let existing = try localPreparationPlanRecordLocked(planID, generation: generation) else {
+                throw StoreError.conflict
+            }
+            for entry in entries {
+                guard try isCurrentLocalPreparationSourceLocked(entry.sourceID, expectedVersion: entry.version, generation: generation) else {
+                    throw StoreError.conflict
+                }
+            }
+            var merged = existing.entries
+            var indexByID: [String: Int] = [:]
+            for (index, item) in merged.enumerated() {
+                indexByID[item.sourceID] = index
+            }
+            var changed = false
+            for entry in entries {
+                if let index = indexByID[entry.sourceID] {
+                    if merged[index].version != entry.version {
+                        merged[index] = entry
+                        changed = true
+                    }
+                } else {
+                    indexByID[entry.sourceID] = merged.count
+                    merged.append(entry)
+                    changed = true
+                }
+            }
+            guard merged.count <= Self.maximumPreparationPlanSources else { throw StoreError.invalidInput }
+            guard changed else { return }
+            let nextRevision = existing.revision + 1
+            guard nextRevision <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+            try saveLocalPreparationPlanLocked(StoredPreparationPlan(
+                id: existing.id,
+                title: existing.title,
+                goal: existing.goal,
+                createdAtMs: existing.createdAtMs,
+                revision: nextRevision,
+                entries: merged
+            ))
+        }
+    }
+
+    /// Update an existing owner-local preparation plan's title and goal without touching its sources or any other plan/Source.
+    public func updateLocalPreparationPlan(id: String, title: String, goal: String, generation: Int64) throws {
+        try opaque(id)
+        let normalizedTitle = try Self.normalizedPreparationText(title, required: true, maxBytes: Self.maximumPreparationPlanTitleBytes)
+        let normalizedGoal = try Self.normalizedPreparationText(goal, required: false, maxBytes: Self.maximumPreparationPlanGoalBytes)
+        try write(reserving: 1) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let existing = try localPreparationPlanRecordLocked(id, generation: generation) else {
+                throw StoreError.conflict
+            }
+            guard existing.title != normalizedTitle || existing.goal != normalizedGoal else { return }
+            let nextRevision = existing.revision + 1
+            guard nextRevision <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+            try saveLocalPreparationPlanLocked(StoredPreparationPlan(
+                id: existing.id,
+                title: normalizedTitle,
+                goal: normalizedGoal,
+                createdAtMs: existing.createdAtMs,
+                revision: nextRevision,
+                entries: existing.entries
+            ))
+        }
+    }
+
+    /// Remove a source reference from one preparation plan without modifying the underlying Source or any other plan.
+    public func removeLocalPreparationSource(_ sourceID: String, from planID: String, generation: Int64) throws {
+        try opaque(sourceID)
+        try opaque(planID)
+        try write(reserving: 1) {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let existing = try localPreparationPlanRecordLocked(planID, generation: generation) else {
+                throw StoreError.conflict
+            }
+            let remaining = existing.entries.filter { $0.sourceID != sourceID }
+            guard remaining.count != existing.entries.count else { return }
+            let nextRevision = existing.revision + 1
+            guard nextRevision <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
+            try saveLocalPreparationPlanLocked(StoredPreparationPlan(
+                id: existing.id,
+                title: existing.title,
+                goal: existing.goal,
+                createdAtMs: existing.createdAtMs,
+                revision: nextRevision,
+                entries: remaining
+            ))
+        }
+    }
+
+    /// Delete one owner-local preparation plan without affecting any Source, original media, or other plan.
+    public func deleteLocalPreparationPlan(id: String, generation: Int64) throws {
+        try opaque(id)
+        try write {
+            try requireProjectionReady()
+            try checkGeneration(generation)
+            guard let existing = try localPreparationPlanRecordLocked(id, generation: generation) else { return }
+            try sql(
+                "DELETE FROM records WHERE kind=? AND id=? AND source=? AND revision=? AND generation=?",
+                [Self.localPreparationPlanKind, existing.id, Self.planRecordSource(existing.id), existing.revision, generation]
+            )
         }
     }
 
@@ -968,7 +1368,7 @@ public final class ProtectedStore: @unchecked Sendable {
         guard let lease else { throw StoreError.closed }; try lease.exclusive()
         defer { try? lease.shared() }
         let ids = try rows("""
-            SELECT DISTINCT source FROM records WHERE kind<>'sentinel' AND kind NOT IN \(Self.workflowRunKinds)
+            SELECT DISTINCT source FROM records WHERE kind<>'sentinel' AND kind NOT IN \(Self.internalGroupingKinds)
             """).map { $0[0] as! String }
         for id in ids {
             try write(reserving:1,allowDeleting:true) {
@@ -1016,3 +1416,5 @@ public final class ProtectedStore: @unchecked Sendable {
         return generation
     }
 }
+
+public typealias PreparationSourceSelection = ProtectedStore.PreparationSourceSelection

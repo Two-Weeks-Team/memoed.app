@@ -2,6 +2,8 @@
 
 The root MIT license applies to project-authored material. External SDKs, model files, fonts, runtimes and supplied media retain their respective licenses and service terms.
 
+- The iOS app bundles Nanum Myeongjo Regular by NHN Corporation under the SIL Open Font License 1.1. The complete notice accompanies the font in `apps/ios/Memoed/Fonts/OFL.txt`.
+
 - Firebase Apple SDK and its resolved packages: licenses in the exact upstream revision recorded by `Package.resolved`.
 - GRDB.swift, Argmax/WhisperKit and LiteRT-LM: use their exact package revisions and upstream license files.
 - whisper.cpp reference material: the bundled upstream notice is retained at `ios-lab/Bench/Reference/LICENSE-whisper.txt` when the experiment package is present.

@@ -1,6 +1,8 @@
 # Memoed for iOS
 
-Memoed stores a new note or a selected text reference on this device. A search returns current excerpts from the protected store. Open the original before using a result in Preparation. A correction keeps the original and removes the previous revision from current search and preparation. Clear a search to return to the library and choose Show older memories to open earlier entries.
+Memoed opens on Capture. Record audio, take a photo or write a note, then find it again through search or the latest-record shortcut. The secondary actions record video, import from Photos and save reading. The search filter selects all records, your records or saved reading. Memories displays the device library in reverse chronological order and loads earlier entries as you scroll. Tap a memory to open its original.
+
+Preparation collects selected originals and groups them into named plans. Each selection refers to a specific source revision. Correcting a memory preserves its original and marks the earlier selection for review in any affected plan. Existing notes, originals and preparation selections use the same protected store after an app update.
 
 ## Build for an iOS simulator
 
@@ -21,7 +23,7 @@ For a physical-device build, use the same Rust command with `aarch64-apple-ios` 
 
 ## Local media
 
-The Record menu starts a foreground audio memory or opens the system photo and video picker. Selected files must fit within 16 MiB. The app saves the selected original and shows its analysis status. Use View original to open the file from this device.
+Audio recording uses the foreground microphone. Taking a photo or recording video opens the system camera on supported hardware. If the camera is unavailable, the user can choose an existing item in Photos. The per-original limit is 16 MiB. Imported files retain their original bytes and their import provenance. Media that has no analysis yet can still be opened from the library.
 
 The optional microphone denial UI test uses an owned simulator where the product app is already installed. Revoke only this app's simulator microphone permission and set `TEST_RUNNER_MEMOED_MICROPHONE_DENIED=1` on the `xcodebuild test` command. Resetting the simulator permission separately exercises the system prompt. The simulator does not verify microphone hardware or recording quality.
 

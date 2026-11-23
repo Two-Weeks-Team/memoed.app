@@ -1,1 +1,2 @@
-"NSMicrophoneUsageDescription" = "음성 기억을 기록하거나 음성으로 질문할 때 마이크를 사용합니다.";
+"NSCameraUsageDescription" = "사진이나 영상을 직접 촬영해 이 기기의 기억으로 저장할 때 카메라를 사용합니다.";
+"NSMicrophoneUsageDescription" = "음성·영상 기억을 기록하거나 음성으로 질문할 때 마이크를 사용합니다.";

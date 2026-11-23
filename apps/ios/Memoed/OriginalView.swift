@@ -7,6 +7,7 @@ import SwiftUI
 struct OriginalView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     let model: MemoryModel
     let item: MemoryModel.Opened
     @State private var audioPlayback = OriginalAudioPlayback()
@@ -17,20 +18,54 @@ struct OriginalView: View {
     @State private var photo: UIImage?
     @State private var playbackFailed = false
     @State private var mediaRequest = UUID()
+    @State private var addingToPreparation = false
+    @State private var preparationFailed = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                content
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                if playbackFailed || audioPlayback.failed {
-                    Text("The original could not be displayed or played.").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 14) {
+                    if case let .library(record) = item.source {
+                        HStack {
+                            Label(record.preparationKindDisplayKey, systemImage: record.preparationOriginSymbol)
+                            Spacer()
+                            Text(record.recordedAt, style: .date)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(MemoedStyle.muted)
+                        Divider()
+                    }
+                    content
+                    if playbackFailed || audioPlayback.failed {
+                        Text("The original could not be displayed or played.").foregroundStyle(.secondary)
+                    }
+                    if preparationFailed {
+                        Text("This memory changed. Search again before adding it.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
             }
+            .background(MemoedStyle.paper)
             .navigationTitle("Original")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.accessibilityIdentifier("memory.original.done") }
+            .safeAreaInset(edge: .bottom) {
+                if model.tab != .preparation, let source = item.source {
+                    Button("Use in preparation", systemImage: "bookmark") {
+                        addingToPreparation = true
+                        Task {
+                            preparationFailed = !(await model.prepareSource(source))
+                            addingToPreparation = false
+                        }
+                    }
+                    .disabled(addingToPreparation || model.withholdsResults)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("memory.original.prepare")
+                    .padding(.bottom, 8)
+                }
+            }
         }
         .onDisappear(perform: stopPlayback)
         .task(id: scenePhase) {
@@ -50,7 +85,7 @@ struct OriginalView: View {
     private var content: some View {
         switch item.content {
         case let .text(text):
-            Text(text).textSelection(.enabled)
+            Text(verbatim: text).font(MemoedStyle.passageFont(for: locale)).textSelection(.enabled)
                 .accessibilityIdentifier("memory.original.text")
         case let .media(record):
             mediaContent(record)

@@ -1,227 +1,80 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 
-struct MemoryView: View {
-    @Bindable var model: MemoryModel
-    @State private var pickerOpen = false
-    @State private var importingMedia = false
-    @State private var discardAudio = false
-    @State private var picked: PhotosPickerItem?
+// MARK: - Shared Real Store Sections
+
+#if DEBUG
+struct MemoryPurposeFixtureContent: View {
+    let model: MemoryModel
 
     var body: some View {
-        List {
-            #if DEBUG
-            if model.purposeFixtureEnabled {
-                Section("Sync / Cloud AI / Share") {
-                    Button("Run purpose checks") { Task { await model.runPurposeFixture() } }
-                        .disabled(!model.ready || model.purposeFixtureRunning)
-                        .accessibilityIdentifier("purpose.fixture.run")
-                    if let report = model.purposeFixtureReport {
-                        Text(report.matrix).monospacedDigit()
-                            .accessibilityIdentifier("purpose.fixture.matrix")
-                        Text(report.protection)
-                            .accessibilityIdentifier("purpose.fixture.protection")
-                    } else if model.purposeFixtureFailed {
-                        Text("Purpose checks failed")
-                            .accessibilityIdentifier("purpose.fixture.error")
-                    }
-                }
-            }
-            #endif
-            if importingMedia { ProgressView("Opening selected media") }
-            if let message = model.message { Text(message).foregroundStyle(.secondary) }
-            if model.capture.pending != nil {
-                Section {
-                    Button("Save pending recording", systemImage: "waveform") { Task { await model.savePendingAudio() } }
-                        .disabled(model.saving)
-                    Button("Discard temporary recording", role: .destructive) { discardAudio = true }
-                        .disabled(model.saving)
-                }
-            }
-            if model.hasPendingSelectedMedia {
-                Section {
-                    Button("Save selected media") { Task { await model.savePendingSelectedMedia() } }
-                        .disabled(model.saving)
-                    Button("Discard selection", role: .destructive) { model.discardPendingSelectedMedia() }
-                        .disabled(model.saving)
-                }
-            }
-            Section {
-                TextField("Find something you remember", text: $model.query)
-                    .submitLabel(.search)
-                    .onSubmit { Task { await model.search() } }
-                    .accessibilityIdentifier("memory.search.input")
-                Button("Search", systemImage: "magnifyingglass") { Task { await model.search() } }
-                    .disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.ready)
-                    .accessibilityIdentifier("memory.search.submit")
-                if model.lookup != nil || !model.query.isEmpty {
-                    Button("Clear search", systemImage: "xmark.circle") { model.clearSearch() }
-                        .accessibilityIdentifier("memory.search.clear")
-                }
-                Button("Ask a question", systemImage: "questionmark.bubble") {
-                    Task { await model.submitTextQuestion() }
-                }
-                .disabled(!model.ready || model.questionBusy || model.captureActive ||
-                          model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("memory.question.submit")
-                voiceQuestionButton
-                if model.questionBusy {
-                    ProgressView("Saving question")
-                    Button("Cancel question", action: model.cancelQuestion)
-                        .accessibilityIdentifier("memory.question.cancel")
-                }
-                if let status = model.questionMessage {
-                    Text(status)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("memory.question.status")
-                } else if !model.questionBusy {
-                    Text("Question analysis is unavailable on this device.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .disabled(model.withholdsResults)
-            if !model.withholdsResults, let lookup = model.lookup {
-                results(lookup)
-            } else if !model.withholdsResults && model.ready && model.entries.isEmpty {
-                ContentUnavailableView("Your memories start here", systemImage: "tray",
-                                       description: Text("Write a note you can find again when you need it."))
-                    .accessibilityIdentifier("memory.empty")
-            } else if !model.withholdsResults && model.ready {
-                Section("On this device") {
-                    ForEach(model.entries) { record in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(record.body ?? String(localized: "Awaiting analysis"))
-                                .lineLimit(2)
-                            HStack {
-                                Text(record.kind.libraryLabel ?? record.purpose.label)
-                                Text(record.recordedAt, style: .date)
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            Button("View original", systemImage: "doc.text") { Task { await model.open(record) } }
-                                .buttonStyle(.borderless)
-                                .disabled(model.captureActive)
-                        }
-                    }
-                    if model.nextLibraryPage != nil {
-                        Button("Show older memories") { Task { await model.loadOlderMemories() } }
-                            .disabled(model.loadingOlder || model.saving)
-                    }
-                }
-            }
-            if model.loading {
-                ProgressView()
-            } else if !model.ready {
-                Button("Try opening memories again") { Task { await model.load() } }
-            }
+        Button("Run purpose checks") { Task { await model.runPurposeFixture() } }
+            .disabled(!model.ready || model.purposeFixtureRunning)
+            .accessibilityIdentifier("purpose.fixture.run")
+        if let report = model.purposeFixtureReport {
+            Text(report.matrix).monospacedDigit()
+                .accessibilityIdentifier("purpose.fixture.matrix")
+            Text(report.protection)
+                .accessibilityIdentifier("purpose.fixture.protection")
+        } else if model.purposeFixtureFailed {
+            Text("Purpose checks failed")
+                .accessibilityIdentifier("purpose.fixture.error")
         }
-        .navigationTitle("Memories")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu("Record", systemImage: "plus") {
-                    Button("Record audio", systemImage: "mic") { Task { await model.startRecording() } }
-                        .disabled(model.capture.pending != nil)
-                        .accessibilityIdentifier("capture.start")
-                    Button("Choose a photo or video", systemImage: "photo.on.rectangle") {
-                        pickerOpen = true
-                    }
-                    .disabled(model.hasPendingSelectedMedia)
-                    Button("Write a note", systemImage: "square.and.pencil") {
-                        model.editor = .init(purpose: .record)
-                    }
-                    Button("Save a reference", systemImage: "text.quote") {
-                        model.editor = .init(purpose: .reference)
-                    }
-                }
-                .disabled(!model.ready || model.saving || model.captureActive || importingMedia)
-                .accessibilityIdentifier("memory.capture")
-            }
-        }
-        .sheet(item: $model.editor) { editor in CorrectionView(model: model, editor: editor) }
-        .sheet(item: $model.opened) { item in OriginalView(model: model, item: item) }
-        .sheet(item: $model.sharePreview) { preview in
-            SharePreviewView(model: model, preview: preview)
-        }
-        .photosPicker(isPresented: $pickerOpen, selection: $picked,
-                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, selected in
-            guard let selected else { return }
-            importingMedia = true
-            Task {
-                defer {
-                    if picked == selected {
-                        picked = nil
-                        importingMedia = false
-                    }
-                }
-                do {
-                    let generation = try await model.selectedMediaGeneration()
-                    let media = try await selected.loadTransferable(type: PickedMedia.self)
-                    guard picked == selected else { return }
-                    guard let media else {
-                        model.pickerFailed()
-                        return
-                    }
-                    await model.savePickedMedia(media, generation: generation)
-                } catch {
-                    if picked == selected { model.pickerFailed() }
-                }
-            }
-        }
-        .confirmationDialog("Discard this temporary recording?", isPresented: $discardAudio) {
-            Button("Discard temporary recording", role: .destructive) { model.discardPendingAudio() }
-            Button("Cancel", role: .cancel) { }
-        }
-
     }
+}
+#endif
 
-    private var voiceQuestionButton: some View {
-        VoiceQuestionControl(
-            isRecording: model.voiceQuestionActive,
-            isEnabled: model.canUseVoiceQuestion && !importingMedia,
-            onTap: model.toggleVoiceQuestion,
-            onHold: model.holdVoiceQuestion,
-            onCancelledHold: model.cancelHeldVoiceQuestion
-        )
-        .frame(minHeight: 44, alignment: .leading)
+struct MemoryPendingAudioActions: View {
+    let model: MemoryModel
+    let requestDiscard: () -> Void
+
+    var body: some View {
+        Button("Save pending recording", systemImage: "waveform") {
+            Task { await model.savePendingAudio() }
+        }
+        .disabled(model.saving)
+        Button("Discard temporary recording", role: .destructive, action: requestDiscard)
+            .disabled(model.saving)
     }
+}
 
-    private func results(_ lookup: AppServices.Lookup) -> some View {
-        Section("Search results") {
-            if lookup.cards.isEmpty {
-                Text("No matching memories.")
-            }
-            ForEach(lookup.cards) { evidence in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(evidence.excerpt).accessibilityIdentifier("memory.result.excerpt")
-                    Text(evidence.purpose.label)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("View original", systemImage: "doc.text") { Task { await model.open(evidence) } }
-                        .accessibilityIdentifier("memory.result.original")
-                    Button("Use in preparation", systemImage: "bookmark") { Task { await model.prepare(evidence) } }
-                        .accessibilityIdentifier("memory.result.prepare")
-                    Button("Share excerpt", systemImage: "square.and.arrow.up") {
-                        Task { await model.previewShare(evidence) }
-                    }
-                    .disabled(model.shareBusy || model.saving)
-                    .accessibilityIdentifier("memory.result.share")
-                    Button("Correct", systemImage: "pencil") {
-                        Task { await model.edit(evidence) }
-                    }
-                    .accessibilityIdentifier("memory.result.correct")
-                }
-                .buttonStyle(.borderless)
-                .disabled(model.captureActive)
-            }
-            if lookup.withoutText > 0 { Text("Some originals are awaiting analysis.") }
-            if lookup.truncated { Text("Search results cover a limited set of recent memories.") }
+struct MemoryPendingMediaActions: View {
+    let model: MemoryModel
+
+    var body: some View {
+        Button("Save selected media", systemImage: "photo.on.rectangle") {
+            Task { await model.savePendingSelectedMedia() }
+        }
+        .disabled(model.saving)
+        Button("Discard selection", role: .destructive) {
+            model.discardPendingSelectedMedia()
+        }
+        .disabled(model.saving)
+    }
+}
+
+struct MemoryQuestionStatusView: View {
+    let model: MemoryModel
+    var showUnavailableNotice = false
+
+    var body: some View {
+        if model.questionBusy {
+            ProgressView("Saving question")
+            Button("Cancel question", action: model.cancelQuestion)
+                .accessibilityIdentifier("memory.question.cancel")
+        }
+        if let status = model.questionMessage {
+            Text(status)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("memory.question.status")
+        } else if showUnavailableNotice && !model.questionBusy {
+            Text("Question analysis is unavailable on this device.")
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-private struct SharePreviewView: View {
+struct SharePreviewView: View {
     @Bindable var model: MemoryModel
     let preview: AppServices.SharePreview
 
@@ -281,7 +134,7 @@ extension AppServices.Purpose {
     }
 }
 
-private extension AppServices.Kind {
+extension AppServices.Kind {
     var libraryLabel: LocalizedStringKey? {
         switch self {
         case .audio: "Audio"
@@ -290,15 +143,31 @@ private extension AppServices.Kind {
         case .note, .web: nil
         }
     }
-}
 
+    var symbolName: String {
+        switch self {
+        case .audio: "mic"
+        case .photo: "photo"
+        case .video: "video"
+        case .note: "square.and.pencil"
+        case .web: "book.closed"
+        }
+    }
+}
 
 // The native control lets a recognized hold cancel the button's primary action.
 // Short taps and accessibility activation keep their normal button behavior.
 @MainActor
-private struct VoiceQuestionControl: UIViewRepresentable {
+struct VoiceQuestionControl: UIViewRepresentable {
+    enum Style {
+        case labeled
+        case compactIcon
+    }
+
     let isRecording: Bool
     let isEnabled: Bool
+    var style: Style = .labeled
+    var tintColor: UIColor? = nil
     let onTap: () -> Void
     let onHold: (Bool) -> Void
     let onCancelledHold: () -> Void
@@ -327,7 +196,6 @@ private struct VoiceQuestionControl: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(configuration: .plain())
-        button.contentHorizontalAlignment = .leading
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.addTarget(context.coordinator, action: #selector(Coordinator.tap), for: .primaryActionTriggered)
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
@@ -341,18 +209,49 @@ private struct VoiceQuestionControl: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.control = self
-        var style = UIButton.Configuration.plain()
-        style.title = isRecording ? String(localized: "Stop voice question") : String(localized: "Ask with voice")
-        style.image = UIImage(systemName: isRecording ? "stop.circle" : "mic")
-        style.imagePadding = 8
-        style.titleLineBreakMode = .byWordWrapping
-        style.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
-        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = UIFont.preferredFont(forTextStyle: .body)
-            return attributes
+        var config = UIButton.Configuration.plain()
+        let title = isRecording ? String(localized: "Stop voice question") : String(localized: "Ask with voice")
+        switch style {
+        case .labeled:
+            button.contentHorizontalAlignment = .leading
+            config.title = title
+            config.image = UIImage(systemName: isRecording ? "stop.circle" : "mic")
+            config.imagePadding = 8
+            config.titleLineBreakMode = .byWordWrapping
+            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = UIFont.preferredFont(forTextStyle: .body)
+                return attributes
+            }
+            if isRecording {
+                config.baseForegroundColor = .systemRed
+            } else if let tintColor {
+                config.baseForegroundColor = tintColor
+            }
+            button.accessibilityLabel = nil
+        case .compactIcon:
+            button.contentHorizontalAlignment = .center
+            config.title = nil
+            let symbolConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            config.image = UIImage(
+                systemName: isRecording ? "stop.circle.fill" : "waveform.and.magnifyingglass",
+                withConfiguration: symbolConfig
+            )
+            config.contentInsets = .zero
+            config.baseForegroundColor = isRecording ? .systemRed : (tintColor ?? .tintColor)
+            button.accessibilityLabel = title
         }
-        button.configuration = style
+        button.configuration = config
         button.isEnabled = isEnabled
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        switch style {
+        case .compactIcon:
+            return CGSize(width: 44, height: 44)
+        case .labeled:
+            return nil
+        }
     }
 }
