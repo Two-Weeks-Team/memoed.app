@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const base = new URL(process.argv[2] || 'http://127.0.0.1:8787/');
 const browser = await chromium.launch({
+  channel: 'chromium',
   executablePath: process.env.CHROME_PATH || undefined,
-  args: ['--use-fake-device-for-media-stream'],
+  args: [
+    '--use-fake-device-for-media-stream',
+    '--use-fake-ui-for-media-stream',
+    '--use-file-for-fake-audio-capture=' + fileURLToPath(new URL('../assets/audio/gangmun-voice.wav', import.meta.url)),
+  ],
 });
 const failures = [];
 
@@ -82,7 +88,14 @@ try {
   await context.grantPermissions(['microphone'], { origin: base.origin });
   await page.locator('#open-voice-capture').click();
   await page.locator('#start-mic-btn').click();
-  await page.waitForFunction(() => document.getElementById('voice-timer-text')?.textContent === '00:01');
+  const active = page.getByTestId('recording-active');
+  const declined = page.getByTestId('mic-declined-notice');
+  await active.or(declined).waitFor();
+  if (await declined.isVisible()) throw new Error(await declined.innerText());
+  await page.waitForFunction(() => {
+    const clock = document.getElementById('voice-timer-text')?.textContent;
+    return clock && clock !== '00:00';
+  }, null, { polling: 100 });
   await page.locator('#stop-mic-btn').click();
   await page.locator('#voice-caption-input').fill('A test recording from the trip.');
   await page.locator('#save-recorded-voice-btn').click();
