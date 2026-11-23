@@ -50,6 +50,15 @@ class NavigationTestApplication : MemoedApplication() {
     @Volatile var noteWrite: NoteWriteFixture? = null
     @Volatile var correctionSearchPending = false
     @Volatile var cameraFixture: Pair<String, String>? = null
+    @Volatile var feedRead: FeedReadFixture? = null
+
+    override suspend fun readFeedTextOriginal(record: AppServices.LatestRecord): String {
+        feedRead?.takeIf { it.id == record.id }?.let { fixture ->
+            fixture.started.complete(Unit)
+            fixture.release.await()
+        }
+        return super.readFeedTextOriginal(record)
+    }
 
     override fun cameraIntent(intent: Intent): Intent {
         val (testPackage, mode) = cameraFixture ?: return super.cameraIntent(intent)
@@ -97,6 +106,11 @@ class NavigationTestApplication : MemoedApplication() {
 class NoteWriteFixture(val fail: Boolean) {
     val attempts = AtomicInteger()
     val started = CompletableDeferred<UUID>()
+    val release = CompletableDeferred<Unit>()
+}
+
+class FeedReadFixture(val id: String) {
+    val started = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()
 }
 

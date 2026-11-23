@@ -369,7 +369,23 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val stage = stageCapture(context, "", sourceCommitted = false, photo = original)
             AppServices.open(context).use { services ->
                 services.recoverCaptures()
-                repeat(129) { services.saveNote("Newer synthetic note ${it + 1}") }
+                val sameTime = System.currentTimeMillis() + 1_000
+                val ids = (259 downTo 1).map { number ->
+                    services.saveNote("Newer synthetic note $number", reference = number == 1,
+                        id = UUID(0, number.toLong()), timestamp = sameTime)
+                }.sorted()
+                val first = services.feedPage()
+                assertEquals(ids.take(128), first.records.map { it.id })
+                assertTrue(first.records.all { it.recordedAtMs == sameTime })
+                assertEquals(R.string.memory_reference, first.records.first().label)
+                val second = services.feedPage(checkNotNull(first.next))
+                assertFalse(second.restarted)
+                assertEquals(ids.drop(128).take(128), second.records.map { it.id })
+                assertTrue(second.records.all { it.recordedAtMs == sameTime })
+                val last = services.feedPage(checkNotNull(second.next))
+                assertFalse(last.restarted)
+                assertEquals(ids.drop(256) + stage.sourceId, last.records.map { it.id })
+                assertNull(last.next)
             }
             ProtectedStore(context, AppServices.OWNER).use { store ->
                 store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
@@ -379,12 +395,12 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val items = services.savedMedia()
                 val item = items.single()
                 assertEquals(stage.sourceId, item.id)
-                var clicked: AppServices.SavedMedia? = null
+                val second = services.feedPage(checkNotNull(services.feedPage().next))
+                val last = services.feedPage(checkNotNull(second.next))
+                var clicked: AppServices.LatestRecord? = null
                 instrumentation.runOnMainSync {
-                    val question = QuestionView(context, {}, {}, {}, { _, _ -> }, startHold = {}, finishHold = {})
-                    val memory = MemoryView(context, {}, {}, {}, { clicked = it }, { _, _, _ -> }, {},
-                        question, {}, {}, { _, _ -> })
-                    memory.showMedia(items)
+                    val memory = MemoryFeedView(context, { record, _ -> clicked = record }, {})
+                    memory.show(last.records, last.next != null)
                     val date = java.util.Date(item.recordedAtMs)
                     val label = context.getString(R.string.media_original_label, context.getString(item.kind.label),
                         android.text.format.DateFormat.getDateFormat(context).format(date),
@@ -393,8 +409,13 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     memory.findViewsWithText(candidates, label, View.FIND_VIEWS_WITH_TEXT)
                     assertTrue(candidates.single().performClick())
                 }
-                assertEquals(item, clicked)
-                assertTrue(original.contentEquals(services.readSmallMedia(checkNotNull(clicked))))
+                assertEquals(item, clicked?.media)
+                val chosen = checkNotNull(clicked)
+                services.openMedia(checkNotNull(chosen.media), JSONObject(chosen.version)).use { reader ->
+                    val actual = ByteArray(original.size)
+                    assertEquals(actual.size, reader.readAt(0, actual, 0, actual.size))
+                    assertTrue(original.contentEquals(actual))
+                }
             }
         }
     }

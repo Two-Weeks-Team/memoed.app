@@ -21,7 +21,6 @@ internal class MemoryView(
     pickMedia: () -> Unit,
     captureMedia: (MediaKind) -> Unit,
     toggleRecording: () -> Unit,
-    private val openMedia: (AppServices.SavedMedia) -> Unit,
     save: (String, Boolean, UUID) -> Unit,
     search: (String) -> Unit,
     val question: QuestionView,
@@ -29,6 +28,8 @@ internal class MemoryView(
     private val prepare: (AppServices.Evidence) -> Unit,
     correct: (AppServices.Evidence, String) -> Unit,
     private val openLatest: (AppServices.LatestRecord) -> Unit = {},
+    openFeedOriginal: (AppServices.LatestRecord, View) -> Unit,
+    loadOlder: () -> Unit,
 ) : LinearLayout(context) {
     data class Draft(
         val id: UUID, val body: String, val reference: Boolean,
@@ -105,20 +106,20 @@ internal class MemoryView(
         format = resources.getString(R.string.recording_timer_format)
         visibility = GONE
     }
-    private val mediaList = LinearLayout(context).apply { orientation = VERTICAL }
-    private val mediaOriginal = MediaOriginalView(context)
+    val feed = MemoryFeedView(context, openFeedOriginal, loadOlder)
     private val latestHeading = TextView(context).apply {
         setText(R.string.latest_record)
         textSize = 18f
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
     private val latestButton = Button(context).apply { id = R.id.latest_open_original }
+    private var latestRecord: AppServices.LatestRecord? = null
     private val latestClose = Button(context).apply {
         id = R.id.latest_close_original
         setText(R.string.question_close_original)
         setOnClickListener {
             clearLatestOriginal()
-            latestButton.requestFocus()
+            if (latestRecord != null) latestButton.requestFocus()
         }
         visibility = GONE
     }
@@ -149,7 +150,7 @@ internal class MemoryView(
             addView(videoButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         listOf(note, reference, saveButton, recordButton, camera, pickButton, timer, query, searchButton,
-            status, latest, question, mediaList, mediaOriginal, results, original).forEach(::addView)
+            status, latest, question, results, original, feed).forEach(::addView)
     }
 
     fun setBusy(busy: Boolean) {
@@ -162,11 +163,13 @@ internal class MemoryView(
         saveButton.isEnabled = !busy
         searchButton.isEnabled = !busy
         latestButton.isEnabled = !busy
+        feed.setBusy(busy || mediaWriting)
         question.lock(busy || mediaWriting)
     }
 
     fun setMediaWriting(writing: Boolean) {
         mediaWriting = writing
+        feed.setBusy(busy || mediaWriting)
         question.lock(busy || mediaWriting)
         updateCaptureControls()
     }
@@ -191,27 +194,12 @@ internal class MemoryView(
         recordButton.isEnabled = recording || (!busy && !mediaWriting)
     }
 
-    fun showMedia(items: List<AppServices.SavedMedia>) {
-        mediaList.removeAllViews()
-        val date = android.text.format.DateFormat.getDateFormat(context)
-        val time = android.text.format.DateFormat.getTimeFormat(context)
-        for (item in items) {
-            val timestamp = Date(item.recordedAtMs)
-            mediaList.addView(Button(context).apply {
-                setText(resources.getString(R.string.media_original_label, resources.getString(item.kind.label),
-                    date.format(timestamp), time.format(timestamp)))
-                setOnClickListener { openMedia(item) }
-            })
-        }
-    }
-
-    fun showMediaOriginal(kind: MediaKind, reader: ProtectedStore.MediaReader) = mediaOriginal.show(kind, reader)
-
-    fun clearMediaOriginal() = mediaOriginal.clear()
-
     fun showLatest(record: AppServices.LatestRecord?) {
+        if (latestRecord == record) return
         clearLatestOriginal()
+        latestRecord = record
         latest.visibility = if (record == null) GONE else VISIBLE
+        latestButton.visibility = latest.visibility
         latestButton.setOnClickListener(null)
         if (record != null) {
             val date = Date(record.recordedAtMs)
@@ -219,21 +207,25 @@ internal class MemoryView(
                 android.text.format.DateFormat.getDateFormat(context).format(date),
                 android.text.format.DateFormat.getTimeFormat(context).format(date))
             latestButton.setOnClickListener { openLatest(record) }
-        }
+        } else latestButton.text = ""
     }
 
     fun showLatestText(text: String) {
+        clearLatestOriginal()
         latestClose.visibility = VISIBLE
         latestText.show(null, text)
     }
 
     fun showLatestMedia(kind: MediaKind, reader: ProtectedStore.MediaReader) {
+        clearLatestOriginal()
         latestMedia.show(kind, reader)
         latestClose.visibility = VISIBLE
     }
 
     fun showLatestUnavailable() {
         clearLatestOriginal()
+        latestButton.visibility = if (latestRecord == null) GONE else VISIBLE
+        latest.visibility = VISIBLE
         latestStatus.visibility = VISIBLE
         latestClose.visibility = VISIBLE
     }
@@ -243,6 +235,7 @@ internal class MemoryView(
         latestStatus.visibility = GONE
         latestText.clear()
         latestMedia.clear()
+        if (latestRecord == null) latest.visibility = GONE
     }
 
     fun showStatus(message: Int) {
@@ -274,8 +267,24 @@ internal class MemoryView(
 
     fun clearOriginal() {
         original.clear()
-        clearMediaOriginal()
         clearLatestOriginal()
+    }
+
+    fun invalidateOriginalSource(sourceId: String) {
+        feed.removeSource(sourceId)
+        if (latestRecord?.id == sourceId) showLatest(null)
+        question.clearOriginalSource(sourceId)
+        for (index in results.childCount - 1 downTo 0) {
+            if (results.getChildAt(index).tag == sourceId) results.removeViewAt(index)
+        }
+        results.getChildAt(1)?.id = R.id.memory_result
+        results.getChildAt(2)?.id = R.id.open_original
+        results.getChildAt(3)?.id = R.id.prepare_memory
+        clearSearchOriginal(sourceId)
+    }
+
+    fun clearSearchOriginal(sourceId: String) {
+        original.clearSource(sourceId)
     }
 
     fun showResults(lookup: AppServices.Lookup) {
@@ -287,18 +296,24 @@ internal class MemoryView(
         }
         if (lookup.truncated) status.append("\n" + context.getString(R.string.search_truncated))
         lookup.cards.forEachIndexed { index, evidence ->
-            results.addView(TextView(context).apply { setText(memoryPurposeLabel(evidence.purpose)) })
             results.addView(TextView(context).apply {
+                tag = evidence.sourceId
+                setText(memoryPurposeLabel(evidence.purpose))
+            })
+            results.addView(TextView(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.memory_result
                 text = evidence.excerpt
                 textSize = 18f
             })
             results.addView(Button(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.open_original
                 setText(R.string.open_original)
                 setOnClickListener { openOriginal(evidence) }
             })
             results.addView(Button(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.prepare_memory
                 setText(R.string.prepare_memory)
                 setOnClickListener { prepare(evidence) }

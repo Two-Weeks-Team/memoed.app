@@ -916,14 +916,58 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     data class LocalSourceWindow(val ids: List<String>, val generation: Long, val hasMore: Boolean)
 
+    class LocalSourceCursor internal constructor(
+        internal val generation: Long, internal val time: Long, internal val id: String,
+        internal val prefixSize: Int, internal val prefixHash: String,
+    )
+
+    data class LocalSourcePage(
+        val sources: List<JSONObject>, val generation: Long, val next: LocalSourceCursor?, val restarted: Boolean,
+    )
+
     /** Recent personal sources, including originals that have not been analyzed. */
     fun localSourceWindow(): LocalSourceWindow = transaction {
         requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
         val generation = generationLocked()
-        val recent = personalSourcesLocked(generation) {
-            it.getString("status") in setOf("active", "origin_missing")
+        val recent = localSourcesLocked(generation)
+        LocalSourceWindow(recent.take(128).map { it.getString("id") }, generation, recent.size > 128)
+    }
+
+    fun localSourcePage(after: LocalSourceCursor? = null): LocalSourcePage = transaction {
+        requireStore(ready && meta("ready") == "1", "SEARCH_NOT_READY")
+        val generation = generationLocked()
+        val ordered = localSourcesLocked(generation)
+        val anchor = after?.takeIf { it.generation == generation }?.let { cursor ->
+            ordered.indexOfFirst { it.getLong("recordedAtMs") == cursor.time && it.getString("id") == cursor.id }
+        } ?: -1
+        val start = if (after != null && anchor >= 0 && anchor + 1 == after.prefixSize &&
+            localSourcePrefixHash(ordered, anchor + 1) == after.prefixHash) anchor + 1 else 0
+        val end = minOf(start + 128, ordered.size)
+        val next = if (end < ordered.size) {
+            val last = ordered[end - 1]
+            LocalSourceCursor(generation, last.getLong("recordedAtMs"), last.getString("id"), end,
+                localSourcePrefixHash(ordered, end))
+        } else null
+        val page = ordered.subList(start, end).map { source ->
+            if (source.getString("kind") in setOf("note", "web")) {
+                val current = checkNotNull(sourceMetadataLocked(source.getString("id")))
+                materializedSourceLocked(current)
+            } else source
         }
-        LocalSourceWindow(recent.take(128), generation, recent.size > 128)
+        LocalSourcePage(page, generation, next, after != null && start == 0)
+    }
+
+    private fun localSourcesLocked(generation: Long) = personalSourcesLocked(generation) {
+        it.getString("status") in setOf("active", "origin_missing")
+    }
+
+    private fun localSourcePrefixHash(ordered: List<JSONObject>, size: Int): String {
+        val prefix = JSONArray()
+        for (index in 0 until size) {
+            val source = ordered[index]
+            prefix.put(JSONArray().put(source.getString("id")).put(source.getLong("recordedAtMs")).put(version(source)))
+        }
+        return hash(canonical(prefix).encodeToByteArray())
     }
 
     data class LocalMediaSources(val ids: List<String>, val generation: Long)
@@ -935,10 +979,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             it.getString("status") == "active" && it.getString("kind") in setOf("photo", "video", "audio") &&
                 it.getJSONObject("original").getString("availability") == "local"
         }
-        LocalMediaSources(ids, generation)
+        LocalMediaSources(ids.map { it.getString("id") }, generation)
     }
 
-    private fun personalSourcesLocked(generation: Long, include: (JSONObject) -> Boolean): List<String> =
+    private fun personalSourcesLocked(generation: Long, include: (JSONObject) -> Boolean): List<JSONObject> =
         db.rawQuery("SELECT id FROM records WHERE kind='source'", null).use { rows ->
             buildList {
                 while (rows.moveToNext()) {
@@ -948,11 +992,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                     if (entry.row.getLong("generation") != generation || tombstoneLocked(id) != null) continue
                     if (source.getBoolean("isSample") || source.getString("origin") == "shared") continue
                     if (include(source)) {
-                        add(id to source.getLong("recordedAtMs"))
+                        add(source)
                     }
                 }
             }
-        }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first }).map { it.first }
+        }.sortedWith(compareByDescending<JSONObject> { it.getLong("recordedAtMs") }.thenBy { it.getString("id") })
 
     private fun activeLocalSourceLocked(id: String): JSONObject? = searchableSourceLocked(id)?.takeIf {
         it.getString("status") == "active" && !it.getBoolean("isSample") && it.getString("origin") != "shared"
