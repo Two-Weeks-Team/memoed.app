@@ -211,11 +211,13 @@ internal class MemoryView(
     }
 
     fun showLatestText(text: String) {
+        clearLatestOriginal()
         latestClose.visibility = VISIBLE
         latestText.show(null, text)
     }
 
     fun showLatestMedia(kind: MediaKind, reader: ProtectedStore.MediaReader) {
+        clearLatestOriginal()
         latestMedia.show(kind, reader)
         latestClose.visibility = VISIBLE
     }

@@ -140,6 +140,69 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         refuseFromShortcut(OriginalEntry.LATEST)
     }
 
+    fun testLatestOriginalRetryAfterCorrectionClearsUnavailableNotice() {
+        val application = instrumentation.targetContext.applicationContext as MemoedApplication
+        val token = "latestretry" + UUID.randomUUID().toString().replace("-", "")
+        val body = "Synthetic original $token"
+        val corrected = "Synthetic corrected $token"
+        val other = "Synthetic unrelated $token"
+        val (evidence, otherId) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val otherId = saveNote(other, timestamp = time - 1)
+                val id = saveNote(body, timestamp = time)
+                search(token).cards.single { it.sourceId == id } to otherId
+            }
+        }
+        val screen = launch()
+        val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
+        val latest = screen.findViewById<View>(R.id.latest_open_original)
+        val quote = screen.findViewById<TextView>(R.id.latest_text_original)
+        val notice = screen.findViewById<TextView>(R.id.latest_original_status)
+        val close = screen.findViewById<View>(R.id.latest_close_original)
+        val unavailable = screen.getString(R.string.original_unavailable)
+        val automation = instrumentation.uiAutomation
+        fun reveal(view: View) {
+            instrumentation.runOnMainSync {
+                view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
+            }
+            instrumentation.waitForIdleSync()
+        }
+        fun nodes(text: String) = checkNotNull(automation.rootInActiveWindow).findAccessibilityNodeInfosByText(text)
+        fun preview(id: String) = rows.findViewWithTag<TextView>(id)?.text.toString()
+
+        await("latest shortcut and both original previews") {
+            latest.isShown && preview(evidence.sourceId).contains(body) && preview(otherId).contains(other)
+        }
+        runBlocking { application.useStore { correct(evidence, corrected) } }
+        click(screen, R.id.latest_open_original)
+        await("stale latest open refused and corrected card refreshed") {
+            notice.isShown && notice.text.toString() == unavailable && !quote.isShown && latest.isShown &&
+                preview(evidence.sourceId).contains(corrected)
+        }
+        reveal(notice)
+        assertEquals(1, nodes(unavailable).size)
+
+        click(screen, R.id.latest_open_original)
+        await("retried latest shows the saved original") { quote.isShown && quote.text.toString() == body }
+        instrumentation.runOnMainSync {
+            assertFalse(notice.isShown)
+            assertTrue(preview(otherId).contains(other))
+        }
+        reveal(quote)
+        assertTrue(nodes(body).isNotEmpty())
+        assertEquals(0, nodes(unavailable).size)
+        lateinit var otherRow: View
+        instrumentation.runOnMainSync { otherRow = checkNotNull(rows.findViewWithTag(otherId)) }
+        reveal(otherRow)
+        assertTrue(nodes(other).isNotEmpty())
+
+        click(screen, R.id.latest_close_original)
+        await("normal latest Close clears the original and leaves the shortcut available") {
+            !quote.isShown && quote.text.isEmpty() && !notice.isShown && !close.isShown && latest.isShown
+        }
+    }
+
     fun testSearchRefusalRemovesFeedLatestAndSearchButKeepsAnotherOriginal() {
         refuseFromShortcut(OriginalEntry.SEARCH)
     }
