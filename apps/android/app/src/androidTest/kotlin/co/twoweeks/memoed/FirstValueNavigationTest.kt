@@ -16,7 +16,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
 import android.widget.EditText
+import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
@@ -141,6 +143,104 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             }
         } finally {
             instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    fun testRetainedNoteSaveRestoresPermissionsAndSavesOnce() = verifyRetainedNoteSave(fail = false)
+
+    fun testRetainedNoteFailureRestoresPermissionsAndPreservesDraft() = verifyRetainedNoteSave(fail = true)
+
+    private fun verifyRetainedNoteSave(fail: Boolean) {
+        val application = instrumentation.targetContext.applicationContext as NavigationTestApplication
+        val previous = runBlocking {
+            application.useStore {
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        val fixture = NoteWriteFixture(fail)
+        val token = "retainednote" + UUID.randomUUID().toString().replace("-", "")
+        val draft = "Synthetic note $token"
+        var monitor: Instrumentation.ActivityMonitor? = null
+        try {
+            val screen = launch()
+            await("normal launch has loaded Store permissions and can save") {
+                screen.view<View>("question_purposes").isEnabled && screen.view<View>("save_note").isEnabled
+            }
+            application.noteWrite = fixture
+            instrumentation.runOnMainSync {
+                screen.view<EditText>("note_input").setText(draft)
+                assertTrue(screen.view<View>("save_note").performClick())
+            }
+            val id = runBlocking { withTimeout(10_000) { fixture.started.await() } }.toString()
+            val watching = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+            monitor = watching
+            instrumentation.runOnMainSync { screen.recreate() }
+            val recreated = checkNotNull(instrumentation.waitForMonitorWithTimeout(watching, 5_000))
+            app = recreated
+            assertNotSame(screen, recreated)
+            await("new Activity loads permissions while the retained save is pending") {
+                !recreated.view<View>("save_note").isEnabled &&
+                    recreated.view<View>("question_purposes").isEnabled &&
+                    recreated.view<EditText>("note_input").text.toString() == draft
+            }
+            runBlocking { application.useStore { assertTrue(search(token).cards.isEmpty()) } }
+            fixture.release.complete(Unit)
+            val noteStatus = if (fail) R.string.note_save_failed else R.string.note_saved
+            await("retained note outcome remains visible") {
+                recreated.view<View>("save_note").isEnabled &&
+                    recreated.view<TextView>("memory_status").text.toString() == recreated.getString(noteStatus) &&
+                    recreated.view<EditText>("note_input").text.toString() == (if (fail) draft else "")
+            }
+
+            click(recreated, "question_purposes")
+            val allowedLabel = recreated.getString(R.string.purpose_state, recreated.getString(R.string.purpose_ai),
+                recreated.getString(R.string.purpose_allowed))
+            await("permission dialog shows $allowedLabel") {
+                WindowInspector.getGlobalWindowViews().asSequence()
+                    .flatMap { dialogViews(it) }
+                    .filterIsInstance<ListView>()
+                    .any { list ->
+                        (0 until list.childCount).any { index ->
+                            val row = list.getChildAt(index)
+                            val position = list.firstVisiblePosition + index
+                            row.isShown && (row as? TextView)?.text?.toString() == allowedLabel &&
+                                list.performItemClick(row, position, list.adapter.getItemId(position))
+                        }
+                    }
+            }
+            val revokeLabel = recreated.getString(R.string.purpose_revoke)
+            await("Cloud AI dialog offers $revokeLabel") {
+                WindowInspector.getGlobalWindowViews().any { window ->
+                    window.findViewById<TextView>(android.R.id.button1)?.let { button ->
+                        button.isShown && button.text.toString() == revokeLabel && button.performClick()
+                    } == true
+                }
+            }
+            await("Cloud AI revocation is shown") {
+                recreated.view<TextView>("question_status").text.toString() == recreated.getString(R.string.purpose_revoked)
+            }
+            runBlocking {
+                application.useStore {
+                    val consent = purposeConsent()
+                    assertFalse(consent.cloudAi)
+                    assertEquals(previous.sync, consent.sync)
+                    assertEquals(previous.share, consent.share)
+                    assertEquals(if (fail) emptyList<String>() else listOf(id), search(token).cards.map { it.sourceId })
+                }
+            }
+            assertEquals("Recreation must not submit the save again", 1, fixture.attempts.get())
+        } finally {
+            monitor?.let(instrumentation::removeMonitor)
+            fixture.release.complete(Unit)
+            application.noteWrite = null
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
+    }
+
+    private fun dialogViews(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) yieldAll(dialogViews(view.getChildAt(index)))
         }
     }
 

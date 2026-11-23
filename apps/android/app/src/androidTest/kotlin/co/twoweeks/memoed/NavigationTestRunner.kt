@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.test.InstrumentationTestRunner
+import kotlinx.coroutines.CompletableDeferred
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,6 +46,17 @@ class NavigationTestRunner : InstrumentationTestRunner() {
 class NavigationTestApplication : MemoedApplication() {
     val voiceCaptures = AtomicInteger()
     @Volatile var voiceLimit: VoiceLimitFixture? = null
+    @Volatile var noteWrite: NoteWriteFixture? = null
+
+    override suspend fun saveNote(body: String, reference: Boolean, draft: UUID): String {
+        noteWrite?.let { fixture ->
+            fixture.attempts.incrementAndGet()
+            fixture.started.complete(draft)
+            fixture.release.await()
+            check(!fixture.fail) { "Synthetic note save failure" }
+        }
+        return super.saveNote(body, reference, draft)
+    }
 
     override suspend fun captureQuestionAudio(session: VoiceQuestionSession): ByteArray? {
         val fixture = voiceLimit
@@ -65,6 +78,12 @@ class NavigationTestApplication : MemoedApplication() {
             }
         }
     }
+}
+
+class NoteWriteFixture(val fail: Boolean) {
+    val attempts = AtomicInteger()
+    val started = CompletableDeferred<UUID>()
+    val release = CompletableDeferred<Unit>()
 }
 
 class VoiceLimitFixture {

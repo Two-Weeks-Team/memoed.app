@@ -151,6 +151,15 @@ class MainActivity : Activity() {
             }
         }
         setContentView(layout)
+        screenScope.launch {
+            try {
+                memory.question.purposes(memoed.useStore { purposeConsent() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                memory.question.status(R.string.question_failed)
+            }
+        }
         val resumedWrite = retained?.write
         if (resumedWrite != null) {
             perform(R.string.note_save_failed) { finishNoteWrite(resumedWrite) }
@@ -166,9 +175,7 @@ class MainActivity : Activity() {
                 hasSources = saved
                 preparation.show(items)
                 refreshMedia()
-                val (latest, consent) = memoed.useStore { questions.restore() to purposeConsent() }
-                memory.question.purposes(consent)
-                memory.question.show(latest)
+                memory.question.show(memoed.useStore { questions.restore() })
                 renderTab()
                 recoveryStatus?.let(memory::showStatus)
             }
