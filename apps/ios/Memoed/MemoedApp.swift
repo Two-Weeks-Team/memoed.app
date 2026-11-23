@@ -3,21 +3,41 @@ import MemoedStore
 import Network
 import SwiftUI
 
+extension AppServices.SearchScope {
+    var title: LocalizedStringKey {
+        switch self {
+        case .all: "All records"
+        case .mine: "My records"
+        case .saved: "Saved reading"
+        }
+    }
+}
+
 @main
 struct MemoedApp: App {
     @State private var model = MemoryModel()
+    @AppStorage(MemoedStyle.largerReadingTextKey) private var largerReadingText = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             TabView(selection: $model.tab) {
-                Tab("Memories", systemImage: "tray.full", value: MemoryModel.Tab.memory) {
-                    NavigationStack { MemoryView(model: model) }
+                Tab("Capture", systemImage: "plus.circle", value: MemoryModel.Tab.capture) {
+                    NavigationStack { CaptureHomeView(model: model) }
+                }
+                Tab("Memories", systemImage: "rectangle.stack", value: MemoryModel.Tab.memory) {
+                    NavigationStack { MemoryFeedView(model: model) }
                 }
                 Tab("Preparation", systemImage: "bookmark", value: MemoryModel.Tab.preparation) {
                     NavigationStack { PreparationView(model: model) }
                 }
+                .badge(model.preparationReviewCount)
             }
+            .tint(MemoedStyle.accent)
+            .sheet(item: $model.editor) { editor in CorrectionView(model: model, editor: editor) }
+            .sheet(item: $model.opened) { item in OriginalView(model: model, item: item) }
+            .sheet(item: $model.sharePreview) { preview in SharePreviewView(model: model, preview: preview) }
+            .dynamicTypeSize((largerReadingText ? DynamicTypeSize.xLarge : .xSmall)...)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     connectionBanner
@@ -130,7 +150,7 @@ struct MemoedApp: App {
 @MainActor
 @Observable
 final class MemoryModel {
-    enum Tab: Hashable { case memory, preparation }
+    enum Tab: Hashable { case capture, memory, preparation }
     private enum ConnectionPhase { case available, offline, checking, failed }
     private let questionRoute: AppServices.QuestionRouteProvider?
     private let storeRoot: URL?
@@ -150,9 +170,13 @@ final class MemoryModel {
         enum Content {
             case text(String), media(AppServices.Record)
         }
+        enum Source {
+            case search(AppServices.Evidence), library(AppServices.Record)
+        }
 
         let id = UUID()
         let content: Content
+        var source: Source? = nil
     }
 
     private struct MediaSelection {
@@ -178,7 +202,7 @@ final class MemoryModel {
     var hasPendingSelectedMedia: Bool { pendingSelection != nil }
     private var pendingSelection: MediaSelection?
 
-    var tab = Tab.memory
+    var tab = Tab.capture
     var query = ""
     var editor: Editor? {
         didSet {
@@ -200,13 +224,18 @@ final class MemoryModel {
     private(set) var shareBusy = false
     private var shareEpoch = UUID()
     private var canReviewShare: Bool {
-        ready && !withholdsResults && !captureActive && !saving && tab == .memory && editor == nil && opened == nil
+        ready && !withholdsResults && !captureActive && !saving && tab != .preparation && editor == nil && opened == nil
     }
     private(set) var entries: [AppServices.Record] = []
     private(set) var nextLibraryPage: AppServices.LibraryCursor?
     private(set) var loadingOlder = false
+    private(set) var searchScope: AppServices.SearchScope = .all
     private(set) var lookup: AppServices.Lookup?
     private(set) var preparation: [AppServices.Preparation] = []
+    private(set) var preparationPlans: [AppServices.Plan] = []
+    var preparationReviewCount: Int {
+        withholdsResults ? 0 : preparationPlans.reduce(0) { $0 + $1.needsReviewCount }
+    }
     private(set) var message: LocalizedStringKey?
     private(set) var saving = false {
         didSet {
@@ -220,6 +249,7 @@ final class MemoryModel {
     private(set) var ready = false
     private(set) var loading = false
     private var searchToken = UUID()
+    private var pendingSearch: (token: UUID, text: String)?
     private var completedSearch: String?
     private var libraryViewEpoch = UUID()
     private var localChangeEpoch = UUID()
@@ -427,6 +457,18 @@ final class MemoryModel {
         try await services.revalidateLocalStore()
     }
 
+    func changeSearchScope(_ newScope: AppServices.SearchScope) {
+        guard newScope != searchScope, !withholdsResults else { return }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let refresh = completedSearch == text || pendingSearch?.text == text
+        searchScope = newScope
+        searchToken = UUID()
+        pendingSearch = nil
+        lookup = nil
+        completedSearch = nil
+        if refresh { Task { await search() } }
+    }
+
     func search() async {
         guard let services, !withholdsResults else { return }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -435,8 +477,12 @@ final class MemoryModel {
         lookup = nil
         completedSearch = nil
         guard !text.isEmpty else { return }
+        pendingSearch = (token, text)
+        defer {
+            if pendingSearch?.token == token { pendingSearch = nil }
+        }
         do {
-            let result = try await services.search(text)
+            let result = try await services.search(text, scope: searchScope)
             guard token == searchToken, !Task.isCancelled else { return }
             lookup = result
             completedSearch = text
@@ -449,6 +495,7 @@ final class MemoryModel {
     func clearSearch() {
         query = ""
         searchToken = UUID()
+        pendingSearch = nil
         lookup = nil
         completedSearch = nil
         message = nil
@@ -503,7 +550,7 @@ final class MemoryModel {
         do {
             let text = try await services.openOriginalText(evidence)
             guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { return }
-            opened = Opened(content: .text(text))
+            opened = Opened(content: .text(text), source: .search(evidence))
         } catch {
             message = "This original is unavailable. Search again for the latest memory."
         }
@@ -518,12 +565,12 @@ final class MemoryModel {
                 let bytes = try await readLibraryOriginal(record)
                 guard epoch == connectionEpoch else { return }
                 guard let text = String(data: bytes, encoding: .utf8) else { throw AppServices.Error.missingOriginal }
-                opened = Opened(content: .text(text))
+                opened = Opened(content: .text(text), source: .library(record))
             } catch {
                 message = "The original could not be opened."
             }
         case .audio, .photo, .video:
-            opened = Opened(content: .media(record))
+            opened = Opened(content: .media(record), source: .library(record))
         }
     }
 
@@ -533,6 +580,56 @@ final class MemoryModel {
         let bytes = try await services.original(record)
         guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { throw AppServices.Error.missingOriginal }
         return bytes
+    }
+
+    func openPreparationSource(_ item: AppServices.Preparation) async {
+        await open(item.record)
+    }
+
+    func createPlan(title: String, goal: String, records: [AppServices.Record]) async -> Bool {
+        let id = UUID()
+        return await updatePlans { try await $0.createPlan(id: id, title: title, goal: goal, records: records) }
+    }
+
+    func addSources(_ records: [AppServices.Record], toPlanID id: String) async -> Bool {
+        await updatePlans { try await $0.addSources(records, toPlanID: id) }
+    }
+
+    func updatePlan(id: String, title: String, goal: String) async -> Bool {
+        await updatePlans { try await $0.updatePlan(id: id, title: title, goal: goal) }
+    }
+
+    func removeSource(_ sourceID: String, fromPlanID id: String) async -> Bool {
+        await updatePlans { try await $0.removeSource(sourceID, fromPlanID: id) }
+    }
+
+    func deletePlan(id: String) async -> Bool {
+        await updatePlans { try await $0.deletePlan(id: id) }
+    }
+
+    private func updatePlans(_ change: (AppServices) async throws -> Void) async -> Bool {
+        guard let services, ready, !saving, !captureActive, !withholdsResults else { return false }
+        let epoch = connectionEpoch
+        saving = true
+        defer { saving = false }
+        do {
+            try await change(services)
+        } catch {
+            message = "The plan could not be saved. Check the selected originals and try again."
+            return false
+        }
+        do {
+            let plans = try await services.plans()
+            if epoch == connectionEpoch && !withholdsResults { preparationPlans = plans }
+        } catch {
+            message = "Saved on this device. The library could not be refreshed."
+        }
+        return true
+    }
+
+    func previewPhotoData(_ record: AppServices.Record) async throws -> Data {
+        guard record.kind == .photo else { throw AppServices.Error.invalidInput }
+        return try await readLibraryOriginal(record)
     }
 
     func previewShare(_ evidence: AppServices.Evidence) async {
@@ -817,6 +914,7 @@ final class MemoryModel {
         defer { saving = false }
         do {
             _ = try await services.saveMedia(selection.media.bytes, kind: selection.media.kind,
+                                             cameraCapture: selection.media.isCameraCapture,
                                              captureID: selection.id, stagedGeneration: selection.generation)
         } catch StoreError.staleGeneration {
             pendingSelection = nil
@@ -851,7 +949,11 @@ final class MemoryModel {
     }
 
     func prepare(_ evidence: AppServices.Evidence) async {
-        guard let services, !captureActive, !withholdsResults else { return }
+        _ = await prepareSource(.search(evidence))
+    }
+
+    func prepareSource(_ source: Opened.Source) async -> Bool {
+        guard let services, !captureActive, !withholdsResults else { return false }
         let epoch = connectionEpoch
         localChangeEpoch = UUID()
         pendingPreparations += 1
@@ -860,13 +962,19 @@ final class MemoryModel {
             resumeReconnectAfterLocalWrites()
         }
         do {
-            _ = try await services.prepare(evidence)
+            switch source {
+            case let .search(evidence): _ = try await services.prepare(evidence)
+            case let .library(record): try await services.prepare(record)
+            }
             let updated = try await services.preparations()
-            guard epoch == connectionEpoch else { return }
+            guard epoch == connectionEpoch else { return false }
             preparation = updated
+            opened = nil
             tab = .preparation
+            return true
         } catch {
             message = "This memory changed. Search again before adding it."
+            return false
         }
     }
 
@@ -917,5 +1025,6 @@ final class MemoryModel {
         entries = view.library.entries
         nextLibraryPage = view.library.next
         preparation = view.preparation
+        preparationPlans = view.plans
     }
 }

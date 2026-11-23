@@ -20,8 +20,14 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Memoed uses the camera when you choose to take a photo or record a video memory on this device.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Memoed uses the microphone when you choose to record an audio memory or ask a voice question.</string>
+    <string>Memoed uses the microphone when you choose to record an audio or video memory, or ask a voice question.</string>
+    <key>UIAppFonts</key>
+    <array>
+        <string>NanumMyeongjo-Regular.ttf</string>
+    </array>
     <key>UILaunchScreen</key>
     <dict/>
 </dict>

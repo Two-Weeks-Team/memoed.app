@@ -36,11 +36,17 @@ actor AppServices {
         let purpose: Purpose
         let body: String?
         let recordedAt: Date
+        let isOwnCapture: Bool
         fileprivate let version: Version
         fileprivate let generation: Int64
+
+        var mediaVersionKey: String {
+            "\(id):\(generation):\(version.sourceEpoch):\(version.contentRevision):\(version.rowRevision)"
+        }
     }
 
     typealias LibraryCursor = ProtectedStore.LocalSourceCursor
+    typealias SearchScope = ProtectedStore.LocalSourceScope
 
     struct LibraryPage: Sendable {
         let entries: [Record]
@@ -69,10 +75,20 @@ actor AppServices {
 
     struct Preparation: Identifiable, Sendable {
         var id: String { sourceID }
-        let sourceID: String
-        let purpose: Purpose
+        let record: Record
+        var sourceID: String { record.id }
+        var purpose: Purpose { record.purpose }
         let excerpt: String
         let corrected: Bool
+    }
+
+    struct Plan: Identifiable, Sendable {
+        let id: String
+        let title: String
+        let goal: String
+        let createdAt: Date
+        let records: [Record]
+        let needsReviewCount: Int
     }
 
     struct SharePreview: Identifiable, Sendable {
@@ -92,6 +108,7 @@ actor AppServices {
     struct Presentation: Sendable {
         let library: LibraryPage
         let preparation: [Preparation]
+        let plans: [Plan]
     }
 
     private typealias Object = [String: Any]
@@ -121,7 +138,7 @@ actor AppServices {
     }
 
     func presentation() throws -> Presentation {
-        try Presentation(library: library(), preparation: preparations())
+        try Presentation(library: library(), preparation: preparations(), plans: plans())
     }
 
     func canEdit(_ evidence: Evidence) -> Bool {
@@ -136,16 +153,20 @@ actor AppServices {
         let page = try store.localSourceWindow(after: cursor)
         let records = try page.ids.compactMap { id -> Record? in
             guard let data = try store.source(id) else { return nil }
-            let source = try Self.object(data)
-            guard source["status"] as? String == "active" || source["status"] as? String == "origin_missing",
-                  source["origin"] as? String != "shared", source["isSample"] as? Bool == false,
-                  let kind = Kind(rawValue: source["kind"] as? String ?? ""),
-                  let time = source["recordedAtMs"] as? Double else { return nil }
-            return Record(id: id, kind: kind, purpose: Self.purpose(source), body: Self.body(source),
-                          recordedAt: Date(timeIntervalSince1970: time / 1_000), version: try Self.decode(Version.self, source),
-                          generation: page.generation)
+            return try Self.libraryRecord(Self.object(data), generation: page.generation)
         }
         return LibraryPage(entries: records, next: page.next)
+    }
+
+    private static func libraryRecord(_ source: Object, generation: Int64) throws -> Record? {
+        guard source["status"] as? String == "active" || source["status"] as? String == "origin_missing",
+              source["origin"] as? String != "shared", source["isSample"] as? Bool == false,
+              let id = source["id"] as? String, let kind = Kind(rawValue: source["kind"] as? String ?? ""),
+              let time = source["recordedAtMs"] as? Double else { return nil }
+        return Record(id: id, kind: kind, purpose: purpose(source), body: body(source),
+                      recordedAt: Date(timeIntervalSince1970: time / 1_000),
+                      isOwnCapture: source["origin"] as? String == "own_capture",
+                      version: try decode(Version.self, source), generation: generation)
     }
 
     func saveNote(_ body: String, purpose: Purpose = .record, draftID: UUID = UUID()) async throws -> String {
@@ -198,10 +219,11 @@ actor AppServices {
         try store.recordingStaging()
     }
 
-    func saveMedia(_ original: Data, kind: Kind, ownRecording: Bool = false, captureID: UUID = UUID(),
+    func saveMedia(_ original: Data, kind: Kind, ownRecording: Bool = false, cameraCapture: Bool = false, captureID: UUID = UUID(),
                    recordedAt: Date? = nil, stagedGeneration: Int64? = nil) async throws -> String {
         guard kind == .audio || kind == .photo || kind == .video, !original.isEmpty,
-              original.count <= CaptureCoordinator.maxOriginalBytes, !ownRecording || kind == .audio else {
+              original.count <= CaptureCoordinator.maxOriginalBytes, !ownRecording || kind == .audio,
+              !cameraCapture || kind == .photo || kind == .video else {
             throw Error.invalidInput
         }
         let generation = try store.generation()
@@ -213,7 +235,7 @@ actor AppServices {
         let timestamp = recordedAt.map { Int64($0.timeIntervalSince1970 * 1_000) } ?? Self.wallTime()
         let source: Object = [
             "schemaVersion": 1, "id": id, "ownerId": Self.ownerID, "kind": kind.rawValue,
-            "origin": ownRecording ? "own_capture" : "unknown_import",
+            "origin": ownRecording || cameraCapture ? "own_capture" : "unknown_import",
             "isSample": false, "status": "active", "uploadStatus": "pending",
             "rowRevision": 1, "contentRevision": 1, "sourceEpoch": UInt64(1),
             "original": ["sha256": digest, "bytes": original.count, "availability": "local", "handle": id],
@@ -229,9 +251,9 @@ actor AppServices {
         return id
     }
 
-    func search(_ query: String) throws -> Lookup {
+    func search(_ query: String, scope requestedScope: SearchScope = .all) throws -> Lookup {
         guard query.utf8.count <= 1_024 else { throw Error.invalidInput }
-        let scope = try store.localSourceWindow()
+        let scope = try store.localSourceWindow(scope: requestedScope)
         let raw = try store.searchSources(spec: Self.encode([
             "ownerId": Self.ownerID, "sourceIds": scope.ids, "query": query, "limit": 8,
         ]))
@@ -295,14 +317,64 @@ actor AppServices {
     func prepare(_ evidence: Evidence) throws -> Preparation {
         let source = try current(evidence)
         _ = try openOriginalText(evidence)
-        let item = try Self.preparation(source)
+        let item = try Self.preparation(source, generation: evidence.generation)
         try store.recordLocalPreparation(sourceID: evidence.sourceID, generation: evidence.generation,
                                          expectedVersion: Self.encode(evidence.version.wire))
         return item
     }
 
+    func prepare(_ record: Record) throws {
+        _ = try original(record)
+        try store.recordLocalPreparation(sourceID: record.id, generation: record.generation,
+                                         expectedVersion: Self.encode(record.version.wire))
+    }
+
     func preparations() throws -> [Preparation] {
-        try store.localPreparationSources().map { try Self.preparation(Self.object($0)) }
+        let generation = try store.generation()
+        return try store.localPreparationSources().map { try Self.preparation(Self.object($0), generation: generation) }
+    }
+
+    func plans() throws -> [Plan] {
+        let generation = try store.generation()
+        return try store.localPreparationPlans().map { plan in
+            let records = try plan.sourceIDs.compactMap { id -> Record? in
+                guard let data = try store.source(id) else { return nil }
+                return try Self.libraryRecord(Self.object(data), generation: generation)
+            }
+            return Plan(id: plan.id, title: plan.title, goal: plan.goal,
+                        createdAt: Date(timeIntervalSince1970: Double(plan.createdAtMs) / 1_000),
+                        records: records, needsReviewCount: plan.needsReviewCount + plan.sourceIDs.count - records.count)
+        }
+    }
+
+    private func planSelections(_ records: [Record], generation: Int64) throws -> [ProtectedStore.PreparationSourceSelection] {
+        try records.map { record in
+            guard record.generation == generation else { throw Error.staleEvidence }
+            return try ProtectedStore.PreparationSourceSelection(sourceID: record.id, expectedVersion: Self.encode(record.version.wire))
+        }
+    }
+
+    func createPlan(id: UUID, title: String, goal: String, records: [Record]) throws {
+        let generation = try store.generation()
+        try store.createLocalPreparationPlan(id: id.uuidString, title: title, goal: goal, createdAtMs: Self.wallTime(),
+                                             sources: planSelections(records, generation: generation), generation: generation)
+    }
+
+    func addSources(_ records: [Record], toPlanID id: String) throws {
+        let generation = try store.generation()
+        try store.addLocalPreparationSources(planSelections(records, generation: generation), to: id, generation: generation)
+    }
+
+    func updatePlan(id: String, title: String, goal: String) throws {
+        try store.updateLocalPreparationPlan(id: id, title: title, goal: goal, generation: store.generation())
+    }
+
+    func removeSource(_ sourceID: String, fromPlanID id: String) throws {
+        try store.removeLocalPreparationSource(sourceID, from: id, generation: store.generation())
+    }
+
+    func deletePlan(id: String) throws {
+        try store.deleteLocalPreparationPlan(id: id, generation: store.generation())
     }
 
     func previewShare(_ evidence: Evidence) throws -> SharePreview {
@@ -439,9 +511,9 @@ actor AppServices {
         }
     }
 
-    private static func preparation(_ source: Object) throws -> Preparation {
-        guard let id = source["id"] as? String, let body = body(source) else { throw Error.invalidInput }
-        return Preparation(sourceID: id, purpose: purpose(source), excerpt: body,
+    private static func preparation(_ source: Object, generation: Int64) throws -> Preparation {
+        guard let record = try libraryRecord(source, generation: generation) else { throw Error.invalidInput }
+        return Preparation(record: record, excerpt: record.body ?? "",
                            corrected: source["correction"] is Object)
     }
 

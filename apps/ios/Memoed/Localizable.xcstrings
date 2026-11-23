@@ -216,7 +216,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기억하는 단서로 찾기"
+            "value": "기억 찾기 또는 물어보기"
           }
         }
       }
@@ -496,7 +496,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "음성 기록"
+            "value": "녹음하기"
           }
         }
       }
@@ -1117,6 +1117,1136 @@
           "stringUnit": {
             "state": "translated",
             "value": "내 기록"
+          }
+        }
+      }
+    },
+    "%lld corrected": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정정 %lld개"
+          }
+        }
+      }
+    },
+    "%lld items": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자료 %lld개"
+          }
+        }
+      }
+    },
+    "%lld plans": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 %lld개"
+          }
+        }
+      }
+    },
+    "%lld to review": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "재확인 %lld개"
+          }
+        }
+      }
+    },
+    "1 corrected": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정정 1개"
+          }
+        }
+      }
+    },
+    "1 item": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자료 1개"
+          }
+        }
+      }
+    },
+    "1 plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 1개"
+          }
+        }
+      }
+    },
+    "1 to review": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "재확인 1개"
+          }
+        }
+      }
+    },
+    "Add": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추가"
+          }
+        }
+      }
+    },
+    "Add memories": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억 추가"
+          }
+        }
+      }
+    },
+    "Add memories from this device to use them in this preparation.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 준비에 쓸 기록을 기기에서 골라 담으세요."
+          }
+        }
+      }
+    },
+    "Add memories from your preparation list, or search your memories to add more.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 목록에서 기억을 고르거나 검색해서 추가하세요."
+          }
+        }
+      }
+    },
+    "Add prepared memories": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에 담은 기억 추가"
+          }
+        }
+      }
+    },
+    "All prepared memories are already in this plan. Search your memories to add more.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비한 기억을 모두 담았어요. 다른 기록을 검색해 더해 보세요."
+          }
+        }
+      }
+    },
+    "All records": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전체 기록"
+          }
+        }
+      }
+    },
+    "All saved memories currently loaded are already in this preparation.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 불러온 기록을 모두 담았어요."
+          }
+        }
+      }
+    },
+    "Allow camera access in Settings to record a video, or choose a video from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정에서 카메라 접근을 허용하거나 보관함에서 동영상을 선택하세요."
+          }
+        }
+      }
+    },
+    "Allow camera access in Settings to take a photo, or choose a photo from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정에서 카메라 접근을 허용하거나 보관함에서 사진을 선택하세요."
+          }
+        }
+      }
+    },
+    "Camera access is off": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라 접근이 꺼져 있어요"
+          }
+        }
+      }
+    },
+    "Camera access is restricted": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라 사용이 제한되어 있어요"
+          }
+        }
+      }
+    },
+    "Camera and microphone": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라 및 마이크"
+          }
+        }
+      }
+    },
+    "Camera capture is restricted on this device. You can choose media from your library instead.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서는 카메라 사용이 제한되어 있어요. 보관함에서 파일을 선택하세요."
+          }
+        }
+      }
+    },
+    "Camera is unavailable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라를 사용할 수 없어요"
+          }
+        }
+      }
+    },
+    "Capture": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기록"
+          }
+        }
+      }
+    },
+    "Captured photo is too large": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 사진이 너무 커요"
+          }
+        }
+      }
+    },
+    "Captured video is too large": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 동영상이 너무 커요"
+          }
+        }
+      }
+    },
+    "Choose from library": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관함에서 선택"
+          }
+        }
+      }
+    },
+    "Clear filter": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색 범위 해제"
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "닫기"
+          }
+        }
+      }
+    },
+    "Corrected memories show your updated text while original records stay unchanged.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정정한 기록에는 새 문구가 표시돼요. 원본도 열어 볼 수 있어요."
+          }
+        }
+      }
+    },
+    "Could not save captured media": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 파일을 저장할 수 없어요"
+          }
+        }
+      }
+    },
+    "Create": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "만들기"
+          }
+        }
+      }
+    },
+    "Create preparation": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 준비 만들기"
+          }
+        }
+      }
+    },
+    "Delete preparation": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 삭제"
+          }
+        }
+      }
+    },
+    "Delete this preparation?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 준비를 삭제할까요?"
+          }
+        }
+      }
+    },
+    "Details": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상세"
+          }
+        }
+      }
+    },
+    "Edit details": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내용 수정"
+          }
+        }
+      }
+    },
+    "Excerpt review before sharing": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발췌문 공유"
+          }
+        }
+      }
+    },
+    "Feed options": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "피드 옵션"
+          }
+        }
+      }
+    },
+    "Filters local original search on this device.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 보관한 원본을 검색할 범위를 선택하세요."
+          }
+        }
+      }
+    },
+    "Imported %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 가져옴"
+          }
+        }
+      }
+    },
+    "Imported audio": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "가져온 오디오"
+          }
+        }
+      }
+    },
+    "Imported photo": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "가져온 사진"
+          }
+        }
+      }
+    },
+    "Imported video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "가져온 동영상"
+          }
+        }
+      }
+    },
+    "Include in preparation": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에 담기"
+          }
+        }
+      }
+    },
+    "Larger reading text": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "본문 글자 크게"
+          }
+        }
+      }
+    },
+    "Latest record": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직전의 기록"
+          }
+        }
+      }
+    },
+    "Library": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관함"
+          }
+        }
+      }
+    },
+    "Microphone access is off": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마이크 접근이 꺼져 있어요"
+          }
+        }
+      }
+    },
+    "Microphone access is restricted": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마이크 사용이 제한되어 있어요"
+          }
+        }
+      }
+    },
+    "Microphone access is restricted on this device. You can record video without sound or choose a video from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서는 마이크 사용이 제한되어 있어요. 무음으로 촬영하거나 보관함에서 동영상을 선택하세요."
+          }
+        }
+      }
+    },
+    "My note": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 메모"
+          }
+        }
+      }
+    },
+    "My photo": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 사진"
+          }
+        }
+      }
+    },
+    "My recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 녹음"
+          }
+        }
+      }
+    },
+    "My records": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 기록"
+          }
+        }
+      }
+    },
+    "My video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 동영상"
+          }
+        }
+      }
+    },
+    "Needs review": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 확인"
+          }
+        }
+      }
+    },
+    "No memories added yet.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 담은 기억이 없어요."
+          }
+        }
+      }
+    },
+    "No memories in this filter.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 조건에 맞는 기억이 없어요."
+          }
+        }
+      }
+    },
+    "No saved records yet.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 남겨진 기록이 없어요."
+          }
+        }
+      }
+    },
+    "Only this plan grouping is removed. Your saved memories and originals stay on this device.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 묶음만 삭제해요. 기록과 원본은 이 기기에 남아요."
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정 열기"
+          }
+        }
+      }
+    },
+    "Options": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "옵션"
+          }
+        }
+      }
+    },
+    "Original photo unavailable": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 사진을 열 수 없어요"
+          }
+        }
+      }
+    },
+    "Originals and corrections stay separate. Changes update only affected preparation items.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본과 정정은 따로 보관하고, 달라진 내용에 해당하는 준비만 갱신해요."
+          }
+        }
+      }
+    },
+    "Originals and corrections stay separate. Removing a memory from this plan keeps your saved original.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본과 정정 내용은 따로 보관해요. 이 준비에서 기록을 빼도 원본은 남아요."
+          }
+        }
+      }
+    },
+    "Permissions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "접근 권한"
+          }
+        }
+      }
+    },
+    "Preparation item updated": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 항목이 바뀌었어요"
+          }
+        }
+      }
+    },
+    "Preparation name": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 이름"
+          }
+        }
+      }
+    },
+    "Preparation not found": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비를 찾을 수 없어요"
+          }
+        }
+      }
+    },
+    "Preparation options": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 옵션"
+          }
+        }
+      }
+    },
+    "Prepared memories": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에 담은 기억"
+          }
+        }
+      }
+    },
+    "Preparing captured photo": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 사진 준비 중"
+          }
+        }
+      }
+    },
+    "Preparing captured video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 동영상 준비 중"
+          }
+        }
+      }
+    },
+    "Reading": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽은 글"
+          }
+        }
+      }
+    },
+    "Record video without sound": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소리 없이 촬영"
+          }
+        }
+      }
+    },
+    "Remove from plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비에서 빼기"
+          }
+        }
+      }
+    },
+    "Return to your preparations list.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 목록으로 돌아가세요."
+          }
+        }
+      }
+    },
+    "Review the selected excerpt before sharing it.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 부분을 먼저 확인한 뒤 공유합니다."
+          }
+        }
+      }
+    },
+    "Saved %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 저장"
+          }
+        }
+      }
+    },
+    "Saved reading": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 글"
+          }
+        }
+      }
+    },
+    "Saving on this device": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 저장 중"
+          }
+        }
+      }
+    },
+    "Scope": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "범위"
+          }
+        }
+      }
+    },
+    "Search memories": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기억 검색"
+          }
+        }
+      }
+    },
+    "Search scope": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색 범위"
+          }
+        }
+      }
+    },
+    "See all": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전체 보기"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정"
+          }
+        }
+      }
+    },
+    "Show all": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 보기"
+          }
+        }
+      }
+    },
+    "Some linked memories changed or were removed. Review remaining originals or add updated memories.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "담아 둔 기억 중 바뀌거나 삭제된 항목이 있어요. 원본을 확인하거나 최신 기록을 다시 담으세요."
+          }
+        }
+      }
+    },
+    "Some memories in %@ changed or were removed.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‘%@’에 담은 기억 중 바뀌거나 삭제된 항목이 있어요."
+          }
+        }
+      }
+    },
+    "Storage and sharing": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관 및 공유"
+          }
+        }
+      }
+    },
+    "Stored on this device": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 보관"
+          }
+        }
+      }
+    },
+    "Take photo": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 찍기"
+          }
+        }
+      }
+    },
+    "Text size": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "글자 크기"
+          }
+        }
+      }
+    },
+    "The captured photo could not be saved on this device. Try again or choose a photo from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진을 이 기기에 저장할 수 없어요. 다시 시도하거나 보관함에서 선택하세요."
+          }
+        }
+      }
+    },
+    "The captured photo exceeds 16 MB. Try taking another photo or choose one from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 사진이 16MB를 넘었어요. 다시 찍거나 보관함에서 선택하세요."
+          }
+        }
+      }
+    },
+    "The captured video could not be saved on this device. Try again or choose a video from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동영상을 이 기기에 저장할 수 없어요. 다시 시도하거나 보관함에서 선택하세요."
+          }
+        }
+      }
+    },
+    "The captured video exceeds 16 MB. Record a shorter video or choose one from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 동영상이 16MB를 넘었어요. 더 짧게 찍거나 보관함에서 선택하세요."
+          }
+        }
+      }
+    },
+    "The plan could not be saved. Check the selected originals and try again.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비를 저장할 수 없어요. 선택한 원본을 확인하고 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "This device cannot record a video right now. You can choose an existing video from your library instead.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금은 이 기기에서 동영상을 찍을 수 없어요. 보관함에서 동영상을 선택할 수 있어요."
+          }
+        }
+      }
+    },
+    "This device cannot take a photo right now. You can choose an existing photo from your library instead.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금은 이 기기에서 사진을 찍을 수 없어요. 보관함에서 사진을 선택할 수 있어요."
+          }
+        }
+      }
+    },
+    "This memory changed or is no longer in your preparation list.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기억이 바뀌었거나 준비 목록에서 빠졌어요."
+          }
+        }
+      }
+    },
+    "Title and goal": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름과 목표"
+          }
+        }
+      }
+    },
+    "Today · %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오늘 · %@"
+          }
+        }
+      }
+    },
+    "Unsaved media": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 저장하지 않은 미디어"
+          }
+        }
+      }
+    },
+    "Unsaved recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 저장하지 않은 녹음"
+          }
+        }
+      }
+    },
+    "Video recordings need microphone access to capture sound. You can enable it in Settings, record video without sound, or choose a video from your library.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소리도 녹음하려면 설정에서 마이크를 허용하세요. 무음으로 촬영하거나 보관함에서 동영상을 선택할 수도 있어요."
+          }
+        }
+      }
+    },
+    "Voice recording": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 녹음"
+          }
+        }
+      }
+    },
+    "What you want to prepare (optional)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "무엇을 준비하나요? (선택)"
+          }
+        }
+      }
+    },
+    "Write a plan note": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비 메모 쓰기"
+          }
+        }
+      }
+    },
+    "Yesterday · %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "어제 · %@"
+          }
+        }
+      }
+    },
+    "You can start with an empty preparation and add memories later.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "준비를 먼저 만들고 기억은 나중에 담아도 돼요."
+          }
+        }
+      }
+    },
+    "Your originals and preparation plans are encrypted on this iPhone.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본과 준비 목록은 이 iPhone에 암호화해 보관합니다."
           }
         }
       }
