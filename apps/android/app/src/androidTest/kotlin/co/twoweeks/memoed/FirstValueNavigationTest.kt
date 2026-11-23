@@ -2,8 +2,10 @@ package co.twoweeks.memoed
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Parcelable
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.util.SparseArray
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -100,6 +102,31 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
                 assertTrue(button.height >= (48 * app.resources.displayMetrics.density).toInt())
             }
             assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.accessibilityLiveRegion)
+        }
+    }
+
+    fun testQuestionDraftIsNotSavedInViewHierarchyOrRestoredAfterRecreation() {
+        val screen = launch()
+        val draft = "Synthetic unsent question ${UUID.randomUUID()}"
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        try {
+            instrumentation.runOnMainSync {
+                val input = screen.view<EditText>("question_input")
+                input.setText(draft)
+                assertEquals(draft, input.text.toString())
+                val state = SparseArray<Parcelable>()
+                screen.window.decorView.saveHierarchyState(state)
+                assertNull("Question input must not write its draft to hierarchy state", state.get(input.id))
+                screen.recreate()
+            }
+            val recreated = checkNotNull(instrumentation.waitForMonitorWithTimeout(monitor, 5_000))
+            app = recreated
+            assertNotSame(screen, recreated)
+            instrumentation.runOnMainSync {
+                assertEquals("", recreated.view<EditText>("question_input").text.toString())
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
         }
     }
 

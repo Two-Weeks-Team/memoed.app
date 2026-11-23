@@ -23,6 +23,7 @@ internal class QuestionView(
         id = R.id.question_input
         setHint(R.string.question_hint)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        isSaveEnabled = false
     }
     private val label = TextView(context).apply {
         id = R.id.question_label
