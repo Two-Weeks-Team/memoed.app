@@ -5,8 +5,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Objects;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public class SyntheticCameraProbe extends BroadcastReceiver {
     @Override
@@ -18,16 +23,38 @@ public class SyntheticCameraProbe extends BroadcastReceiver {
                 return;
             }
             Uri uri = Uri.parse(Objects.requireNonNull(intent.getStringExtra("uri")));
-            for (String mode : new String[]{"r", "rw", "w"}) {
-                try (ParcelFileDescriptor ignored = context.getContentResolver().openFileDescriptor(uri, mode)) {
-                    throw new IllegalStateException("Camera retained access in mode " + mode);
-                } catch (SecurityException expected) {
-                    // Expected after return or abandonment.
-                }
+            JSONArray modes = new JSONArray();
+            int pid = Process.myPid();
+            int uid = Process.myUid();
+            for (String mode : new String[]{"r", "w", "rw"}) {
+                modes.put(new JSONObject().put("mode", mode)
+                    .put("read", context.checkUriPermission(uri, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    .put("write", context.checkUriPermission(uri, pid, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                    .put("outcome", openOutcome(context, uri, mode)));
             }
-            setResultData("SecurityException (r,rw,w)");
-        } catch (IOException | RuntimeException failure) {
+            setResultData(new JSONObject().put("uid", uid).put("modes", modes).toString());
+        } catch (IOException | JSONException | RuntimeException failure) {
             setResultData(failure.toString());
         }
+    }
+
+    private static String openOutcome(Context context, Uri uri, String mode) {
+        ParcelFileDescriptor file;
+        try {
+            file = context.getContentResolver().openFileDescriptor(uri, mode);
+        } catch (SecurityException denied) {
+            return "SecurityException";
+        } catch (FileNotFoundException missing) {
+            return "FileNotFoundException";
+        } catch (RuntimeException other) {
+            return "other:" + other.getClass().getName();
+        }
+        if (file == null) return "null";
+        try {
+            file.close();
+        } catch (IOException failure) {
+            return "non-null FD (close: " + failure.getClass().getName() + ")";
+        }
+        return "non-null FD";
     }
 }

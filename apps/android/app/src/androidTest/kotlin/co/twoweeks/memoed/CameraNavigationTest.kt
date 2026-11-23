@@ -186,7 +186,8 @@ class CameraLifecycleProbe : InstrumentationTestCase() {
         try {
             val application = screen.application as MemoedApplication
             runBlocking { application.useStore { check(savedMedia()) } }
-            assertTrue(CameraOutput.directory(application).listFiles().isNullOrEmpty())
+            assertEquals("The camera cache directory must be readable and empty", emptyList<File>(),
+                CameraOutput.directory(application).listFiles()?.toList())
         } finally {
             instrumentation.runOnMainSync { screen.finish() }
         }

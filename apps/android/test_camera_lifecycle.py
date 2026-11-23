@@ -1,6 +1,7 @@
 """Process lifecycle regression with the cameraLifecycle Debug APK and AndroidTest APK installed."""
 
 import argparse
+import json
 import re
 import subprocess
 import time
@@ -34,12 +35,23 @@ def verify(adb, serial):
         result = subprocess.run([*target, "shell", *args], text=True, capture_output=True, check=check, timeout=30)
         return result.stdout.strip()
 
+    def file_size(name):
+        path = f"{CACHE}/{name}"
+        result = subprocess.run([*target, "shell", "run-as", APP, "env", "LC_ALL=C", "stat", "-c", "%s", path],
+                                text=True, capture_output=True, timeout=30)
+        if result.returncode == 0:
+            return int(result.stdout.strip())
+        if result.returncode == 1 and re.fullmatch(rf"stat: '?{re.escape(path)}'?: No such file or directory",
+                                                   result.stderr.strip()):
+            return None
+        raise AssertionError(f"Cannot stat {path}: {result.returncode}: {result.stderr.strip()}")
+
     def partial_video():
         paths = shell("run-as", APP, "ls", CACHE, check=False).splitlines()
         if len(paths) == 1 and re.fullmatch(r"[0-9a-f-]{36}\.mp4", paths[0]):
             name = paths[0]
-            size = shell("run-as", APP, "stat", "-c", "%s", f"{CACHE}/{name}", check=False)
-            if size.isdigit() and int(size) > 0:
+            size = file_size(name)
+            if size is not None and size > 0:
                 return name, size
         return None
 
@@ -73,7 +85,7 @@ def verify(adb, serial):
         wait_for("video capture button was not available",
                  lambda: tap_node("resource-id", f"{APP}:id/capture_video"))
         partial = wait_for("external camera did not write a partial video", partial_video)
-        name, _ = partial
+        name, size = partial
         pid = wait_for("Memoed did not have a running PID", lambda: shell("pidof", APP, check=False))
         uri = f"content://{APP}.camera-output/capture/{name}"
         if restore:
@@ -86,7 +98,7 @@ def verify(adb, serial):
             wait_for("Android did not save the stopped MainActivity state", state_saved)
             shell("run-as", APP, "kill", "-9", pid)
             wait_for("old Memoed PID survived", lambda: shell("pidof", APP, check=False) != pid)
-            assert partial_video() == partial, "partial output changed before camera returned"
+            assert file_size(name) == size, "partial output changed before camera returned"
             result = grant_probe("--ez", "complete", "true")
             assert 'data="completed"' in result, result
             fresh = wait_for("Android did not restart Memoed after the camera returned",
@@ -95,14 +107,28 @@ def verify(adb, serial):
         else:
             shell("am", "force-stop", APP)
             shell("am", "force-stop", TEST)
-            assert partial_video() == partial, "fixture did not leave an abandoned partial file"
+            assert file_size(name) == size, "fixture did not leave an abandoned partial file"
             launch = shell("am", "start", "-W", "-n", MAIN)
             assert "Status: ok" in launch and "brought to the front" not in launch, launch
-        wait_for("temporary camera output was not removed",
-                 lambda: not shell("run-as", APP, "ls", CACHE, check=False))
+        case = "restored" if restore else "lost"
+        wait_for("temporary camera output was not removed", lambda: file_size(name) is None)
         result = grant_probe("--es", "uri", uri)
-        assert 'data="SecurityException (r,rw,w)"' in result, result
-        print(f"{'restored' if restore else 'lost'}: separate UID -> SecurityException (r,rw,w)", flush=True)
+        payload = re.search(r'^Broadcast completed: result=0, data="(.*)"$', result, re.MULTILINE)
+        assert payload, result
+        observed = json.loads(payload[1])
+        app_uid = int(shell("run-as", APP, "id", "-u"))
+        test_uid = int(shell("run-as", TEST, "id", "-u"))
+        after = file_size(name)
+        print(json.dumps({"case": case, "partialBytes": size, "fileBeforeProbe": "missing",
+                          "fileAfterProbe": "missing" if after is None else f"present ({after} bytes)",
+                          "appUid": app_uid, "probe": observed}), flush=True)
+        assert observed["uid"] == test_uid and test_uid != app_uid, observed
+        assert [mode["mode"] for mode in observed["modes"]] == ["r", "w", "rw"], observed
+        for mode in observed["modes"]:
+            assert not mode["outcome"].startswith("non-null FD"), f"Camera retained access in mode {mode['mode']}: {mode}"
+            assert mode["read"] == mode["write"] == -1, f"Camera retained URI permission: {mode}"
+            assert mode["outcome"] == "SecurityException", f"Unexpected descriptor outcome: {mode}"
+        assert after is None, "Probe recreated the temporary camera output"
         verify_result("testReadRestoredVideo" if restore else "testLostRequestSavedNothing")
 
 
