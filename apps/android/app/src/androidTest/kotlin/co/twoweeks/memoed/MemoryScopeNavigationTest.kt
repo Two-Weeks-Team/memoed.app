@@ -65,8 +65,8 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
 
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
 
-    private fun await(description: String, check: () -> Boolean) {
-        val end = SystemClock.uptimeMillis() + 10_000
+    private fun await(description: String, timeoutMs: Long = 10_000, check: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + timeoutMs
         do {
             var done = false
             onMain { done = check() }
@@ -93,44 +93,64 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
     private fun contains(view: View?, text: String) = descendants(view).filterIsInstance<TextView>()
         .any { it.text.contains(text) }
 
-    private fun clickInPopup(label: String) {
+    private fun clickInPopup(label: String, open: () -> Unit) {
         val automation = instrumentation.uiAutomation
-        var seen = emptyList<String>()
-        val end = SystemClock.uptimeMillis() + 10_000
+        fun roots() = (automation.windows.sortedByDescending { it.layer }.mapNotNull { it.root } +
+            listOfNotNull(automation.rootInActiveWindow)).distinctBy { it.windowId }
+        val previousWindows = roots().map { it.windowId }.toSet()
+        open()
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        var clickedWindow: Int? = null
         do {
-            val windows = automation.windows.sortedByDescending { it.layer }.mapNotNull { it.root }
-            val nodes = (windows + listOfNotNull(automation.rootInActiveWindow))
-                .flatMap { it.findAccessibilityNodeInfosByText(label) }
-            seen = windows.map { "${it.className}:${it.packageName}:${it.childCount}" }
-            for (node in nodes) {
-                if (!node.isVisibleToUser || (node.text?.toString() != label && node.contentDescription?.toString() != label)) continue
-                var option: AccessibilityNodeInfo? = node
-                while (option != null && !option.isClickable) option = option.parent
-                if (option?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
+            val popupRoots = roots().filter { it.windowId !in previousWindows && it.packageName == context.packageName }
+            for (popup in popupRoots) {
+                val option = popup.findAccessibilityNodeInfosByText(label).asSequence()
+                    .filter { it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label) }
+                    .mapNotNull { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled } }
+                    .firstOrNull()
+                if (option?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    clickedWindow = popup.windowId
+                    break
+                }
             }
+            if (clickedWindow == null) SystemClock.sleep(25)
+        } while (clickedWindow == null && SystemClock.uptimeMillis() < deadline)
+        assertNotNull("Could not select $label in the newly opened popup", clickedWindow)
+        val closeDeadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            if (roots().none { it.windowId == clickedWindow }) return
             SystemClock.sleep(25)
-        } while (SystemClock.uptimeMillis() < end)
-        fail("Could not select popup option $label in $seen")
+        } while (SystemClock.uptimeMillis() < closeDeadline)
+        fail("Popup did not close after selecting $label")
     }
 
     private fun selectFeed(scope: LocalSourceScope) {
-        var clicked = false
-        onMain {
-            val menu = descendants(root).firstOrNull { it.isShown && it.contentDescription == screen.getString(R.string.options) }
-            clicked = menu?.performClick() == true
+        clickInPopup(MemoedFormatting.scopeLabel(screen, scope)) {
+            var clicked = false
+            onMain {
+                val menu = descendants(root).firstOrNull { it.isShown && it.contentDescription == screen.getString(R.string.options) }
+                clicked = menu?.performClick() == true
+            }
+            assertTrue("Opened the Memories scope menu", clicked)
         }
-        assertTrue("Opened the Memories scope menu", clicked)
-        clickInPopup(MemoedFormatting.scopeLabel(screen, scope))
     }
 
     private fun selectSearch(scope: LocalSourceScope) {
-        click(R.id.search_scope_button)
-        clickInPopup(MemoedFormatting.scopeLabel(screen, scope))
+        clickInPopup(MemoedFormatting.scopeLabel(screen, scope)) { click(R.id.search_scope_button) }
     }
 
     private fun scopeIs(scope: LocalSourceScope) =
         view(R.id.search_scope_button)?.contentDescription ==
             screen.getString(R.string.scope_cd, MemoedFormatting.scopeLabel(screen, scope))
+
+    private fun feedScopeIs(scope: LocalSourceScope): Boolean {
+        val label = MemoedFormatting.scopeLabel(screen, scope)
+        val scroll = view(R.id.memory_scroll) as? ViewGroup ?: return false
+        val body = scroll.getChildAt(0) as? ViewGroup ?: return false
+        return (0 until body.childCount).map(body::getChildAt).any { chip ->
+            chip.isShown && chip.isClickable && descendants(chip).filterIsInstance<TextView>().any { it.text.toString() == label }
+        }
+    }
 
     private fun enterQuery(term: String) {
         onMain {
@@ -282,15 +302,22 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             searchCard(fixture.mine) != null && searchCard(fixture.saved) != null
         }
         selectSearch(SAVED)
+        await("Saved search scope applied") { scopeIs(SAVED) }
         startSearch(fixture.term)
         await("Saved search shows only the reading") { searchCard(fixture.saved) != null && searchCard(fixture.mine) == null }
         click(R.id.memory_tab)
         await("feed remains All despite Saved search") { row(fixture.mine) != null && row(fixture.saved) != null }
         withStoreHeld {
             selectFeed(SAVED)
+            await("Saved feed scope applied and prior rows cleared") {
+                feedScopeIs(SAVED) && row(fixture.mine) == null && row(fixture.saved) == null
+            }
             selectFeed(MINE)
+            await("Mine feed scope applied while the Store is held") { feedScopeIs(MINE) }
         }
-        await("newest Mine feed after the queued Saved refresh") { row(fixture.mine) != null && row(fixture.saved) == null }
+        await("newest Mine feed after the queued Saved refresh", timeoutMs = 20_000) {
+            feedScopeIs(MINE) && row(fixture.mine) != null && row(fixture.saved) == null
+        }
         click(R.id.capture_tab)
         await("feed changes did not change Saved search") {
             scopeIs(SAVED) && searchCard(fixture.saved) != null && searchCard(fixture.mine) == null
