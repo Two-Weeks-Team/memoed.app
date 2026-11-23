@@ -2,6 +2,8 @@ package co.twoweeks.memoed
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import co.twoweeks.memoed.store.ProtectedStore
@@ -28,13 +30,20 @@ import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
 
-class MemoedApplication : Application() {
+open class MemoedApplication internal constructor(
+    private val questionHost: ((MemoedApplication) -> Questions.Host)?,
+) : Application() {
+    constructor() : this(null)
+
     private val storeAccess = Mutex()
     private val localWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var services: AppServices? = null
 
     internal fun writeNote(body: String, reference: Boolean, draft: UUID) =
-        localWrites.async { useStore { saveNote(body, reference = reference, id = draft) } }
+        localWrites.async { saveNote(body, reference, draft) }
+
+    internal open suspend fun saveNote(body: String, reference: Boolean, draft: UUID) =
+        useStore { saveNote(body, reference = reference, id = draft) }
 
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
@@ -48,10 +57,29 @@ class MemoedApplication : Application() {
 
     internal fun record(session: RecordingSession) = localWrites.async { captureMicrophone(this@MemoedApplication, session) }
 
+    internal suspend fun askText(input: String, locale: String) = withContext(Dispatchers.IO) {
+        useStore { questions }.text(input, locale) { generation ->
+            useStore { questionOriginals(input, generation) }
+        }
+    }
+
+    internal open suspend fun captureQuestionAudio(session: VoiceQuestionSession) = captureVoiceQuestion(this, session)
+
+    internal fun askVoice(locale: String, session: VoiceQuestionSession) = localWrites.async {
+        val audio = captureQuestionAudio(session) ?: return@async null
+        try {
+            if (session.awaitEnd() != VoiceQuestionEnd.SUBMIT) return@async null
+            useStore { questions }.voice(audio, locale)
+        } finally {
+            audio.fill(0)
+        }
+    }
+
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
-                val local = services ?: AppServices.open(this@MemoedApplication).also { opened ->
+                val local = services ?: AppServices.open(this@MemoedApplication,
+                    questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(online = ::validatedNetwork)).also { opened ->
                     try {
                         opened.recoverCaptures()
                         services = opened
@@ -63,9 +91,19 @@ class MemoedApplication : Application() {
                 local.action()
             }
         }
+
+    private fun validatedNetwork(): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork ?: return false) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
 }
 
-internal class AppServices private constructor(private val store: ProtectedStore) : Closeable {
+internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
+    val questions = Questions(store, questionHost.online, questionHost.routeFor)
+    fun purposeConsent() = store.purposeConsent()
+    fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(
         val sourceId: String,
         val excerpt: String,
@@ -85,6 +123,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     private var searchRecoveryPending = false
     var unresolvedCaptures: Int = 0
+        private set
+    var recoveredCaptures: Int = 0
         private set
 
     data class Preparation(val sourceId: String, val excerpt: String, val purpose: String)
@@ -241,6 +281,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     suspend fun recoverCaptures() {
         unresolvedCaptures = 0
+        recoveredCaptures = 0
         val staged = store.stagedIngests()
         for (capture in staged) {
             if (store.source(capture.sourceId) != null) continue
@@ -263,6 +304,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
                 false
             }
             if (saved) {
+                if (!text) recoveredCaptures++
                 try {
                     if (text) {
                         ensureSearchable(capture.sourceId, capture.generation)
@@ -279,6 +321,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
             if (capture.id in journalSources) continue
             try {
                 publishMedia(capture)
+                recoveredCaptures++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -287,7 +330,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
         }
         for (draft in store.pendingRecordings()) {
             try {
-                finishRecording(draft)
+                if (finishRecording(draft) != null) recoveredCaptures++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -359,6 +402,15 @@ internal class AppServices private constructor(private val store: ProtectedStore
         )
     }
 
+    fun questionOriginals(input: String, generation: Long): List<Evidence> {
+        val bytes = input.encodeToByteArray()
+        var end = minOf(bytes.size, 1024)
+        while (end < bytes.size && bytes[end].toInt() and 0xc0 == 0x80) end--
+        return search(bytes.decodeToString(endIndex = end)).cards.filter { evidence ->
+            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
+        }
+    }
+
     fun openOriginalText(evidence: Evidence): String {
         val response = JSONObject(store.openTextOriginal(evidence.access, evidence.card))
         val result = coreResult(response)
@@ -424,11 +476,11 @@ internal class AppServices private constructor(private val store: ProtectedStore
         fun validNote(body: String, byteCount: Int = body.encodeToByteArray().size): Boolean =
             body.isNotBlank() && byteCount <= 32_768 && body.none { it.isISOControl() && it !in "\t\n\r" }
 
-        fun open(context: Context): AppServices {
+        fun open(context: Context, questionHost: Questions.Host = Questions.Host()): AppServices {
             val store = ProtectedStore(context.applicationContext, OWNER)
             try {
                 store.recover(localAuthority())
-                return AppServices(store)
+                return AppServices(store, questionHost)
             } catch (error: Exception) {
                 runCatching { store.close() }.exceptionOrNull()?.let(error::addSuppressed)
                 throw error

@@ -1,10 +1,18 @@
 package co.twoweeks.memoed
 
 import android.app.Activity
+import android.app.Application
+import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.test.InstrumentationTestRunner
+import kotlinx.coroutines.CompletableDeferred
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @Suppress("DEPRECATION")
 class NavigationTestRunner : InstrumentationTestRunner() {
@@ -19,6 +27,11 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         super.onCreate(arguments)
     }
 
+    override fun newApplication(loader: ClassLoader, className: String, context: Context): Application =
+        if (className == MemoedApplication::class.java.name) {
+            Instrumentation.newApplication(NavigationTestApplication::class.java, context)
+        } else super.newApplication(loader, className, context)
+
     override fun newActivity(loader: ClassLoader, className: String, intent: Intent): Activity {
         return super.newActivity(loader, className, intent).apply {
             fontScale?.let { scale ->
@@ -28,4 +41,53 @@ class NavigationTestRunner : InstrumentationTestRunner() {
             }
         }
     }
+}
+
+class NavigationTestApplication : MemoedApplication() {
+    val voiceCaptures = AtomicInteger()
+    @Volatile var voiceLimit: VoiceLimitFixture? = null
+    @Volatile var noteWrite: NoteWriteFixture? = null
+
+    override suspend fun saveNote(body: String, reference: Boolean, draft: UUID): String {
+        noteWrite?.let { fixture ->
+            fixture.attempts.incrementAndGet()
+            fixture.started.complete(draft)
+            fixture.release.await()
+            check(!fixture.fail) { "Synthetic note save failure" }
+        }
+        return super.saveNote(body, reference, draft)
+    }
+
+    override suspend fun captureQuestionAudio(session: VoiceQuestionSession): ByteArray? {
+        val fixture = voiceLimit
+        var samplesRead = 0
+        return collectVoiceQuestion(session::stopped, { false }, onLimit = {
+            session.limitReached()
+            fixture?.limitReached?.countDown()
+        }) { samples, limit ->
+            if (fixture == null && samplesRead > 0) 0
+            else {
+                if (fixture != null && samplesRead + limit == 30 * RECORDING_SAMPLE_RATE) {
+                    fixture.finalRead.countDown()
+                    check(fixture.finishRead.await(10, TimeUnit.SECONDS)) { "Final synthetic read did not resume" }
+                }
+                samples.fill(73, toIndex = limit)
+                if (samplesRead == 0) voiceCaptures.incrementAndGet()
+                samplesRead += limit
+                limit
+            }
+        }
+    }
+}
+
+class NoteWriteFixture(val fail: Boolean) {
+    val attempts = AtomicInteger()
+    val started = CompletableDeferred<UUID>()
+    val release = CompletableDeferred<Unit>()
+}
+
+class VoiceLimitFixture {
+    val finalRead = CountDownLatch(1)
+    val finishRead = CountDownLatch(1)
+    val limitReached = CountDownLatch(1)
 }

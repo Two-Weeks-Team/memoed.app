@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import co.twoweeks.memoed.store.ProtectedStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -202,6 +203,85 @@ internal fun recordingWavHeader(pcmBytes: Int): ByteArray {
         .putInt(16).putShort(1.toShort()).putShort(1.toShort()).putInt(RECORDING_SAMPLE_RATE)
         .putInt(RECORDING_SAMPLE_RATE * 2).putShort(2.toShort()).putShort(16.toShort())
         .put("data".encodeToByteArray()).putInt(pcmBytes).array()
+}
+
+internal class VoiceQuestionInterrupted : Exception()
+
+internal enum class VoiceQuestionEnd { SUBMIT, CANCELLED, INTERRUPTED }
+
+internal class VoiceQuestionSession(val hold: Boolean) {
+    private val decision = CompletableDeferred<VoiceQuestionEnd>()
+
+    fun stopped() = decision.isCompleted
+    fun finish(end: VoiceQuestionEnd) = decision.complete(end)
+    fun limitReached() {
+        if (!hold) finish(VoiceQuestionEnd.SUBMIT)
+    }
+    suspend fun awaitEnd() = decision.await()
+    suspend fun endIfDecided() = if (stopped()) awaitEnd() else null
+}
+
+@SuppressLint("MissingPermission")
+internal suspend fun captureVoiceQuestion(context: Context, session: VoiceQuestionSession): ByteArray? {
+    if (session.stopped()) return null
+    if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
+    val minimum = AudioRecord.getMinBufferSize(RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT)
+    check(minimum > 0) { "MICROPHONE_UNAVAILABLE" }
+    val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, RECORDING_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHECKPOINT_BYTES))
+    try {
+        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
+        if (session.stopped()) return null
+        if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
+        recorder.startRecording()
+        return collectVoiceQuestion(
+            stop = session::stopped,
+            interrupted = {
+                !context.hasMicrophone() || recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING ||
+                    (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true)
+            },
+            onLimit = session::limitReached,
+            read = { samples, limit -> recorder.read(samples, 0, limit, AudioRecord.READ_NON_BLOCKING) },
+        )
+    } catch (_: SecurityException) {
+        throw VoiceQuestionInterrupted()
+    } finally {
+        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { recorder.stop() }
+        recorder.release()
+    }
+}
+
+internal suspend fun collectVoiceQuestion(
+    stop: () -> Boolean,
+    interrupted: () -> Boolean,
+    onLimit: () -> Unit = {},
+    read: (ShortArray, Int) -> Int,
+): ByteArray? {
+    val input = ByteArray(30 * CHECKPOINT_BYTES + WAV_HEADER_BYTES)
+    val samples = ShortArray(1_600)
+    var used = WAV_HEADER_BYTES
+    try {
+        while (used < input.size) {
+            if (interrupted()) throw VoiceQuestionInterrupted()
+            if (stop()) break
+            val count = read(samples, minOf(samples.size, (input.size - used) / 2))
+            if (count < 0) throw VoiceQuestionInterrupted()
+            for (i in 0 until count) {
+                input[used++] = samples[i].toByte()
+                input[used++] = (samples[i].toInt() shr 8).toByte()
+            }
+            if (count == 0) delay(20)
+        }
+        if (interrupted()) throw VoiceQuestionInterrupted()
+        if (used == input.size) onLimit()
+        if (used == WAV_HEADER_BYTES) return null
+        recordingWavHeader(used - WAV_HEADER_BYTES).copyInto(input)
+        return input.copyOf(used)
+    } finally {
+        input.fill(0)
+        samples.fill(0)
+    }
 }
 
 internal class ProtectedMediaDataSource(private val reader: ProtectedStore.MediaReader) : MediaDataSource() {

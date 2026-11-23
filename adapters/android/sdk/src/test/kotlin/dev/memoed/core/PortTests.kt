@@ -37,6 +37,22 @@ class PortTests {
         val calls=AtomicInteger();val result=invoke(e,calls)
         assertEquals(0,calls.get());assertEquals("input_rejected",result.getString("error"));assertTrue(result.getBoolean("noDispatchVerified"))
     }
+    @Test fun deniedCancelledAndRevokedMeasurementNeverReachTheFirebaseApp() = runBlocking {
+        val measure = effect().put("kind", "measure_input").toString()
+        for (state in listOf("denied", "cancelled", "revoked")) {
+            val calls = AtomicInteger()
+            var checked = false
+            val port = MemoedFirebaseSdkPort(app = { calls.incrementAndGet(); error("EXPECTED_NO_APP") })
+            val result = JSONObject(port.measure(measure) {
+                checked = true
+                if (state == "cancelled") throw kotlinx.coroutines.CancellationException()
+                error(state)
+            })
+            assertTrue(state, checked)
+            assertEquals(state, 0, calls.get())
+            assertEquals("input_measurement_failed", result.getString("type"))
+        }
+    }
     /** Actual Rust (serde_json) payload with U+2013, curly quotes, U+2026, U+0085,
      * U+2028/2029, DEL, emoji and a combining mark: the port hash must match it. */
     @Test fun actualCoreUnicodePayloadKeepsTheSerdeCanonicalHash() = runBlocking {

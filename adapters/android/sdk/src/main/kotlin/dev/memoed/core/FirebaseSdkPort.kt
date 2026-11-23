@@ -73,10 +73,12 @@ class MemoedFirebaseSdkPort(
             else -> error("UNSUPPORTED_SCHEMA")
         }
     }
-    suspend fun measure(effect: String): String = execute(effect, true)
+    suspend fun measure(effect: String, authorizeDispatch: suspend () -> Unit = {}): String =
+        execute(effect, true, authorizeDispatch)
     @Suppress("UNUSED_PARAMETER")
-    suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput): String = execute(effect, false)
-    private suspend fun execute(effect: String, measuring: Boolean): String {
+    suspend fun invoke(effect: String, inputAdmission: suspend (String) -> String = authorizeInput,
+        authorizeDispatch: suspend () -> Unit = {}): String = execute(effect, false, authorizeDispatch)
+    private suspend fun execute(effect: String, measuring: Boolean, authorizeDispatch: suspend () -> Unit): String {
         val e = JSONObject(effect); val id = e.getString("id"); var invoked = false; var measuringLocal = false
         fun fail(reason: String): String {
             val result = JSONObject().put("type", if(measuring) "input_measurement_failed" else "sdk_failed").put("effectId", id).put("error", reason)
@@ -85,6 +87,11 @@ class MemoedFirebaseSdkPort(
             return result.toString()
         }
         try {
+            suspend fun authorize() {
+                currentCoroutineContext().ensureActive()
+                authorizeDispatch()
+                currentCoroutineContext().ensureActive()
+            }
             val r = e.getJSONObject("request")
             if (e.getString("kind") != (if(measuring) "measure_input" else "invoke_sdk") || r.getString("surface") != "firebase_android" || r.getString("sdkVersion") != sdkVersion) return fail("unsupported")
             if (!measuring && !e.optBoolean("inputVerified", false)) return fail("input_rejected")
@@ -102,6 +109,7 @@ class MemoedFirebaseSdkPort(
                 "prefer_in_cloud" -> InferenceMode.PREFER_IN_CLOUD
                 else -> return fail("unsupported")
             }
+            authorize()
             val parts = Content.Builder().text(content.getString("prompt"))
             var bytes = canonical(content).toByteArray(Charsets.UTF_8).size
             r.optJSONObject("media")?.let { manifest ->
@@ -128,6 +136,8 @@ class MemoedFirebaseSdkPort(
                     "MINIMAL" -> ThinkingLevel.MINIMAL; "LOW" -> ThinkingLevel.LOW; "MEDIUM" -> ThinkingLevel.MEDIUM; "HIGH" -> ThinkingLevel.HIGH; else -> return fail("unsupported")
                 }).build()
             }.build()
+            if (!measuring) beforeDispatch(effect)
+            authorize()
             val ai = FirebaseAI.getInstance(app(), GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens)
             val model = ai.generativeModel(modelName = r.getJSONObject("modelProfile").getString("cloudModel"), generationConfig = config,
                 requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(mode, maxOutputTokens = content.getInt("maxOutputTokens")))
@@ -138,7 +148,10 @@ class MemoedFirebaseSdkPort(
             suspend fun measure(route: InferenceMode, method: String, modelId: String) {
                 val measureModel = ai.generativeModel(modelName = profile.getString("cloudModel"), generationConfig = config,
                     requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(route, maxOutputTokens = content.getInt("maxOutputTokens")))
-                val started = clock(); val count = withTimeout(left()) { measureModel.countTokens(input) }; val finished = clock()
+                val started = clock(); val count = withTimeout(left()) {
+                    authorize()
+                    measureModel.countTokens(input)
+                }; val finished = clock()
                 measurements.put(JSONObject().put("method",method).put("payloadSha256",payload.getString("sha256"))
                     .put("mediaSha256",r.optJSONObject("media")?.let { sha(canonical(it).toByteArray(Charsets.UTF_8)) } ?: JSONObject.NULL)
                     .put("sdkVersion",sdkVersion).put("modelId",modelId).put("modelConfigDigest",profile.getString("configDigest"))
@@ -153,8 +166,12 @@ class MemoedFirebaseSdkPort(
             if(selected != "only_on_device") measure(InferenceMode.ONLY_IN_CLOUD,"firebase_cloud_count_tokens",profile.getString("cloudModel"))
                 return JSONObject().put("type","input_measured").put("effectId",id).put("measurements",measurements).toString()
             }
-            beforeDispatch(effect);val started = clock();val remaining = left();invoked = true
-            val response = withTimeout(remaining) { generateObservedResponse { model.generateContent(input) } }
+            val started = clock()
+            val response = withTimeout(left()) {
+                authorize()
+                invoked = true
+                generateObservedResponse { model.generateContent(input) }
+            }
             return sdkResponseEvent(e,response,sdkVersion,started,clock())
         } catch (_: CancellationException) { return fail("deadline") }
         catch (_: DeadlineClosed) { return fail("deadline") }

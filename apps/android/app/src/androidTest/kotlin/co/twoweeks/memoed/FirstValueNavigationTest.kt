@@ -1,12 +1,42 @@
 package co.twoweeks.memoed
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.Parcelable
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.util.SparseArray
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
+import android.widget.EditText
+import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.TextView
+import co.twoweeks.memoed.store.ProtectedStore
+import example.memoed.MemoedCore
+import example.memoed.MemoedEngine
+import example.memoed.MemoedRuntime
+import example.memoed.MemoedSourceStorePorts
+import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 class FirstValueNavigationTest : InstrumentationTestCase() {
@@ -65,5 +95,475 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         assertTrue(memory.isChecked)
         assertFalse(preparation.isChecked)
         assertEquals(initialHeading, heading.text.toString())
+    }
+
+    fun testQuestionControlsAreLabeledAndStatusIsLive() {
+        val app = launch()
+        val input = app.view<EditText>("question_input")
+        val submit = app.view<TextView>("question_submit")
+        val voice = app.view<TextView>("question_voice")
+        val settings = app.view<TextView>("question_purposes")
+        val label = app.view<TextView>("question_label")
+        val status = app.view<TextView>("question_status")
+        instrumentation.runOnMainSync {
+            assertEquals(input.id, label.labelFor)
+            assertEquals(app.getString(R.string.question_hint), input.hint.toString())
+            val parent = input.parent as ViewGroup
+            val controls = listOf(label, input, submit, voice, status, settings)
+            assertEquals(controls.map(parent::indexOfChild).sorted(), controls.map(parent::indexOfChild))
+            for (button in listOf(submit, voice, settings)) {
+                val node = button.createAccessibilityNodeInfo()
+                assertTrue(node.isClickable)
+                assertTrue(node.text.isNotBlank())
+                assertTrue(button.height >= (48 * app.resources.displayMetrics.density).toInt())
+            }
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.accessibilityLiveRegion)
+        }
+    }
+
+    fun testQuestionDraftIsNotSavedInViewHierarchyOrRestoredAfterRecreation() {
+        val screen = launch()
+        val draft = "Synthetic unsent question ${UUID.randomUUID()}"
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        try {
+            instrumentation.runOnMainSync {
+                val input = screen.view<EditText>("question_input")
+                input.setText(draft)
+                assertEquals(draft, input.text.toString())
+                val state = SparseArray<Parcelable>()
+                screen.window.decorView.saveHierarchyState(state)
+                assertNull("Question input must not write its draft to hierarchy state", state.get(input.id))
+                screen.recreate()
+            }
+            val recreated = checkNotNull(instrumentation.waitForMonitorWithTimeout(monitor, 5_000))
+            app = recreated
+            assertNotSame(screen, recreated)
+            instrumentation.runOnMainSync {
+                assertEquals("", recreated.view<EditText>("question_input").text.toString())
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    fun testRetainedNoteSaveRestoresPermissionsAndSavesOnce() = verifyRetainedNoteSave(fail = false)
+
+    fun testRetainedNoteFailureRestoresPermissionsAndPreservesDraft() = verifyRetainedNoteSave(fail = true)
+
+    private fun verifyRetainedNoteSave(fail: Boolean) {
+        val application = instrumentation.targetContext.applicationContext as NavigationTestApplication
+        val previous = runBlocking {
+            application.useStore {
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        val fixture = NoteWriteFixture(fail)
+        val token = "retainednote" + UUID.randomUUID().toString().replace("-", "")
+        val draft = "Synthetic note $token"
+        var monitor: Instrumentation.ActivityMonitor? = null
+        try {
+            val screen = launch()
+            await("normal launch has loaded Store permissions and can save") {
+                screen.view<View>("question_purposes").isEnabled && screen.view<View>("save_note").isEnabled
+            }
+            application.noteWrite = fixture
+            instrumentation.runOnMainSync {
+                screen.view<EditText>("note_input").setText(draft)
+                assertTrue(screen.view<View>("save_note").performClick())
+            }
+            val id = runBlocking { withTimeout(10_000) { fixture.started.await() } }.toString()
+            val watching = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+            monitor = watching
+            instrumentation.runOnMainSync { screen.recreate() }
+            val recreated = checkNotNull(instrumentation.waitForMonitorWithTimeout(watching, 5_000))
+            app = recreated
+            assertNotSame(screen, recreated)
+            await("new Activity loads permissions while the retained save is pending") {
+                !recreated.view<View>("save_note").isEnabled &&
+                    recreated.view<View>("question_purposes").isEnabled &&
+                    recreated.view<EditText>("note_input").text.toString() == draft
+            }
+            runBlocking { application.useStore { assertTrue(search(token).cards.isEmpty()) } }
+            fixture.release.complete(Unit)
+            val noteStatus = if (fail) R.string.note_save_failed else R.string.note_saved
+            await("retained note outcome remains visible") {
+                recreated.view<View>("save_note").isEnabled &&
+                    recreated.view<TextView>("memory_status").text.toString() == recreated.getString(noteStatus) &&
+                    recreated.view<EditText>("note_input").text.toString() == (if (fail) draft else "")
+            }
+
+            click(recreated, "question_purposes")
+            val allowedLabel = recreated.getString(R.string.purpose_state, recreated.getString(R.string.purpose_ai),
+                recreated.getString(R.string.purpose_allowed))
+            await("permission dialog shows $allowedLabel") {
+                WindowInspector.getGlobalWindowViews().asSequence()
+                    .flatMap { dialogViews(it) }
+                    .filterIsInstance<ListView>()
+                    .any { list ->
+                        (0 until list.childCount).any { index ->
+                            val row = list.getChildAt(index)
+                            val position = list.firstVisiblePosition + index
+                            row.isShown && (row as? TextView)?.text?.toString() == allowedLabel &&
+                                list.performItemClick(row, position, list.adapter.getItemId(position))
+                        }
+                    }
+            }
+            val revokeLabel = recreated.getString(R.string.purpose_revoke)
+            await("Cloud AI dialog offers $revokeLabel") {
+                WindowInspector.getGlobalWindowViews().any { window ->
+                    window.findViewById<TextView>(android.R.id.button1)?.let { button ->
+                        button.isShown && button.text.toString() == revokeLabel && button.performClick()
+                    } == true
+                }
+            }
+            await("Cloud AI revocation is shown") {
+                recreated.view<TextView>("question_status").text.toString() == recreated.getString(R.string.purpose_revoked)
+            }
+            runBlocking {
+                application.useStore {
+                    val consent = purposeConsent()
+                    assertFalse(consent.cloudAi)
+                    assertEquals(previous.sync, consent.sync)
+                    assertEquals(previous.share, consent.share)
+                    assertEquals(if (fail) emptyList<String>() else listOf(id), search(token).cards.map { it.sourceId })
+                }
+            }
+            assertEquals("Recreation must not submit the save again", 1, fixture.attempts.get())
+        } finally {
+            monitor?.let(instrumentation::removeMonitor)
+            fixture.release.complete(Unit)
+            application.noteWrite = null
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
+    }
+
+    private fun dialogViews(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) yieldAll(dialogViews(view.getChildAt(index)))
+        }
+    }
+
+    fun testQuestionLocalMatchOpensOnlyTheVerifiedPassageAndCloses() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        val list = screen.view<ViewGroup>("question_local_results")
+        val status = screen.view<TextView>("question_status")
+        val original = screen.view<TextView>("question_original")
+        instrumentation.runOnMainSync {
+            assertTrue(list.isShown)
+            assertEquals(screen.getString(R.string.question_local_results), (list.getChildAt(0) as TextView).text.toString())
+            assertEquals(screen.getString(R.string.question_text_saved), status.text.toString())
+            assertFalse(original.isShown)
+        }
+        click(screen, "question_open_original")
+        await("exact verified passage") { original.isShown && original.text.toString() == token }
+        click(screen, "question_close_original")
+        await("return to local search results without a passage") {
+            !original.isShown && original.text.isEmpty() && list.isShown &&
+                status.text.toString() == screen.getString(R.string.question_text_saved)
+        }
+    }
+
+    fun testVoiceQuestionTouchHoldInterruptionAndAccessibleToggle() {
+        val screen = launch()
+        val application = screen.application as NavigationTestApplication
+        val mic = screen.view<View>("question_voice")
+        val toggle = screen.view<View>("question_voice_toggle")
+        val cancel = screen.view<View>("question_cancel")
+        val status = screen.view<TextView>("question_status")
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        fun statusIs(message: Int) = status.text.toString() == screen.getString(message)
+        fun snapshot() = runBlocking {
+            application.useStore { questions.restore()?.id to savedMedia().map { it.id } }
+        }
+        fun touch(action: Int, down: Long, control: View = mic) {
+            instrumentation.runOnMainSync {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    control.width / 2f, control.height / 2f, 0)
+                try { assertTrue(control.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+        }
+        fun tap(control: View) {
+            val down = SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, down, control)
+            touch(MotionEvent.ACTION_UP, down, control)
+            instrumentation.waitForIdleSync()
+        }
+        fun journalCount(): Int {
+            val database = File(screen.filesDir, "MemoedStore/main.sqlite")
+            return SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT COUNT(*) FROM records WHERE kind=?", arrayOf("question_journal")).use { rows ->
+                    check(rows.moveToFirst())
+                    rows.getInt(0)
+                }
+            }
+        }
+        fun press(): Long {
+            val count = application.voiceCaptures.get()
+            val down = SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, down)
+            await("press to record synthetic PCM") {
+                statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == count + 1
+            }
+            return down
+        }
+        fun saved() = await("voice question saved locally") { statusIs(R.string.question_voice_saved) && mic.isEnabled }
+        fun interrupted() = await("voice question interrupted and not saved") {
+            statusIs(R.string.question_interrupted) && mic.isEnabled
+        }
+
+        await("voice question control ready") { mic.isEnabled }
+        val before = snapshot()
+        assertFalse("Use a test install with the existing microphone permission not granted", screen.hasMicrophone())
+        val deniedDown = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, deniedDown)
+        touch(MotionEvent.ACTION_UP, deniedDown)
+        val limit = SystemClock.uptimeMillis() + 10_000
+        var denied = false
+        do {
+            val root = automation.rootInActiveWindow
+            val deny = root?.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
+                ?.firstOrNull()
+            denied = deny?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            if (!denied) SystemClock.sleep(50)
+        } while (!denied && SystemClock.uptimeMillis() < limit)
+        assertTrue("Denied the microphone permission in the system dialog", denied)
+        await("existing permission denied message") { statusIs(R.string.microphone_denied) }
+        assertEquals(0, application.voiceCaptures.get())
+        assertEquals(before, snapshot())
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+            "pm grant ${screen.packageName} android.permission.RECORD_AUDIO"
+        )).use { it.readBytes() }
+        assertTrue(screen.hasMicrophone())
+
+        val down = press()
+        assertEquals("No question before release", before, snapshot())
+        touch(MotionEvent.ACTION_UP, down)
+        saved()
+        val firstRun = snapshot()
+        assertNotNull(firstRun.first)
+        assertFalse(before.first == firstRun.first)
+        assertEquals(before.second, firstRun.second)
+        runBlocking {
+            val restored = AppServices.open(screen.applicationContext).use { checkNotNull(it.questions.restore()) }
+            assertEquals(firstRun.first, restored.id)
+            assertEquals("ptt_goal", restored.kind)
+            val statusBeforeReopen = application.useStore { questions.restore()?.status }
+            assertEquals(statusBeforeReopen, restored.status)
+            instrumentation.sendStatus(0, Bundle().apply {
+                putString("offline-voice-restore", "${restored.id} ${restored.kind} ${restored.status}")
+            })
+        }
+
+        touch(MotionEvent.ACTION_CANCEL, press())
+        interrupted()
+        assertEquals(firstRun, snapshot())
+
+        val captures = application.voiceCaptures.get()
+        instrumentation.runOnMainSync {
+            assertTrue(mic.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        }
+        await("accessibility click starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == captures + 1
+        }
+        instrumentation.runOnMainSync {
+            assertTrue(mic.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        }
+        saved()
+        val accessibleRun = snapshot()
+        assertFalse(firstRun.first == accessibleRun.first)
+        assertEquals(before.second, accessibleRun.second)
+
+        instrumentation.runOnMainSync { assertTrue(mic.requestFocusFromTouch()) }
+        val keyboardCaptures = application.voiceCaptures.get()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        await("Enter starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == keyboardCaptures + 1
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_SPACE)
+        saved()
+        val keyboardRun = snapshot()
+        assertFalse(accessibleRun.first == keyboardRun.first)
+        assertEquals(before.second, keyboardRun.second)
+
+        val beforeTaps = journalCount()
+        val tapCaptures = application.voiceCaptures.get()
+        tap(toggle)
+        await("ordinary tap starts recording") {
+            statusIs(R.string.question_recording_voice) && application.voiceCaptures.get() == tapCaptures + 1
+        }
+        assertEquals(beforeTaps, journalCount())
+        tap(toggle)
+        saved()
+        assertEquals("Two taps commit exactly one question", beforeTaps + 1, journalCount())
+        assertEquals(tapCaptures + 1, application.voiceCaptures.get())
+
+        fun verifyLimitRace(cancelFirst: Boolean) {
+            val beforeRace = snapshot()
+            val beforeCount = journalCount()
+            val fixture = VoiceLimitFixture()
+            runBlocking {
+                val lockHeld = CompletableDeferred<Unit>()
+                val releaseStore = CompletableDeferred<Unit>()
+                val blocker = launch(Dispatchers.IO) {
+                    application.useStore {
+                        lockHeld.complete(Unit)
+                        releaseStore.await()
+                    }
+                }
+                try {
+                    withTimeout(10_000) { lockHeld.await() }
+                    application.voiceLimit = fixture
+                    tap(toggle)
+                    assertTrue("Reached the last synthetic PCM read", fixture.finalRead.await(10, TimeUnit.SECONDS))
+                    if (cancelFirst) {
+                        tap(cancel)
+                        await("cancel wins while the last read is pending") { !cancel.isShown }
+                    }
+                    fixture.finishRead.countDown()
+                    assertTrue("Reached the 30-second sample cap", fixture.limitReached.await(10, TimeUnit.SECONDS))
+                    if (!cancelFirst) tap(cancel)
+                    assertEquals("No commit while the Store is held", beforeCount, journalCount())
+                } finally {
+                    fixture.finishRead.countDown()
+                    releaseStore.complete(Unit)
+                    blocker.join()
+                    application.voiceLimit = null
+                }
+            }
+            if (cancelFirst) {
+                await("cancel before limit reports cancellation") { statusIs(R.string.question_cancelled) && toggle.isEnabled }
+                assertEquals(beforeCount, journalCount())
+                assertEquals(beforeRace, snapshot())
+            } else {
+                saved()
+                assertEquals("limit before cancel commits exactly once", beforeCount + 1, journalCount())
+                val savedRun = snapshot()
+                assertFalse(beforeRace.first == savedRun.first)
+                assertEquals(beforeRace.second, savedRun.second)
+            }
+        }
+        verifyLimitRace(cancelFirst = false)
+        verifyLimitRace(cancelFirst = true)
+
+        val beforeHome = snapshot()
+        press()
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME"))
+            .use { it.readBytes() }
+        interrupted()
+        assertEquals(beforeHome, snapshot())
+    }
+
+    fun testQuestionWithoutEvidenceReplacesPreviousLinks() {
+        val screen = launch()
+        ask(screen, seedQuestionSource(screen))
+        assertNotNull(screen.findViewById<View>(R.id.question_open_original))
+        ask(screen, "unmatched" + UUID.randomUUID().toString().replace("-", ""))
+        instrumentation.runOnMainSync {
+            assertNull(screen.findViewById<View>(R.id.question_open_original))
+            assertFalse(screen.view<View>("question_local_results").isShown)
+            assertEquals("", screen.view<TextView>("question_original").text.toString())
+        }
+    }
+
+    fun testQuestionLocalOriginalRefusesRevisionChangedAfterDisplay() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        runBlocking {
+            (screen.application as MemoedApplication).useStore {
+                correct(search(token).cards.single(), "Corrected synthetic note")
+            }
+        }
+        assertOriginalUnavailable(screen)
+    }
+
+    fun testQuestionLocalOriginalRefusesRevocationAfterDisplay() {
+        val screen = launch()
+        val token = seedQuestionSource(screen)
+        ask(screen, token)
+        runBlocking {
+            val id = (screen.application as MemoedApplication).useStore { search(token).cards.single().sourceId }
+            ProtectedStore(screen.applicationContext, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                revoke(store, id)
+                assertEquals("access_revoked", JSONObject(checkNotNull(store.source(id))).getString("status"))
+            }
+        }
+        assertOriginalUnavailable(screen)
+    }
+
+    private fun seedQuestionSource(screen: Activity): String {
+        val token = "localquestion" + UUID.randomUUID().toString().replace("-", "")
+        runBlocking {
+            (screen.application as MemoedApplication).useStore { saveNote("Synthetic prefix 🏖️ $token synthetic suffix") }
+        }
+        return token
+    }
+
+    private fun ask(screen: Activity, query: String) {
+        val submit = screen.view<View>("question_submit")
+        val input = screen.view<EditText>("question_input")
+        val status = screen.view<TextView>("question_status")
+        await("question controls available") { submit.isEnabled }
+        instrumentation.runOnMainSync {
+            input.setText(query)
+            assertTrue(submit.performClick())
+        }
+        await("saved question") {
+            submit.isEnabled && input.text.isEmpty() &&
+                status.text.toString() == screen.getString(R.string.question_text_saved)
+        }
+    }
+
+    private fun assertOriginalUnavailable(screen: Activity) {
+        click(screen, "question_open_original")
+        val original = screen.view<TextView>("question_original")
+        val unavailable = screen.view<TextView>("question_original_status")
+        await("unavailable with no passage") {
+            unavailable.isShown && unavailable.text.toString() == screen.getString(R.string.original_unavailable) &&
+                !original.isShown && original.text.isEmpty()
+        }
+    }
+
+    private fun click(screen: Activity, name: String) {
+        instrumentation.runOnMainSync { assertTrue(screen.view<View>(name).performClick()) }
+    }
+
+    private fun await(description: String, check: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 10_000
+        do {
+            var satisfied = false
+            instrumentation.runOnMainSync { satisfied = check() }
+            if (satisfied) return
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Timed out waiting for $description")
+    }
+
+    private suspend fun revoke(store: ProtectedStore, id: String) = coroutineScope {
+        val source = JSONObject(checkNotNull(store.source(id)))
+        val generation = store.generation()
+        val runId = UUID.randomUUID().toString()
+        val clock = SystemClock::elapsedRealtime
+        val runtime = MemoedRuntime(
+            core = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+            ports = MemoedSourceStorePorts(store, id, generation, source.getLong("sourceEpoch"), clock) {
+                error("No original acquisition expected")
+            },
+            journal = MemoedStoreJournal(store.journal(runId, id, generation)),
+            scope = this, engine = MemoedEngine.SOURCE, clockDomain = "question-revoke-test", clock = clock,
+        )
+        val now = clock()
+        val mutation = JSONObject().put("type", "revoke").put("source", source)
+            .put("recordedAtMs", source.getLong("recordedAtMs"))
+        runtime.start(JSONObject().put("runId", runId).put("clockDomain", "question-revoke-test")
+            .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", mutation).toString())
+        assertNotNull(runtime.run())
     }
 }
