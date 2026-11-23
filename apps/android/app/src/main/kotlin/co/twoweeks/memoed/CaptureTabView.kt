@@ -785,6 +785,7 @@ internal class CaptureTabView(
 
     fun showStatus(messageRes: Int, showAppSettings: Boolean = false) {
         statusText.setText(messageRes)
+        statusText.tag = messageRes
         statusActionRow.removeAllViews()
         if (showAppSettings) {
             statusActionRow.visibility = VISIBLE
@@ -799,7 +800,10 @@ internal class CaptureTabView(
         statusBanner.visibility = VISIBLE
     }
 
-    fun clearStatus() {
+    fun clearOriginalUnavailableStatus() {
+        if (statusText.tag != R.string.original_unavailable) return
+        statusText.tag = null
+        statusText.text = ""
         statusBanner.visibility = GONE
     }
 

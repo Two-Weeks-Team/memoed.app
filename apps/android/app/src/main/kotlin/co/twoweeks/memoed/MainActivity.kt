@@ -564,11 +564,12 @@ class MainActivity : Activity() {
         loadFeed(epoch)
     }
 
-    private fun clearFeed(keepHeadingVisible: Boolean = false) {
+    private fun clearFeed() {
         pendingFeedReload = null
         feedCursor = null
         feedPages = 1
-        memoryFeed.show(emptyList(), hasOlder = false, keepHeadingVisible = keepHeadingVisible)
+        cachedFeedRecords = emptyList()
+        memoryFeed.show(emptyList(), hasOlder = false)
     }
 
     private suspend fun loadFeed(epoch: Long, afterRefusal: Boolean = false) {
@@ -652,6 +653,7 @@ class MainActivity : Activity() {
         }
         val refreshedEpoch = feedRequests.invalidateIfCurrent(epoch) ?: return null
         FeedMediaCache.invalidateAll()
+        cachedFeedRecords = cachedFeedRecords.filterNot { it.id == sourceId }
         memoryFeed.removeSource(sourceId)
         captureTab.invalidateOriginalSource(sourceId)
         if (originalOpen && originalDetailView.currentRecordId == sourceId) {
@@ -660,7 +662,6 @@ class MainActivity : Activity() {
         if (memoriesActive()) {
             loadFeed(refreshedEpoch, afterRefusal = true)
         } else {
-            clearFeed(keepHeadingVisible = true)
             pendingFeedReload = refreshedEpoch
         }
         if (foreground) refreshPreparations()
@@ -1000,19 +1001,18 @@ class MainActivity : Activity() {
                 if (selection == null) {
                     val originalText = memoed.readFeedTextOriginal(record)
                     if (!canOpen()) return@perform
-                    originalOpen = true
                     originalDetailView.showTextOriginal(record, originalText, largerReadingText)
-                    renderChrome()
                 } else {
                     val reader = memoed.useStore {
                         openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
                     }
                     if (!canOpen()) return@perform
                     pendingReader = null
-                    originalOpen = true
                     originalDetailView.showMediaOriginal(record, selection.kind, reader, largerReadingText)
-                    renderChrome()
                 }
+                originalOpen = true
+                captureTab.clearOriginalUnavailableStatus()
+                renderChrome()
             } catch (failure: Exception) {
                 epoch = refuseOriginal(record.id, epoch, failure) ?: return@perform
                 if (!canOpen()) return@perform
@@ -1030,17 +1030,16 @@ class MainActivity : Activity() {
         perform(R.string.original_unavailable) {
             var epoch = feedRequests.current
             try {
-                val verifiedText = memoed.useStore { openOriginalText(evidence) }
-                val record = memoed.useStore { currentRecord(evidence.sourceId) }
-                if (!canShowOriginal(epoch, origin)) return@perform
-                if (record != null) {
-                    feedReturnState = null
-                    originalOpen = true
-                    originalDetailView.showTextOriginal(record, verifiedText, largerReadingText)
-                    renderChrome()
-                } else {
-                    captureTab.showStatus(R.string.original_unavailable)
+                val (record, verifiedText) = memoed.useStore {
+                    val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
+                    current to openOriginalText(evidence)
                 }
+                if (!canShowOriginal(epoch, origin)) return@perform
+                feedReturnState = null
+                originalOpen = true
+                originalDetailView.showTextOriginal(record, verifiedText, largerReadingText)
+                captureTab.clearOriginalUnavailableStatus()
+                renderChrome()
             } catch (failure: Exception) {
                 epoch = refuseOriginal(evidence.sourceId, epoch, failure) ?: return@perform
                 if (canShowOriginal(epoch, origin)) captureTab.showStatus(R.string.original_unavailable)
