@@ -1,0 +1,37 @@
+package co.twoweeks.memoed
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class AppBoundaryTest {
+    @Test
+    fun acceptsMultilineNotesWithUnicodeAndChecksTheUtf8Budget() {
+        assertTrue(AppServices.validNote("한국어 🏖️ e\u0301\n다음 줄"))
+        assertTrue(AppServices.validNote("🌊".repeat(8_192)))
+        assertFalse(AppServices.validNote("🌊".repeat(8_193)))
+    }
+
+    @Test
+    fun rejectsBlankNotesAndControlCharacters() {
+        assertFalse(AppServices.validNote("\n \t"))
+        assertFalse(AppServices.validNote("합성\u0000메모"))
+    }
+
+    @Test
+    fun recordingContainerBindsOriginalSamplesAndFormat() {
+        val samples = byteArrayOf(1, 2, -3, -4)
+        val wav = recordingWavHeader(samples.size) + samples
+        val header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals("RIFF", wav.decodeToString(0, 4))
+        assertEquals(wav.size - 8, header.getInt(4))
+        assertEquals(RECORDING_SAMPLE_RATE, header.getInt(24))
+        assertEquals(samples.size, header.getInt(40))
+        assertArrayEquals(samples, wav.copyOfRange(44, wav.size))
+        assertTrue(runCatching { recordingWavHeader(1) }.isFailure)
+    }
+}

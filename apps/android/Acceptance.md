@@ -1,0 +1,40 @@
+# Android 첫 가치 수용
+
+## UI 준비 근거
+
+독립 UI 준비 기준은 `36d17827395692a75f92623c5cc4ba615c40923d`다. 임시 패키지 `co.twoweeks.memoed.uiprep`에서 검증한 결과를 기록한다. M2-02 제품 검증은 M2-01 정식 수용 후 진행한다. iOS 첫 가치와 실기기 검증 분모를 비교할 때 제품 source의 보고서를 사용한다. [iOS 기준](https://github.com/Two-Weeks-Team/memoed.app)
+
+| 과업 | 실행 분모 | 관측 상태 |
+|---|---|---|
+| 첫 화면과 탭 복귀 | `기억 / 준비` · 영어/한국어 · Android Views · 기기 및 AVD · 프로세스 재실행 | API 36 arm64 Galaxy S23 Ultra에서 영어·한국어 탐색과 재실행 뒤 선택 탭 복구를 확인했다. 한국어에서 글자 배율 2.0 조건을 적용했다. AVD 탐색 증거도 있다. |
+| 보호 저장과 원본 | 메모·웹 발췌·사진·음성·영상 · 비어 있음/미분석/사용 불가 · 재실행 · NFC/NFD·emoji | 제품 진입점, M1 Store·검색·원본 anchor 연결과 검증이 필요하다. |
+| 캡처와 선택 | 마이크 허용/거부/중단 · 시스템 picker 취소/가져오기 · 접근 상실 · 잠금·백그라운드 | 실제 제품 앱에서 검증한다. |
+| 질문·준비·정정 | 텍스트·음성 · 탭/hold 대체 · 재실행 · 관련/무관 정정 · 늦은 효과 | 기존 JNI 런타임·Store의 제품 연결 후 같은 과업을 수행한다. |
+| 목적별 동의와 연결 상태 | Sync·CloudAI·Share 8조합 · 거절/철회 · 오프라인/재연결 · 합성 권위/실제 서버 경로 | 합성 Core 회귀와 기기의 실제 서비스 경로를 따로 기록한다. |
+| 지원 SDK와 실기기 | 앱 minSdk 26 · compile/targetSdk 37 · 실제 API/ABI·SDK/model/locale | Galaxy S23 Ultra(SM-S918N)의 Google Play AICore 페이지에 이 기기에서 설치할 수 없다는 표시가 나왔다. 물리 Nano 지원 호스트와 승인된 App Check·실추론 경로가 필요하다. |
+| 동등성과 접근성 | 한국어/영어 · 큰 글씨/회전 · TalkBack · 키보드·포커스 · 실제 조작 수 | 탐색 준비에서 한국어 큰 글씨와 회전을 확인했다. 제품 전체 과업과 TalkBack은 미실행이다. |
+
+원문 UI·설치·재실행 로그는 이 준비 작업공간의 `tmp/m2-02/`에 있다.
+
+## 제품 메모 경로
+
+선행 수용 기준은 main `e356c9affd682ed5af533c9c918ce85520c0a8ac`이다. 제품 Debug 앱 `co.twoweeks.memoedagent.debug`에서 실제 화면으로 합성 메모를 저장하고, M1 보호 Store와 JNI를 통해 검색해 원문을 열었다. 같은 설치의 보호 Store를 닫고 다시 열어 검색하는 테스트와 원본 바이트 비교도 실행했다.
+
+| 관측 범위 | 결과 |
+|---|---|
+| Galaxy S23 Ultra · Android API 36 · ARM64 | 영어 글자 배율 1.0과 한국어 2.0에서 각각 탐색 1/1, 제품 메모 여정 3/3 |
+| 전용 AVD · Android API 36 · ARM64 | 같은 두 조건에서 각각 탐색 1/1, 제품 메모 여정 3/3 |
+| 앱 JVM 단위 테스트 | UTF-8 크기·제어 문자 검사 2/2 |
+| APK와 병합 매니페스트 | Debug와 서명 전 Release의 설치 ID, launcher, minSdk 26, targetSdk 37, ARM64 JNI SHA 일치, 예상 권한 및 Google Services 설정 부재를 확인했다. 제품 매니페스트에 M1 Store XML이 병합됐고 `allowBackup=false`다. |
+
+동일 APK의 SHA-256은 다음과 같다.
+
+- Debug `4c4cac795b0d57809e9c482d10a1a63a30fd695bbc5937c68c5397c64542a8c3`
+- Debug AndroidTest `0cf102ef7f3e36af738092cef2ee26c80a01688ccd58636e26db13fb7bff79b0`
+- Release(unsigned) `7bdc645c1c3b6ba2a785e361d3936ebc88a8dc60c919ffacd118af61e8e6fa7a`
+
+로컬 실행 도구는 Temurin 17.0.18+8, Rust 1.100.0, NDK r30 30.0.16248370, Gradle 9.9.1, AGP 9.5.1, Kotlin 2.4.21이다. 2026-11-22 공식 자료의 새 Gradle 패치는 9.9.2이며 작업은 기존 9.9.1 pin을 사용했다. Firebase BoM 35.2.0과 AI Logic 18.2.0을 조립했고, On-Device 16.0.0-beta08은 미리보기 의존성이다. [Gradle 릴리스](https://gradle.org/releases/) · [Kotlin 릴리스](https://kotlinlang.org/docs/releases.html) · [Rust 릴리스](https://blog.rust-lang.org/releases/) · [Firebase 릴리스](https://firebase.google.com/support/release-notes/android)
+
+위 APK로 Galaxy와 전용 AVD에서 각각 제품을 강제 종료한 다음 새 프로세스로 시작해 직전에 저장한 메모를 찾고 원문을 비교했다. 한국어 입력기가 변환한 문자열을 원문으로 읽어 비교했다. 영어 입력을 그대로 기대했던 계측의 최초 실패도 보존했다.
+
+이후 인계 후보에서는 참고 발췌·준비·정정, Activity 재생성의 초안 유지, 중간 staging의 같은 run 복구, 기존 앱 프로세스의 누락 색인 재구축을 추가했다. 이 코드와 앞선 실기기 APK의 실행 범위는 [M2-02 인계 기록](../../docs/execution/v5.5/reports/M2-02.md)에 기록한다.

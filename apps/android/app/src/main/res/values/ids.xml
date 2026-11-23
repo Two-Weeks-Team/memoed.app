@@ -1,0 +1,25 @@
+<resources>
+    <item name="memory_tab" type="id" />
+    <item name="preparation_tab" type="id" />
+    <item name="screen_heading" type="id" />
+    <item name="memory_query" type="id" />
+    <item name="search_memories" type="id" />
+    <item name="note_input" type="id" />
+    <item name="save_note" type="id" />
+    <item name="memory_status" type="id" />
+    <item name="memory_result" type="id" />
+    <item name="open_original" type="id" />
+    <item name="memory_original" type="id" />
+    <item name="note_reference" type="id" />
+    <item name="prepare_memory" type="id" />
+    <item name="preparation_list" type="id" />
+    <item name="preparation_item" type="id" />
+    <item name="correct_memory" type="id" />
+    <item name="correction_input" type="id" />
+    <item name="save_correction" type="id" />
+    <item name="pick_media" type="id" />
+    <item name="record_media" type="id" />
+    <item name="recording_timer" type="id" />
+    <item name="media_original" type="id" />
+    <item name="play_original" type="id" />
+</resources>
