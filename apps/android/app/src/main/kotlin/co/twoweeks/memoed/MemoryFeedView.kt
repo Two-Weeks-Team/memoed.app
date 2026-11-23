@@ -89,5 +89,6 @@ internal class FeedRequests {
         private set
 
     fun invalidate() = ++current
+    fun invalidateIfCurrent(epoch: Long) = if (isCurrent(epoch)) invalidate() else null
     fun isCurrent(epoch: Long) = current == epoch
 }

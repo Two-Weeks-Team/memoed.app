@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
 import android.view.KeyEvent
@@ -21,6 +22,7 @@ import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.util.UUID
 
@@ -43,7 +45,8 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
     fun testOnePageRevocationRemovesPreviewAndMovesFocus() {
         val screen = launch()
         val application = screen.application as MemoedApplication
-        val body = "Synthetic revoked preview ${UUID.randomUUID()}"
+        val token = "revokedpreview" + UUID.randomUUID().toString().replace("-", "")
+        val body = "Synthetic $token foreground body"
         val note = screen.findViewById<TextView>(R.id.note_input)
         val save = screen.findViewById<View>(R.id.save_note)
         await("save control ready") { note.isEnabled }
@@ -74,19 +77,28 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         }
         fun dialogNode(id: String) = automation.rootInActiveWindow
             ?.findAccessibilityNodeInfosByViewId("${screen.packageName}:id/$id")?.firstOrNull()
+        instrumentation.runOnMainSync { screen.findViewById<TextView>(R.id.memory_query).text = token }
+        click(screen, R.id.search_memories)
         await("one visible page with the original preview") {
-            rows.childCount == count && !older.isShown && rows.findViewWithTag<View>(revoked)?.isEnabled == true
+            rows.childCount == count && !older.isShown && rows.findViewWithTag<View>(revoked)?.isEnabled == true &&
+                screen.findViewById<TextView>(R.id.memory_result)?.text?.contains(body) == true
         }
         instrumentation.runOnMainSync {
-            assertEquals(1, occurrences(root))
+            assertEquals(2, occurrences(root))
+            val excerpt = screen.findViewById<View>(R.id.memory_result)
+            excerpt.requestRectangleOnScreen(Rect(0, 0, excerpt.width, excerpt.height), true)
+        }
+        instrumentation.waitForIdleSync()
+        assertEquals(body, dialogNode("memory_result")?.text?.toString())
+        instrumentation.runOnMainSync {
             val row = checkNotNull(rows.findViewWithTag<View>(revoked))
             row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true)
         }
         instrumentation.waitForIdleSync()
         revokeFromAnotherStore(screen, revoked)
         val staleNodes = checkNotNull(automation.rootInActiveWindow).findAccessibilityNodeInfosByText(body)
-        assertEquals(1, staleNodes.size)
-        assertTrue(staleNodes.single().performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        val staleRow = staleNodes.single { it.isClickable }
+        assertTrue(staleRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         val notice = screen.getString(R.string.original_unavailable)
         val end = SystemClock.uptimeMillis() + 10_000
         while (dialogNode("feed_original_status")?.text?.toString() != notice && SystemClock.uptimeMillis() < end) {
@@ -116,9 +128,88 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         assertEquals(0, nodes.findAccessibilityNodeInfosByText(body).size)
     }
 
-    fun testTimelineRestartsAfterCorrectionAndRevocationThenReturnsToOriginalRow() {
+    fun testRefusalWhilePreparingInvalidatesFeedAndSearchBeforeReturning() {
+        refuseWhileAway(backgrounded = false)
+    }
+
+    fun testRefusalWhileBackgroundedInvalidatesFeedAndSearchBeforeResuming() {
+        refuseWhileAway(backgrounded = true)
+    }
+
+    private fun refuseWhileAway(backgrounded: Boolean) {
         val screen = launch()
-        val application = screen.application as MemoedApplication
+        val application = screen.application as NavigationTestApplication
+        val token = "refused" + UUID.randomUUID().toString().replace("-", "")
+        val body = "Synthetic $token protected body"
+        val newerBody = "Synthetic replacement " + UUID.randomUUID()
+        val id = runBlocking { application.useStore { saveNote(body) } }
+        val root = screen.window.decorView
+        val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
+        val scroll = screen.findViewById<ScrollView>(R.id.memory_scroll)
+        val query = screen.findViewById<TextView>(R.id.memory_query)
+        val search = screen.findViewById<View>(R.id.search_memories)
+        val automation = instrumentation.uiAutomation
+        fun countBody(view: View): Int =
+            (if ((view as? TextView)?.text?.contains(body) == true) 1 else 0) +
+                (if (view is ViewGroup) (0 until view.childCount).sumOf { countBody(view.getChildAt(it)) } else 0)
+        await("search ready") { search.isEnabled }
+        instrumentation.runOnMainSync { query.text = token }
+        click(screen, R.id.search_memories)
+        await("both feed and search show the old body") {
+            rows.findViewWithTag<View>(id)?.isEnabled == true &&
+                screen.findViewById<TextView>(R.id.memory_result)?.text?.contains(body) == true &&
+                countBody(root) == 2
+        }
+        val fixture = FeedReadFixture(id)
+        application.feedRead = fixture
+        try {
+            instrumentation.runOnMainSync { assertTrue(checkNotNull(rows.findViewWithTag<View>(id)).performClick()) }
+            runBlocking { withTimeout(10_000) { fixture.started.await() } }
+            if (backgrounded) {
+                ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input keyevent KEYCODE_HOME"))
+                    .use { it.readBytes() }
+                await("Memories is stopped behind Home") { !root.hasWindowFocus() && root.windowVisibility != View.VISIBLE }
+            } else {
+                instrumentation.runOnMainSync { screen.findViewById<View>(R.id.preparation_tab).performClick() }
+                await("Preparation is shown") { root.hasWindowFocus() && !rows.isShown }
+            }
+            revokeFromAnotherStore(screen, id)
+            fixture.release.complete(Unit)
+            await("refusal cleared hidden feed and search without a dialog") {
+                search.isEnabled && rows.childCount == 0 && countBody(root) == 0 &&
+                    (backgrounded || root.hasWindowFocus())
+            }
+            val replacement = runBlocking { application.useStore { saveNote(newerBody) } }
+            if (backgrounded) {
+                val context = instrumentation.targetContext
+                val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } else {
+                instrumentation.runOnMainSync { screen.findViewById<View>(R.id.memory_tab).performClick() }
+            }
+            await("return reloaded the current feed without revealing revoked text") {
+                root.hasWindowFocus() && rows.isShown && rows.findViewWithTag<View>(replacement)?.isEnabled == true &&
+                    rows.findViewWithTag<View>(id) == null && countBody(root) == 0
+            }
+            instrumentation.runOnMainSync {
+                val row = checkNotNull(rows.findViewWithTag<View>(replacement))
+                val rectangle = Rect(0, 0, row.width, row.height)
+                scroll.offsetDescendantRectToMyCoords(row, rectangle)
+                scroll.scrollTo(0, rectangle.top)
+            }
+            instrumentation.waitForIdleSync()
+            val nodes = checkNotNull(automation.rootInActiveWindow)
+            assertTrue(nodes.findAccessibilityNodeInfosByText(newerBody).isNotEmpty())
+            assertEquals(0, nodes.findAccessibilityNodeInfosByText(body).size)
+            assertTrue(nodes.findAccessibilityNodeInfosByText(screen.getString(R.string.original_unavailable)).isEmpty())
+        } finally {
+            application.feedRead = null
+            fixture.release.complete(Unit)
+        }
+    }
+
+    fun testTimelineRestartsAfterCorrectionAndRevocationThenReturnsToOriginalRow() {
+        val application = instrumentation.targetContext.applicationContext as MemoedApplication
         val token = "timelinerecord" + UUID.randomUUID().toString().replace("-", "")
         val original = "Synthetic original $token"
         val (evidence, revoked, olderId) = runBlocking {
@@ -134,6 +225,7 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
                 Triple(evidence, initial.records[1], older)
             }
         }
+        val screen = launch()
         val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
         val scroll = screen.findViewById<ScrollView>(R.id.memory_scroll)
         fun row(id: String) = rows.findViewWithTag<View>(id)
@@ -153,8 +245,6 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         fun closeDialog() {
             assertTrue(checkNotNull(dialogNode("feed_close_original")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         }
-        await("initial memory screen ready") { screen.findViewById<View>(R.id.search_memories).isEnabled }
-        click(screen, R.id.search_memories)
         await("128 timeline rows") { rows.childCount == 128 && row(revoked.id)?.isEnabled == true }
         runBlocking { application.useStore { correct(evidence, "Corrected synthetic $token") } }
         revokeFromAnotherStore(screen, revoked.id)

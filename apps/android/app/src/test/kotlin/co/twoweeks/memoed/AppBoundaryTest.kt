@@ -3,6 +3,7 @@ package co.twoweeks.memoed
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -16,6 +17,18 @@ class AppBoundaryTest {
         val replacement = requests.invalidate()
         assertFalse(requests.isCurrent(older))
         assertTrue(requests.isCurrent(replacement))
+    }
+
+    @Test
+    fun obsoleteOriginalRefusalCannotInvalidateTheReplacementTimeline() {
+        val requests = FeedRequests()
+        val original = requests.current
+        val replacement = requests.invalidate()
+        assertNull(requests.invalidateIfCurrent(original))
+        assertTrue(requests.isCurrent(replacement))
+        val currentRefusal = requests.invalidateIfCurrent(replacement)
+        assertEquals(requests.current, currentRefusal)
+        assertFalse(requests.isCurrent(replacement))
     }
 
     @Test

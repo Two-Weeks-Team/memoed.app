@@ -261,6 +261,16 @@ internal class MemoryView(
         clearLatestOriginal()
     }
 
+    fun removeSearchSource(sourceId: String) {
+        for (index in results.childCount - 1 downTo 0) {
+            if (results.getChildAt(index).tag == sourceId) results.removeViewAt(index)
+        }
+        results.getChildAt(1)?.id = R.id.memory_result
+        results.getChildAt(2)?.id = R.id.open_original
+        results.getChildAt(3)?.id = R.id.prepare_memory
+        original.clearSource(sourceId)
+    }
+
     fun showResults(lookup: AppServices.Lookup) {
         if (lookup.cards.isEmpty()) {
             showStatus(if (lookup.missingText == 0) R.string.search_empty else R.string.search_missing_text)
@@ -270,18 +280,24 @@ internal class MemoryView(
         }
         if (lookup.truncated) status.append("\n" + context.getString(R.string.search_truncated))
         lookup.cards.forEachIndexed { index, evidence ->
-            results.addView(TextView(context).apply { setText(memoryPurposeLabel(evidence.purpose)) })
             results.addView(TextView(context).apply {
+                tag = evidence.sourceId
+                setText(memoryPurposeLabel(evidence.purpose))
+            })
+            results.addView(TextView(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.memory_result
                 text = evidence.excerpt
                 textSize = 18f
             })
             results.addView(Button(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.open_original
                 setText(R.string.open_original)
                 setOnClickListener { openOriginal(evidence) }
             })
             results.addView(Button(context).apply {
+                tag = evidence.sourceId
                 if (index == 0) id = R.id.prepare_memory
                 setText(R.string.prepare_memory)
                 setOnClickListener { prepare(evidence) }

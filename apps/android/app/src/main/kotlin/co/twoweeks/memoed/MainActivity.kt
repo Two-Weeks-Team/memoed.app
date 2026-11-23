@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private lateinit var content: ScrollView
     private var feedCursor: ProtectedStore.LocalSourceCursor? = null
     private val feedRequests = FeedRequests()
+    private var pendingFeedReload: Long? = null
     private var feedOriginal: Dialog? = null
     private var restoreFeedFocus: (() -> Unit)? = null
     private var showingPreparation = false
@@ -222,6 +223,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        reloadRefusedFeedIfActive()
         if (startOnResume) {
             startOnResume = false
             startRecording()
@@ -476,12 +478,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private suspend fun refreshFeed(keepHeadingVisible: Boolean = false): Long {
+    private suspend fun refreshFeed() {
         val epoch = feedRequests.invalidate()
+        clearFeed()
+        loadFeed(epoch)
+    }
+
+    private fun clearFeed(keepHeadingVisible: Boolean = false) {
+        pendingFeedReload = null
         feedCursor = null
         feedOriginal?.dismiss()
         memory.clearLatestOriginal()
         memory.feed.show(emptyList(), false, keepHeadingVisible = keepHeadingVisible)
+    }
+
+    private suspend fun loadFeed(epoch: Long, keepHeadingVisible: Boolean = false) {
+        if (!feedRequests.isCurrent(epoch)) return
         val page = try {
             memoed.useStore { feedPage() }
         } catch (cancelled: CancellationException) {
@@ -489,11 +501,17 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             null
         }
-        if (!feedRequests.isCurrent(epoch)) return epoch
+        if (!feedRequests.isCurrent(epoch)) return
         memory.showLatest(page?.records?.firstOrNull())
         memory.feed.show(page?.records.orEmpty(), page?.next != null, keepHeadingVisible = keepHeadingVisible)
         feedCursor = page?.next
-        return epoch
+    }
+
+    private fun reloadRefusedFeedIfActive() {
+        if (!foreground || showingPreparation) return
+        val epoch = pendingFeedReload ?: return
+        pendingFeedReload = null
+        screenScope.launch { loadFeed(epoch, keepHeadingVisible = true) }
     }
 
     private fun loadOlder() {
@@ -536,7 +554,7 @@ class MainActivity : Activity() {
             try {
                 val selection = record.media
                 if (selection == null) {
-                    val original = memoed.useStore { openOriginalText(record) }
+                    val original = memoed.readFeedTextOriginal(record)
                     if (!canOpen()) return@perform
                     text.show(null, original)
                 } else {
@@ -550,12 +568,18 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (!canOpen()) return@perform
+                epoch = feedRequests.invalidateIfCurrent(epoch) ?: return@perform
+                clearFeed(keepHeadingVisible = true)
+                memory.removeSearchSource(record.id)
                 media.clear()
                 text.clear()
+                if (!canOpen()) {
+                    pendingFeedReload = epoch
+                    return@perform
+                }
                 refused = true
                 status.setText(R.string.original_unavailable)
-                epoch = refreshFeed(keepHeadingVisible = true)
+                loadFeed(epoch, keepHeadingVisible = true)
                 if (!canOpen()) return@perform
             } finally {
                 pendingReader?.close()
@@ -656,6 +680,7 @@ class MainActivity : Activity() {
             hasSources == false -> R.string.memory_empty
             else -> R.string.memory_tab
         })
+        reloadRefusedFeedIfActive()
     }
 
     private fun perform(failureMessage: Int, action: suspend () -> Unit) {

@@ -54,6 +54,10 @@ internal class OriginalView(context: Context, correct: ((AppServices.Evidence, S
         visibility = GONE
     }
 
+    fun clearSource(sourceId: String) {
+        if (evidence?.sourceId == sourceId) clear()
+    }
+
     fun setBusy(busy: Boolean) {
         correctButton?.isEnabled = !busy
         correction?.setBusy(busy)

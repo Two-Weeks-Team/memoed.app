@@ -51,6 +51,9 @@ open class MemoedApplication internal constructor(
     internal open suspend fun correct(evidence: AppServices.Evidence, body: String) =
         useStore { correct(evidence, body) }
 
+    internal open suspend fun readFeedTextOriginal(record: AppServices.LatestRecord) =
+        useStore { openOriginalText(record) }
+
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {
