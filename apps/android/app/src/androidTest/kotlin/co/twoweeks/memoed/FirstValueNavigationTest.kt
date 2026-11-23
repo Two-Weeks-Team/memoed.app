@@ -204,6 +204,78 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         }
     }
 
+    fun testCaptureHomeReturnsAfterSearchRepairsInterruptedProjectionRefill() {
+        val screen = launch()
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val originalTerm = "original$token"
+        val correctedTerm = "corrected$token"
+        val original = "Synthetic original 🏖️ $originalTerm"
+        saveFromHome(screen, original)
+        click(screen, "latest_open_original")
+        awaitLatestText(screen, original)
+        click(screen, "latest_close_original")
+
+        fun search(term: String) {
+            instrumentation.runOnMainSync { screen.view<EditText>("memory_query").setText(term) }
+            click(screen, "search_memories")
+        }
+
+        fun ready(): String {
+            val main = File(screen.filesDir, "MemoedStore/main.sqlite")
+            return SQLiteDatabase.openDatabase(main.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT v FROM meta WHERE k = 'ready'", null).use { cursor ->
+                    check(cursor.moveToFirst())
+                    cursor.getString(0)
+                }
+            }
+        }
+
+        fun awaitHidden(status: Int) {
+            await("latest card and originals hidden after ${screen.getString(status)}") {
+                screen.view<TextView>("memory_status").text.toString() == screen.getString(status) &&
+                    screen.view<View>("search_memories").isEnabled &&
+                    !screen.view<View>("latest_record").isShown &&
+                    listOf("latest_text_original", "memory_original", "question_original").all { name ->
+                        screen.view<TextView>(name).let { !it.isShown && it.text.isEmpty() }
+                    }
+            }
+            assertEquals("Recovery must leave the Store not ready", "0", ready())
+        }
+
+        search(originalTerm)
+        await("the original search result") { screen.findViewById<View>(R.id.open_original)?.isEnabled == true }
+        click(screen, "open_original")
+        await("open original before correction") {
+            screen.view<TextView>("memory_original").let { it.isShown && it.text.contains(originalTerm) }
+        }
+        click(screen, "correct_memory")
+        instrumentation.runOnMainSync { screen.view<EditText>("correction_input").setText("Synthetic $correctedTerm") }
+        assertEquals("The Store was ready before the correction", "1", ready())
+
+        val cache = File(screen.noBackupFilesDir, "MemoedStore/cache.sqlite")
+        SQLiteDatabase.openDatabase(cache.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("""CREATE TRIGGER stop_refill BEFORE INSERT ON records
+                WHEN NEW.kind = 'projection' BEGIN SELECT RAISE(ABORT, 'synthetic interrupted refill'); END""")
+            try {
+                click(screen, "save_correction")
+                awaitHidden(R.string.note_saved_search_pending)
+                search(correctedTerm)
+                awaitHidden(R.string.search_failed)
+            } finally {
+                db.execSQL("DROP TRIGGER stop_refill")
+            }
+        }
+
+        search(correctedTerm)
+        await("normal search returned the correction") {
+            screen.findViewById<TextView>(R.id.memory_result)?.text?.contains(correctedTerm) == true
+        }
+        assertEquals("Search recovered the Store", "1", ready())
+        awaitLatestLabel(screen, R.string.memory_own_record)
+        click(screen, "latest_open_original")
+        awaitLatestText(screen, original)
+    }
+
     fun testCaptureHomeKeepsLatestCardWithoutOriginal() {
         val screen = launch()
         saveFromHome(screen, "Synthetic older available original")

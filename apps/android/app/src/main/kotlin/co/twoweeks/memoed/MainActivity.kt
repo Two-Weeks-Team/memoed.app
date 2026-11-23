@@ -81,7 +81,9 @@ class MainActivity : Activity() {
             search = { query ->
                 perform(R.string.search_failed) {
                     memory.clearResults()
-                    memory.showResults(memoed.useStore { search(query) })
+                    val results = memoed.useStore { search(query) }
+                    refreshLatest()
+                    memory.showResults(results)
                 }
             },
             openOriginal = { evidence ->
