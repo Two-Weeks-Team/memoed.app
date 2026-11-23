@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -617,6 +618,91 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         assertTrue((recordingWavHeader(2) + byteArrayOf(0x34, 0x12)).contentEquals(checkNotNull(completed)))
         val limited = collectVoiceQuestion(stop = { false }, interrupted = { false }) { _, limit -> limit }
         assertEquals(960_044, checkNotNull(limited).size)
+    }
+
+    fun testVoiceQuestionCancelAfterPcmAndReopenNormalFinish() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(PartialPcmApplication::class.java, context) as PartialPcmApplication
+            val database = File(context.filesDir, "MemoedStore/main.sqlite")
+            val media = File(context.filesDir, "MemoedStore/Media")
+            fun snapshot(): Pair<Map<String, Int>, Set<String>> {
+                val counts = SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    listOf("question_journal", "question_audio").associateWith { kind ->
+                        db.rawQuery("SELECT count(*) FROM records WHERE kind=?", arrayOf(kind)).use { rows ->
+                            check(rows.moveToFirst())
+                            rows.getInt(0)
+                        }
+                    }
+                }
+                return counts to media.walkTopDown().filter(File::isFile).map { it.relativeTo(media).path }.toSet()
+            }
+            suspend fun capture(end: VoiceQuestionEnd): Questions.Result? {
+                val delivered = CompletableDeferred<Int>()
+                app.delivered = delivered
+                val session = VoiceQuestionSession(hold = false)
+                val write = app.askVoice("en", session)
+                try {
+                    val bytes = withTimeout(10_000) { delivered.await() }
+                    assertTrue("Collector accepted non-empty PCM before $end", bytes > 0)
+                    assertEquals(2, bytes)
+                    Log.i("VoiceInterruptProbe", "$end after collector accepted $bytes PCM bytes")
+                    assertTrue(session.finish(end))
+                    return withTimeout(15_000) { write.await() }
+                } finally {
+                    session.finish(VoiceQuestionEnd.CANCELLED)
+                    write.cancel()
+                }
+            }
+
+            assertNull(app.useStore { questions.restore() })
+            val before = snapshot()
+            assertEquals(mapOf("question_journal" to 0, "question_audio" to 0) to emptySet<String>(), before)
+            assertNull(capture(VoiceQuestionEnd.CANCELLED))
+            val cancelled = snapshot()
+            assertEquals(before, cancelled)
+            assertNull(app.useStore { questions.restore() })
+            Log.i("VoiceInterruptProbe", "cancel before=$before after=$cancelled restored=null")
+
+            val submitted = checkNotNull(capture(VoiceQuestionEnd.SUBMIT)) { "Normal submit returned no question" }
+            assertEquals("ptt_goal", submitted.kind)
+            val finished = snapshot()
+            assertEquals(mapOf("question_journal" to 1, "question_audio" to 1) to emptySet<String>(), finished)
+            Log.i("VoiceInterruptProbe", "submit after=$finished")
+            AppServices.open(context).use { reopened ->
+                val question = checkNotNull(reopened.questions.restore()) { "No saved question after Store reopen" }
+                assertEquals(submitted.id, question.id)
+                val wav = checkNotNull(reopened.questions.openVoiceAudio(question)) {
+                    "Questions.openVoiceAudio returned no WAV for restored voice question"
+                }
+                try {
+                    assertTrue("Reopened WAV differs from normal-finish capture",
+                        (recordingWavHeader(2) + byteArrayOf(0x34, 0x12)).contentEquals(wav))
+                    Log.i("VoiceInterruptProbe", "reopened original WAV: ${wav.size} bytes, PCM=3412")
+                } finally {
+                    wav.fill(0)
+                }
+            }
+        }
+    }
+
+    class PartialPcmApplication : MemoedApplication({
+        Questions.Host(online = { false }, routeFor = { error("Unexpected remote route") })
+    }) {
+        lateinit var delivered: CompletableDeferred<Int>
+
+        override suspend fun captureQuestionAudio(session: VoiceQuestionSession): ByteArray? {
+            var samplesRead = 0
+            return collectVoiceQuestion(stop = session::stopped, interrupted = { false }) { samples, _ ->
+                if (samplesRead == 0) {
+                    samples[0] = 0x1234
+                    samplesRead = 1
+                    1
+                } else {
+                    delivered.complete(samplesRead * 2)
+                    0
+                }
+            }
+        }
     }
 
     fun testInFlightQuestionRevocationDropsLateSdkWork() = runBlocking {
