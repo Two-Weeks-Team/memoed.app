@@ -23,8 +23,11 @@ import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -650,24 +653,30 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     return withTimeout(15_000) { write.await() }
                 } finally {
                     session.finish(VoiceQuestionEnd.CANCELLED)
-                    write.cancel()
+                    withContext(NonCancellable) { write.cancelAndJoin() }
                 }
             }
 
-            assertNull(app.useStore { questions.restore() })
-            val before = snapshot()
-            assertEquals(mapOf("question_journal" to 0, "question_audio" to 0) to emptySet<String>(), before)
-            assertNull(capture(VoiceQuestionEnd.CANCELLED))
-            val cancelled = snapshot()
-            assertEquals(before, cancelled)
-            assertNull(app.useStore { questions.restore() })
-            Log.i("VoiceInterruptProbe", "cancel before=$before after=$cancelled restored=null")
+            val submitted = try {
+                assertNull(app.useStore { questions.restore() })
+                val before = snapshot()
+                assertEquals(mapOf("question_journal" to 0, "question_audio" to 0) to emptySet<String>(), before)
+                assertNull(capture(VoiceQuestionEnd.CANCELLED))
+                val cancelled = snapshot()
+                assertEquals(before, cancelled)
+                assertNull(app.useStore { questions.restore() })
+                Log.i("VoiceInterruptProbe", "cancel before=$before after=$cancelled restored=null")
 
-            val submitted = checkNotNull(capture(VoiceQuestionEnd.SUBMIT)) { "Normal submit returned no question" }
-            assertEquals("ptt_goal", submitted.kind)
-            val finished = snapshot()
-            assertEquals(mapOf("question_journal" to 1, "question_audio" to 1) to emptySet<String>(), finished)
-            Log.i("VoiceInterruptProbe", "submit after=$finished")
+                val result = checkNotNull(capture(VoiceQuestionEnd.SUBMIT)) { "Normal submit returned no question" }
+                assertEquals("ptt_goal", result.kind)
+                val finished = snapshot()
+                assertEquals(mapOf("question_journal" to 1, "question_audio" to 1) to emptySet<String>(), finished)
+                Log.i("VoiceInterruptProbe", "submit after=$finished")
+                result
+            } finally {
+                withContext(NonCancellable) { app.useStore { close() } }
+            }
+
             AppServices.open(context).use { reopened ->
                 val question = checkNotNull(reopened.questions.restore()) { "No saved question after Store reopen" }
                 assertEquals(submitted.id, question.id)
