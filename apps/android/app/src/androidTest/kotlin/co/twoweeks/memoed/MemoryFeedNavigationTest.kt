@@ -137,14 +137,22 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
     }
 
     fun testLatestRefusalRemovesFeedSearchAndOpenQuestionOriginal() {
-        refuseFromShortcut(latest = true)
+        refuseFromShortcut(OriginalEntry.LATEST)
     }
 
     fun testSearchRefusalRemovesFeedLatestAndSearchButKeepsAnotherOriginal() {
-        refuseFromShortcut(latest = false)
+        refuseFromShortcut(OriginalEntry.SEARCH)
     }
 
-    private fun refuseFromShortcut(latest: Boolean) {
+    fun testQuestionRefusalRemovesFeedLatestSearchAndQuestionOriginal() {
+        refuseFromShortcut(OriginalEntry.QUESTION)
+    }
+
+    private enum class OriginalEntry(val noticeId: Int) {
+        LATEST(R.id.latest_original_status), SEARCH(R.id.memory_status), QUESTION(R.id.question_original_status)
+    }
+
+    private fun refuseFromShortcut(entry: OriginalEntry) {
         val application = instrumentation.targetContext.applicationContext as MemoedApplication
         val token = "shortcut" + UUID.randomUUID().toString().replace("-", "")
         val oldToken = "revoked$token"
@@ -161,6 +169,7 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         val screen = launch()
         val root = screen.window.decorView
         val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
+        val latestButton = screen.findViewById<View>(R.id.latest_open_original)
         val latestQuote = screen.findViewById<TextView>(R.id.latest_text_original)
         val questionQuote = screen.findViewById<TextView>(R.id.question_original)
         val search = screen.findViewById<View>(R.id.search_memories)
@@ -199,24 +208,44 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         assertTrue(nodes(body).isNotEmpty())
         click(screen, R.id.latest_open_original)
         await("latest original") { latestQuote.isShown && latestQuote.text.toString() == body && search.isEnabled }
+        if (entry == OriginalEntry.QUESTION) {
+            reveal(latestQuote)
+            assertTrue(nodes(oldToken).isNotEmpty())
+            lateinit var oldRow: View
+            instrumentation.runOnMainSync { oldRow = rows.findViewWithTag(id) }
+            reveal(oldRow)
+            assertTrue(nodes(oldToken).isNotEmpty())
+        }
         val questionInput = screen.findViewById<TextView>(R.id.question_input)
         val questionSubmit = screen.findViewById<View>(R.id.question_submit)
-        instrumentation.runOnMainSync { questionInput.text = if (latest) oldToken else otherToken }
+        val keepsQuestionOriginal = entry == OriginalEntry.SEARCH
+        val questionPassage = if (keepsQuestionOriginal) otherToken else oldToken
+        instrumentation.runOnMainSync { questionInput.text = questionPassage }
         click(screen, R.id.question_submit)
         await("saved question with local result") {
             questionSubmit.isEnabled && screen.findViewById<View>(R.id.question_open_original)?.isEnabled == true
         }
         click(screen, R.id.question_open_original)
-        val questionPassage = if (latest) oldToken else otherToken
         await("open question original") { questionQuote.isShown && questionQuote.text.toString() == questionPassage }
+        if (entry == OriginalEntry.QUESTION) {
+            click(screen, R.id.question_close_original)
+            await("normal question Close clears the passage") {
+                !questionQuote.isShown && questionQuote.text.isEmpty() &&
+                    screen.findViewById<View>(R.id.question_open_original).isShown
+            }
+            click(screen, R.id.question_open_original)
+            await("reopened question original") { questionQuote.isShown && questionQuote.text.toString() == oldToken }
+        }
         reveal(questionQuote)
         assertTrue(nodes(questionPassage).isNotEmpty())
 
         revokeFromAnotherStore(screen, id)
-        if (latest) click(screen, R.id.latest_open_original)
-        else instrumentation.runOnMainSync { oldSearchOriginal.performClick() }
-        val notice = screen.findViewById<TextView>(
-            if (latest) R.id.latest_original_status else R.id.memory_status)
+        when (entry) {
+            OriginalEntry.LATEST -> click(screen, R.id.latest_open_original)
+            OriginalEntry.SEARCH -> instrumentation.runOnMainSync { oldSearchOriginal.performClick() }
+            OriginalEntry.QUESTION -> click(screen, R.id.question_open_original)
+        }
+        val notice = screen.findViewById<TextView>(entry.noticeId)
         await("revocation removes old text and reports unavailable") {
             notice.isShown && notice.text.toString() == screen.getString(R.string.original_unavailable) &&
                 search.isEnabled && rows.findViewWithTag<View>(id) == null &&
@@ -226,12 +255,12 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         lateinit var otherRow: View
         instrumentation.runOnMainSync {
             assertTrue(latestQuote.text.isEmpty())
-            assertEquals(!latest, questionQuote.isShown)
-            assertEquals(if (latest) "" else otherToken, questionQuote.text.toString())
+            assertEquals(keepsQuestionOriginal, questionQuote.isShown)
+            assertEquals(if (keepsQuestionOriginal) otherToken else "", questionQuote.text.toString())
             otherExcerpt = excerpt(otherBody)
             otherRow = rows.findViewWithTag(otherId)
         }
-        for (view in listOf(notice, questionQuote, otherExcerpt, otherRow).filter { it.isShown }) {
+        for (view in listOf(notice, latestButton, questionQuote, otherExcerpt, otherRow).filter { it.isShown }) {
             reveal(view)
             assertEquals(0, nodes(oldToken).size)
             if (view === otherExcerpt || view === otherRow) assertTrue(nodes(otherBody).isNotEmpty())

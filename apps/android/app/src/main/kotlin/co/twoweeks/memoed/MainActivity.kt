@@ -350,15 +350,15 @@ class MainActivity : Activity() {
     private fun openQuestionOriginal(match: Questions.LocalOriginal) {
         if (!memory.question.hasOriginal(match)) return
         perform(R.string.original_unavailable) {
+            var epoch = feedRequests.current
             memory.question.closeOriginal()
             val quote = try {
                 memoed.useStore { openOriginalText(match.evidence) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                epoch = refuseOriginal(match.evidence.sourceId, epoch, failure) ?: return@perform
                 null
             }
-            if (foreground && !showingPreparation) memory.question.showOriginal(match, quote)
+            if (canShowOriginal(epoch)) memory.question.showOriginal(match, quote)
         }
     }
 
