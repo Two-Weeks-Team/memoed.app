@@ -13,10 +13,12 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.Objects;
 
 public class SyntheticCameraActivity extends Activity {
+    static SyntheticCameraActivity held;
+    private Uri heldOutput;
+
     @Override
     @SuppressWarnings("deprecation")
     public void onCreate(Bundle savedInstanceState) {
@@ -25,26 +27,67 @@ public class SyntheticCameraActivity extends Activity {
         Uri output = Objects.requireNonNull(intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT));
         require(output.equals(Objects.requireNonNull(intent.getClipData()).getItemAt(0).getUri()));
         try {
+            boolean video = MediaStore.ACTION_VIDEO_CAPTURE.equals(intent.getAction());
             require(Process.myUid() != getPackageManager().getPackageUid(Objects.requireNonNull(getCallingPackage()), 0));
             require(checkUriPermission(output, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
                 PackageManager.PERMISSION_GRANTED);
             require(checkUriPermission(output, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
-                PackageManager.PERMISSION_DENIED);
-            try (ParcelFileDescriptor ignored = getContentResolver().openFileDescriptor(output, "rw")) {
-                throw new IllegalStateException("Camera must not be able to open a read-write descriptor");
-            } catch (SecurityException expected) {
-                // The grant permits writes to the output, not reads.
+                (video ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED));
+            requireDenied(output.buildUpon().path("/capture/00000000-0000-0000-0000-000000000000.mp4").build(), "rw");
+            requireDenied(output.buildUpon().path("/files/MemoedStore/main.sqlite").build(), "r");
+            requireDenied(output, video ? "rwt" : "rw");
+            if (video) {
+                try (ParcelFileDescriptor file = Objects.requireNonNull(getContentResolver().openFileDescriptor(output, "r"))) {
+                    require(file.getStatSize() == 0);
+                }
             }
             String mode = intent.getStringExtra("syntheticCameraMode");
+            byte[] bytes = cameraBytes(intent.getAction());
             if (!"empty".equals(mode)) {
-                try (OutputStream stream = Objects.requireNonNull(getContentResolver().openOutputStream(output))) {
-                    stream.write(cameraBytes(intent.getAction()));
+                write(output, video ? "rw" : "w", bytes, 0, "hold".equals(mode) ? bytes.length / 2 : bytes.length);
+            }
+            if ("hold".equals(mode)) {
+                try (ParcelFileDescriptor file = Objects.requireNonNull(getContentResolver().openFileDescriptor(output, "r"))) {
+                    require(file.getStatSize() == bytes.length / 2);
                 }
+                heldOutput = output;
+                held = this;
+                return;
             }
             setResult("cancel".equals(mode) ? RESULT_CANCELED : RESULT_OK);
             finish();
         } catch (IOException | PackageManager.NameNotFoundException error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    void completeCapture() throws IOException {
+        byte[] bytes = cameraBytes(getIntent().getAction());
+        int split = bytes.length / 2;
+        write(heldOutput, "rw", bytes, split, bytes.length - split);
+        setResult(RESULT_OK);
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (held == this) held = null;
+        super.onDestroy();
+    }
+
+    private void write(Uri output, String mode, byte[] bytes, int start, int length) throws IOException {
+        try (ParcelFileDescriptor.AutoCloseOutputStream stream = new ParcelFileDescriptor.AutoCloseOutputStream(
+                Objects.requireNonNull(getContentResolver().openFileDescriptor(output, mode)))) {
+            stream.getChannel().position(start);
+            stream.write(bytes, start, length);
+        }
+    }
+
+    private void requireDenied(Uri uri, String mode) throws IOException {
+        try (ParcelFileDescriptor ignored = getContentResolver().openFileDescriptor(uri, mode)) {
+            throw new IllegalStateException("Camera unexpectedly accessed " + uri + " in " + mode);
+        } catch (SecurityException expected) {
+            // Expected outside the requested output and its modes.
         }
     }
 

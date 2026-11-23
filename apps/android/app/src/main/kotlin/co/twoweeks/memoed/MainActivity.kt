@@ -59,8 +59,7 @@ class MainActivity : Activity() {
         val navigation = getPreferences(MODE_PRIVATE)
         val savedTab = navigation.getBoolean(SELECTED_PREPARATION, false)
         val retained = lastNonConfigurationInstance as? ScreenState
-        cameraOutput = CameraOutput.restore(savedInstanceState?.getBundle(PENDING_CAMERA))
-        if (retained == null) CameraOutput.prune(this, cameraOutput)
+        cameraOutput = memoed.cameraOutputs.restoreAndPrune(savedInstanceState?.getBundle(PENDING_CAMERA))
 
         heading = TextView(this).apply {
             id = R.id.screen_heading
@@ -251,14 +250,14 @@ class MainActivity : Activity() {
     private fun captureMedia(kind: MediaKind) {
         if (busy || mediaWrite != null || cameraOutput != null) return
         try {
-            val output = CameraOutput.create(this, kind)
+            val output = memoed.cameraOutputs.create(kind)
             cameraOutput = output
             memory.setMediaWriting(true)
             startActivityForResult(memoed.cameraIntent(output.intent(this)), CAPTURE_CAMERA)
         } catch (_: Exception) {
             val output = cameraOutput
             cameraOutput = null
-            output?.discard(this)
+            output?.let(memoed.cameraOutputs::release)
             memory.setMediaWriting(false)
             pickMedia()
         }
@@ -272,7 +271,7 @@ class MainActivity : Activity() {
             cameraOutput = null
             when {
                 resultCode != RESULT_OK -> {
-                    output?.discard(this)
+                    output?.let(memoed.cameraOutputs::release)
                     memory.setMediaWriting(false)
                     memory.showStatus(R.string.media_picker_cancelled)
                 }
@@ -521,6 +520,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) cameraOutput?.let(memoed.cameraOutputs::release)
         screenScope.cancel()
         super.onDestroy()
     }

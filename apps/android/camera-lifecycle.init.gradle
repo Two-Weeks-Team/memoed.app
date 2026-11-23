@@ -1,0 +1,11 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.layout.buildDirectory.set(project.layout.projectDirectory.dir('build/camera-lifecycle'))
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.sourceSets.debug.manifest.srcFile('src/cameraLifecycle/AndroidManifest.xml')
+                android.sourceSets.debug.kotlin.srcDir('src/cameraLifecycle/kotlin')
+            }
+        }
+    }
+}

@@ -17,6 +17,7 @@ import example.memoed.openTextOriginal
 import example.memoed.searchSources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -38,6 +39,7 @@ open class MemoedApplication internal constructor(
 
     private val storeAccess = Mutex()
     private val localWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val cameraOutputs = CameraOutputs(this)
     private var services: AppServices? = null
 
     internal fun writeNote(body: String, reference: Boolean, draft: UUID) =
@@ -61,16 +63,19 @@ open class MemoedApplication internal constructor(
 
     internal open fun cameraIntent(intent: Intent): Intent = intent
 
-    internal fun saveCameraOutput(capture: CameraOutput) = localWrites.async {
-        try {
-            capture.revoke(this@MemoedApplication)
-            useStore {
-                MediaWriteResult(saveMedia(capture.kind, id = capture.id, ownCapture = true) { output ->
-                    capture.copyTo(this@MemoedApplication, output)
-                })
+    internal fun saveCameraOutput(capture: CameraOutput): Deferred<MediaWriteResult> {
+        val revoked = runCatching { capture.revoke(this) }
+        return localWrites.async {
+            try {
+                revoked.getOrThrow()
+                useStore {
+                    MediaWriteResult(saveMedia(capture.kind, id = capture.id, ownCapture = true) { output ->
+                        capture.copyTo(this@MemoedApplication, output)
+                    })
+                }
+            } finally {
+                cameraOutputs.release(capture)
             }
-        } finally {
-            capture.delete(this@MemoedApplication)
         }
     }
 

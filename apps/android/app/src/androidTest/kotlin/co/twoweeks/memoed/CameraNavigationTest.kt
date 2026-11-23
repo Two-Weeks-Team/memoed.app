@@ -162,6 +162,34 @@ class CameraProcessReadbackTest : InstrumentationTestCase() {
     }
 }
 
+@Suppress("DEPRECATION")
+class CameraLifecycleProbe : InstrumentationTestCase() {
+    fun testReadRestoredVideo() = checkMedia { media ->
+        assertCameraOriginal(media.single())
+        check(media.single().kind == MediaKind.VIDEO)
+    }
+
+    fun testLostRequestSavedNothing() = checkMedia { media -> assertTrue(media.isEmpty()) }
+
+    private fun checkMedia(check: AppServices.(List<AppServices.SavedMedia>) -> Unit) {
+        val screen = launch()
+        try {
+            val application = screen.application as MemoedApplication
+            runBlocking { application.useStore { check(savedMedia()) } }
+            assertTrue(CameraOutput.directory(application).listFiles().isNullOrEmpty())
+        } finally {
+            instrumentation.runOnMainSync { screen.finish() }
+        }
+    }
+
+    private fun launch(): Activity {
+        val context = instrumentation.targetContext
+        return instrumentation.startActivitySync(
+            checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
+
 private fun cameraBytes(kind: MediaKind) = SyntheticCameraActivity.cameraBytes(
     if (kind == MediaKind.PHOTO) MediaStore.ACTION_IMAGE_CAPTURE else MediaStore.ACTION_VIDEO_CAPTURE,
 )

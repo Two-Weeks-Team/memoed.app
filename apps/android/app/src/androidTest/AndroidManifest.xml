@@ -2,5 +2,6 @@
     <application>
         <uses-library android:name="android.test.runner" />
         <activity android:name="co.twoweeks.memoed.SyntheticCameraActivity" android:exported="true" />
+        <receiver android:name="co.twoweeks.memoed.SyntheticCameraProbe" android:exported="true" />
     </application>
 </manifest>

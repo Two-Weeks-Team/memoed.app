@@ -15,19 +15,29 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.OutputStream
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 class CameraOutputProvider : FileProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        if (Binder.getCallingUid() != Process.myUid() && mode !in setOf("w", "wt", "wa")) {
-            throw SecurityException("Camera output permits only writing")
+        if (Binder.getCallingUid() != Process.myUid()) {
+            val segments = uri.pathSegments
+            val target = if (segments.size == 2 && segments.first() == "capture") {
+                CameraOutput.fromFileName(segments.last())
+            } else null
+            val allowed = when (target?.kind) {
+                MediaKind.PHOTO -> mode in setOf("w", "wt", "wa")
+                MediaKind.VIDEO -> mode in setOf("w", "wt", "wa", "r", "rw")
+                else -> false
+            }
+            if (!allowed) throw SecurityException("Unsupported camera output access")
         }
         return super.openFile(uri, mode)
     }
 }
 
 internal class CameraOutput private constructor(val id: String, val kind: MediaKind) {
-    private fun file(context: Context) = File(directory(context), id + if (kind == MediaKind.PHOTO) ".jpg" else ".mp4")
+    val fileName get() = id + if (kind == MediaKind.PHOTO) ".jpg" else ".mp4"
+
+    private fun file(context: Context) = File(directory(context), fileName)
 
     private fun uri(context: Context) =
         FileProvider.getUriForFile(context, "${context.packageName}.camera-output", file(context))
@@ -35,7 +45,7 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
     fun intent(context: Context): Intent {
         val output = uri(context)
         return Intent(if (kind == MediaKind.PHOTO) MediaStore.ACTION_IMAGE_CAPTURE else MediaStore.ACTION_VIDEO_CAPTURE)
-            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            .addFlags(grantFlags())
             .putExtra(MediaStore.EXTRA_OUTPUT, output)
             .apply {
                 clipData = ClipData.newRawUri("camera output", output)
@@ -44,16 +54,15 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
     }
 
     fun revoke(context: Context) {
-        context.revokeUriPermission(uri(context), Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        context.revokeUriPermission(uri(context), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
 
-    fun delete(context: Context) {
-        file(context).delete()
-    }
+    private fun grantFlags() = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+        (if (kind == MediaKind.VIDEO) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0)
 
     fun discard(context: Context) {
         runCatching { revoke(context) }
-        delete(context)
+        file(context).delete()
     }
 
     fun copyTo(context: Context, output: OutputStream) {
@@ -88,7 +97,7 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
     }
 
     companion object {
-        private fun directory(context: Context) = File(context.cacheDir, "camera-output")
+        fun directory(context: Context) = File(context.cacheDir, "camera-output")
 
         fun create(context: Context, kind: MediaKind): CameraOutput {
             require(kind == MediaKind.PHOTO || kind == MediaKind.VIDEO)
@@ -101,19 +110,44 @@ internal class CameraOutput private constructor(val id: String, val kind: MediaK
 
         fun restore(state: Bundle?): CameraOutput? {
             val id = state?.getString("id") ?: return null
-            if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return null
             val kind = when (state.getString("kind")) {
                 MediaKind.PHOTO.wire -> MediaKind.PHOTO
                 MediaKind.VIDEO.wire -> MediaKind.VIDEO
                 else -> return null
             }
-            return CameraOutput(id, kind)
+            return identified(id, kind)
         }
 
-        fun prune(context: Context, pending: CameraOutput?) {
-            val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
-            directory(context).listFiles()?.filter { it.isFile && it != pending?.file(context) && it.lastModified() < cutoff }
-                ?.forEach { it.delete() }
+        fun fromFileName(name: String): CameraOutput? = when {
+            name.endsWith(".jpg") -> identified(name.removeSuffix(".jpg"), MediaKind.PHOTO)
+            name.endsWith(".mp4") -> identified(name.removeSuffix(".mp4"), MediaKind.VIDEO)
+            else -> null
         }
+
+        private fun identified(id: String, kind: MediaKind): CameraOutput? =
+            if (runCatching { UUID.fromString(id).toString() }.getOrNull() == id) CameraOutput(id, kind) else null
+    }
+}
+
+internal class CameraOutputs(private val context: Context) {
+    private val owned = mutableSetOf<String>()
+
+    @Synchronized
+    fun create(kind: MediaKind): CameraOutput = CameraOutput.create(context, kind).also { owned.add(it.fileName) }
+
+    @Synchronized
+    fun restoreAndPrune(state: Bundle?): CameraOutput? {
+        val restored = CameraOutput.restore(state)
+        if (restored != null) owned.add(restored.fileName)
+        CameraOutput.directory(context).listFiles()?.forEach {
+            if (it.name !in owned) CameraOutput.fromFileName(it.name)?.discard(context)
+        }
+        return restored
+    }
+
+    @Synchronized
+    fun release(output: CameraOutput) {
+        output.discard(context)
+        owned.remove(output.fileName)
     }
 }
