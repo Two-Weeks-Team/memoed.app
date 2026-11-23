@@ -584,8 +584,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun openLocalTextOriginal(sourceId: String, generation: Long, expectedVersion: JSONObject): ByteArray = transaction {
         checkGeneration(generation)
         val original = localOriginal(sourceId, expectedVersion)
-        requireStore(original.getInt("bytes") <= MaxTextOriginalBytes, "ORIGINAL_TOO_LARGE")
-        readOriginalLocked(sourceId, original)
+        val media = originalMediaLocked(sourceId, original, generation, MaxTextOriginalBytes)
+        readOriginalLocked(sourceId, media)
     }
 
     private fun readOriginalLocked(sourceId: String, o: JSONObject): ByteArray {

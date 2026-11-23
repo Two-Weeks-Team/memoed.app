@@ -153,6 +153,76 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         verifyPhoto(relaunched)
     }
 
+    fun testCaptureHomeReopensOriginalAfterCorrectingLatest() =
+        verifyLatestAfterCorrection(correctOlder = false, searchPending = false)
+
+    fun testCaptureHomePromotesCorrectedOlderRecordWhileSearchPending() =
+        verifyLatestAfterCorrection(correctOlder = true, searchPending = true)
+
+    private fun verifyLatestAfterCorrection(correctOlder: Boolean, searchPending: Boolean) {
+        val screen = launch()
+        val token = "capturecorrection" + UUID.randomUUID().toString().replace("-", "")
+        val original = "Synthetic original 🏖️ $token"
+        val newest = if (correctOlder) "Synthetic newer note" else original
+        saveFromHome(screen, original)
+        if (correctOlder) saveFromHome(screen, newest)
+        click(screen, "latest_open_original")
+        awaitLatestText(screen, newest)
+        click(screen, "latest_close_original")
+
+        instrumentation.runOnMainSync { screen.view<EditText>("memory_query").setText(token) }
+        click(screen, "search_memories")
+        await("the note to correct") { screen.findViewById<View>(R.id.open_original)?.isEnabled == true }
+        click(screen, "open_original")
+        await("search original") {
+            screen.view<TextView>("memory_original").let { it.isShown && it.text.contains(token) }
+        }
+        click(screen, "correct_memory")
+        instrumentation.runOnMainSync {
+            screen.view<EditText>("correction_input").setText("Synthetic correction $token")
+        }
+
+        val application = screen.application as NavigationTestApplication
+        try {
+            application.correctionSearchPending = searchPending
+            click(screen, "save_correction")
+            val status = if (searchPending) R.string.note_saved_search_pending else R.string.correction_saved
+            await("correction stored and latest ready to open") {
+                screen.view<TextView>("memory_status").text.toString() == screen.getString(status) &&
+                    screen.view<View>("latest_open_original").isEnabled
+            }
+        } finally {
+            application.correctionSearchPending = false
+        }
+        click(screen, "latest_open_original")
+        awaitLatestText(screen, original)
+    }
+
+    private fun awaitLatestText(screen: Activity, expected: String) {
+        await("full current protected original") {
+            screen.view<TextView>("latest_text_original").let { it.isShown && it.text.toString() == expected }
+        }
+    }
+
+    fun testCaptureHomeKeepsLatestCardWithoutOriginal() {
+        val screen = launch()
+        saveFromHome(screen, "Synthetic older available original")
+        val media = File(screen.filesDir, "MemoedStore/Media")
+        val existing = media.listFiles().orEmpty().toSet()
+        saveFromHome(screen, "Synthetic latest original that will be missing")
+        val original = media.listFiles().orEmpty().toSet().minus(existing).single()
+        assertTrue("Remove only the synthetic latest original", original.delete())
+
+        instrumentation.runOnMainSync { screen.finish() }
+        instrumentation.waitForIdleSync()
+        val relaunched = launch()
+        awaitLatestLabel(relaunched, R.string.memory_own_record)
+        assertLatestOriginalUnavailable(relaunched)
+        await("latest card is retained alongside unavailable status") {
+            relaunched.view<View>("latest_open_original").isShown
+        }
+    }
+
     fun testCaptureHomeRefusesCorrectedLatestSelection() {
         val screen = launch()
         val token = "latestcorrection" + UUID.randomUUID().toString().replace("-", "")

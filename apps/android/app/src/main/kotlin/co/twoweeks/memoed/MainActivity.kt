@@ -104,12 +104,13 @@ class MainActivity : Activity() {
                 perform(R.string.correction_failed) {
                     memory.question.closeOriginal()
                     val corrected = try {
-                        memoed.useStore { correct(evidence, body) }
+                        memoed.correct(evidence, body)
                         true
                     } catch (_: AppServices.SavedSearchPending) {
                         false
                     }
                     memory.clearResults()
+                    refreshLatest()
                     if (corrected) preparation.show(memoed.useStore { preparations() })
                     else preparation.showUnavailable()
                     renderTab()

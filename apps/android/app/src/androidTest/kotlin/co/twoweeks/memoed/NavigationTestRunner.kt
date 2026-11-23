@@ -47,6 +47,12 @@ class NavigationTestApplication : MemoedApplication() {
     val voiceCaptures = AtomicInteger()
     @Volatile var voiceLimit: VoiceLimitFixture? = null
     @Volatile var noteWrite: NoteWriteFixture? = null
+    @Volatile var correctionSearchPending = false
+
+    override suspend fun correct(evidence: AppServices.Evidence, body: String) {
+        super.correct(evidence, body)
+        if (correctionSearchPending) throw AppServices.SavedSearchPending(IllegalStateException("Synthetic index pending"))
+    }
 
     override suspend fun saveNote(body: String, reference: Boolean, draft: UUID): String {
         noteWrite?.let { fixture ->

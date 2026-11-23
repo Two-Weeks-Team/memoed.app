@@ -45,6 +45,9 @@ open class MemoedApplication internal constructor(
     internal open suspend fun saveNote(body: String, reference: Boolean, draft: UUID) =
         useStore { saveNote(body, reference = reference, id = draft) }
 
+    internal open suspend fun correct(evidence: AppServices.Evidence, body: String) =
+        useStore { correct(evidence, body) }
+
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {
