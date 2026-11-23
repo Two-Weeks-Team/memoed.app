@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="128" height="128" role="img" aria-label="Memoed">
+  <!-- Optically redrawn dark-ink Memoed lowercase 'm' icon for Chrome toolbar & extension surfaces.
+       Derived from apps/ios/Memoed/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark.png (#20211F / #FFFFFF)
+       and apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml (3 stems, 2 curved editorial arches).
+       16 DIP target metrics: mark 12x9..10 (x=2..14, y=3.5..12.5 master; 16px raster grid-snapped y=3..13),
+       primary stems 2.0 wide, open valleys 3.0 wide, restrained 24% white hairline rim for dark Chrome legibility. -->
+  <rect x="0.30" y="0.30" width="15.4" height="15.4" rx="3.4" fill="#20211F" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="0.60"/>
+  <g fill="#FFFFFF">
+    <!-- Left stem with signature upward-swept editorial top -->
+    <path d="M2.0,4.20 C2.75,4.10 3.45,3.86 4.0,3.55 V12.50 H2.0 Z"/>
+    <!-- First arch and middle stem (2.0 stem width, 3.0 open valley) -->
+    <path d="M4.52,5.45 C5.08,4.02 5.95,3.50 7.05,3.50 C8.35,3.50 9.00,4.30 9.00,5.85 V12.50 H7.00 V6.00 C7.00,5.16 6.60,4.82 6.00,4.82 C5.42,4.82 4.92,5.26 4.52,6.18 Z"/>
+    <!-- Second arch and right stem (2.0 stem width, 3.0 open valley) -->
+    <path d="M9.52,5.45 C10.08,4.02 10.95,3.50 12.05,3.50 C13.35,3.50 14.00,4.30 14.00,5.85 V12.50 H12.00 V6.00 C12.00,5.16 11.60,4.82 11.00,4.82 C10.42,4.82 9.92,5.26 9.52,6.18 Z"/>
+  </g>
+</svg>
