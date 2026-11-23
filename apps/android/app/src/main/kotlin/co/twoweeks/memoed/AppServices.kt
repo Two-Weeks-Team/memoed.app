@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import co.twoweeks.memoed.store.ProtectedStore
+import co.twoweeks.memoed.store.StoreException
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
 import example.memoed.MemoedRuntime
@@ -270,8 +271,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     fun openMedia(selection: SavedMedia, expectedVersion: JSONObject? = null): ProtectedStore.MediaReader {
-        check(store.generation() == selection.generation &&
-            mediaSelection(selection.id, selection.generation) == selection) { "STALE_ORIGINAL" }
+        if (store.generation() != selection.generation ||
+            mediaSelection(selection.id, selection.generation) != selection) throw StoreException("STALE_ORIGINAL")
         return store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
     }
 
@@ -488,7 +489,12 @@ internal class AppServices private constructor(private val store: ProtectedStore
     fun openOriginalText(evidence: Evidence): String {
         val response = JSONObject(store.openTextOriginal(evidence.access, evidence.card))
         val result = coreResult(response)
-        check(result.getString("status") == "local") { "ORIGINAL_NOT_LOCAL" }
+        when (result.getString("status")) {
+            "stale" -> throw StoreException("STALE_ORIGINAL")
+            "denied", "other_device" -> throw StoreException("ORIGINAL_UNAVAILABLE")
+            "local" -> Unit
+            else -> error("ORIGINAL_NOT_LOCAL")
+        }
         return result.getJSONObject("target").getString("quote")
     }
 

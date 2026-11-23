@@ -69,6 +69,10 @@ internal class MemoryFeedView(
 
     fun rowIndex(row: View) = rows.indexOfChild(row)
 
+    fun removeSource(sourceId: String) {
+        rows.findViewWithTag<View>(sourceId)?.let(rows::removeView)
+    }
+
     fun focusAfterRefusal(id: String, index: Int, accessibilityFocused: Boolean) {
         val target = rows.findViewWithTag<View>(id)
             ?: rows.getChildAt(index.coerceIn(0, maxOf(rows.childCount - 1, 0))) ?: heading

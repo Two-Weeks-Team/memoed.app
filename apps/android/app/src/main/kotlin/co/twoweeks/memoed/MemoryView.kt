@@ -113,12 +113,13 @@ internal class MemoryView(
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
     private val latestButton = Button(context).apply { id = R.id.latest_open_original }
+    private var latestRecord: AppServices.LatestRecord? = null
     private val latestClose = Button(context).apply {
         id = R.id.latest_close_original
         setText(R.string.question_close_original)
         setOnClickListener {
             clearLatestOriginal()
-            latestButton.requestFocus()
+            if (latestRecord != null) latestButton.requestFocus()
         }
         visibility = GONE
     }
@@ -194,8 +195,11 @@ internal class MemoryView(
     }
 
     fun showLatest(record: AppServices.LatestRecord?) {
+        if (latestRecord == record) return
         clearLatestOriginal()
+        latestRecord = record
         latest.visibility = if (record == null) GONE else VISIBLE
+        latestButton.visibility = latest.visibility
         latestButton.setOnClickListener(null)
         if (record != null) {
             val date = Date(record.recordedAtMs)
@@ -203,7 +207,7 @@ internal class MemoryView(
                 android.text.format.DateFormat.getDateFormat(context).format(date),
                 android.text.format.DateFormat.getTimeFormat(context).format(date))
             latestButton.setOnClickListener { openLatest(record) }
-        }
+        } else latestButton.text = ""
     }
 
     fun showLatestText(text: String) {
@@ -218,6 +222,8 @@ internal class MemoryView(
 
     fun showLatestUnavailable() {
         clearLatestOriginal()
+        latestButton.visibility = if (latestRecord == null) GONE else VISIBLE
+        latest.visibility = VISIBLE
         latestStatus.visibility = VISIBLE
         latestClose.visibility = VISIBLE
     }
@@ -227,6 +233,7 @@ internal class MemoryView(
         latestStatus.visibility = GONE
         latestText.clear()
         latestMedia.clear()
+        if (latestRecord == null) latest.visibility = GONE
     }
 
     fun showStatus(message: Int) {
@@ -261,13 +268,20 @@ internal class MemoryView(
         clearLatestOriginal()
     }
 
-    fun removeSearchSource(sourceId: String) {
+    fun invalidateOriginalSource(sourceId: String) {
+        feed.removeSource(sourceId)
+        if (latestRecord?.id == sourceId) showLatest(null)
+        question.clearOriginalSource(sourceId)
         for (index in results.childCount - 1 downTo 0) {
             if (results.getChildAt(index).tag == sourceId) results.removeViewAt(index)
         }
         results.getChildAt(1)?.id = R.id.memory_result
         results.getChildAt(2)?.id = R.id.open_original
         results.getChildAt(3)?.id = R.id.prepare_memory
+        clearSearchOriginal(sourceId)
+    }
+
+    fun clearSearchOriginal(sourceId: String) {
         original.clearSource(sourceId)
     }
 

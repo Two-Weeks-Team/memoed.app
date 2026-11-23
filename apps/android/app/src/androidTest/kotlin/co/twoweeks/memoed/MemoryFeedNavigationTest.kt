@@ -136,6 +136,108 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
         refuseWhileAway(backgrounded = true)
     }
 
+    fun testLatestRefusalRemovesFeedSearchAndOpenQuestionOriginal() {
+        refuseFromShortcut(latest = true)
+    }
+
+    fun testSearchRefusalRemovesFeedLatestAndSearchButKeepsAnotherOriginal() {
+        refuseFromShortcut(latest = false)
+    }
+
+    private fun refuseFromShortcut(latest: Boolean) {
+        val application = instrumentation.targetContext.applicationContext as MemoedApplication
+        val token = "shortcut" + UUID.randomUUID().toString().replace("-", "")
+        val oldToken = "revoked$token"
+        val otherToken = "retained$token"
+        val body = "Synthetic $token $oldToken protected original"
+        val otherBody = "Synthetic $token $otherToken unrelated original"
+        val (id, otherId) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val other = saveNote(otherBody, timestamp = time - 1)
+                saveNote(body, timestamp = time) to other
+            }
+        }
+        val screen = launch()
+        val root = screen.window.decorView
+        val rows = screen.findViewById<ViewGroup>(R.id.memory_feed_rows)
+        val latestQuote = screen.findViewById<TextView>(R.id.latest_text_original)
+        val questionQuote = screen.findViewById<TextView>(R.id.question_original)
+        val search = screen.findViewById<View>(R.id.search_memories)
+        val automation = instrumentation.uiAutomation
+        fun textViews(view: View): List<TextView> = when (view) {
+            is ViewGroup -> (0 until view.childCount).flatMap { textViews(view.getChildAt(it)) }
+            is TextView -> listOf(view)
+            else -> emptyList()
+        }
+        fun excerpt(text: String) = textViews(root).single { it.tag != null && it.text.toString() == text }
+        fun reveal(view: View) {
+            instrumentation.runOnMainSync {
+                view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
+            }
+            instrumentation.waitForIdleSync()
+        }
+        fun nodes(text: String) = checkNotNull(automation.rootInActiveWindow)
+            .findAccessibilityNodeInfosByText(text)
+
+        await("search controls ready") { search.isEnabled }
+        instrumentation.runOnMainSync { screen.findViewById<TextView>(R.id.memory_query).text = token }
+        click(screen, R.id.search_memories)
+        await("both search excerpts and feed rows") {
+            textViews(root).any { it.text.toString() == body } &&
+                textViews(root).any { it.text.toString() == otherBody } &&
+                rows.findViewWithTag<View>(id)?.isEnabled == true && rows.findViewWithTag<View>(otherId) != null
+        }
+        lateinit var oldExcerpt: TextView
+        lateinit var oldSearchOriginal: View
+        instrumentation.runOnMainSync {
+            oldExcerpt = excerpt(body)
+            val results = oldExcerpt.parent as ViewGroup
+            oldSearchOriginal = results.getChildAt(results.indexOfChild(oldExcerpt) + 1)
+        }
+        reveal(oldExcerpt)
+        assertTrue(nodes(body).isNotEmpty())
+        click(screen, R.id.latest_open_original)
+        await("latest original") { latestQuote.isShown && latestQuote.text.toString() == body && search.isEnabled }
+        val questionInput = screen.findViewById<TextView>(R.id.question_input)
+        val questionSubmit = screen.findViewById<View>(R.id.question_submit)
+        instrumentation.runOnMainSync { questionInput.text = if (latest) oldToken else otherToken }
+        click(screen, R.id.question_submit)
+        await("saved question with local result") {
+            questionSubmit.isEnabled && screen.findViewById<View>(R.id.question_open_original)?.isEnabled == true
+        }
+        click(screen, R.id.question_open_original)
+        val questionPassage = if (latest) oldToken else otherToken
+        await("open question original") { questionQuote.isShown && questionQuote.text.toString() == questionPassage }
+        reveal(questionQuote)
+        assertTrue(nodes(questionPassage).isNotEmpty())
+
+        revokeFromAnotherStore(screen, id)
+        if (latest) click(screen, R.id.latest_open_original)
+        else instrumentation.runOnMainSync { oldSearchOriginal.performClick() }
+        val notice = screen.findViewById<TextView>(
+            if (latest) R.id.latest_original_status else R.id.memory_status)
+        await("revocation removes old text and reports unavailable") {
+            notice.isShown && notice.text.toString() == screen.getString(R.string.original_unavailable) &&
+                search.isEnabled && rows.findViewWithTag<View>(id) == null &&
+                rows.findViewWithTag<View>(otherId) != null && textViews(root).none { it.text.contains(oldToken) }
+        }
+        lateinit var otherExcerpt: TextView
+        lateinit var otherRow: View
+        instrumentation.runOnMainSync {
+            assertTrue(latestQuote.text.isEmpty())
+            assertEquals(!latest, questionQuote.isShown)
+            assertEquals(if (latest) "" else otherToken, questionQuote.text.toString())
+            otherExcerpt = excerpt(otherBody)
+            otherRow = rows.findViewWithTag(otherId)
+        }
+        for (view in listOf(notice, questionQuote, otherExcerpt, otherRow).filter { it.isShown }) {
+            reveal(view)
+            assertEquals(0, nodes(oldToken).size)
+            if (view === otherExcerpt || view === otherRow) assertTrue(nodes(otherBody).isNotEmpty())
+        }
+    }
+
     private fun refuseWhileAway(backgrounded: Boolean) {
         val screen = launch()
         val application = screen.application as NavigationTestApplication
@@ -176,7 +278,7 @@ class MemoryFeedNavigationTest : InstrumentationTestCase() {
             revokeFromAnotherStore(screen, id)
             fixture.release.complete(Unit)
             await("refusal cleared hidden feed and search without a dialog") {
-                search.isEnabled && rows.childCount == 0 && countBody(root) == 0 &&
+                search.isEnabled && rows.findViewWithTag<View>(id) == null && countBody(root) == 0 &&
                     (backgrounded || root.hasWindowFocus())
             }
             val replacement = runBlocking { application.useStore { saveNote(newerBody) } }

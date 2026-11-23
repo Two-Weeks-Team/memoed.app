@@ -172,6 +172,14 @@ internal class QuestionView(
 
     fun closeOriginal() {
         original.clear()
+        hideOriginalControls()
+    }
+
+    fun clearOriginalSource(sourceId: String) {
+        if (original.clearSource(sourceId)) hideOriginalControls()
+    }
+
+    private fun hideOriginalControls() {
         originalStatus.text = ""
         originalStatus.visibility = GONE
         close.visibility = GONE
