@@ -1,0 +1,494 @@
+package co.twoweeks.memoed
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.test.InstrumentationTestCase
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
+import co.twoweeks.memoed.store.ProtectedStore
+import co.twoweeks.memoed.store.ProtectedStore.LocalSourceScope
+import co.twoweeks.memoed.store.ProtectedStore.LocalSourceScope.ALL
+import co.twoweeks.memoed.store.ProtectedStore.LocalSourceScope.MINE
+import co.twoweeks.memoed.store.ProtectedStore.LocalSourceScope.SAVED
+import example.memoed.MemoedCore
+import example.memoed.MemoedEngine
+import example.memoed.MemoedRuntime
+import example.memoed.MemoedSourceStorePorts
+import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+class MemoryScopeNavigationTest : InstrumentationTestCase() {
+    private val context get() = instrumentation.targetContext
+    private val application get() = context.applicationContext as NavigationTestApplication
+    private lateinit var screen: Activity
+    private val root get() = screen.window.decorView
+    private fun view(id: Int): View? = screen.findViewById(id)
+    private fun row(id: String): View? = view(R.id.memory_feed_rows)?.findViewWithTag(id)
+    private fun searchCard(id: String): View? = descendants(root).firstOrNull { it.tag == id && it !== row(id) }
+
+    private fun launch() {
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        screen = instrumentation.startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        await("capture ready") { view(R.id.open_note_composer)?.isEnabled == true }
+    }
+
+    override fun tearDown() {
+        instrumentation.runOnMainSync { if (::screen.isInitialized) screen.finish() }
+        super.tearDown()
+    }
+
+    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
+
+    private fun await(description: String, check: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 10_000
+        do {
+            var done = false
+            onMain { done = check() }
+            if (done) return
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Timed out waiting for $description")
+    }
+
+    private fun click(id: Int) {
+        await("visible enabled control $id") { view(id)?.let { it.isShown && it.isEnabled } == true }
+        var clicked = false
+        onMain { clicked = view(id)?.performClick() == true }
+        assertTrue(clicked)
+    }
+
+    private fun descendants(view: View?): Sequence<View> = sequence {
+        if (view != null) {
+            yield(view)
+            if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+        }
+    }
+
+    private fun contains(view: View?, text: String) = descendants(view).filterIsInstance<TextView>()
+        .any { it.text.contains(text) }
+
+    private fun clickInPopup(label: String) {
+        val automation = instrumentation.uiAutomation
+        var seen = emptyList<String>()
+        val end = SystemClock.uptimeMillis() + 10_000
+        do {
+            val windows = automation.windows.sortedByDescending { it.layer }.mapNotNull { it.root }
+            val nodes = (windows + listOfNotNull(automation.rootInActiveWindow))
+                .flatMap { it.findAccessibilityNodeInfosByText(label) }
+            seen = windows.map { "${it.className}:${it.packageName}:${it.childCount}" }
+            for (node in nodes) {
+                if (!node.isVisibleToUser || (node.text?.toString() != label && node.contentDescription?.toString() != label)) continue
+                var option: AccessibilityNodeInfo? = node
+                while (option != null && !option.isClickable) option = option.parent
+                if (option?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
+            }
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Could not select popup option $label in $seen")
+    }
+
+    private fun selectFeed(scope: LocalSourceScope) {
+        var clicked = false
+        onMain {
+            val menu = descendants(root).firstOrNull { it.isShown && it.contentDescription == screen.getString(R.string.options) }
+            clicked = menu?.performClick() == true
+        }
+        assertTrue("Opened the Memories scope menu", clicked)
+        clickInPopup(MemoedFormatting.scopeLabel(screen, scope))
+    }
+
+    private fun selectSearch(scope: LocalSourceScope) {
+        click(R.id.search_scope_button)
+        clickInPopup(MemoedFormatting.scopeLabel(screen, scope))
+    }
+
+    private fun scopeIs(scope: LocalSourceScope) =
+        view(R.id.search_scope_button)?.contentDescription ==
+            screen.getString(R.string.scope_cd, MemoedFormatting.scopeLabel(screen, scope))
+
+    private fun enterQuery(term: String) {
+        onMain {
+            val input = screen.findViewById<TextView>(R.id.memory_query)
+            input.requestFocusFromTouch()
+            input.text = term
+        }
+    }
+
+    private fun startSearch(term: String) {
+        enterQuery(term)
+        click(R.id.search_memories)
+    }
+
+    private data class PairFixture(val term: String, val mine: String, val saved: String) {
+        val mineBody get() = "Personal $term original"
+        val savedBody get() = "Reading $term original"
+    }
+
+    private fun pair(): PairFixture {
+        val term = "scope" + UUID.randomUUID().toString().take(8)
+        return runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val mine = saveNote("Personal $term original", timestamp = time - 1)
+                val saved = saveNote("Reading $term original", reference = true, timestamp = time)
+                PairFixture(term, mine, saved)
+            }
+        }
+    }
+
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+    }
+
+    fun testVoiceTouchAndAccessibilityStillSaveWithOtherControlsLocked() {
+        launch()
+        val permission = android.Manifest.permission.RECORD_AUDIO
+        if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            shell("pm grant ${context.packageName} $permission")
+        }
+        fun questionId() = runBlocking { application.useStore { questions.restore()?.id } }
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        for (accessible in listOf(false, true)) {
+            val before = questionId()
+            if (accessible) {
+                val mic = automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(
+                    "${context.packageName}:id/question_voice"
+                )?.singleOrNull()
+                assertTrue("Accessibility action on mic", mic?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+            } else {
+                val bounds = Rect()
+                onMain { checkNotNull(view(R.id.question_voice)).getGlobalVisibleRect(bounds) }
+                assertFalse(bounds.isEmpty)
+                val at = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    try {
+                        instrumentation.sendPointerSync(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+            }
+            await("voice busy lock keeps the mic active and other capture disabled") {
+                view(R.id.question_voice_toggle)?.isShown == true &&
+                    view(R.id.question_voice)?.isEnabled == true && view(R.id.open_note_composer)?.isEnabled == false &&
+                    view(R.id.memory_query)?.isEnabled == false
+            }
+            click(R.id.question_voice_toggle)
+            await("voice saved and capture unlocked") {
+                screen.findViewById<TextView>(R.id.question_status)?.text?.toString() ==
+                    screen.getString(R.string.question_voice_saved) && view(R.id.open_note_composer)?.isEnabled == true
+            }
+            assertFalse(before == questionId())
+        }
+    }
+
+    private fun isolatedStore(action: suspend AppServices.() -> Unit) {
+        val directory = File(context.cacheDir, "scope-${UUID.randomUUID()}")
+        val isolated = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = File(directory, "files")
+            override fun getNoBackupFilesDir() = File(directory, "private")
+        }
+        try {
+            runBlocking { AppServices.open(isolated).use { it.action() } }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testScopedSearchAppliesWindowBeforeRankingAndCapsAtEight() {
+        isolatedStore {
+            val token = "window" + UUID.randomUUID().toString().replace("-", "")
+            val time = System.currentTimeMillis()
+            val olderMine = saveNote("$token personal boundary", timestamp = time)
+            val olderSaved = saveNote("$token reading boundary", reference = true, timestamp = time + 1)
+            val mine = (0..128).map { saveNote("$token personal $it", timestamp = time + 2 + it) }.toSet()
+            val mineOnlyAll = search(token, ALL)
+            assertEquals(128, mineOnlyAll.checked)
+            assertTrue(mineOnlyAll.cards.all { it.sourceId in mine })
+            assertEquals(listOf(olderSaved), search(token, SAVED).cards.map { it.sourceId })
+            assertEquals(1, search(token, SAVED).checked)
+            assertFalse(search(token, SAVED).truncated)
+            val saved = (0..128).map { saveNote("$token reading $it", reference = true, timestamp = time + 131 + it) }.toSet()
+            val all = search(token, ALL)
+            assertEquals(128, all.checked)
+            assertTrue(all.truncated)
+            assertEquals(8, all.cards.size)
+            assertTrue(all.cards.all { it.sourceId in saved })
+            for ((scope, ids, older) in listOf(Triple(MINE, mine, olderMine), Triple(SAVED, saved, olderSaved))) {
+                val results = search(token, scope)
+                assertEquals(128, results.checked)
+                assertTrue(results.truncated)
+                assertEquals(8, results.cards.size)
+                assertTrue(results.cards.all { it.sourceId in ids })
+                assertTrue(search("$token boundary", scope).cards.none { it.sourceId == older })
+                val noMatches = search("unmatched" + UUID.randomUUID().toString().take(8), scope)
+                assertTrue(noMatches.cards.isEmpty())
+                assertEquals(128, noMatches.checked)
+                assertTrue(noMatches.truncated)
+            }
+        }
+    }
+
+    fun testSearchTruncatesOnlyPastEightMatchingCardsBelowTheWindowLimit() {
+        isolatedStore {
+            val token = "cap" + UUID.randomUUID().toString().take(8)
+            repeat(8) { saveNote("$token personal $it") }
+            val exact = search(token, MINE)
+            assertEquals(8, exact.cards.size)
+            assertEquals(8, exact.checked)
+            assertFalse(exact.truncated)
+            saveNote("$token personal ninth")
+            val over = search(token, MINE)
+            assertEquals(8, over.cards.size)
+            assertEquals(exact.checked + 1, over.checked)
+            assertTrue(over.truncated)
+        }
+    }
+
+    fun testIndependentDefaultScopesAndQueuedFeedReload() {
+        val fixture = pair()
+        launch()
+        startSearch(fixture.term)
+        await("default All search shows both categories") {
+            searchCard(fixture.mine) != null && searchCard(fixture.saved) != null
+        }
+        selectSearch(SAVED)
+        startSearch(fixture.term)
+        await("Saved search shows only the reading") { searchCard(fixture.saved) != null && searchCard(fixture.mine) == null }
+        click(R.id.memory_tab)
+        await("feed remains All despite Saved search") { row(fixture.mine) != null && row(fixture.saved) != null }
+        withStoreHeld {
+            selectFeed(SAVED)
+            selectFeed(MINE)
+        }
+        await("newest Mine feed after the queued Saved refresh") { row(fixture.mine) != null && row(fixture.saved) == null }
+        click(R.id.capture_tab)
+        await("feed changes did not change Saved search") {
+            scopeIs(SAVED) && searchCard(fixture.saved) != null && searchCard(fixture.mine) == null
+        }
+    }
+
+    private fun withStoreHeld(action: () -> Unit) {
+        runBlocking {
+            val held = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val blocker = launch(Dispatchers.IO) { application.useStore { held.complete(Unit); release.await() } }
+            try {
+                withTimeout(10_000) { held.await() }
+                action()
+            } finally {
+                release.complete(Unit)
+                blocker.join()
+            }
+        }
+    }
+
+    fun testPendingSearchUsesCurrentScopeAtStoreRead() {
+        val fixture = pair()
+        launch()
+        withStoreHeld {
+            startSearch(fixture.term)
+            selectSearch(MINE)
+            await("Mine search scope before Store read") { scopeIs(MINE) }
+        }
+        await("pending keyword search shows only current Mine cards") {
+            searchCard(fixture.mine) != null && searchCard(fixture.saved) == null
+        }
+    }
+
+    fun testFeedScopeSwitchRestartsPagingWhilePriorPageIsPending() {
+        val token = "pages" + UUID.randomUUID().toString().replace("-", "")
+        val (oldest, recent) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val mine = (0..128).map { saveNote("$token personal $it", timestamp = time + it) }
+                val saved = saveNote("$token reading", reference = true, timestamp = time + mine.size)
+                mine.first() to saved
+            }
+        }
+        launch()
+        click(R.id.memory_tab)
+        await("All first page does not include the oldest Mine row") {
+            row(recent) != null && row(oldest) == null && view(R.id.memory_feed_older)?.isShown == true
+        }
+        val storeLock = storeTransactionLock()
+        storeLock.withLock {
+            click(R.id.memory_feed_older)
+            await("All older-page request reaches the Store before switching scope") { storeLock.hasQueuedThreads() }
+            selectFeed(SAVED)
+        }
+        await("late All page does not replace the Saved first page") {
+            row(recent) != null && row(oldest) == null && view(R.id.memory_feed_older)?.isShown != true
+        }
+        selectFeed(MINE)
+        await("Mine starts on its own first page") {
+            row(recent) == null && row(oldest) == null && view(R.id.memory_feed_older)?.isShown == true
+        }
+        click(R.id.memory_feed_older)
+        await("Mine older page adds the oldest Mine row") {
+            row(recent) == null && row(oldest) != null && view(R.id.memory_feed_older)?.isShown != true
+        }
+    }
+
+    private fun storeTransactionLock(): ReentrantLock = runBlocking {
+        application.useStore {
+            val store = AppServices::class.java.getDeclaredField("store").apply { isAccessible = true }.get(this)
+            ProtectedStore::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(store) as ReentrantLock
+        }
+    }
+
+    fun testLatestAndQuestionIgnoreKeywordAndFeedScopes() {
+        val fixture = pair()
+        launch()
+        click(R.id.memory_tab)
+        selectFeed(MINE)
+        await("Mine feed excludes the latest reading") { row(fixture.mine) != null && row(fixture.saved) == null }
+        click(R.id.capture_tab)
+        click(R.id.latest_open_original)
+        await("latest opens the saved reading outside Mine feed") { contains(view(R.id.feed_text_original), fixture.savedBody) }
+        click(R.id.feed_close_original)
+        enterQuery("Reading ${fixture.term}")
+        selectSearch(MINE)
+        click(R.id.question_submit)
+        await("question includes the reading outside Mine keyword scope") {
+            contains(view(R.id.question_local_results), fixture.savedBody.take(36))
+        }
+    }
+
+    fun testLateCorrectedVersionKeepsNewFeedRow() = originalRefusal(correct = true, checkOldSearch = false)
+
+    private fun originalRefusal(correct: Boolean, checkOldSearch: Boolean) {
+        val token = "orig" + UUID.randomUUID().toString().take(8)
+        val body = "$token previous material"
+        val otherBody = "$token retained material"
+        val newBody = "$token corrected material"
+        val (target, other) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val other = saveNote(otherBody, timestamp = time - 1)
+                checkNotNull(currentRecord(saveNote(body, timestamp = time))) to other
+            }
+        }
+        launch()
+        if (!correct) {
+            enterQuery(token)
+            click(R.id.question_submit)
+            await("the source is in the Question's local originals before revoke") {
+                contains(view(R.id.question_local_results), body)
+            }
+        }
+        startSearch(token)
+        await("both All search previews") { contains(searchCard(target.id), body) && contains(searchCard(other), otherBody) }
+        click(R.id.memory_tab)
+        await("both All feed rows") { row(target.id)?.isEnabled == true && row(other) != null }
+        val held = FeedReadFixture(target.id)
+        application.feedRead = held
+        try {
+            onMain { row(target.id)?.performClick() }
+            runBlocking { withTimeout(10_000) { held.started.await() } }
+            if (correct) runBlocking { application.useStore { correctRecord(target, newBody) } }
+            var previous: View? = null
+            onMain { previous = row(target.id) }
+            selectFeed(MINE)
+            await("Mine feed shows current record before old read releases") {
+                row(target.id) !== previous && contains(row(target.id), if (correct) newBody else body)
+            }
+            if (!correct) revoke(target.id)
+            var beforeReleaseFocus: View? = null
+            onMain { beforeReleaseFocus = screen.currentFocus }
+            held.release.complete(Unit)
+            assertEquals(if (correct) "STALE_ORIGINAL" else "ORIGINAL_UNAVAILABLE",
+                runBlocking { withTimeout(10_000) { held.refusal.await() } })
+            await("old original request completes without opening a detail") {
+                row(other)?.isEnabled == true && view(R.id.feed_text_original)?.isShown != true &&
+                    view(R.id.feed_original_status)?.isShown != true
+            }
+            var unchangedFocus = false
+            onMain { unchangedFocus = screen.currentFocus === beforeReleaseFocus }
+            assertTrue("Off-screen refusal must not move keyboard focus", unchangedFocus)
+            if (correct) {
+                await("late version mismatch preserves the corrected feed row") { contains(row(target.id), newBody) }
+                await("latest card keeps the corrected record") { contains(view(R.id.latest_record), newBody) }
+            } else {
+                var stale = emptyList<String>()
+                onMain {
+                    stale = listOfNotNull(
+                        "feed".takeIf { row(target.id) != null },
+                        "latest".takeIf { contains(view(R.id.latest_record), body) },
+                        "search".takeIf { contains(searchCard(target.id), body) },
+                        "question".takeIf { contains(view(R.id.question_local_results), body) },
+                    )
+                }
+                assertEquals("Late confirmed revoke must clear the source from feed, latest, search and Question", emptyList<String>(), stale)
+            }
+            click(R.id.capture_tab)
+            if (checkOldSearch) await("old excerpt is absent from the current search") {
+                !contains(searchCard(target.id), body) && contains(searchCard(other), otherBody)
+            }
+            if (checkOldSearch) {
+                assertTrue("Old excerpt is absent from accessibility", instrumentation.uiAutomation.rootInActiveWindow
+                    ?.findAccessibilityNodeInfosByText(body)?.isEmpty() == true)
+            }
+        } finally {
+            application.feedRead = null
+            held.release.complete(Unit)
+        }
+    }
+
+    private fun revoke(id: String) {
+        ProtectedStore(context, AppServices.OWNER).use { store ->
+            store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+            runBlocking {
+                coroutineScope {
+                    val source = JSONObject(checkNotNull(store.source(id)))
+                    val generation = store.generation()
+                    val runId = UUID.randomUUID().toString()
+                    val clock = SystemClock::elapsedRealtime
+                    val runtime = MemoedRuntime(
+                        core = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+                        ports = MemoedSourceStorePorts(store, id, generation, source.getLong("sourceEpoch"), clock) {
+                            error("No original acquisition expected")
+                        },
+                        journal = MemoedStoreJournal(store.journal(runId, id, generation)),
+                        scope = this, engine = MemoedEngine.SOURCE, clockDomain = "scope-revoke-test", clock = clock,
+                    )
+                    val now = clock()
+                    val mutation = JSONObject().put("type", "revoke").put("source", source)
+                        .put("recordedAtMs", source.getLong("recordedAtMs"))
+                    runtime.start(JSONObject().put("runId", runId).put("clockDomain", "scope-revoke-test")
+                        .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", mutation).toString())
+                    assertNotNull(runtime.run())
+                }
+            }
+        }
+    }
+}

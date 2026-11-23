@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.test.InstrumentationTestRunner
+import co.twoweeks.memoed.store.StoreException
 import kotlinx.coroutines.CompletableDeferred
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -53,11 +54,15 @@ class NavigationTestApplication : MemoedApplication() {
     @Volatile var feedRead: FeedReadFixture? = null
 
     override suspend fun readFeedTextOriginal(record: AppServices.LatestRecord): String {
-        feedRead?.takeIf { it.id == record.id }?.let { fixture ->
-            fixture.started.complete(Unit)
-            fixture.release.await()
+        val fixture = feedRead?.takeIf { it.id == record.id } ?: return super.readFeedTextOriginal(record)
+        fixture.started.complete(Unit)
+        fixture.release.await()
+        try {
+            return super.readFeedTextOriginal(record).also { fixture.refusal.complete(null) }
+        } catch (failure: StoreException) {
+            fixture.refusal.complete(failure.code)
+            throw failure
         }
-        return super.readFeedTextOriginal(record)
     }
 
     override fun cameraIntent(intent: Intent): Intent {
@@ -112,6 +117,7 @@ class NoteWriteFixture(val fail: Boolean) {
 class FeedReadFixture(val id: String) {
     val started = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()
+    val refusal = CompletableDeferred<String?>()
 }
 
 class VoiceLimitFixture {
