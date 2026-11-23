@@ -296,9 +296,11 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         instrumentation.runOnMainSync {
             assertTrue(checkNotNull(findInAllWindows<View>(R.id.settings_licenses_row)).performClick())
         }
-        await("OFL license dialog opens") {
+        await("settings opens both bundled license notices") {
             WindowInspector.getGlobalWindowViews().any { win ->
-                collectTexts(win).any { it.contains("SIL OPEN FONT LICENSE") }
+                collectTexts(win).any {
+                    it.contains("SIL OPEN FONT LICENSE") && it.contains("Google Material Icons") && it.contains("Apache License")
+                }
             }
         }
     }

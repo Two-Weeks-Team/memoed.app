@@ -187,7 +187,7 @@
     <string name="settings_storage_desc">Originals, questions, and preparation plans stay protected in this device’s local store.</string>
     <string name="settings_permissions_title">Camera and microphone</string>
     <string name="settings_licenses_title">Font &amp; open-source licenses</string>
-    <string name="settings_licenses_subtitle">Nanum Myeongjo Regular · SIL Open Font License 1.1</string>
+    <string name="settings_licenses_subtitle">Nanum Myeongjo · Material Icons</string>
     <string name="correction_media_unavailable_title">Text correction unavailable yet</string>
     <string name="correction_media_unavailable_reason">Original media is preserved as captured. Text correction is only available for notes, saved readings, or media that already has transcribed or analyzed text.</string>
     <string name="settings_section_reading">Reading</string>

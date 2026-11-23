@@ -686,22 +686,24 @@ internal object MemoedSheets {
             addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(palette.iconView(R.drawable.ic_chevron_right, 18, palette.muted))
             setOnClickListener {
-                showFontLicenseNotice(context)
+                showLicenseNotices(context)
             }
         }
         privacyCard.addView(licenseRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(privacyCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    private fun showFontLicenseNotice(context: Context) {
-        val text = runCatching {
-            context.assets.open("licenses/OFL.txt").bufferedReader().use { it.readText() }
-        }.getOrElse {
-            "Nanum Myeongjo Regular — Copyright (c) 2010, NHN Corporation. Licensed under SIL Open Font License 1.1."
+    private fun showLicenseNotices(context: Context) {
+        val notices = listOf(
+            "Nanum Myeongjo Regular" to "OFL.txt",
+            "Google Material Icons" to "Material-Icons-LICENSE.txt",
+        ).joinToString("\n\n") { (name, file) ->
+            val license = context.assets.open("licenses/$file").bufferedReader().use { it.readText() }
+            "$name\n\n${license.trim()}"
         }
         AlertDialog.Builder(context)
             .setTitle(R.string.settings_licenses_title)
-            .setMessage(text)
+            .setMessage(notices)
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }

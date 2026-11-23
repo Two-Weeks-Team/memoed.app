@@ -185,7 +185,7 @@
     <string name="settings_storage_desc">원본, 질문, 준비 묶음은 이 기기의 보호 저장소에 안전하게 보관돼요.</string>
     <string name="settings_permissions_title">카메라 및 마이크 권한</string>
     <string name="settings_licenses_title">글꼴 및 오픈소스 라이선스</string>
-    <string name="settings_licenses_subtitle">나눔명조 Regular · SIL Open Font License 1.1</string>
+    <string name="settings_licenses_subtitle">나눔명조 · Material Icons</string>
     <string name="correction_media_unavailable_title">아직 텍스트를 정정할 수 없습니다</string>
     <string name="correction_media_unavailable_reason">촬영·녹음한 원본 미디어는 그대로 보관됩니다. 정정은 메모·읽은 글이나 전사·분석 텍스트가 생성된 자료에서만 사용할 수 있습니다.</string>
     <string name="settings_section_reading">읽기 화면</string>
