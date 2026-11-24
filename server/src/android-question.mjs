@@ -5,8 +5,9 @@ export const androidQuestionOperations = new Set([
 
 const baseFields = ['operation', 'workspaceId', 'scopeId', 'runId', 'scopeDigest'];
 const scopeFields = [...baseFields, 'deadlineMs', 'pttAudioSha256', 'policyIds'];
-// A typed question binds the digest of its text input instead of an original recording.
-const textScopeFields = [...baseFields, 'deadlineMs', 'textInputSha256', 'policyIds'];
+// A typed question binds the digest of its text input and the consented originals it may read
+// instead of an original recording.
+const textScopeFields = [...baseFields, 'deadlineMs', 'textInputSha256', 'sourceVersions', 'policyIds'];
 const outcomeFields = [...baseFields, 'effectId', 'effectSha256', 'receiptSha256'];
 
 function denied(code) {

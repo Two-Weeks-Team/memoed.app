@@ -112,8 +112,10 @@ test('Android enrollment and signed requests use the registered Firebase app wit
     // A typed question has no original recording: its grant binds the text input digest and text_goal policies.
     const textRunId = 'android-text-fixture-run';
     const textInputSha256 = sha256('Where did I save the synthetic beach note?');
+    const original = { sourceId: 'local-beach-note', contentRevision: 1, rowRevision: 1,
+      contentDigest: sha256('synthetic beach note'), tombstoneGeneration: 0, accessEpoch: 1 };
     const textOpening = { operation: 'question_scope_ready', workspaceId, scopeId: textRunId, runId: textRunId,
-      scopeDigest: sha256('synthetic-text-scope'), textInputSha256, deadlineMs: Date.now() + 45_000,
+      scopeDigest: sha256('synthetic-text-scope'), textInputSha256, sourceVersions: [original], deadlineMs: Date.now() + 45_000,
       policyIds: textPolicies.map(({ id }) => id) };
     const askText = (command) => newProof(command, true).then((proof) =>
       send(command, { proof, path: '/v0/android-question-verification' }));
@@ -121,21 +123,29 @@ test('Android enrollment and signed requests use the registered Firebase app wit
       { status: 403, error: 'policy_denied' });
     assert.deepEqual(await askText({ ...textOpening, pttAudioSha256: opening.pttAudioSha256 }),
       { status: 400, error: 'invalid_request' });
+    const { sourceVersions: _sources, ...sourcelessOpening } = textOpening;
+    for (const sourceless of [sourcelessOpening, { ...textOpening, sourceVersions: [] }]) {
+      assert.deepEqual(await askText(sourceless), { status: 400, error: 'invalid_request' });
+    }
     assert.deepEqual(await askText(textOpening),
       { status: 200, result: { verified: true, runId: textRunId, scopeDigest: textOpening.scopeDigest } });
     const textBinding = approvedScopes.at(-1);
     assert.equal(textBinding.workflow, 'text_goal');
     assert.equal(textBinding.textInputSha256, textInputSha256);
     assert.equal(textBinding.pttAudioSha256, undefined);
+    assert.deepEqual(textBinding.sourceVersions, [original]);
     assert.deepEqual(textBinding.policyIds, textPolicies.map(({ id }) => id).sort());
     assert.deepEqual(textBinding.policyDigests, textBinding.policyIds.map((id) => textPolicies.find((policy) => policy.id === id).digest));
     const textRegistration = { operation: 'register_scope', workspaceId, scopeId: textRunId, scopeDigest: textOpening.scopeDigest,
-      sourceRevision: 1, sourceVersions: [], cloudAi: true, sync: false, share: false, policyIds: textOpening.policyIds,
+      sourceRevision: 1, sourceVersions: [original], cloudAi: true, sync: false, share: false, policyIds: textOpening.policyIds,
       textInputSha256 };
     const registerText = (command) => newProof(command, true).then((proof) => send(command, { proof }));
     assert.deepEqual(await registerText({ ...textRegistration, textInputSha256: sha256('another question') }),
       { status: 403, error: 'authority_denied' });
     assert.deepEqual(await registerText({ ...textRegistration, pttAudio }), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await registerText({ ...textRegistration, sourceVersions: [] }), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await registerText({ ...textRegistration, sourceVersions: [{ ...original, rowRevision: 2 }] }),
+      { status: 403, error: 'authority_denied' });
     assert.equal((await registerText(textRegistration)).result?.scopeDigest, textOpening.scopeDigest);
     const textLease = { operation: 'acquire_lease', workspaceId, scopeId: textRunId, runId: textRunId, goalId: textRunId,
       requestKey: textRunId, workflow: 'text_goal', deadlineMs: textOpening.deadlineMs };
@@ -145,6 +155,7 @@ test('Android enrollment and signed requests use the registered Firebase app wit
     const current = (await send(textSnapshot, { proof: await newProof(textSnapshot) })).result;
     assert.equal(current.cloudAi, true);
     assert.equal(current.scopeDigest, textOpening.scopeDigest);
+    assert.deepEqual(current.sourceVersions, [original]);
   } finally {
     await service?.close();
     await deleteApp(app);
