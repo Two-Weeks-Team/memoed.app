@@ -1180,7 +1180,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
             publishedMutation = "withdraw")
 
-    fun testTypedDevicePlanWithholdsAnswerWhenOriginalIsMissing() =
+    fun testTypedDevicePlanWithholdsAnswerWhenOriginalVerificationFails() =
         typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
             publishedMutation = "missing")
 
@@ -1522,7 +1522,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
 
             if (originalBlob != null) {
-                checkMissingQuestionOriginal(context, services, view, original, originalBlob)
+                checkUnverifiedQuestionOriginal(context, services, view, original, originalBlob)
                 return
             }
             if (mutation == "correct") {
@@ -1561,13 +1561,12 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             "publishedMutation=$mutation visibleBeforeRefusal=true visibleAfterRefusal=false citationWithheld=true restoreWithheld=true")
     }
 
-    private suspend fun checkMissingQuestionOriginal(context: Context, services: AppServices, view: CaptureTabView,
+    private suspend fun checkUnverifiedQuestionOriginal(context: Context, services: AppServices, view: CaptureTabView,
         original: AppServices.Evidence, blob: File) {
-        val heldBlob = File(blob.parentFile, "${blob.name}.held")
-        check(blob.renameTo(heldBlob))
-        try {
+        suspend fun assertWithheld(expectedCause: String?) {
             val failure = runCatching { services.openOriginalText(original) }.exceptionOrNull() as? StoreException
             assertEquals("ORIGINAL_INTEGRITY_FAILED", failure?.code)
+            assertEquals(expectedCause, (failure?.cause as? StoreException)?.code)
             val revalidated = checkNotNull(services.questions.restore())
             assertNull(revalidated.artifact)
             instrumentation.runOnMainSync {
@@ -1576,9 +1575,31 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(context.getString(R.string.question_text_saved),
                     view.findViewById<TextView>(R.id.question_status).text.toString())
             }
-            Log.i("MemoedTypedPlan", "missingOriginalVerification=refused artifactWithheld=true")
+            Log.i("MemoedTypedPlan", "originalVerification=${expectedCause ?: "missing"} artifactWithheld=true")
+        }
+
+        val heldBlob = File(blob.parentFile, "${blob.name}.held")
+        check(blob.renameTo(heldBlob))
+        try {
+            assertWithheld(null)
         } finally {
             check(heldBlob.renameTo(blob))
+        }
+
+        val verified = checkNotNull(services.questions.restore())
+        assertNotNull(verified.artifact)
+        instrumentation.runOnMainSync { view.showSavedQuestion(verified) }
+        val envelope = blob.readText()
+        val field = "\"ciphertext\":\""
+        val start = envelope.indexOf(field)
+        check(start >= 0)
+        val originalByte = start + field.length
+        val modified = if (envelope[originalByte] == 'A') "B" else "A"
+        try {
+            blob.writeText(envelope.replaceRange(originalByte, originalByte + 1, modified))
+            assertWithheld("PAYLOAD_AUTHENTICATION_FAILED")
+        } finally {
+            blob.writeText(envelope)
         }
     }
 

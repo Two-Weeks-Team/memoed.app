@@ -584,7 +584,17 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     fun openOriginalText(evidence: Evidence): String {
-        val response = JSONObject(store.openTextOriginal(evidence.access, evidence.card))
+        val response = try {
+            JSONObject(store.openTextOriginal(evidence.access, evidence.card))
+        } catch (failure: StoreException) {
+            when (failure.code) {
+                "FOREIGN_ORIGINAL", "FOREIGN_RECORD", "INVALID_GCM_NONCE", "NONCE_LEDGER_MISSING",
+                "PAYLOAD_AUTHENTICATION_FAILED" -> throw StoreException("ORIGINAL_INTEGRITY_FAILED").apply {
+                    initCause(failure)
+                }
+                else -> throw failure
+            }
+        }
         val result = coreResult(response)
         when (result.getString("status")) {
             "stale" -> throw StoreException("STALE_ORIGINAL")
