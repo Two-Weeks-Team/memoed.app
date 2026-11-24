@@ -140,8 +140,10 @@ private fun pttJson(value: Any?): String = when (value) {
 private fun pttSha(text: String) = java.security.MessageDigest.getInstance("SHA-256")
     .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
+private enum class PttRegistrationScenario { SUCCESS, DENIED, SEQUENCE_CHANGED, ACK_LOST }
+
 private suspend fun checkPttQueryRegistration(
-    fixture: JSONObject, core: (String) -> String, scope: CoroutineScope, denyRegistration: Boolean = false,
+    fixture: JSONObject, core: (String) -> String, scope: CoroutineScope, scenario: PttRegistrationScenario,
 ) {
     val transcript = "Find my saved beach references."
     val inputRef = "synthetic-ptt-audio"
@@ -157,21 +159,34 @@ private suspend fun checkPttQueryRegistration(
     }
     val dispatched = mutableListOf<String>()
     var registered = false
+    var serverSequence = 1L
+    var registrationAttempts = 0
     var missingWhenPlanWasMeasured = false
     val ports = object : MemoedPorts {
         override suspend fun authority() = SyntheticPorts().authority().let {
-            JSONObject(it).put("serverSequence", if (registered) 2 else 1).toString()
+            JSONObject(it).put("serverSequence", serverSequence).toString()
         }
 
         override suspend fun registerPttQuery(change: String): String {
             val request = JSONObject(change)
             check(request.getString("runId") == spec.getString("runId"))
-            check(request.getLong("leaseGeneration") == 1L && request.getLong("serverSequence") == 1L)
+            check(request.getLong("leaseGeneration") == 1L && request.getLong("serverSequence") == serverSequence)
             check(request.isNull("priorQueryDigest") && request.getString("queryDigest") == pttSha(transcript))
-            check(!denyRegistration) { "SYNTHETIC_REGISTRATION_DENIED" }
-            registered = true
+            registrationAttempts++
+            if (scenario == PttRegistrationScenario.DENIED) throw MemoedAuthorityException("authority_denied")
+            if (scenario == PttRegistrationScenario.SEQUENCE_CHANGED && registrationAttempts == 1) {
+                serverSequence++
+                throw MemoedAuthorityException("stale_sequence")
+            }
+            if (!registered) {
+                registered = true
+                serverSequence++
+            }
+            if (scenario == PttRegistrationScenario.ACK_LOST && registrationAttempts == 1) {
+                throw java.io.IOException("SYNTHETIC_ACK_LOST")
+            }
             return JSONObject().put("queryDigest", pttSha(transcript)).put("queryGeneration", 1)
-                .put("serverSequence", 2).toString()
+                .put("serverSequence", serverSequence).toString()
         }
 
         override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
@@ -217,19 +232,29 @@ private suspend fun checkPttQueryRegistration(
             }
         }
     }
-    val runtime = MemoedRuntime(core, ports, SyntheticJournal(), scope, clock = { 1100 })
+    val journal = SyntheticJournal()
+    var runtime = MemoedRuntime(core, ports, journal, scope, clock = { 1100 })
     runtime.start(spec.toString(), config.toString())
+    if (scenario == PttRegistrationScenario.ACK_LOST) {
+        val failure = runCatching { runtime.run() }.exceptionOrNull()
+        check(failure is java.io.IOException && dispatched == listOf("ptt_asr")) {
+            "PTT_REGISTRATION_ACK_LOSS_MUST_PRESERVE_RUN status=${runtime.view()}"
+        }
+        runtime = MemoedRuntime(core, ports, journal, scope, clock = { 1100 })
+        runtime.restore(spec.getString("runId"))
+    }
     val view = JSONObject(checkNotNull(runtime.run()))
     val state = JSONObject(checkNotNull(runtime.snapshot())).getJSONObject("state")
-    if (denyRegistration) {
+    if (scenario == PttRegistrationScenario.DENIED) {
         check(!missingWhenPlanWasMeasured && !registered && dispatched == listOf("ptt_asr"))
-        check(view.getString("status") == "invalidated" && view.isNull("artifact"))
+        check(view.getString("status") == "invalidated" && view.isNull("artifact") && registrationAttempts == 1)
         return
     }
     check(!missingWhenPlanWasMeasured && registered) {
         "PTT_PLAN_REQUIRES_SERVER_QUERY_REGISTRATION status=${view.getString("status")} dispatches=$dispatched query=${state.optString("pttQuery")} reason=${state.optString("reason")}"
     }
     check(dispatched == listOf("ptt_asr", "plan", "explain") && view.getString("status") == "completed")
+    check(registrationAttempts == if (scenario == PttRegistrationScenario.SUCCESS) 1 else 2)
 }
 
 fun main(args: Array<String>) = runBlocking {
@@ -350,8 +375,10 @@ fun main(args: Array<String>) = runBlocking {
             restored.restore("synthetic-collection");restored.run();check(ports.commands==4)
             println("Kotlin shared collection pump + actual JNI: hold/no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
         }
-        checkPttQueryRegistration(fixture, core, portScope)
-        checkPttQueryRegistration(fixture, core, portScope, denyRegistration = true)
+        for (scenario in PttRegistrationScenario.entries) {
+            checkPttQueryRegistration(fixture, core, portScope, scenario)
+            println("Android PTT registration ${scenario.name}: PASS")
+        }
         sourceProtocolConformance(args.single(),core,portScope)
         println("Kotlin coroutines + actual Rust JNI: full task, strict no-op Tick, lost ACK, restore/no replay, recorded outcome crash recovery, UI waiter cancellation/late observer, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }

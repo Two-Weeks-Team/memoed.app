@@ -1193,6 +1193,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val owner = "synthetic-ptt-owner"
             val calls = mutableListOf<String>()
             var registered = false
+            var serverSequence = 1L
             var reason: String? = null
             app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
                 object : MemoedJournal by journal {
@@ -1220,18 +1221,25 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 remove("sources")
                                 put("scopeDigest", remove("digest"))
                                 put("ownerId", owner).put("leaseGeneration", 3).put("deleted", false)
-                                put("observedAtMs", System.currentTimeMillis()).put("serverSequence", if (registered) 2 else 1)
+                                put("observedAtMs", System.currentTimeMillis()).put("serverSequence", serverSequence)
                             }
                         }
                         "register_ptt_query" -> {
                             check(command.keys().asSequence().toSet() == commandKeys + setOf(
                                 "leaseGeneration", "serverSequence", "priorQueryDigest", "queryDigest"))
                             check(command.getLong("leaseGeneration") == 3L &&
-                                command.getLong("serverSequence") == 1L && command.isNull("priorQueryDigest"))
+                                command.getLong("serverSequence") == serverSequence && command.isNull("priorQueryDigest"))
                             check(command.getString("queryDigest") == sha(transcript))
+                            if (serverSequence == 1L) {
+                                serverSequence++
+                                calls.add("stale_sequence")
+                                return@M103QuestionAuthority JSONObject().put("error", "stale_sequence").toString()
+                            }
                             calls.add("register")
                             registered = true
-                            JSONObject().put("queryDigest", sha(transcript)).put("queryGeneration", 1).put("serverSequence", 2)
+                            serverSequence++
+                            JSONObject().put("queryDigest", sha(transcript)).put("queryGeneration", 1)
+                                .put("serverSequence", serverSequence)
                         }
                         else -> error("UNEXPECTED_AUTHORITY_OPERATION")
                     }
@@ -1309,7 +1317,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     questions.voice(audio, "en")
                 }
                 assertEquals("The product PTT route must register after ASR and before Plan (reason=$reason)",
-                    listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "register", "measure_input:plan", "invoke_sdk:plan",
+                    listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "stale_sequence", "register", "measure_input:plan", "invoke_sdk:plan",
                         "measure_input:explain", "invoke_sdk:explain"), calls)
                 assertEquals("completed", result.status)
                 val artifact = JSONObject(checkNotNull(result.artifact))

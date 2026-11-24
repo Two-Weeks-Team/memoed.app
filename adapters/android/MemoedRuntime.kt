@@ -15,6 +15,8 @@ interface MemoedJournal {
     suspend fun loadOutcome(effectId: String, kind: String): String?
 }
 data class MemoedExecutionContext(val checkInput: suspend (String) -> String)
+class MemoedAuthorityException(val code: String) : IllegalStateException(code)
+
 interface MemoedPorts {
     suspend fun authority(): String
     suspend fun execute(effect: String, context: MemoedExecutionContext): String
@@ -53,12 +55,12 @@ class MemoedRuntime(
         if(engine==MemoedEngine.SOURCE) JSONObject().put("ownerId","").put("sourceId","").put("rowRevision",0).put("contentRevision",0).put("sourceEpoch",0).put("deleted",true).put("observedAtMs",clock())
         else if(engine==MemoedEngine.SOURCE_TRANSFER) JSONObject().put("ownerId","").put("scopeDigest","").put("consentEpoch",0).put("sourceVersions",org.json.JSONArray()).put("sync",false).put("share",false).put("cloudAi",false).put("revoked",true).put("observedAtMs",clock()).put("serverSequence",0)
         else if(engine==MemoedEngine.COLLECTION) JSONObject().put("ownerId","").put("scopeDigest","").put("permissionEpoch",0).put("targets",org.json.JSONArray()).put("audioAllowed",false).put("imagesAllowed",false).put("eventsAllowed",false).put("observedAtMs",clock()).put("revoked",true)
-        else
-        JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
-            .put("sourceRevision", 0).put("cloudAi", false).put("sync", false)
-            .put("share", false).put("deleted", true).put("observedAtMs", clock())
-            .put("leaseGeneration", 0).put("serverSequence", 0).put("sourceVersions", org.json.JSONArray())
+        else unavailableWorkflowAuthority()
     }
+    private fun unavailableWorkflowAuthority() = JSONObject().put("ownerId", "").put("scopeDigest", "").put("epoch", 0)
+        .put("sourceRevision", 0).put("cloudAi", false).put("sync", false)
+        .put("share", false).put("deleted", true).put("observedAtMs", clock())
+        .put("leaseGeneration", 0).put("serverSequence", 0).put("sourceVersions", org.json.JSONArray())
     private fun response(request: JSONObject): JSONObject {
         if(engine!=MemoedEngine.WORKFLOW) {
             val prefix=when(engine){MemoedEngine.COLLECTION->"collection_";MemoedEngine.SOURCE->"source_";MemoedEngine.SOURCE_TRANSFER->"source_transfer_"}
@@ -86,10 +88,11 @@ class MemoedRuntime(
         val loaded = journal.load(runId) ?: error("RUN_NOT_FOUND")
         val value = JSONObject(loaded)
         check(value.getJSONObject("state").getJSONObject("spec").getString("runId") == runId) { "RUN_ID_MISMATCH" }
-        val expected=value.getJSONObject("state").getLong("revision")
-        val snapshot=authority()
+        val state = value.getJSONObject("state")
+        val expected = state.getLong("revision")
+        val snapshot = if (awaitingFirstPttRegistration(state)) pttAuthority() else authority()
         accept(response(JSONObject().put("schemaVersion",1).put("operation","runtime_restore")
-            .put("state",value.getJSONObject("state")).put("expectedRevision",expected)
+            .put("state",state).put("expectedRevision",expected)
             .put("nowMs",clock()).put("authority",snapshot)),expected,true)
     }
     suspend fun refresh(): String {
@@ -121,44 +124,63 @@ class MemoedRuntime(
             .put("authority", snapshot).put("event", event)), expected, true)
     }
     suspend fun send(event: String): String = mutex.withLock { advance(JSONObject(event)) }
-    private suspend fun registerFirstPttQuery(state: JSONObject, snapshot: JSONObject): JSONObject {
+    private fun awaitingFirstPttRegistration(state: JSONObject): Boolean {
         if (engine != MemoedEngine.WORKFLOW || state.optInt("stepIndex") != 1 ||
-            state.optJSONObject("pending")?.optString("kind") != "refresh_authority") return snapshot
+            state.optJSONObject("pending")?.optString("kind") != "refresh_authority") return false
         val spec = state.getJSONObject("spec")
-        if (spec.optString("kind") != "ptt_goal") return snapshot
-        val scope = spec.getJSONObject("scope")
-        val query = state.optString("pttQuery")
-        if (!scope.optBoolean("cloudAi") || query.isEmpty()) return snapshot
+        return spec.optString("kind") == "ptt_goal" && spec.getJSONObject("scope").optBoolean("cloudAi") &&
+            state.optString("pttQuery").isNotEmpty()
+    }
 
+    private val pttRejections = setOf("stale_query", "stale_lease", "stale_authority", "expired", "authority_denied")
+
+    private suspend fun pttAuthority(): JSONObject = try {
+        JSONObject(ports.authority())
+    } catch (failure: MemoedAuthorityException) {
+        if (failure.code !in pttRejections) throw failure
+        unavailableWorkflowAuthority()
+    }
+
+    private suspend fun authorityBeforeEffect(state: JSONObject): JSONObject {
+        if (!awaitingFirstPttRegistration(state)) return authority()
+        val spec = state.getJSONObject("spec")
         val generation = spec.getJSONObject("lease").getLong("generation")
-        val sequence = snapshot.optLong("serverSequence", -1)
         val owner = spec.getString("ownerId")
-        val scopeDigest = scope.getString("digest")
-        if (snapshot.optString("ownerId") != owner || snapshot.optString("scopeDigest") != scopeDigest ||
-            snapshot.optLong("leaseGeneration") != generation || sequence < 0 ||
-            !snapshot.optBoolean("cloudAi") || snapshot.optBoolean("deleted", true)) return snapshot
+        val scopeDigest = spec.getJSONObject("scope").getString("digest")
+        fun matches(value: JSONObject) = value.optString("ownerId") == owner &&
+            value.optString("scopeDigest") == scopeDigest && value.optLong("leaseGeneration") == generation &&
+            value.optBoolean("cloudAi") && !value.optBoolean("deleted", true)
 
+        val query = state.getString("pttQuery")
         val digest = MessageDigest.getInstance("SHA-256").digest(query.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
-        val request = JSONObject().put("runId", spec.getString("runId")).put("leaseGeneration", generation)
-            .put("serverSequence", sequence).put("priorQueryDigest", JSONObject.NULL).put("queryDigest", digest)
-        val receipt = try {
-            JSONObject(ports.registerPttQuery(request.toString()))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return snapshot.put("deleted", true)
-        }
-        val registeredSequence = receipt.optLong("serverSequence", -1)
-        if (receipt.optString("queryDigest") != digest || registeredSequence < sequence ||
-            receipt.optLong("queryGeneration") <= 0 || receipt.optBoolean("withheld")) return snapshot.put("deleted", true)
+        var snapshot = pttAuthority()
+        for (attempt in 0..1) {
+            val sequence = snapshot.optLong("serverSequence", -1)
+            if (!matches(snapshot) || sequence < 0) return snapshot
+            val request = JSONObject().put("runId", spec.getString("runId")).put("leaseGeneration", generation)
+                .put("serverSequence", sequence).put("priorQueryDigest", JSONObject.NULL).put("queryDigest", digest)
+            val receipt = try {
+                JSONObject(ports.registerPttQuery(request.toString()))
+            } catch (failure: MemoedAuthorityException) {
+                if (failure.code in pttRejections) return snapshot.put("deleted", true)
+                if (failure.code != "stale_sequence" || attempt != 0) throw failure
+                snapshot = pttAuthority()
+                continue
+            }
+            val registeredSequence = receipt.optLong("serverSequence", -1)
+            check(receipt.optString("queryDigest") == digest && registeredSequence >= sequence &&
+                receipt.optLong("queryGeneration") > 0) { "UNVERIFIED_PTT_QUERY_REGISTRATION" }
+            if (receipt.optBoolean("withheld")) return snapshot.put("deleted", true)
 
-        val current = authority()
-        if (current.optString("ownerId") != owner || current.optString("scopeDigest") != scopeDigest ||
-            current.optLong("leaseGeneration") != generation || current.optLong("serverSequence") < registeredSequence) {
-            return current.put("deleted", true)
+            val current = pttAuthority()
+            if (!matches(current)) return current.put("deleted", true)
+            if (current.optLong("serverSequence", -1) < registeredSequence) {
+                throw MemoedAuthorityException("stale_sequence")
+            }
+            return current
         }
-        return current
+        error("PTT_QUERY_REGISTRATION_RETRY_EXHAUSTED")
     }
 
     private data class Started(val completion: Deferred<Boolean>)
@@ -188,7 +210,7 @@ class MemoedRuntime(
             if (state.isNull("pending")) return@withLock null
             if (operations.containsKey(state.getJSONObject("pending").getString("id"))) return@withLock null
             val expected = state.getLong("revision")
-            val snapshot = registerFirstPttQuery(state, authority())
+            val snapshot = authorityBeforeEffect(state)
             val checked = response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_prepare_effect")
                 .put("state", state).put("expectedRevision", expected).put("nowMs", clock()).put("authority", snapshot))
             if (checked.getJSONObject("state").getLong("revision") != expected) accept(checked, expected)

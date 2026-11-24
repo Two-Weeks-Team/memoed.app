@@ -1,5 +1,6 @@
 package co.twoweeks.memoed
 
+import example.memoed.MemoedAuthorityException
 import org.json.JSONObject
 
 internal class M103QuestionAuthority(
@@ -26,7 +27,7 @@ internal class M103QuestionAuthority(
 
     private suspend fun submit(body: JSONObject): String {
         val envelope = JSONObject(post("/v0/authority", body.toString()))
-        check(!envelope.has("error")) { "QUESTION_AUTHORITY_UNAVAILABLE" }
+        if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
         return envelope.getJSONObject("result").toString()
     }
 }
