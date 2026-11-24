@@ -1161,13 +1161,27 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
-    fun testTypedDevicePlanValidPublishes() = typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed")
+    fun testTypedDevicePlanValidPublishes() = typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed",
+        expectVerdict = "none/none")
 
-    fun testTypedDevicePlanWrongShapeFails() = typedDevicePlan("""{"type":"plan","steps":{}}""", 0, 1, "failed")
+    fun testTypedDevicePlanWithSavedOriginalPublishesAndRetainsLocalMatch() =
+        typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed", expectVerdict = "none/none", saveOriginal = true)
+
+    fun testTypedDevicePlanSavedLocalMatchDoesNotAuthorizeReference() =
+        typedDevicePlan(null, 0, 1, "failed", expectVerdict = "source_scope/grounding_violation",
+            saveOriginal = true, referenceOriginal = true)
+
+    fun testTypedDevicePlanWrongShapeFails() = typedDevicePlan("""{"type":"plan","steps":{}}""", 0, 1, "failed",
+        expectVerdict = "shape/schema_violation")
+
+    fun testTypedDevicePlanNonemptyReferenceFreeStepFailsShape() = typedDevicePlan(
+        """{"type":"plan","steps":[{"tool":"search_sources","sources":[]}]}""",
+        0, 1, "failed", expectVerdict = "shape/schema_violation",
+    )
 
     fun testTypedDevicePlanOutOfScopeSourceFails() = typedDevicePlan(
         """{"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"unknown-source","revision":1}]}]}""",
-        0, 1, "failed",
+        0, 1, "failed", expectVerdict = "source_scope/grounding_violation",
     )
 
     fun testTypedDevicePlanNonStopFails() = typedDevicePlan("""{"type":"plan","steps":[]}""", 1, 1, "failed")
@@ -1190,7 +1204,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             try {
                 val saved = app.askText("저장한 바닷가 기록이 있나요?", "ko")
                 ProtectedStore(context, AppServices.OWNER).use { store ->
-                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load())).getJSONObject("state")
+                    val journal = store.questionJournal(saved.id, saved.generation)
+                    val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+                    probeTypedPlan(journal, state)
                     val ledger = state.getJSONObject("ledger")
                     val measurements = state.getJSONArray("inputMeasurements")
                     val traces = state.getJSONArray("traces")
@@ -1220,10 +1236,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
-    private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false) = runBlocking {
+    private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false,
+        expectVerdict: String? = null, saveOriginal: Boolean = false, referenceOriginal: Boolean = false) = runBlocking {
         withStoreFixture { context ->
             val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
                 as SyntheticQuestionsApplication
+            val question = "합성 질문 기록이 있나요?"
+            val originalId = UUID.randomUUID()
+            val originalBody = question
+            val typedObject = if (referenceOriginal) {
+                JSONObject("""{"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"$originalId","revision":1}]}]}""")
+            } else body?.let(::JSONObject)
             var measured: TypedPlanInput? = null
             var plannedCount = 120
             var measurementPayload: String? = null
@@ -1256,7 +1279,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     assertEquals(measuredRequest.outputClass, invokedRequest.outputClass)
                     assertTrue(measuredRequest.includeSchemaInPrompt && invokedRequest.includeSchemaInPrompt)
                     invokes++
-                    return TypedPlanResult(candidateCount, finish, body?.let(::JSONObject))
+                    return TypedPlanResult(candidateCount, finish, typedObject)
                 }
             }
             val port = MemoedFirebaseSdkPort.localTypedPlanPort(synthetic, localGuard = { true })
@@ -1289,7 +1312,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 error("UNEXPECTED_CLOUD_AUTHORITY")
             }
             try {
-                val saved = app.askText("합성 질문 기록이 있나요?", "ko")
+                if (saveOriginal) assertEquals(originalId.toString(), app.useStore { saveNote(originalBody, id = originalId) })
+                val saved = app.askText(question, "ko")
+                if (saveOriginal) {
+                    assertEquals(1, saved.localOriginals.size)
+                    val original = saved.localOriginals.single().evidence
+                    assertTrue(original.sourceId == originalId.toString())
+                    val quote = app.useStore { openOriginalText(original) }
+                    assertTrue(quote.isNotBlank() && originalBody.contains(quote))
+                } else assertTrue(saved.localOriginals.isEmpty())
                 assertEquals(status, saved.status)
                 assertEquals(status == "completed", saved.artifact != null)
                 assertNotNull(measurementPayload)
@@ -1297,7 +1328,14 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(0, cloudMeasure)
                 assertEquals(0, cloudInvoke)
                 ProtectedStore(context, AppServices.OWNER).use { store ->
-                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load())).getJSONObject("state")
+                    val journal = store.questionJournal(saved.id, saved.generation)
+                    val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+                    val verdict = probeTypedPlan(journal, state)
+                    if (expectVerdict != null) assertEquals(expectVerdict, verdict)
+                    if (saveOriginal) {
+                        assertTrue(store.original(originalId.toString()).decodeToString() == originalBody)
+                        assertEquals(0, state.getJSONObject("spec").getJSONObject("scope").getJSONArray("sources").length())
+                    }
                     val traces = state.getJSONArray("traces")
                     if (overLimit) {
                         assertEquals("input_token_limit_exceeded", state.getString("reason"))
@@ -1322,7 +1360,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val receipt = trace.getJSONObject("typedPlanReceiptV1")
                     assertEquals(candidateCount, receipt.getInt("candidateCount"))
                     if (finish != null) assertEquals(finish, receipt.getInt("sdkFinish")) else assertTrue(receipt.isNull("sdkFinish"))
-                    if (body != null) assertEquals(64, receipt.getString("typedObjectSha256").length)
+                    if (typedObject != null) assertEquals(64, receipt.getString("typedObjectSha256").length)
                     else assertTrue(receipt.isNull("typedObjectSha256"))
                     val detached = checkNotNull(typedReceipt)
                     assertTrue(detached.getJSONObject("observation").isNull("rawSha256"))
@@ -1336,6 +1374,56 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 app.useStore { close() }
             }
         }
+    }
+
+    private fun probeTypedPlan(journal: ProtectedStore.QuestionJournal, state: JSONObject): String {
+        val traces = state.getJSONArray("traces")
+        val plan = (0 until traces.length()).map { traces.getJSONObject(it) }.firstOrNull {
+            it.optJSONObject("request")?.optString("task") == "plan" && it.has("typedPlanReceiptV1")
+        }
+        val id = plan?.getJSONObject("request")?.getString("effectId")
+        val event = id?.let { journal.loadOutcome(it, "invoke_sdk") }?.let(::JSONObject)
+        val output = event?.optJSONObject("typedObject")
+        val steps = output?.optJSONArray("steps")
+        val allowedTools = setOf("search_sources", "get_evidence", "get_related", "read_saved_source")
+        val tools = mutableSetOf<String>()
+        var references = 0L
+        var invalidReferenceShape = false
+        for (i in 0 until (steps?.length() ?: 0)) {
+            val step = steps?.optJSONObject(i)
+            val tool = step?.opt("tool")
+            tools += if (tool is String && tool in allowedTools) tool else "other"
+            val sources = step?.optJSONArray("sources")
+            if (sources == null) invalidReferenceShape = true else references += sources.length()
+        }
+        val type = when {
+            output == null || output.isNull("type") -> "missing"
+            output.opt("type") == "plan" -> "plan"
+            else -> "other"
+        }
+        val reason = state.optString("reason")
+        val error = state.optJSONObject("inferenceError")?.optString("class")
+        val verdict = when {
+            state.optString("status") == "completed" -> "none/none"
+            plan == null && reason == "input_token_limit_exceeded" -> "input/input_token_limit_exceeded"
+            plan == null -> "unobserved/other"
+            reason == "unverifiable_or_incomplete_inference" -> "receipt/unverifiable_or_incomplete_inference"
+            state.optInt("stepIndex", -1) == 0 && reason == "invalid_task_output" &&
+                error == "schema_violation" -> "shape/schema_violation"
+            state.optInt("stepIndex", -1) == 0 && reason == "invalid_task_output" &&
+                error == "grounding_violation" -> "source_scope/grounding_violation"
+            state.optInt("stepIndex", -1) > 0 -> "decision/" + when (reason) {
+                "host_effect_failed", "unscoped_tool_result", "content_snapshot_mismatch", "stale_tool_result",
+                "authority_changed", "invalid_task_output" -> reason
+                else -> "other"
+            }
+            else -> "unclassified/other"
+        }
+        Log.i("MemoedTypedVerdict", "object=${output != null} type=$type steps=${steps?.length() ?: -1} " +
+            "tools=${tools.sorted().joinToString(",").ifEmpty { "none" }} " +
+            "refCount=${if (steps == null || invalidReferenceShape) -1 else references} " +
+            "judge=${verdict.substringBefore('/')} code=${verdict.substringAfter('/')}")
+        return verdict
     }
 
     class SyntheticQuestionsApplication : MemoedApplication({ (it as SyntheticQuestionsApplication).host }) {
