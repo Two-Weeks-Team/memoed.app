@@ -40,6 +40,8 @@ internal class SyntheticTextCloud(private val question: String) {
     @Volatile var online = true
     /** The server has deleted or revoked every scope: snapshots report it deleted and without Cloud AI. */
     @Volatile var scopesDeleted = false
+    /** Runs inside the completed-snapshot request before it answers; a test can hold a recheck here. */
+    @Volatile var beforeSnapshot: suspend () -> Unit = {}
     /** Completed-snapshot requests that reached the authority, as runId:served. */
     val snapshotLog: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
@@ -59,6 +61,7 @@ internal class SyntheticTextCloud(private val question: String) {
         textDevice: suspend () -> Questions.TextDevice? = { null },
         onRegistration: suspend (Questions.RouteRequest) -> Unit = {},
     ) = AndroidVoiceQuestions(online = { online }, completedSnapshot = { request ->
+        beforeSnapshot()
         snapshotReads++
         request.takeIf { it.ownerId == owner && it.runId in completed && it.registrationDigest == registrationDigest }
             ?.let { snapshot(it.runId, it.scopeDigest).toString() }

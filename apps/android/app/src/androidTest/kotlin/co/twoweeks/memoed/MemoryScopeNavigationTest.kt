@@ -75,6 +75,13 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
 
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
 
+    /** Reads a screen value on the main thread so a failed assertion reports on the test thread instead of crashing. */
+    private fun <T> onMainValue(read: () -> T): T {
+        var value: Result<T>? = null
+        instrumentation.runOnMainSync { value = runCatching(read) }
+        return checkNotNull(value).getOrThrow()
+    }
+
     private fun await(description: String, timeoutMs: Long = 10_000, check: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + timeoutMs
         do {
@@ -330,6 +337,13 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         }
     }
 
+    /** The question the screen currently holds, read from the capture tab. Call on the main thread. */
+    private fun shownQuestion(): Questions.Result? {
+        val capture = MainActivity::class.java.getDeclaredField("captureTab").apply { isAccessible = true }.get(screen)
+        return CaptureTabView::class.java.getDeclaredField("savedQuestion").apply { isAccessible = true }.get(capture)
+            as Questions.Result?
+    }
+
     /** Leaves the app through Home and returns to the same Activity, so it pauses and resumes for real. */
     private fun leaveAndReturn() {
         shell("input keyevent KEYCODE_HOME")
@@ -357,9 +371,7 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             fun withheld() = questionText() == screen.getString(R.string.question_text_saved) &&
                 view(R.id.question_local_results) == null &&
                 descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>().none { it.text.contains("red lamp") }
-            val captureField = MainActivity::class.java.getDeclaredField("captureTab").apply { isAccessible = true }
-            val savedField = CaptureTabView::class.java.getDeclaredField("savedQuestion").apply { isAccessible = true }
-            fun shownStatus() = (savedField.get(captureField.get(screen)) as Questions.Result?)?.status
+            fun shownStatus() = shownQuestion()?.status
             // The resume hides the answer at once and then shows what the recheck returned; wait for that result so
             // the next step does not depend on whether the recheck finished before the app left the foreground.
             fun offlineResume(label: String) {
@@ -393,8 +405,9 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             val readsBeforeRevokedReturn = cloud.snapshotReads
             cloud.online = true
             leaveAndReturn()
-            SystemClock.sleep(1_500)
-            onMain { assertTrue("A withdrawn answer is never shown again", withheld()) }
+            // An online recheck result never awaits another recheck, so this marks the recheck as finished.
+            await("the reconnected recheck finished") { shownQuestion()?.awaitingRecheck == false }
+            assertTrue("A withdrawn answer is never shown again", onMainValue { withheld() })
             assertEquals("A withdrawn answer asks the server for nothing", readsBeforeRevokedReturn, cloud.snapshotReads)
 
             // (d) The server deleted the scope while the device was offline: reconnecting shows nothing.
@@ -404,13 +417,102 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             offlineResume("second answer")
             cloud.scopesDeleted = true
             cloud.online = true
+            val requestsBefore = cloud.snapshotLog.size
             leaveAndReturn()
-            await("the reconnected recheck reached the server", timeoutMs = 20_000) {
-                cloud.snapshotLog.lastOrNull()?.startsWith("$secondRun:") == true
+            await("the reconnected recheck reached the server and finished", timeoutMs = 20_000) {
+                cloud.snapshotLog.size > requestsBefore && cloud.snapshotLog.last().startsWith("$secondRun:") &&
+                    shownQuestion()?.awaitingRecheck == false
             }
-            SystemClock.sleep(1_000)
-            onMain { assertTrue("A scope the server deleted is never shown again", withheld()) }
+            assertTrue("A scope the server deleted is never shown again", onMainValue { withheld() })
             Log.i("MemoedOfflineRecheck", "snapshotLog=${cloud.snapshotLog}")
+        } finally {
+            cloud.online = true
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
+    }
+
+    fun testRevocationDuringARecheckNeverShowsTheAnswer() {
+        val token = "recheckrace" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val body = "Synthetic recheck memo $token kept under the brass clock"
+        val cloud = SyntheticTextCloud(token)
+        application.configureVoiceQuestions(cloud.connection())
+        val previous = runBlocking {
+            application.useStore {
+                saveNote(body)
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            launch()
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            fun withheld() = questionText() == screen.getString(R.string.question_text_saved) &&
+                view(R.id.question_local_results) == null &&
+                descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>().none { it.text.contains("brass clock") }
+            enterQuery(token)
+            click(R.id.question_submit)
+            await("the grounded Cloud AI answer is shown", timeoutMs = 20_000) {
+                questionText().contains("brass clock") && view(R.id.question_open_original)?.isShown == true
+            }
+            // The resume recheck holds in the server's completed snapshot while the Store lock is taken.
+            cloud.beforeSnapshot = { if (entered.complete(Unit)) release.await() }
+            leaveAndReturn()
+            runBlocking { withTimeout(20_000) { entered.await() } }
+            var hidden: Questions.Result? = null
+            onMain { hidden = shownQuestion() }
+            // Revoked from the screen while the recheck still waits; the consent commit waits for the Store lock.
+            changeCloudAi(allowed = false, awaitSaved = false)
+            release.complete(Unit)
+            await("the recheck result reached the screen", timeoutMs = 20_000) { shownQuestion() !== hidden }
+            assertTrue("An answer rechecked across a revocation is not shown", onMainValue { withheld() })
+            awaitCloudAi(allowed = false)
+            assertTrue("It stays hidden once the revocation is saved", onMainValue { withheld() })
+        } finally {
+            release.complete(Unit)
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
+    }
+
+    fun testOfflineResumeRechecksAVoiceCloudAnswer() {
+        val token = "voiceledger" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val transcript = "Synthetic spoken question $token"
+        val cloud = SyntheticVoiceCloud(transcript)
+        application.configureVoiceQuestions(cloud.connection())
+        val pcm = ByteArray(3_200)
+        val previous = runBlocking { application.useStore { purposeConsent().also { setPurposeConsent("cloudAi", true) } } }
+        try {
+            val saved = runBlocking { application.submitRecordedVoice(recordingWavHeader(pcm.size) + pcm, "en") }
+            assertEquals("completed", saved.status)
+            assertTrue(saved.cloudAi)
+            launch()
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            fun shown() = questionText().contains(transcript)
+            fun withheld() = questionText() == screen.getString(R.string.question_voice_saved) &&
+                descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>().none { it.text.contains(token) }
+            await("the voice Cloud AI answer restores at start", timeoutMs = 20_000) { shown() }
+
+            cloud.online = false
+            leaveAndReturn()
+            await("offline, the voice answer waits for a recheck") { withheld() && shownQuestion()?.awaitingRecheck == true }
+            val offlineRequests = cloud.snapshotLog.size
+
+            cloud.online = true
+            leaveAndReturn()
+            await("back online, the server is asked before the voice answer returns", timeoutMs = 20_000) { shown() }
+            assertEquals("${saved.id}:true", cloud.snapshotLog.last())
+            assertTrue("The recheck asked the server", cloud.snapshotLog.size > offlineRequests)
+
+            cloud.online = false
+            leaveAndReturn()
+            await("offline again") { withheld() && shownQuestion()?.awaitingRecheck == true }
+            changeCloudAi(allowed = false)
+            val revokedRequests = cloud.snapshotLog.size
+            cloud.online = true
+            leaveAndReturn()
+            await("the reconnected recheck finished") { shownQuestion()?.awaitingRecheck == false }
+            assertTrue("A withdrawn voice answer is never shown again", onMainValue { withheld() })
+            assertEquals("A withdrawn voice answer asks the server for nothing", revokedRequests, cloud.snapshotLog.size)
         } finally {
             cloud.online = true
             runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }

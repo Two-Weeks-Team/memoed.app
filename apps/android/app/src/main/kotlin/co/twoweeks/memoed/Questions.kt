@@ -123,9 +123,10 @@ internal class Questions(
         // The run's scope allowed Cloud AI, so its displayed output depends on that consent.
         val cloudAi: Boolean = false,
         /**
-         * A saved Cloud AI answer is withheld only because the device was offline when it was rechecked: its Cloud AI
-         * consent and its originals were unchanged. A later recheck may show it again, but only after the server's
-         * completed snapshot and every local check pass. A withdrawn, changed or server-denied answer never carries this.
+         * Only a hint that a later resume may recheck this withheld Cloud AI answer again: when it was rechecked the
+         * device was offline while its Cloud AI consent and originals looked unchanged. It never makes the answer
+         * displayable; every recheck decides that again through the full restore checks, and a hint left on a copy
+         * after a later revocation or server denial only costs that recheck.
          */
         val awaitingRecheck: Boolean = false,
     )

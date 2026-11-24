@@ -1542,6 +1542,7 @@ class MainActivity : Activity() {
 
     private fun revalidateSavedQuestion() {
         val hidden = captureTab.withholdScopedQuestion() ?: return
+        val withdrawals = cloudAiWithdrawals
         screenScope.launch {
             val result = try {
                 memoed.useStore { questions.restore() }
@@ -1550,7 +1551,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 null
             }
-            if (foreground) captureTab.showRevalidatedQuestion(hidden, result)
+            if (foreground) captureTab.showRevalidatedQuestion(hidden, result?.withdrawnSince(withdrawals))
         }
     }
 
