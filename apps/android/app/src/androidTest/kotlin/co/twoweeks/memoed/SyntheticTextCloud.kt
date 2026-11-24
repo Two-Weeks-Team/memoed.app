@@ -28,12 +28,14 @@ internal class SyntheticTextCloud(private val question: String) {
     val requests: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
     var snapshotReads = 0
         private set
-    /** Runs whose every claimed dispatch was verified, as the server's completed snapshot requires. */
+    /** Runs the server would serve a completed snapshot for: its explanation was reconciled or the device settled it. */
     private val completed = Collections.synchronizedSet(mutableSetOf<String>())
     private val registered = Collections.synchronizedMap(mutableMapOf<String, JSONArray>())
 
     /** Called before each provider dispatch, after authorization. A test can hold a run here. */
     @Volatile var beforeDispatch: suspend (JSONObject) -> Unit = {}
+    /** Whether the plan reads the allowed originals; a plan that reads none leaves nothing to cite. */
+    @Volatile var planReads = true
 
     fun operations() = synchronized(commands) { commands.map { it.getString("operation") } }
 
@@ -92,8 +94,12 @@ internal class SyntheticTextCloud(private val question: String) {
                 "claim_dispatch" -> {
                     check(command.getString("receiptId") == permits[command.getString("reservationId")])
                     check(claimed.add(command.getString("effectId")))
-                    completed.remove(request.runId)
                     JSONObject().put("dispatch", true).put("status", "claimed").put("expiresAtMs", request.deadlineMs - 1_000)
+                }
+                "settle_question" -> {
+                    check(command.getString("scopeDigest") == request.scopeDigest && claimed.all { it in verified })
+                    completed.add(request.runId)
+                    JSONObject().put("complete", true)
                 }
                 "release" -> JSONObject().put("status", "unknown_consumption").put("refunded", 0)
                 else -> error("UNEXPECTED_TEXT_AUTHORITY_OPERATION")
@@ -102,9 +108,12 @@ internal class SyntheticTextCloud(private val question: String) {
         }
         AndroidVoiceQuestions.Registration(authority, owner, workspace, "text-registered-device", voicePolicies,
             AndroidVoiceQuestions.textConfiguration(), verify = { operation, raw, _ ->
-                val id = JSONObject(raw).getString("id")
+                val effect = JSONObject(raw)
+                val id = effect.getString("id")
                 check(operation in setOf("claim_measurement", "claim_dispatch") && id in claimed && verified.add(id))
-                if (operation == "claim_dispatch" && claimed.all { it in verified }) completed.add(request.runId)
+                if (operation == "claim_dispatch" && effect.getJSONObject("request").getString("task") == "explain") {
+                    completed.add(request.runId)
+                }
             }, registrationDigest = registrationDigest, textPolicies = textPolicies) { raw, _, authorize ->
             authorize()
             val effect = JSONObject(raw)
@@ -143,7 +152,7 @@ internal class SyntheticTextCloud(private val question: String) {
             "plan" -> {
                 val allowed = promptInput(request).getJSONArray("allowedSources")
                 val steps = JSONArray()
-                if (allowed.length() > 0) steps.put(JSONObject().put("tool", "read_saved_source").put("sources", allowed))
+                if (planReads && allowed.length() > 0) steps.put(JSONObject().put("tool", "read_saved_source").put("sources", allowed))
                 JSONObject().put("type", "plan").put("steps", steps).toString()
             }
             "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""

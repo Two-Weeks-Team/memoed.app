@@ -132,7 +132,7 @@ internal class AndroidVoiceAuthority(
         private const val MAX_SERVER_AHEAD_MS = 5_000L
         private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready")
         private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "completed_question_snapshot", "register_ptt_query",
-            "claim_measurement", "reserve", "claim_dispatch", "release")
+            "claim_measurement", "reserve", "claim_dispatch", "release", "settle_question")
         private val VERIFY_OPERATIONS = setOf("question_scope_ready", "question_verify_measurement", "question_verify_invocation")
 
         fun observedServerTimeIsFresh(observedAtMs: Long, now: Long): Boolean =

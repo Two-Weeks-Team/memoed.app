@@ -1893,16 +1893,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
             try {
                 val source = app.saveNote("Synthetic local note $token", false, UUID.randomUUID())
-                suspend fun ask(label: String, cloud: Int, provenance: String?, complete: Boolean = provenance != null) {
+                suspend fun ask(label: String, cloud: Int, provenance: String?, complete: Boolean = provenance != null,
+                    traces: Int = if (complete) 2 else 1) {
                     localMeasures = 0
                     cloudMeasures = 0
                     cloudInvokes = 0
                     val saved = app.askText(token, "en")
                     assertEquals("$label cloud measure", cloud, cloudMeasures)
                     assertEquals("$label cloud invoke", cloud, cloudInvokes)
-                    // A Cloud AI answer lists the originals it cites; these synthetic answers cite none.
-                    assertEquals(label, if (saved.cloudAi && saved.artifact != null) emptyList() else listOf(source),
-                        saved.localOriginals.map { it.evidence.sourceId })
+                    // These synthetic answers cite nothing, so every result keeps listing the local match.
+                    assertEquals(label, listOf(source), saved.localOriginals.map { it.evidence.sourceId })
                     if (complete) {
                         assertEquals(label, "completed", saved.status)
                         assertNotNull(label, saved.artifact)
@@ -1914,9 +1914,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertNull(label, saved.artifact)
                     }
                     if (provenance != null) {
-                        val count = if (complete) 2 else 1
-                        assertEquals(label, if (localUnavailable) 0 else count, localMeasures)
-                        expectedTraces += Triple(saved, count, provenance)
+                        assertEquals(label, if (localUnavailable) 0 else traces, localMeasures)
+                        expectedTraces += Triple(saved, traces, provenance)
                     }
                 }
                 ask("no consent", 0, "on_device")
@@ -1933,16 +1932,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 budget = false
                 ask("no budget", 0, null)
                 budget = true
-                // The pinned SDK's two-attempt hybrid bound consumes the text goal budget on plan.
-                ask("SDK cloud fallback", 1, "in_cloud", complete = false)
+                // The pinned SDK's two-attempt hybrid bound consumes the text goal budget on plan. The plan read
+                // nothing, so Core renders the explanation without a model step on either Cloud AI route.
+                ask("SDK cloud fallback", 1, "in_cloud", traces = 1)
                 localUnavailable = true
-                ask("Core-selected cloud preflight route", 2, "in_cloud")
+                ask("Core-selected cloud preflight route", 1, "in_cloud", traces = 1)
                 val savedCloud = expectedTraces.last().first
                 val restored = app.useStore { questions.restore() }
                 assertEquals(savedCloud.id, restored?.id)
                 assertEquals("invalidated", restored?.status)
                 assertNull(restored?.artifact)
-                assertEquals(2, cloudInvokes)
+                assertEquals(1, cloudInvokes)
                 localUnavailable = false
                 revokeAtAdmission = true
                 ask("revoked", 0, null)
@@ -2081,7 +2081,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     durable.getJSONObject("state").getString("status"))
                 assertNotNull(durable.getJSONObject("view").optJSONObject("artifact"))
             }
-            assertEquals(8, cloud.dispatches)
+            assertEquals("Each plan read nothing, so no explanation was sent", 4, cloud.dispatches)
         }
     }
 
@@ -2129,7 +2129,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             assertNull("Allowing Cloud AI again does not restore the withdrawn answer", reallowed.artifact)
             assertEquals("invalidated", reallowed.status)
             assertEquals("A withdrawn answer reads no completed authority", 1, cloud.snapshotReads)
-            assertEquals(4, cloud.dispatches)
+            assertEquals("The plan read nothing, so no explanation was sent", 2, cloud.dispatches)
         }
     }
 
@@ -2313,6 +2313,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             assertEquals("The answer cites the read original", 1, refs.length())
             assertEquals(boundId, refs.getJSONObject(0).getString("originalId"))
             assertEquals("deterministic_template", answer.getString("origin"))
+            assertEquals("The read original concludes the answer, as on the device", "grounded_evidence", answer.getString("status"))
+            assertTrue(answer.getString("message").contains("blue drawer"))
+            assertTrue(answer.isNull("reason") || !answer.has("reason"))
+            assertEquals("The saved answer needs no explanation step, so the device settles the run",
+                1, cloud.operations().count { it == "settle_question" })
             assertEquals(boundId, artifact.getJSONArray("readResults").getJSONObject(0).getJSONArray("records")
                 .getJSONObject(0).getJSONObject("original").getString("id"))
             val explanations = artifact.getJSONArray("explanations")
@@ -2344,6 +2349,34 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
             Log.i("MemoedCloudText", "bound=1 withdrawn=0 unrelated=0 cloudCalls=1 cited=1 originalBytesMatch=true " +
                 "answer=${answer.getString("status")}/${answer.optString("reason")}")
+        }
+    }
+
+    fun testCloudTextAnswerThatReadsNothingKeepsLocalMatchesAndOneCall() = runBlocking {
+        withStoreFixture { context ->
+            val token = "unreadledger" + UUID.randomUUID().toString().replace("-", "").take(12)
+            val body = "The synthetic $token waits on the kitchen shelf."
+            val sourceId = AppServices.open(context).use { it.saveNote(body) }
+            val cloud = SyntheticTextCloud(token).apply { planReads = false }
+            val app = (Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication)
+                .also { it.configureVoiceQuestions(cloud.connection()) }
+            val saved = try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                app.askText(token, "en")
+            } finally {
+                app.useStore { close() }
+            }
+            assertEquals("completed", saved.status)
+            assertTrue(saved.cloudAi)
+            assertEquals("An explanation with no read original is not sent to the model",
+                listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+            val answer = JSONObject(checkNotNull(saved.artifact)).getJSONObject("answer")
+            assertEquals("insufficient_evidence", answer.getString("status"))
+            assertEquals("no_read_sources", answer.getString("reason"))
+            assertEquals(0, answer.getJSONArray("sources").length())
+            assertEquals("An answer that cites nothing still lists the local match", listOf(sourceId),
+                saved.localOriginals.map { it.evidence.sourceId })
+            assertEquals(1, cloud.operations().count { it == "settle_question" })
         }
     }
 

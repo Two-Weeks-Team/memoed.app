@@ -8,7 +8,9 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.app.LocaleManager
 import android.os.Bundle
+import android.os.LocaleList
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
@@ -324,6 +326,42 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         while (runBlocking { application.useStore { purposeConsent().cloudAi } } != allowed) {
             if (SystemClock.uptimeMillis() > end) fail("Cloud AI consent was not saved as $allowed")
             SystemClock.sleep(25)
+        }
+    }
+
+    fun testKoreanCloudTextAnswerShowsItsCitedConclusion() {
+        val token = "koreanledger" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val body = "합성 영수증 $token 은 파란 서랍에 두었다."
+        val cloud = SyntheticTextCloud(token)
+        application.configureVoiceQuestions(cloud.connection())
+        val locales = checkNotNull(context.getSystemService(LocaleManager::class.java))
+        val previousLocales = locales.applicationLocales
+        locales.applicationLocales = LocaleList.forLanguageTags("ko-KR")
+        val previous = runBlocking {
+            application.useStore {
+                saveNote(body)
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        try {
+            launch()
+            assertEquals("The screen runs in Korean", "ko", screen.resources.configuration.locales[0].language)
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            enterQuery(token)
+            click(R.id.question_submit)
+            await("the Cloud AI answer concludes with the cited original", timeoutMs = 20_000) {
+                questionText().contains("파란 서랍") && view(R.id.question_open_original)?.isShown == true
+            }
+            var shown = ""
+            onMain { shown = questionText() }
+            assertFalse("The fixed missing-evidence sentence is not the conclusion", shown.contains("No supported place"))
+            assertEquals(listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+            assertEquals("The Korean question reached Core in Korean", "ko", cloud.promptInput(cloud.requests.last()).getString("locale"))
+            val saved = runBlocking { application.useStore { questions.restore() } }
+            assertEquals("grounded_evidence", JSONObject(checkNotNull(saved?.artifact)).getJSONObject("answer").getString("status"))
+        } finally {
+            locales.applicationLocales = previousLocales
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
         }
     }
 

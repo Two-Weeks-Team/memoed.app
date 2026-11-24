@@ -80,6 +80,8 @@ internal class Questions(
         val admitCloud: (suspend (CloudAdmission) -> Unit)? = null,
         val cloudAuthority: ProtectedStore.QuestionAuthority? = null,
         val registrationDigest: String? = null,
+        /** Tells the authority that a saved typed answer needs no further model step. */
+        val settle: (suspend () -> Unit)? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
@@ -207,6 +209,9 @@ internal class Questions(
             runtime.refresh()
         }
         val result = result(kind, checkNotNull(view)).also { check(it.id == id) }
+        // Core may render the explanation without its model step. Settling lets the saved answer restore later;
+        // a failed settle only keeps the restore closed.
+        if (result.artifact != null) cloudRoute?.settle?.let { settle -> available { settle() } }
         val sourceRevisions = scoped.orEmpty().associate {
             it.local.evidence.sourceId to it.ref.getLong("revision")
         }
@@ -217,8 +222,10 @@ internal class Questions(
         current.copy(
             localOriginals = when {
                 scoped == null -> localOriginals
-                // A Cloud AI text run without an answer still lists its local matches, as it did before binding them.
-                cloudRoute != null && current.artifact == null -> localOriginals
+                // A Cloud AI text run without an answer, or whose answer cites none of them, still lists its
+                // local matches, as it did before binding them.
+                cloudRoute != null && (answerSources(current.artifact)?.length() ?: 0) == 0 ->
+                    localOriginals
                 else -> citedOriginals(current.artifact, scoped)
             },
             inputText = text,

@@ -97,6 +97,16 @@ internal class M103QuestionAuthority(
         submit(command("completed_question_snapshot", workspaceId, question.runId, question.runId)
             .put("scopeDigest", question.scopeDigest)).toString()
 
+    /**
+     * Completes a typed run whose saved answer needs no further model step. The server accepts it only when every
+     * step the run opened is reconciled; the run then opens no new step.
+     */
+    suspend fun settle(workspaceId: String, question: Questions.RouteRequest) {
+        val settled = submit(command("settle_question", workspaceId, question.runId, question.runId)
+            .put("scopeDigest", question.scopeDigest))
+        check(settled.getBoolean("complete")) { "QUESTION_NOT_SETTLED" }
+    }
+
     suspend fun registerPttQuery(workspaceId: String, scopeId: String, question: Questions.RouteRequest, change: String): String {
         val registration = JSONObject(change)
         check(registration.getString("runId") == question.runId) { "FOREIGN_PTT_QUERY_REGISTRATION" }

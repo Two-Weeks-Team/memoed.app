@@ -30,7 +30,9 @@ internal class M103VoiceHost(
         registrationDigest: String?,
         transport: suspend (effect: String, resolveMedia: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ): Questions.Route = Questions.Route(run.scope, configuration, this,
-        admitCloud = ::admit, cloudAuthority = run.lease, registrationDigest = registrationDigest) { effect, resolveMedia, authorize ->
+        admitCloud = ::admit, cloudAuthority = run.lease, registrationDigest = registrationDigest,
+        settle = if (question.textInputSha256 != null) ({ authority.settle(workspaceId, question) }) else null,
+    ) { effect, resolveMedia, authorize ->
         val admission = checkNotNull(admitted)
         admitted = null
         check(admission.effect == effect)
