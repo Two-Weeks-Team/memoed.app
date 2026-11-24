@@ -423,17 +423,79 @@ test('Android text authority serves a typed answer whose explanation needed no m
   await authority.verifyAndroidQuestionOutcome(actor, { ...verify, operation: 'question_verify_invocation',
     effectId: 'plan-invoke', effectSha256: '3'.repeat(64) }, observed({ observedCloud: 1 }));
 
-  // Core read the bound original and rendered the explanation from it, so the run charged one cloud plan.
+  // A reconciled plan alone does not say whether the explanation needs a model step: the app may have stopped
+  // before measuring it. The read-only completed snapshot stays closed until the device settles the run.
   const run = store.records.get(paths('runs', runId));
   assert.equal(run.complete, false);
   assert.equal(run.cloudCharged, 1);
+  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+  const settle = { operation: 'settle_question', workspaceId, scopeId: runId, runId, scopeDigest: opening.scopeDigest };
+  await assert.rejects(authority.execute(actor, { ...settle, scopeDigest: '2'.repeat(64) }), { code: 'authority_denied' });
+  assert.deepEqual(await authority.execute(actor, settle), { complete: true });
+  assert.equal(store.records.get(paths('runs', runId)).complete, true);
+  assert.deepEqual(await authority.execute(actor, settle), { complete: true });
+
+  // Core rendered the explanation from the read original: a settled run opens no further model step.
+  const explain = { ...binding, effectId: 'explain-measure', stepIndex: 1, policyDigest: textPolicies[1].digest,
+    payloadSha256: '2'.repeat(64) };
+  await assert.rejects(authority.execute(actor, { operation: 'claim_measurement', workspaceId, scopeId: runId, runId,
+    idempotencyKey: 'explain-measure', binding: explain, policyId: textPolicies[1].id, effectSha256: 'd'.repeat(64),
+    sourceVersions: [original], textInputSha256 }), { code: 'claim_closed' });
+  await assert.rejects(authority.execute(actor, { operation: 'reserve', workspaceId, scopeId: runId, runId,
+    idempotencyKey: 'explain-reserve', coreReservationId: 'explain-reservation', binding: { ...explain, effectId: 'explain-reservation' },
+    policyId: textPolicies[1].id, attempts: 1, cloudAttempts: 1, permitExpiresAtMs: 20_000, sourceVersions: [original],
+    textInputSha256 }), { code: 'claim_closed' });
   now = opening.deadlineMs;
   const restored = await authority.execute(actor, read);
   assert.equal(restored.cloudAi, true);
   assert.deepEqual(restored.sourceVersions, [original]);
   assert.equal(restored.leaseGeneration, lease.generation);
+  await assert.rejects(authority.execute(actor, settle), { code: 'expired' });
+});
 
-  // A measured explanation that never reached a reconciled dispatch is not a finished answer.
-  store.records.set(paths('measurements', [runId, 1]), { binding: { ...binding, stepIndex: 1 } });
-  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+test('Android text authority refuses to settle a run that stopped with an open step', async () => {
+  const store = memoryStore();
+  const { ownerId, workspaceId, sessionId: requesterSessionId } = scope;
+  const actor = { ownerId, workspaceId, requesterSessionId, requesterId: 'text-principal', generation: 1,
+    role, explicitRequest: true };
+  const paths = workspacePaths(ownerId, workspaceId);
+  store.records.set(paths('androidDeviceSessions', requesterSessionId), { requesterId: actor.requesterId, generation: 1, revoked: false });
+  const textPolicies = ['plan', 'explain'].map((task, index) => ({ attempts: 1, cloudAttempts: 1, countTokens: true,
+    androidQuestion: true, id: 'android-text-' + task, task, digest: String(index + 6).repeat(64), workflow: 'text_goal' }));
+  let now = 1_000;
+  const authority = createAuthority({ store, policies: textPolicies, clock: () => now });
+  const runId = 'open-text-run';
+  const textInputSha256 = createHash('sha256').update('Which synthetic note mentions the pier?').digest('hex');
+  const original = { sourceId: 'local-pier-note', contentRevision: 1, rowRevision: 1, contentDigest: 'b'.repeat(64),
+    tombstoneGeneration: 0, accessEpoch: 1 };
+  const opening = { operation: 'question_scope_ready', workspaceId, scopeId: runId, runId, scopeDigest: 'f'.repeat(64),
+    deadlineMs: 46_000, textInputSha256, sourceVersions: [original], policyIds: textPolicies.map(({ id }) => id) };
+  await authority.approveAndroidQuestionScope(actor, opening, () => true);
+  await authority.execute(actor, { operation: 'register_scope', workspaceId, scopeId: runId, scopeDigest: opening.scopeDigest,
+    sourceRevision: 1, sourceVersions: [original], cloudAi: true, sync: false, share: false, policyIds: opening.policyIds,
+    textInputSha256 });
+  const lease = await authority.execute(actor, { operation: 'acquire_lease', workspaceId, scopeId: runId, runId, goalId: runId,
+    requestKey: runId, workflow: 'text_goal', deadlineMs: opening.deadlineMs });
+  const current = await authority.execute(actor, { operation: 'snapshot', workspaceId, scopeId: runId, runId });
+  const settle = { operation: 'settle_question', workspaceId, scopeId: runId, runId, scopeDigest: opening.scopeDigest };
+  await assert.rejects(authority.execute(actor, settle), { code: 'step_not_ready' });
+  const binding = { workspaceId, scopeId: runId, runId, requestKey: runId, requesterId: actor.requesterId,
+    effectId: 'plan-measure', stepIndex: 0, leaseGeneration: lease.generation, epoch: current.epoch,
+    sourceRevision: current.sourceRevision, serverSequence: current.serverSequence, deadlineMs: opening.deadlineMs,
+    scopeDigest: opening.scopeDigest, policyDigest: textPolicies[0].digest, payloadSha256: '1'.repeat(64) };
+  await authority.execute(actor, { operation: 'claim_measurement', workspaceId, scopeId: runId, runId, idempotencyKey: 'plan-measure',
+    binding, policyId: textPolicies[0].id, effectSha256: 'b'.repeat(64), sourceVersions: [original], textInputSha256 });
+  // A measured step without a reconciled reservation keeps the run open.
+  await assert.rejects(authority.execute(actor, settle), { code: 'step_not_ready' });
+  const permit = await authority.execute(actor, { operation: 'reserve', workspaceId, scopeId: runId, runId,
+    idempotencyKey: 'plan-reserve', coreReservationId: 'plan-reservation', binding: { ...binding, effectId: 'plan-reservation' },
+    policyId: textPolicies[0].id, attempts: 1, cloudAttempts: 1, permitExpiresAtMs: 20_000, sourceVersions: [original],
+    textInputSha256 }).catch((error) => error);
+  // Reserving needs a confirmed measurement, so the open plan stays open; a stopped run never completes.
+  assert.equal(permit.code, 'measurement_required');
+  await assert.rejects(authority.execute(actor, settle), { code: 'step_not_ready' });
+  now = opening.deadlineMs;
+  await assert.rejects(authority.execute(actor, { ...settle }), { code: 'expired' });
+  await assert.rejects(authority.execute(actor, { operation: 'completed_question_snapshot', workspaceId, scopeId: runId, runId,
+    scopeDigest: opening.scopeDigest }), { code: 'authority_denied' });
 });

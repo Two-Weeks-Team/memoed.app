@@ -156,6 +156,10 @@ test('Android enrollment and signed requests use the registered Firebase app wit
     assert.equal(current.cloudAi, true);
     assert.equal(current.scopeDigest, textOpening.scopeDigest);
     assert.deepEqual(current.sourceVersions, [original]);
+    // A device can settle a run only once every step it opened is reconciled; this run opened none.
+    const settle = { operation: 'settle_question', workspaceId, scopeId: textRunId, runId: textRunId,
+      scopeDigest: textOpening.scopeDigest };
+    assert.deepEqual(await send(settle, { proof: await newProof(settle) }), { status: 409, error: 'step_not_ready' });
   } finally {
     await service?.close();
     await deleteApp(app);

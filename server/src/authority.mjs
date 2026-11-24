@@ -115,9 +115,11 @@ async function scopeSources(tx, key, scope) {
   }));
 }
 
-// An Android typed question reads originals kept only on the device. As a Windows question's local
-// source head does above, its approved grant records the exact versions the requester bound; a shared
-// record for the same source still wins, so an edited or deleted shared source stays stale.
+// An Android typed question reads originals kept only on the device. Its approved grant records the exact
+// versions the requester bound, and the server treats them as current unless a shared record for the same
+// source says otherwise. Unlike a Windows question's local source head, this is not independent evidence of
+// freshness: the server trusts the requester's grant, and the device rechecks each original before every
+// dispatch and before it shows or restores an answer.
 async function androidQuestionSources(tx, key, scope, shared) {
   if (scope.sourceVersions.length === 0) return shared;
   const grant = await tx.get(key('androidQuestionScopes', scope.scopeId));
@@ -332,9 +334,10 @@ async function runHasUnsettledEffects(tx, key, run) {
   return steps.some(Boolean);
 }
 
-// Core renders the explanation of a typed question that read its bound originals from those originals,
-// without another model step. Such an Android run is finished once every model step it measured or
-// reserved has a reconciled reservation and at least one did.
+// Every model step an Android typed run measured or reserved has a reconciled reservation, and at least
+// one did. This alone does not say whether the run is finished: a run that stopped before measuring its
+// explanation looks the same. Only the device's settle_question, sent after Core saved an answer that
+// needs no further model step, completes the run.
 async function settledTypedQuestion(tx, key, scope, run) {
   if (run.workflow !== 'text_goal' || scope.textInputSha256 === undefined || scope.sourceVersions.length === 0) return false;
   let reconciled = 0;
@@ -524,6 +527,7 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   }
   requirePttQuery(binding, run);
   requireAuthority(!measurement, 'idempotency_conflict');
+  requireAuthority(run.complete !== true, 'claim_closed');
   const records = await scopeSources(tx, key, scope);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -584,6 +588,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   }
 
   requirePttQuery(binding, run);
+  requireAuthority(run.complete !== true, 'claim_closed');
   const records = await scopeSources(tx, key, scope);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -1205,8 +1210,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
             if (completed) requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
               && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
-            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow)
-              && (run.complete === true || await settledTypedQuestion(tx, key, scope, run)), 'authority_denied');
+            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow) && run.complete === true, 'authority_denied');
             const records = await scopeSources(tx, key, scope);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
               records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions) || run?.pttQuery?.retired === true);
@@ -1220,6 +1224,21 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           }
           case 'register_ptt_query':
             return registerPttQuery(tx, key, scope, workspace, command, clock);
+          case 'settle_question': {
+            // Core rendered an Android typed answer without the remaining model step, from the originals it
+            // read or because it read none. The device says so after saving the answer; the run then opens no
+            // further step and its read-only completed snapshot becomes available.
+            requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
+              && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
+            const run = await loadRun(tx, key, scope, command.runId);
+            requireAuthority(run.workflow === 'text_goal', 'authority_denied');
+            await requireCurrentRun(tx, key, run);
+            liveScope(scope, readTime(clock));
+            if (run.complete === true) return { complete: true };
+            requireAuthority(await settledTypedQuestion(tx, key, scope, run), 'step_not_ready');
+            tx.set(key('runs', run.runId), { ...run, complete: true });
+            return { complete: true };
+          }
           case 'claim_measurement': {
             await requireQuestionGrant(tx, key, actor, scope, catalog, clock);
             const decision = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
