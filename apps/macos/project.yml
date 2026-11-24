@@ -1,0 +1,38 @@
+name: Memoed
+options:
+  deploymentTarget:
+    macOS: "26.0"
+  developmentLanguage: en
+packages:
+  MemoedStore:
+    path: ../../adapters/swift/store
+  MemoedFirebase:
+    path: ../../adapters/swift/sdk
+targets:
+  Memoed:
+    type: application
+    platform: macOS
+    sources:
+      - path: Memoed
+        excludes: [Info.plist, Memoed.entitlements]
+      - path: ../../adapters/swift/MemoedNative.swift
+      - path: ../../adapters/swift/MemoedRuntime.swift
+      - path: ../../adapters/swift/StoreRuntime.swift
+    dependencies:
+      - package: MemoedStore
+      - package: MemoedFirebase
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Memoed/Memoed.entitlements
+        INFOPLIST_FILE: Memoed/Info.plist
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: co.2weeks.memoedagent.mac
+        SWIFT_VERSION: "6.0"
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/../../adapters/swift"
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/../../target/m2-04/rust/debug/libmemoed_native.a"'
+schemes:
+  Memoed:
+    build:
+      targets:
+        Memoed: all
