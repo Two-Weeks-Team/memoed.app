@@ -885,12 +885,25 @@ internal class CaptureTabView(
                 (throughRevision == null || it.evidence.version.getLong("rowRevision") <= throughRevision)
         }
         savedQuestion = when {
-            pinnedRevision != null && (throughRevision == null || pinnedRevision <= throughRevision) && question.artifact != null ->
+            pinnedRevision != null && (throughRevision == null || pinnedRevision <= throughRevision) && question.status == "completed" ->
                 question.copy(status = "invalidated", artifact = null, localOriginals = emptyList())
             originals.size != question.localOriginals.size -> question.copy(localOriginals = originals)
             else -> return
         }
         renderSavedQuestion()
+    }
+
+    fun withholdScopedQuestion(): Questions.Result? {
+        val question = savedQuestion ?: return null
+        if (question.status != "completed" || question.sourceRevisions.isEmpty()) return null
+        val hidden = question.copy(artifact = null, localOriginals = emptyList())
+        savedQuestion = hidden
+        renderSavedQuestion()
+        return hidden
+    }
+
+    fun showRevalidatedQuestion(hidden: Questions.Result, result: Questions.Result?) {
+        if (savedQuestion === hidden && result?.id == hidden.id) showSavedQuestion(result)
     }
 
     fun showSavedQuestion(result: Questions.Result?, clearInput: Boolean = false) {

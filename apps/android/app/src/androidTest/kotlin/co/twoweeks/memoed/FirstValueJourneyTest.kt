@@ -1180,6 +1180,10 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
             publishedMutation = "withdraw")
 
+    fun testTypedDevicePlanWithholdsAnswerWhenOriginalIsMissing() =
+        typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
+            publishedMutation = "missing")
+
     fun testTypedDevicePlanInvalidatesWhenFinalSaveRejectsStaleSources() =
         typedDevicePlan(null, 0, 1, "invalidated", tool = "read_saved_source", correctAtFinalSave = true)
 
@@ -1490,6 +1494,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             assertEquals(original.version.getLong("rowRevision"), JSONObject(record.version).getLong("rowRevision"))
             assertTrue(services.openOriginalText(record).encodeToByteArray().contentEquals(body.encodeToByteArray()))
 
+            val originalBlob = if (mutation == "missing") {
+                checkNotNull(File(context.filesDir, "MemoedStore/Media").listFiles { file ->
+                    file.isFile && file.extension == "blob"
+                }).single()
+            } else null
             val otherBody = "Unrelated synthetic record"
             val other = services.saveNote(otherBody)
             services.correct(services.search(otherBody).cards.single(), "Unrelated correction")
@@ -1505,9 +1514,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     invalidateOriginalSource(original.sourceId, revision - 1)
                     assertSame(status, findViewById<TextView>(R.id.question_status))
                     assertNotNull(findViewById<View>(R.id.question_open_original))
+                    val hidden = checkNotNull(withholdScopedQuestion())
+                    assertNull(findViewById<View>(R.id.question_open_original))
+                    showRevalidatedQuestion(hidden, restored)
+                    assertNotNull(findViewById<View>(R.id.question_open_original))
                 }
             }
 
+            if (originalBlob != null) {
+                checkMissingQuestionOriginal(context, services, view, original, originalBlob)
+                return
+            }
             if (mutation == "correct") {
                 services.correct(original, "합성 원본 정정")
                 assertEquals(revision + 1, JSONObject(checkNotNull(services.currentRecord(original.sourceId)).version)
@@ -1516,10 +1533,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 withdrawPublishedOriginal(context, original.sourceId)
                 assertNull(services.currentRecord(original.sourceId))
             }
+            val hidden = if (mutation == "withdraw") {
+                lateinit var withheldView: Questions.Result
+                instrumentation.runOnMainSync { withheldView = checkNotNull(view.withholdScopedQuestion()) }
+                withheldView
+            } else null
+            val revalidated = if (hidden != null) services.questions.restore() else null
             instrumentation.runOnMainSync {
                 view.apply {
                     if (mutation == "correct") invalidateQuestionOriginal(original.sourceId, revision)
-                    else invalidateOriginalSource(original.sourceId, null)
+                    else showRevalidatedQuestion(checkNotNull(hidden), revalidated)
                     assertNull(findViewById<View>(R.id.question_open_original))
                     assertNull(findViewById<View>(R.id.question_local_results))
                     assertEquals(context.getString(R.string.question_text_saved),
@@ -1536,6 +1559,27 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
         Log.i("MemoedTypedPlan", "restoredCompleted=true citations=1 originalBytesMatch=true unaffectedAnswerRetained=true " +
             "publishedMutation=$mutation visibleBeforeRefusal=true visibleAfterRefusal=false citationWithheld=true restoreWithheld=true")
+    }
+
+    private suspend fun checkMissingQuestionOriginal(context: Context, services: AppServices, view: CaptureTabView,
+        original: AppServices.Evidence, blob: File) {
+        val heldBlob = File(blob.parentFile, "${blob.name}.held")
+        check(blob.renameTo(heldBlob))
+        try {
+            val failure = runCatching { services.openOriginalText(original) }.exceptionOrNull() as? StoreException
+            assertEquals("ORIGINAL_INTEGRITY_FAILED", failure?.code)
+            val revalidated = checkNotNull(services.questions.restore())
+            assertNull(revalidated.artifact)
+            instrumentation.runOnMainSync {
+                view.invalidateOriginalSource(original.sourceId, original.version.getLong("rowRevision"))
+                assertNull(view.findViewById<View>(R.id.question_open_original))
+                assertEquals(context.getString(R.string.question_text_saved),
+                    view.findViewById<TextView>(R.id.question_status).text.toString())
+            }
+            Log.i("MemoedTypedPlan", "missingOriginalVerification=refused artifactWithheld=true")
+        } finally {
+            check(heldBlob.renameTo(blob))
+        }
     }
 
     private fun questionLifecycleView(context: Context) = CaptureTabView(context, MemoedPalette(context),

@@ -589,6 +589,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
         when (result.getString("status")) {
             "stale" -> throw StoreException("STALE_ORIGINAL")
             "denied", "other_device" -> throw StoreException("ORIGINAL_UNAVAILABLE")
+            "missing", "unverified_anchor" -> throw StoreException("ORIGINAL_INTEGRITY_FAILED")
             "local" -> Unit
             else -> error("ORIGINAL_NOT_LOCAL")
         }

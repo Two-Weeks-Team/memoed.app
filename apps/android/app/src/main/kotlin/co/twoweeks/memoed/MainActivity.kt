@@ -648,15 +648,16 @@ class MainActivity : Activity() {
         if (failure is CancellationException) throw failure
         if (!feedRequests.isCurrent(epoch)) return null
         val code = (failure as? StoreException)?.code
-        when (code) {
-            "ORIGINAL_UNAVAILABLE", "STALE_ORIGINAL", "STALE_WORK_GENERATION" -> Unit
+        val throughRevision = when (code) {
+            "STALE_ORIGINAL", "ORIGINAL_INTEGRITY_FAILED" -> revision
+            "ORIGINAL_UNAVAILABLE", "STALE_WORK_GENERATION" -> null
             else -> return epoch
         }
         val refreshedEpoch = feedRequests.invalidateIfCurrent(epoch) ?: return null
         FeedMediaCache.invalidateAll()
         cachedFeedRecords = cachedFeedRecords.filterNot { it.id == sourceId }
         memoryFeed.removeSource(sourceId)
-        captureTab.invalidateOriginalSource(sourceId, revision.takeIf { code == "STALE_ORIGINAL" })
+        captureTab.invalidateOriginalSource(sourceId, throughRevision)
         if (originalOpen && originalDetailView.currentRecordId == sourceId) {
             closeOriginalDetail(restoreFocus = false)
         }
@@ -1406,8 +1407,23 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        revalidateSavedQuestion()
         reloadRefusedFeedIfActive()
         maybeResumePendingMicAction()
+    }
+
+    private fun revalidateSavedQuestion() {
+        val hidden = captureTab.withholdScopedQuestion() ?: return
+        screenScope.launch {
+            val result = try {
+                memoed.useStore { questions.restore() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (foreground) captureTab.showRevalidatedQuestion(hidden, result)
+        }
     }
 
     private fun maybeResumePendingMicAction() {
