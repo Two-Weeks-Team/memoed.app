@@ -702,6 +702,7 @@ class MainActivity : Activity() {
             cachedFeedRecords = if (page.restarted) page.records else cachedFeedRecords + page.records
             if (page.restarted) {
                 val latest = runCatching { memoed.useStore { latestRecord() } }.getOrNull()
+                if (!feedRequests.isCurrent(epoch)) return@perform
                 captureTab.showLatest(latest)
             }
             memoryFeed.show(page.records, page.next != null, append = !page.restarted)
