@@ -10,6 +10,8 @@ import java.security.KeyStore
 import java.util.Base64
 
 internal object AndroidVoiceProvisioning {
+    // Keeps its name for existing installs; the file holds schemaVersion 1 (voice) or 2 (voice and text).
+    // Limit: replacing a version 1 file with version 2 changes the registration digest, so saved voice Cloud AI answers stop restoring.
     const val REGISTRATION_FILE = "memoed-voice-registration-v1.json"
     private val id = Regex("[A-Za-z0-9._:-]{1,128}")
     private val tasks = setOf("ptt_asr", "plan", "explain")
