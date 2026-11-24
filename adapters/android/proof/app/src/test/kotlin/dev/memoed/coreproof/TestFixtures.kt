@@ -38,5 +38,18 @@ object TestFixtures {
         edit(c)
         return c
     }
+    /** Binds one saved original the plan may read. The record has no content, as a metadata-only read returns. */
+    fun withSavedOriginal(c: MutableMap<String, Any?>) {
+        @Suppress("UNCHECKED_CAST")
+        val spec = (c["fixture"] as MutableMap<String, Any?>)["spec"] as MutableMap<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val scope = spec["scope"] as MutableMap<String, Any?>
+        scope["sources"] = listOf(linkedMapOf("originalId" to "synthetic-beach-note", "revision" to 1L))
+        scope["sourceVersions"] = listOf(linkedMapOf("sourceId" to "synthetic-beach-note", "contentRevision" to 1L,
+            "rowRevision" to 1L, "contentDigest" to "a".repeat(64), "tombstoneGeneration" to 0L))
+        spec["records"] = listOf(linkedMapOf(
+            "original" to linkedMapOf("id" to "synthetic-beach-note", "kind" to "note", "capturedAt" to "2026-11-01"),
+            "revision" to 1L, "deleted" to false))
+    }
     fun bytes(c: Map<String, Any?>) = StrictJson.write(c).toByteArray(Charsets.UTF_8)
 }

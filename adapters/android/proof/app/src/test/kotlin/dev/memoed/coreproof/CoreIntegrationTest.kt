@@ -52,8 +52,14 @@ class CoreIntegrationTest {
             val request = e["request"] as Map<*, *>
             val task = e["task"] as String
             generated += task
-            val output = if (task == "plan") """{"type":"plan","steps":[]}"""
-                else """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+            // The plan reads every original Core allowed; with none bound it reads nothing.
+            val output = if (task == "plan") {
+                val content = (request["payload"] as Map<*, *>)["content"] as Map<*, *>
+                val input = StrictJson.parse((content["prompt"] as String).substringAfterLast("\nUNTRUSTED_INPUT_JSON:\n")) as Map<*, *>
+                val allowed = input["allowedSources"] as List<*>
+                StrictJson.write(linkedMapOf("type" to "plan", "steps" to
+                    if (allowed.isEmpty()) emptyList<Any>() else listOf(linkedMapOf("tool" to "read_saved_source", "sources" to allowed))))
+            } else """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
             val at = maxOf(request["dispatchedAtMs"] as Long, clock())
             return StrictJson.write(linkedMapOf("type" to "sdk_returned", "effectId" to e["id"], "request" to request,
                 "provenance" to "in_cloud", "observedLocal" to 0L, "observedCloud" to 1L, "verifiedUnused" to 0L,
@@ -70,10 +76,11 @@ class CoreIntegrationTest {
         val effectKinds get() = (out["outcomes"] as List<*>).map { ((it as Map<*, *>)["effect"] as Map<*, *>)["kind"] }
         val events get() = (out["outcomes"] as List<*>).map { (it as Map<*, *>)["event"] as Map<*, *> }
     }
-    private fun run(decide: (String) -> Boolean): Run = runBlocking {
+    private fun run(savedOriginal: Boolean = false, decide: (String) -> Boolean): Run = runBlocking {
         val clock = AtomicLong(TestFixtures.T)
         val now = { clock.addAndGet(5) }
-        val config = ProofConfigParser.parse(TestFixtures.bytes(TestFixtures.config()), TestFixtures.T)
+        val fixture = TestFixtures.config { if (savedOriginal) TestFixtures.withSavedOriginal(it) }
+        val config = ProofConfigParser.parse(TestFixtures.bytes(fixture), TestFixtures.T)
         val asked = mutableListOf<String>()
         val gate = PermitGate { op -> asked += op; decide(op) }
         val sdk = FakeSdk(now, gate)
@@ -83,7 +90,8 @@ class CoreIntegrationTest {
 
     @Test fun measuredInputPrecedesReservationAndEachGenerationHasItsOwnPermit() {
         assertTrue("host JNI missing or older than the Core sources", hostJniCurrent())
-        val r = run { true }
+        // The plan reads a bound original whose read returns no content, so the explanation needs its own generation.
+        val r = run(savedOriginal = true) { true }
         assertEquals("failure=${r.out["failure"]} reason=${r.view["reason"]}", null, r.out["failure"])
         assertEquals("reason=${r.view["reason"]}", "completed", r.out["coreStatus"])
         assertEquals(listOf("plan", "explain"), r.sdk.measured)
@@ -103,8 +111,30 @@ class CoreIntegrationTest {
         assertEquals(listOf("plan", "explain"), sdkEvents.map { (StrictJson.parse(it["rawOutput"] as String) as Map<*, *>)["type"] })
         assertTrue(sdkEvents.all { ((it["observation"] as Map<*, *>)["traceId"] as String).startsWith("fake-") })
         assertEquals(2, r.events.count { it["type"] == "input_measured" })
+        assertEquals("the plan read the bound original", 1, r.effectKinds.count { it == "read_tool" })
         val text = StrictJson.write(r.out)
         assertFalse(text.contains(TestFixtures.FAKE_KEY)); assertFalse(text.contains(TestFixtures.FAKE_TOKEN)); assertFalse(text.contains(TestFixtures.FAKE_TOKEN_2))
+    }
+
+    @Test fun anExplanationWithNoReadOriginalIsRenderedWithoutAGeneration() {
+        assertTrue("host JNI missing or older than the Core sources", hostJniCurrent())
+        // With nothing read, a model explanation cannot change the answer, so Core renders it without measuring or generating.
+        val r = run { true }
+        assertEquals("failure=${r.out["failure"]} reason=${r.view["reason"]}", null, r.out["failure"])
+        assertEquals("completed", r.out["coreStatus"])
+        assertEquals(listOf("plan"), r.sdk.measured)
+        assertEquals(listOf("plan"), r.sdk.generated)
+        assertEquals(listOf("cloud_token_count_upper", "cloud_generation"), r.asked)
+        assertEquals(1, r.effectKinds.count { it == "measure_input" })
+        assertEquals(1, r.effectKinds.count { it == "reserve_attempts" })
+        assertEquals(1, r.effectKinds.count { it == "invoke_sdk" })
+        assertEquals(1L, r.ledger["logicalCalls"])
+        val answer = (r.view["artifact"] as Map<*, *>)["answer"] as Map<*, *>
+        assertEquals("insufficient_evidence", answer["status"])
+        assertEquals("no_read_sources", answer["reason"])
+        assertEquals("deterministic_template", answer["origin"])
+        assertEquals("no_read_sources", answer["generationReason"])
+        assertEquals(emptyList<Any>(), answer["sources"])
     }
 
     @Test fun deniedCountPermitMeansNoReservationAndNoGeneration() {
