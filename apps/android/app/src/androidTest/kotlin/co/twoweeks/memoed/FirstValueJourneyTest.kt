@@ -1175,6 +1175,47 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testDefaultVoiceReadsBoundRegistrationWithoutCreatingAnAccount() = runBlocking {
+        withStoreFixture { context ->
+            val raw = """{
+              "schemaVersion":1,"authorityOrigin":"https://fixture.invalid",
+              "firebaseAppId":"1:123456:android:deadbeef",
+              "ownerId":"fixture-owner","workspaceId":"fixture-workspace",
+              "requesterId":"fixture-requester","sessionId":"fixture-session",
+              "policies":{
+                "ptt_asr":{"id":"asr-policy","digest":"${"1".repeat(64)}"},
+                "plan":{"id":"plan-policy","digest":"${"2".repeat(64)}"},
+                "explain":{"id":"explain-policy","digest":"${"3".repeat(64)}"}
+              }
+            }""".trimIndent()
+            val file = java.io.File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            checkNotNull(file.parentFile).mkdirs()
+            file.writeText(raw.replace("https://fixture.invalid", "http://fixture.invalid"))
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            file.writeText(raw.replace("\"schemaVersion\":1", "\"schemaVersion\":1,\"idToken\":\"synthetic\""))
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            file.writeText(raw)
+            val read = checkNotNull(AndroidVoiceProvisioning.readRegistration(context))
+            assertEquals("fixture-owner", read.ownerId)
+            assertEquals("memoed.voice.requester.fixture-session", read.keyAlias)
+            assertEquals(setOf("ptt_asr", "plan", "explain"), read.policies.keys)
+            assertNull(FirebaseVoiceSession.open(read.firebaseAppId, read.ownerId))
+
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val wav = recordingWavHeader(3_200) + ByteArray(3_200)
+                val protected = app.submitRecordedVoice(wav, "en")
+                assertEquals("deferred", protected.status)
+                assertNull(protected.artifact)
+                assertTrue(wav.contentEquals(app.useStore { questions.openVoiceAudio(protected) }))
+            } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
     fun testSignedVoiceTransportBindsTheCurrentChallengeAndExactBody() = runBlocking {
         val key = java.security.KeyPairGenerator.getInstance("EC").apply {
             initialize(java.security.spec.ECGenParameterSpec("secp256r1"))

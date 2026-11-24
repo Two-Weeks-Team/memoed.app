@@ -103,9 +103,14 @@ dependencies {
     constraints {
         implementation("androidx.annotation:annotation:1.8.1")
         implementation("androidx.collection:collection:1.1.0")
+        implementation("androidx.credentials:credentials:1.6.0")
+        implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     }
     implementation("co.twoweeks.memoed:protected-store:1.0.0")
     implementation("co.twoweeks.memoed:firebase-port:1.0.0")
+    implementation("com.google.firebase:firebase-auth:25.0.0")
+    implementation("com.google.firebase:firebase-appcheck:20.1.0")
+    implementation("com.google.firebase:firebase-appcheck-playintegrity:20.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
 }

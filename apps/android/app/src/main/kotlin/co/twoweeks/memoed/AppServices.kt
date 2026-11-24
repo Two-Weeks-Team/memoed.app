@@ -42,6 +42,7 @@ open class MemoedApplication internal constructor(
     private val storeAccess = Mutex()
     private val localWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val voiceQuestions = AtomicReference<AndroidVoiceQuestions?>()
+    private val provisionedVoiceQuestions by lazy { AndroidVoiceProvisioning.connection(this, ::validatedNetwork) }
     internal val cameraOutputs = CameraOutputs(this)
     private var services: AppServices? = null
 
@@ -122,7 +123,7 @@ open class MemoedApplication internal constructor(
                     questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(
                         online = { voiceQuestions.get()?.online?.invoke() ?: validatedNetwork() },
                         localText = ::firebaseTextDevice,
-                        routeFor = { request -> voiceQuestions.get()?.route(request) },
+                        routeFor = { request -> (voiceQuestions.get() ?: provisionedVoiceQuestions).route(request) },
                     )).also { opened ->
                     try {
                         opened.recoverCaptures()

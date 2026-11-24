@@ -108,14 +108,17 @@ internal class AndroidVoiceAuthority(
     companion object {
         const val CONTROL_PATH = "/v0/authority"
         const val VERIFICATION_PATH = "/v0/android-question-verification"
-        private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease")
-        private val CONTROL_OPERATIONS = EXPLICIT_OPERATIONS + setOf("snapshot", "register_ptt_query",
+        private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready")
+        private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "register_ptt_query",
             "claim_measurement", "reserve", "claim_dispatch", "release")
-        private val VERIFY_OPERATIONS = setOf("question_verify_measurement", "question_verify_invocation")
+        private val VERIFY_OPERATIONS = setOf("question_scope_ready", "question_verify_measurement", "question_verify_invocation")
+
+        fun isHttpsOrigin(origin: URI): Boolean =
+            origin.scheme == "https" && origin.host != null && origin.rawUserInfo == null &&
+                origin.rawQuery == null && origin.rawFragment == null && origin.rawPath.orEmpty() in setOf("", "/")
 
         fun https(origin: URI): suspend (String, String, Credentials, String?) -> String {
-            require(origin.scheme == "https" && origin.host != null && origin.rawUserInfo == null &&
-                origin.rawQuery == null && origin.rawFragment == null && origin.rawPath.orEmpty() in setOf("", "/"))
+            require(isHttpsOrigin(origin))
             return { path, body, credentials, proof ->
                 runInterruptible(Dispatchers.IO) {
                     require(path == CONTROL_PATH || path == VERIFICATION_PATH)
