@@ -1191,6 +1191,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             fun sha(input: String) = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray()).toHexString()
             val transcript = "Find my saved beach references."
             val owner = "synthetic-ptt-owner"
+            val pcm = ByteArray(3_200)
+            val audio = recordingWavHeader(pcm.size) + pcm
+            val expectedAudioDigest = MessageDigest.getInstance("SHA-256").digest(audio).toHexString()
             val calls = mutableListOf<String>()
             var registered = false
             var serverSequence = 1L
@@ -1204,30 +1207,65 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     }
                 }
             }) { request ->
+                val manifest = JSONObject(checkNotNull(request.pttAudio))
+                assertEquals(request.runId, manifest.getString("contextRef"))
+                assertEquals(100L, manifest.getLong("acquisitionEndMs"))
+                assertEquals(0, manifest.getJSONArray("frames").length())
+                val segment = manifest.getJSONArray("audioSegments").getJSONObject(0)
+                assertEquals(expectedAudioDigest, segment.getString("sha256"))
+                assertEquals(audio.size, segment.getInt("serializedBytes"))
+                assertEquals("audio/wav", segment.getString("mimeType"))
                 val scope = JSONObject("""{"digest":"${request.scopeDigest}","epoch":1,"sourceRevision":1,
                     "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
                 val workspace = "ptt-workspace-fixture"
-                val scopeId = "ptt-scope-fixture"
+                val scopeId = request.runId
+                val policyIds = listOf("android-asr", "android-plan", "android-explain")
+                var gatesChecked = 0
+                var openedSteps = 0
+                fun snapshot(leaseGeneration: Int) = JSONObject(scope.toString()).apply {
+                    remove("sources")
+                    put("scopeDigest", remove("digest"))
+                    put("ownerId", owner).put("leaseGeneration", leaseGeneration).put("deleted", false)
+                    put("observedAtMs", System.currentTimeMillis()).put("serverSequence", serverSequence)
+                }
                 val authority = M103QuestionAuthority { path, body ->
                     check(path == "/v0/authority")
                     val command = JSONObject(body)
-                    check(command.getString("runId") == request.runId &&
-                        command.getString("workspaceId") == workspace && command.getString("scopeId") == scopeId)
+                    check(command.getString("workspaceId") == workspace && command.getString("scopeId") == scopeId)
                     val commandKeys = setOf("operation", "workspaceId", "scopeId", "runId")
                     val result = when (command.getString("operation")) {
+                        "register_scope" -> {
+                            check(++openedSteps == 1 && gatesChecked >= openedSteps)
+                            check(command.keys().asSequence().toSet() == (commandKeys - "runId") + setOf(
+                                "scopeDigest", "sourceRevision", "sourceVersions", "cloudAi", "sync", "share", "pttAudio", "policyIds"))
+                            check(command.getString("scopeDigest") == request.scopeDigest &&
+                                command.getLong("sourceRevision") == 1L && command.getJSONArray("sourceVersions").length() == 0 &&
+                                command.getBoolean("cloudAi") && !command.getBoolean("sync") && !command.getBoolean("share") &&
+                                canonical(command.getJSONObject("pttAudio")) == canonical(manifest) &&
+                                command.getJSONArray("policyIds").toString() == JSONArray(policyIds).toString())
+                            snapshot(0)
+                        }
+                        "acquire_lease" -> {
+                            check(++openedSteps == 2 && gatesChecked >= openedSteps)
+                            check(command.keys().asSequence().toSet() == commandKeys + setOf(
+                                "requestKey", "goalId", "workflow", "deadlineMs"))
+                            check(command.getString("runId") == request.runId &&
+                                command.getString("requestKey") == request.runId && command.getString("goalId") == request.runId &&
+                                command.getString("workflow") == "ptt_goal" && command.getLong("deadlineMs") == request.deadlineMs)
+                            JSONObject().put("runId", request.runId).put("generation", 3)
+                                .put("deadlineMs", request.deadlineMs).put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
                         "snapshot" -> {
-                            check(command.keys().asSequence().toSet() == commandKeys)
-                            JSONObject(scope.toString()).apply {
-                                remove("sources")
-                                put("scopeDigest", remove("digest"))
-                                put("ownerId", owner).put("leaseGeneration", 3).put("deleted", false)
-                                put("observedAtMs", System.currentTimeMillis()).put("serverSequence", serverSequence)
+                            check(command.keys().asSequence().toSet() == commandKeys && command.getString("runId") == request.runId)
+                            if (openedSteps == 2) {
+                                check(++openedSteps == 3 && gatesChecked >= openedSteps)
                             }
+                            snapshot(3)
                         }
                         "register_ptt_query" -> {
                             check(command.keys().asSequence().toSet() == commandKeys + setOf(
                                 "leaseGeneration", "serverSequence", "priorQueryDigest", "queryDigest"))
-                            check(command.getLong("leaseGeneration") == 3L &&
+                            check(command.getString("runId") == request.runId && command.getLong("leaseGeneration") == 3L &&
                                 command.getLong("serverSequence") == serverSequence && command.isNull("priorQueryDigest"))
                             check(command.getString("queryDigest") == sha(transcript))
                             if (serverSequence == 1L) {
@@ -1262,22 +1300,24 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }.toString()
                     }
                 }
-                val lease = ProtectedStore.QuestionAuthority(owner, 3, request.deadlineMs - 1_000,
-                    request.deadlineMs, request.scopeDigest)
-                Questions.Route(scope, syntheticQuestionConfiguration(), host,
-                    admitCloud = {}, cloudAuthority = lease) { effect, resolveMedia, authorize ->
+                val voiceRun = authority.openVoiceRun(workspace, owner, request, policyIds) { gatesChecked++ }
+                assertEquals(3, openedSteps)
+                assertEquals(4, gatesChecked)
+                Questions.Route(voiceRun.scope, syntheticQuestionConfiguration(), host,
+                    admitCloud = {}, cloudAuthority = voiceRun.lease) { effect, resolveMedia, authorize ->
                     authorize()
                     val command = JSONObject(effect)
                     val req = command.getJSONObject("request")
                     val event = JSONObject().put("effectId", command.getString("id"))
                     val task = req.getString("task")
                     val profile = req.getJSONObject("modelProfile")
-                    val manifest = req.optJSONObject("media")
+                    val sdkManifest = req.optJSONObject("media")
                     val now = System.currentTimeMillis()
-                    if (manifest != null) {
+                    if (sdkManifest != null) {
                         check(task == "ptt_asr")
-                        val handle = manifest.getJSONArray("audioSegments").getJSONObject(0)
-                        check(resolveMedia(handle.toString()).size > 44)
+                        check(canonical(sdkManifest) == canonical(manifest))
+                        val handle = sdkManifest.getJSONArray("audioSegments").getJSONObject(0)
+                        check(resolveMedia(handle.toString()).contentEquals(audio))
                     }
                     if (task != "ptt_asr") check(registered)
                     val kind = command.getString("kind")
@@ -1285,7 +1325,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     if (kind == "measure_input") {
                         val measurement = JSONObject().put("method", "firebase_cloud_count_tokens")
                             .put("payloadSha256", req.getJSONObject("payload").getString("sha256"))
-                            .put("mediaSha256", manifest?.let { sha(canonical(it)) } ?: JSONObject.NULL)
+                            .put("mediaSha256", sdkManifest?.let { sha(canonical(it)) } ?: JSONObject.NULL)
                             .put("sdkVersion", req.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
                             .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 20)
                             .put("startedAtMs", now).put("finishedAtMs", now).put("completeEnvelope", true)
@@ -1310,8 +1350,6 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 }
             }
             try {
-                val pcm = ByteArray(3_200)
-                val audio = recordingWavHeader(pcm.size) + pcm
                 val result = app.useStore {
                     setPurposeConsent("cloudAi", true)
                     questions.voice(audio, "en")

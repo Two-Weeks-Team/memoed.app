@@ -1,13 +1,62 @@
 package co.twoweeks.memoed
 
+import co.twoweeks.memoed.store.ProtectedStore
 import example.memoed.MemoedAuthorityException
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal class M103QuestionAuthority(
     private val post: suspend (path: String, body: String) -> String,
 ) {
+    data class VoiceRun(val scope: JSONObject, val lease: ProtectedStore.QuestionAuthority)
+
+    suspend fun openVoiceRun(
+        workspaceId: String,
+        ownerId: String,
+        question: Questions.RouteRequest,
+        policyIds: List<String>,
+        requireCurrentConsent: suspend () -> Unit,
+    ): VoiceRun {
+        val manifest = JSONObject(requireNotNull(question.pttAudio))
+        require(policyIds.size == 3 && policyIds.toSet().size == 3)
+        val runId = question.runId
+        requireCurrentConsent()
+        val registered = submit(command("register_scope", workspaceId, runId)
+            .put("scopeDigest", question.scopeDigest)
+            .put("sourceRevision", 1)
+            .put("sourceVersions", JSONArray())
+            .put("cloudAi", true).put("sync", false).put("share", false)
+            .put("policyIds", JSONArray(policyIds))
+            .put("pttAudio", manifest))
+        requireVoiceScope(registered, ownerId, question, 0)
+
+        requireCurrentConsent()
+        val granted = submit(command("acquire_lease", workspaceId, runId, runId)
+            .put("workflow", "ptt_goal")
+            .put("requestKey", runId)
+            .put("goalId", runId)
+            .put("deadlineMs", question.deadlineMs))
+        check(granted.getString("runId") == runId && granted.getLong("deadlineMs") == question.deadlineMs)
+        val lease = ProtectedStore.QuestionAuthority(ownerId, granted.getLong("generation"),
+            granted.getLong("expiresAtMs"), question.deadlineMs, question.scopeDigest)
+
+        requireCurrentConsent()
+        val current = submit(command("snapshot", workspaceId, runId, runId))
+        requireCurrentConsent()
+        requireVoiceScope(current, ownerId, question, lease.leaseGeneration)
+        check(System.currentTimeMillis() < lease.leaseExpiresAtMs &&
+            current.getLong("epoch") == registered.getLong("epoch") &&
+            current.getLong("serverSequence") >= registered.getLong("serverSequence"))
+        return VoiceRun(JSONObject().put("digest", question.scopeDigest)
+            .put("epoch", current.getLong("epoch"))
+            .put("sourceRevision", current.getLong("sourceRevision"))
+            .put("serverSequence", current.getLong("serverSequence"))
+            .put("cloudAi", true).put("sync", false).put("share", false)
+            .put("sources", JSONArray()).put("sourceVersions", JSONArray()), lease)
+    }
+
     suspend fun snapshot(workspaceId: String, scopeId: String, question: Questions.RouteRequest): String =
-        submit(command("snapshot", workspaceId, scopeId, question.runId))
+        submit(command("snapshot", workspaceId, scopeId, question.runId)).toString()
 
     suspend fun registerPttQuery(workspaceId: String, scopeId: String, question: Questions.RouteRequest, change: String): String {
         val registration = JSONObject(change)
@@ -16,18 +65,28 @@ internal class M103QuestionAuthority(
             .put("leaseGeneration", registration.getLong("leaseGeneration"))
             .put("serverSequence", registration.getLong("serverSequence"))
             .put("priorQueryDigest", registration.get("priorQueryDigest"))
-            .put("queryDigest", registration.getString("queryDigest")))
+            .put("queryDigest", registration.getString("queryDigest"))).toString()
     }
 
-    private fun command(operation: String, workspaceId: String, scopeId: String, runId: String) = JSONObject()
+    private fun requireVoiceScope(scope: JSONObject, ownerId: String, question: Questions.RouteRequest, lease: Long) {
+        val now = System.currentTimeMillis()
+        check(scope.getString("ownerId") == ownerId && scope.getString("scopeDigest") == question.scopeDigest &&
+            scope.getBoolean("cloudAi") && !scope.getBoolean("deleted") && !scope.getBoolean("sync") &&
+            !scope.getBoolean("share") && scope.getLong("leaseGeneration") == lease &&
+            scope.getLong("epoch") > 0 && scope.getLong("sourceRevision") == 1L &&
+            scope.getLong("serverSequence") > 0 && scope.getLong("observedAtMs") in (now - 30_000)..now &&
+            scope.getJSONArray("sourceVersions").length() == 0) { "QUESTION_SCOPE_DENIED" }
+    }
+
+    private fun command(operation: String, workspaceId: String, scopeId: String, runId: String? = null) = JSONObject()
         .put("operation", operation)
         .put("workspaceId", workspaceId)
         .put("scopeId", scopeId)
         .put("runId", runId)
 
-    private suspend fun submit(body: JSONObject): String {
+    private suspend fun submit(body: JSONObject): JSONObject {
         val envelope = JSONObject(post("/v0/authority", body.toString()))
         if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
-        return envelope.getJSONObject("result").toString()
+        return envelope.getJSONObject("result")
     }
 }

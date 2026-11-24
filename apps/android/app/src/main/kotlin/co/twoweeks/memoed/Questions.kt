@@ -29,7 +29,12 @@ internal class Questions(
     private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
-    data class RouteRequest(val scopeDigest: String, val runId: String, val deadlineMs: Long)
+    data class RouteRequest(
+        val scopeDigest: String,
+        val runId: String,
+        val deadlineMs: Long,
+        val pttAudio: String?,
+    )
 
     // The server binds the original run deadline. The SDK effect can expire earlier with the lease.
     data class CloudAdmission(val effect: String, val runDeadlineMs: Long)
@@ -118,7 +123,14 @@ internal class Questions(
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
-        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000)
+        val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
+        val pttAudio = durationMs?.let { duration ->
+            json("contextRef" to id, "clockDomain" to "android-question-samples",
+                "acquisitionStartMs" to 0, "acquisitionEndMs" to duration, "frames" to JSONArray(),
+                "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
+                    "startMs" to 0, "endMs" to duration, "serializedBytes" to size))).toString()
+        }
+        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000, pttAudio)
         val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, request, text != null)
         } else null
@@ -143,14 +155,7 @@ internal class Questions(
             "deadlineMs" to (cloudAuthority?.deadlineMs ?: now + 45_000),
             "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray(scoped.orEmpty().map { it.metadata }))
         if (text != null) spec.put("inputText", text)
-        val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
-        if (audio != null) {
-            val duration = checkNotNull(durationMs)
-            spec.put("media", json("contextRef" to id, "clockDomain" to "android-question-samples",
-                "acquisitionStartMs" to 0, "acquisitionEndMs" to duration, "frames" to JSONArray(),
-                "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
-                    "startMs" to 0, "endMs" to duration, "serializedBytes" to size))))
-        }
+        if (pttAudio != null) spec.put("media", JSONObject(pttAudio))
         val journal = store.questionJournal(id, generation, cloudAuthority)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
             wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
