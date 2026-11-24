@@ -273,7 +273,11 @@ impl RunState {
             }
             out.push((
                 id.clone(),
-                if records.is_empty() {
+                if t.request.typed_plan_v1 && records.is_empty() {
+                    &["sdk_typed_plan_returned_v1", "sdk_failed"]
+                } else if t.request.typed_plan_v1 {
+                    &["sdk_typed_plan_returned_v1"]
+                } else if records.is_empty() {
                     &["sdk_returned", "sdk_completed", "sdk_failed"]
                 } else {
                     &["sdk_returned", "sdk_completed"]

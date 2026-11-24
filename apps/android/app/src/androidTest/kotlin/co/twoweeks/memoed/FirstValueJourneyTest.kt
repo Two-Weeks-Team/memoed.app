@@ -15,6 +15,9 @@ import android.widget.EditText
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
 import dev.memoed.core.MemoedFirebaseSdkPort
+import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanInput
+import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanResult
+import dev.memoed.core.inferenceReceipt
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
 import example.memoed.MemoedExecutionContext
@@ -1154,6 +1157,183 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertEquals(provenance, traces.getJSONObject(index).getString("provenance"))
                     }
                 }
+            }
+        }
+    }
+
+    fun testTypedDevicePlanValidPublishes() = typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed")
+
+    fun testTypedDevicePlanWrongShapeFails() = typedDevicePlan("""{"type":"plan","steps":{}}""", 0, 1, "failed")
+
+    fun testTypedDevicePlanOutOfScopeSourceFails() = typedDevicePlan(
+        """{"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"unknown-source","revision":1}]}]}""",
+        0, 1, "failed",
+    )
+
+    fun testTypedDevicePlanNonStopFails() = typedDevicePlan("""{"type":"plan","steps":[]}""", 1, 1, "failed")
+
+    fun testTypedDevicePlanMissingFinishFails() = typedDevicePlan("""{"type":"plan","steps":[]}""", null, 1, "failed")
+
+    fun testTypedDevicePlanMultipleCandidatesFail() = typedDevicePlan(null, null, 2, "failed")
+
+    fun testTypedDevicePlanNullObjectFails() = typedDevicePlan(null, 0, 1, "failed")
+
+    fun testTypedDevicePlanOverLimitSkipsInvocation() = typedDevicePlan(null, null, 0, "failed", overLimit = true)
+
+    fun testOptInOfflineRealTypedDevicePlan() = runBlocking {
+        if (!(instrumentation as NavigationTestRunner).fold8TypedPlanReal) return@runBlocking
+        withStoreFixture { context ->
+            assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                context.packageManager.checkPermission(android.Manifest.permission.INTERNET, context.packageName))
+            assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            try {
+                val saved = app.askText("저장한 바닷가 기록이 있나요?", "ko")
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load())).getJSONObject("state")
+                    val ledger = state.getJSONObject("ledger")
+                    val measurements = state.getJSONArray("inputMeasurements")
+                    val traces = state.getJSONArray("traces")
+                    val trace = traces.optJSONObject(0)
+                    val receipt = trace?.optJSONObject("typedPlanReceiptV1")
+                    Log.i("MemoedTypedPlan", "status=${saved.status} artifact=${saved.artifact != null} " +
+                        "invoke=${ledger.getInt("logicalCalls")} cloudInvoke=${ledger.getInt("observedCloud")} " +
+                        "cloudMeasure=${(0 until measurements.length()).count { measurements.getJSONObject(it).getString("method") == "firebase_cloud_count_tokens" }} " +
+                        "provenance=${trace?.optString("provenance")} sdkFinish=${receipt?.opt("sdkFinish")}")
+                    assertEquals("completed", saved.status)
+                    assertNotNull(saved.artifact)
+                    assertEquals(1, ledger.getInt("logicalCalls"))
+                    assertEquals(0, ledger.getInt("observedCloud"))
+                    assertEquals(1, measurements.length())
+                    assertEquals("ml_kit_android_typed_plan_count_tokens_v1", measurements.getJSONObject(0).getString("method"))
+                    assertEquals(1, traces.length())
+                    assertEquals("on_device", checkNotNull(trace).getString("provenance"))
+                    assertEquals(1, trace.getInt("observedLocal"))
+                    assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
+                    assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
+                    assertEquals(1, receipt.getInt("candidateCount"))
+                    assertEquals(64, receipt.getString("typedObjectSha256").length)
+                }
+            } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
+    private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false) = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            var measured: TypedPlanInput? = null
+            var plannedCount = 120
+            var measurementPayload: String? = null
+            var invocationPayload: String? = null
+            var invokes = 0
+            var cloudMeasure = 0
+            var cloudInvoke = 0
+            var cloudRoute = 0
+            var typedReceipt: JSONObject? = null
+            val synthetic = object : MemoedFirebaseSdkPort.TypedPlanDevice {
+                override suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int {
+                    authorize()
+                    assertNull(measured)
+                    measured = request
+                    return plannedCount
+                }
+
+                override suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult {
+                    authorize()
+                    assertEquals(measured, request)
+                    val measuredRequest = mlKitPlanRequest(checkNotNull(measured))
+                    val invokedRequest = mlKitPlanRequest(request)
+                    val counted = measuredRequest.generateContentRequest
+                    val generated = invokedRequest.generateContentRequest
+                    assertEquals(counted.contents.single().parts, generated.contents.single().parts)
+                    assertEquals(counted.maxOutputTokens, generated.maxOutputTokens)
+                    assertEquals(counted.candidateCount, generated.candidateCount)
+                    assertEquals(1, generated.candidateCount)
+                    assertEquals(MlKitQuestionPlan::class, invokedRequest.outputClass)
+                    assertEquals(measuredRequest.outputClass, invokedRequest.outputClass)
+                    assertTrue(measuredRequest.includeSchemaInPrompt && invokedRequest.includeSchemaInPrompt)
+                    invokes++
+                    return TypedPlanResult(candidateCount, finish, body?.let(::JSONObject))
+                }
+            }
+            val port = MemoedFirebaseSdkPort.localTypedPlanPort(synthetic, localGuard = { true })
+            app.host = Questions.Host(online = { true }, localText = {
+                Questions.TextDevice("synthetic-nano", typedPlan = true) { effect, authorize ->
+                    val command = JSONObject(effect)
+                    val request = command.getJSONObject("request")
+                    val payload = request.getJSONObject("payload")
+                    assertEquals("plan", request.getString("task"))
+                    assertTrue(payload.getJSONObject("content").getString("promptVersion").endsWith(":mlkit-typed-schema-in-prompt@1"))
+                    val measure = command.getString("kind") == "measure_input"
+                    if (request.getString("mode") != "only_on_device") {
+                        if (measure) cloudMeasure++ else cloudInvoke++
+                        error("UNEXPECTED_CLOUD_ROUTE")
+                    }
+                    if (measure) {
+                        measurementPayload = payload.getString("sha256")
+                        if (overLimit) plannedCount = request.getJSONObject("envelope").getInt("inputTokenUpperBound") + 1
+                        port.measure(effect, authorize)
+                    } else {
+                        invocationPayload = payload.getString("sha256")
+                        port.invoke(effect, authorizeDispatch = authorize).also { event ->
+                            assertFalse(JSONObject(event).has("rawOutput"))
+                            typedReceipt = JSONObject(inferenceReceipt(effect, event, AppServices.OWNER, "only_on_device"))
+                        }
+                    }
+                }
+            }) {
+                cloudRoute++
+                error("UNEXPECTED_CLOUD_AUTHORITY")
+            }
+            try {
+                val saved = app.askText("합성 질문 기록이 있나요?", "ko")
+                assertEquals(status, saved.status)
+                assertEquals(status == "completed", saved.artifact != null)
+                assertNotNull(measurementPayload)
+                assertEquals(0, cloudRoute)
+                assertEquals(0, cloudMeasure)
+                assertEquals(0, cloudInvoke)
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load())).getJSONObject("state")
+                    val traces = state.getJSONArray("traces")
+                    if (overLimit) {
+                        assertEquals("input_token_limit_exceeded", state.getString("reason"))
+                        assertNull(invocationPayload)
+                        assertEquals(0, invokes)
+                        assertEquals(0, traces.length())
+                        assertEquals(0, state.getJSONObject("ledger").getInt("logicalCalls"))
+                        val receipt = state.getJSONArray("inputMeasurements").getJSONObject(0)
+                        assertEquals(plannedCount, receipt.getInt("totalTokens"))
+                        assertEquals("ml_kit_android_typed_plan_count_tokens_v1", receipt.getString("method"))
+                        Log.i("MemoedTypedPlan", "status=$status reason=input_token_limit_exceeded typedCount=$plannedCount invoke=0 cloudMeasure=0 cloudInvoke=0")
+                        return@use
+                    }
+                    assertEquals(measurementPayload, invocationPayload)
+                    assertEquals(1, invokes)
+                    assertEquals(1, traces.length())
+                    val trace = traces.getJSONObject(0)
+                    assertEquals("on_device", trace.getString("provenance"))
+                    assertEquals(1, trace.getInt("observedLocal"))
+                    assertEquals(0, trace.getInt("observedCloud"))
+                    assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
+                    val receipt = trace.getJSONObject("typedPlanReceiptV1")
+                    assertEquals(candidateCount, receipt.getInt("candidateCount"))
+                    if (finish != null) assertEquals(finish, receipt.getInt("sdkFinish")) else assertTrue(receipt.isNull("sdkFinish"))
+                    if (body != null) assertEquals(64, receipt.getString("typedObjectSha256").length)
+                    else assertTrue(receipt.isNull("typedObjectSha256"))
+                    val detached = checkNotNull(typedReceipt)
+                    assertTrue(detached.getJSONObject("observation").isNull("rawSha256"))
+                    val exported = detached.getJSONObject("typedPlanReceiptV1")
+                    for (key in listOf("sdkFinish", "typedObjectSha256", "candidateCount")) {
+                        assertEquals(receipt.get(key), exported.get(key))
+                    }
+                }
+                if (!overLimit) Log.i("MemoedTypedPlan", "status=$status artifact=${saved.artifact != null} invoke=$invokes cloudMeasure=$cloudMeasure cloudInvoke=$cloudInvoke sdkFinish=$finish")
+            } finally {
+                app.useStore { close() }
             }
         }
     }

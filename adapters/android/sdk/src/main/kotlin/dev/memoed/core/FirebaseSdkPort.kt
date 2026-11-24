@@ -13,6 +13,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val HEX = "0123456789abcdef"
+const val ANDROID_TYPED_PLAN_TRANSPORT = "android-question-mlkit-typed-plan-v1"
+private const val TYPED_PLAN_EVENT = "sdk_typed_plan_returned_v1"
+private const val TYPED_PLAN_MEASUREMENT = "ml_kit_android_typed_plan_count_tokens_v1"
+private fun typedPlan(request: JSONObject) = request.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT &&
+    request.optString("surface") == "firebase_android" && request.optString("mode") == "only_on_device" &&
+    request.optString("task") == "plan" && request.optString("schemaId") == "plan@1" && request.isNull("media")
 private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 /** serde_json string encoding (the Rust payload hash): escape only quote,
  * backslash and C0 controls (short \b \t \n \f \r, otherwise \u00xx); every
@@ -52,7 +58,16 @@ class MemoedFirebaseSdkPort(
     private val useLimitedUseAppCheckTokens: Boolean = false,
     private val sdkVersion: String = "18.2.0+ondevice16.0.0-beta08",
     private val clock: () -> Long = System::currentTimeMillis,
+    private val typedDevice: TypedPlanDevice? = null,
 ) {
+    interface TypedPlanDevice {
+        suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int
+        suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult
+    }
+
+    data class TypedPlanInput(val prompt: String, val maxOutputTokens: Int, val model: String)
+    data class TypedPlanResult(val candidateCount: Int, val sdkFinish: Int?, val typedObject: JSONObject?)
+
     companion object {
         private fun defaultApp(): FirebaseApp? = try {
             FirebaseApp.getInstance()
@@ -62,8 +77,11 @@ class MemoedFirebaseSdkPort(
 
         fun hasDefaultApp(): Boolean = defaultApp() != null
 
+        fun localTypedPlanPort(device: TypedPlanDevice, localGuard: suspend (String) -> Boolean): MemoedFirebaseSdkPort =
+            MemoedFirebaseSdkPort(app = { error("TYPED_PORT_REQUIRES_LOCAL_PLAN") }, localGuard = localGuard, typedDevice = device)
+
         @OptIn(PublicPreviewAPI::class)
-        suspend fun readyTextDevice(): Pair<String, MemoedFirebaseSdkPort>? = withTimeoutOrNull(2_000) {
+        suspend fun readyTextDevice(typedDevice: TypedPlanDevice? = null): Pair<String, MemoedFirebaseSdkPort>? = withTimeoutOrNull(2_000) {
             val app = defaultApp() ?: return@withTimeoutOrNull null
             val model = FirebaseAI.getInstance(app, GenerativeBackend.googleAI()).generativeModel(
                 modelName = "gemini-3.5-flash-lite",
@@ -71,15 +89,14 @@ class MemoedFirebaseSdkPort(
             ).onDeviceExtension ?: return@withTimeoutOrNull null
             if (model.checkStatus() != OnDeviceModelStatus.AVAILABLE) return@withTimeoutOrNull null
             val name = model.getModelName()
-            name to MemoedFirebaseSdkPort(
-                app = { app },
-                localGuard = { request ->
-                    val selected = JSONObject(request)
-                    selected.getString("mode") == "only_on_device" && selected.isNull("media") &&
-                        model.checkStatus() == OnDeviceModelStatus.AVAILABLE &&
-                        model.getModelName() == name
-                },
-            )
+            val guard: suspend (String) -> Boolean = { request ->
+                val selected = JSONObject(request)
+                selected.getString("mode") == "only_on_device" && selected.isNull("media") &&
+                    model.checkStatus() == OnDeviceModelStatus.AVAILABLE &&
+                    model.getModelName() == name
+            }
+            name to if (typedDevice != null) localTypedPlanPort(typedDevice, guard)
+                else MemoedFirebaseSdkPort(app = { app }, localGuard = guard)
         }
     }
 
@@ -133,6 +150,43 @@ class MemoedFirebaseSdkPort(
             schemaIdentityError(r, content)?.let { return fail(it) }
             val selected = r.getString("mode")
             if (selected == "only_on_device" && !localGuard(r.toString())) return fail("unsupported")
+            if (r.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
+                if (!typedPlan(r) || selected != e.getString("mode")) return fail("unsupported")
+                val device = typedDevice ?: return fail("unsupported")
+                val profile = r.getJSONObject("modelProfile")
+                val model = profile.getString("localModel")
+                if (!content.isNull("thinkingLevel") ||
+                    canonical(content).toByteArray(Charsets.UTF_8).size + 1024 >
+                    minOf(10 * 1024 * 1024, r.getJSONObject("envelope").getInt("serializedBytes"))) return fail("invalid_response")
+                val input = TypedPlanInput(content.getString("prompt"), content.getInt("maxOutputTokens"), model)
+                if (!measuring) beforeDispatch(effect)
+                val started = clock()
+                val response = JSONObject().put("effectId", id)
+                if (measuring) {
+                    val count = withTimeout(left()) { device.count(input, ::authorize) }
+                    val measured = JSONObject().put("method", TYPED_PLAN_MEASUREMENT)
+                        .put("payloadSha256", payload.getString("sha256")).put("mediaSha256", JSONObject.NULL)
+                        .put("sdkVersion", sdkVersion).put("modelId", model).put("modelConfigDigest", profile.getString("configDigest"))
+                        .put("totalTokens", count).put("startedAtMs", started).put("finishedAtMs", clock()).put("completeEnvelope", true)
+                        .put("responseSha256", sha(canonical(JSONObject().put("totalTokens", count)).encodeToByteArray()))
+                    return response.put("type", "input_measured").put("measurements", JSONArray().put(measured)).toString()
+                }
+                val result = withTimeout(left()) {
+                    device.generate(input) {
+                        authorize()
+                        invoked = true
+                    }
+                }
+                val typed = result.typedObject
+                return response.put("type", TYPED_PLAN_EVENT).put("request", r)
+                    .put("typedObject", typed ?: JSONObject.NULL)
+                    .put("typedReceipt", JSONObject().put("candidateCount", result.candidateCount)
+                        .put("sdkFinish", result.sdkFinish ?: JSONObject.NULL)
+                        .put("typedObjectSha256", typed?.let { sha(canonical(it).encodeToByteArray()) } ?: JSONObject.NULL))
+                    .put("observation", JSONObject().put("sdkVersion", sdkVersion).put("modelId", model)
+                        .put("startedAtMs", started).put("finishedAtMs", clock()).put("traceId", id)
+                        .put("usage", JSONObject.NULL).put("rawSha256", JSONObject.NULL)).toString()
+            }
             val mode = when (selected) {
                 "only_in_cloud" -> InferenceMode.ONLY_IN_CLOUD
                 "only_on_device" -> InferenceMode.ONLY_ON_DEVICE
@@ -233,17 +287,19 @@ internal fun schemaIdentityError(r: JSONObject, content: JSONObject): String? {
     val id = TASK_SCHEMA_IDS[r.optString("task")]
     if (id == null || r.optString("schemaId") != id) return "unsupported"
     val locale = r.optString("locale")
+    val version = "$id:$locale:prompt@1" + if (typedPlan(r)) ":mlkit-typed-schema-in-prompt@1" else ""
     val type = content.optJSONObject("schema")?.optJSONObject("properties")?.optJSONObject("type")?.optJSONArray("enum")
     val typeOk = type != null && type.length() == 1 && type.opt(0) == SCHEMA_OUTPUT_TYPES[id]
     return if (content.optString("schemaId") != id || locale !in setOf("ko", "en") || content.optString("locale") != locale ||
-        r.opt("sourceRevision") !is Number || content.optString("promptVersion") != "$id:$locale:prompt@1" ||
+        r.opt("sourceRevision") !is Number || content.optString("promptVersion") != version ||
         content.optString("validatorVersion") != "$id:$locale:validator@1" || !typeOk) "invalid_response" else null
 }
 
 class MemoedReceiptException(val code: String) : Exception(code)
 private val ROUTE_ORIGINS = mapOf("only_on_device" to "core_local_only", "only_in_cloud" to "core_cloud_only",
     "prefer_on_device" to "sdk_hybrid", "prefer_in_cloud" to "sdk_hybrid")
-private val RECEIPT_EVENTS = mapOf("measure_input" to setOf("input_measured", "input_measurement_failed"), "invoke_sdk" to setOf("sdk_returned", "sdk_failed"))
+private val RECEIPT_EVENTS = mapOf("measure_input" to setOf("input_measured", "input_measurement_failed"),
+    "invoke_sdk" to setOf("sdk_returned", TYPED_PLAN_EVENT, "sdk_failed"))
 private val MEASUREMENT_FIELDS = listOf("method", "payloadSha256", "mediaSha256", "sdkVersion", "modelId", "modelConfigDigest", "totalTokens",
     "startedAtMs", "finishedAtMs", "completeEnvelope", "responseSha256")
 private val OBSERVATION_FIELDS = listOf("sdkVersion", "modelId", "returnedModelId", "startedAtMs", "finishedAtMs", "usage", "traceId", "rawSha256",
@@ -286,6 +342,24 @@ fun inferenceReceipt(effect: String, event: String, ownerId: String, requestedMo
             .put("finishReason", nil).put("error", ev.opt("error") ?: nil).put("observation", nil)
             .put("fallbackObserved", if (origin == "sdk_hybrid" && counted == nil) nil else false).let(::canonical)
     }
+    if (type == TYPED_PLAN_EVENT) {
+        val typed = ev.optJSONObject("typedReceipt") ?: throw MemoedReceiptException("receipt_event_mismatch")
+        val observation = ev.optJSONObject("observation")
+        val obj = ev.opt("typedObject")?.takeUnless { it == nil }
+        val hash = obj?.let { sha(canonical(it).encodeToByteArray()) } ?: nil
+        if (!typedPlan(r) || !typedPlan(ev.getJSONObject("request")) || canonical(ev.getJSONObject("request")) != canonical(r) ||
+            ev.has("rawOutput") || observation == null || !observation.isNull("rawSha256") ||
+            typed.opt("typedObjectSha256") != hash) throw MemoedReceiptException("receipt_event_mismatch")
+        val finish = when (typed.optInt("sdkFinish", Int.MIN_VALUE)) {
+            0 -> "stop"
+            1 -> "max_tokens"
+            else -> "other"
+        }
+        return out.put("provenance", "on_device").put("observedLocal", 1).put("observedCloud", 0).put("verifiedUnused", 0)
+            .put("finishReason", finish).put("error", nil).put("typedPlanReceiptV1", typed)
+            .put("observation", pick(observation, OBSERVATION_FIELDS)).put("fallbackObserved", false).let(::canonical)
+    }
+    if (typedPlan(r)) throw MemoedReceiptException("receipt_event_mismatch")
     val rawSha256 = sha(ev.optString("rawOutput", "").toByteArray(Charsets.UTF_8))
     val observation = ev.optJSONObject("observation")
     val given = observation?.opt("rawSha256")

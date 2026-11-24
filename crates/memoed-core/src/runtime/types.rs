@@ -290,6 +290,13 @@ pub enum RuntimeEvent {
         request: Box<RequestIdentity>,
         observation: Box<InferenceObservation>,
     },
+    SdkTypedPlanReturnedV1 {
+        effect_id: String,
+        typed_object: Option<serde_json::Value>,
+        typed_receipt: TypedPlanReceiptV1,
+        request: Box<RequestIdentity>,
+        observation: Box<InferenceObservation>,
+    },
     SdkFailed {
         effect_id: String,
         error: SdkFailure,
@@ -630,12 +637,22 @@ pub struct TokenUsage {
 pub struct InferenceTrace {
     pub request: TraceRequest,
     pub observation: Option<InferenceObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_plan_receipt_v1: Option<TypedPlanReceiptV1>,
     pub provenance: Provenance,
     pub observed_local: u16,
     pub observed_cloud: u16,
     pub verified_unused: u16,
     pub finish_reason: Option<FinishReason>,
     pub error: Option<SdkFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TypedPlanReceiptV1 {
+    pub typed_object_sha256: Option<String>,
+    pub candidate_count: u32,
+    pub sdk_finish: Option<i32>,
 }
 /// Request bodies belong to the host's protected outbox/evidence, addressed by
 /// hash. Keeping each full prompt in cumulative core state would multiply size.
@@ -653,6 +670,8 @@ pub struct TraceRequest {
     pub sdk_version: String,
     pub model_profile_id: String,
     pub model_config_digest: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub typed_plan_v1: bool,
     pub payload_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_digest: Option<String>,
@@ -682,6 +701,7 @@ impl From<&RequestIdentity> for TraceRequest {
             sdk_version: r.sdk_version.clone(),
             model_profile_id: r.model_profile.id.clone(),
             model_config_digest: r.model_profile.config_digest.clone(),
+            typed_plan_v1: super::request::is_typed_plan(r),
             payload_sha256: r.payload.sha256.clone(),
             query_digest: r.query_digest.clone(),
             dispatched_at_ms: r.dispatched_at_ms,

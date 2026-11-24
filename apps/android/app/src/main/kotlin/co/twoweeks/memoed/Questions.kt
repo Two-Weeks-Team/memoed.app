@@ -1,6 +1,7 @@
 package co.twoweeks.memoed
 
 import co.twoweeks.memoed.store.ProtectedStore
+import dev.memoed.core.ANDROID_TYPED_PLAN_TRANSPORT
 import dev.memoed.core.MemoedFirebaseSdkPort
 import example.memoed.MemoedCore
 import example.memoed.MemoedExecutionContext
@@ -32,6 +33,7 @@ internal class Questions(
 
     class TextDevice(
         val model: String,
+        val typedPlan: Boolean = false,
         val transport: suspend (effect: String, authorize: suspend () -> Unit) -> String,
     )
 
@@ -172,7 +174,7 @@ internal class Questions(
         val config = JSONObject(configuration()).apply {
             put("mode", "only_on_device")
             put("localAllowed", true)
-            put("transportId", "android-question-device-text")
+            put("transportId", if (device.typedPlan) ANDROID_TYPED_PLAN_TRANSPORT else "android-question-device-text")
             getJSONObject("host").put("localApi", true).put("localReady", true).put("noCloudGuardVerified", true)
             getJSONObject("modelProfile").apply {
                 put("id", "android-question-device-text")

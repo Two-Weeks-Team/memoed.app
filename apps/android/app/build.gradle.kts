@@ -1,7 +1,10 @@
 import com.android.build.api.variant.ResValue
 import groovy.json.JsonSlurper
 
-plugins { id("com.android.application") }
+plugins {
+    id("com.android.application")
+    id("com.google.devtools.ksp")
+}
 
 val repoRoot = rootDir.resolve("../..").canonicalFile
 
@@ -94,6 +97,8 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 }
 
 dependencies {
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
+    add("ksp", "com.google.mlkit:genai-schema-compiler:1.0.0-alpha2")
     implementation("androidx.core:core:1.13.1")
     constraints {
         implementation("androidx.annotation:annotation:1.8.1")
