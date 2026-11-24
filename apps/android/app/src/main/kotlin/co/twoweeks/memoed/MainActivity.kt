@@ -930,8 +930,8 @@ class MainActivity : Activity() {
         if (!foreground || selectedTab != AppTab.CAPTURE || !hasMicrophone() || mediaWrite != null || busy || voiceCapture != null) return
         val capture = VoiceQuestionSession(hold)
         voiceCapture = capture
-        setAllBusy(true)
         captureTab.setVoiceQuestionRecording(true, hold)
+        setAllBusy(true)
         val write = memoed.askVoice(resources.configuration.locales[0].language, capture)
         screenScope.launch {
             try {
