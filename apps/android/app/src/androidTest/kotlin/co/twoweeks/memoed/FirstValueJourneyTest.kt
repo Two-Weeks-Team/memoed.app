@@ -1219,9 +1219,14 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
                 val workspace = "ptt-workspace-fixture"
                 val scopeId = request.runId
-                val policyIds = listOf("android-asr", "android-plan", "android-explain")
+                val policies = mapOf("ptt_asr" to "android-asr", "plan" to "android-plan", "explain" to "android-explain")
+                    .mapValues { (_, id) -> M103VoiceHost.Policy(id, sha(id)) }
+                val policyIds = policies.values.map { it.id }
                 var gatesChecked = 0
                 var openedSteps = 0
+                val claimed = mutableSetOf<String>()
+                val settled = mutableSetOf<String>()
+                val permits = mutableMapOf<String, String>()
                 fun snapshot(leaseGeneration: Int) = JSONObject(scope.toString()).apply {
                     remove("sources")
                     put("scopeDigest", remove("digest"))
@@ -1231,8 +1236,21 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val authority = M103QuestionAuthority { path, body ->
                     check(path == "/v0/authority")
                     val command = JSONObject(body)
-                    check(command.getString("workspaceId") == workspace && command.getString("scopeId") == scopeId)
+                    check(command.getString("workspaceId") == workspace &&
+                        command.optString("scopeId", command.optJSONObject("binding")?.getString("scopeId")) == scopeId)
                     val commandKeys = setOf("operation", "workspaceId", "scopeId", "runId")
+                    fun checkBinding(binding: JSONObject) {
+                        check(binding.getString("runId") == request.runId && binding.getString("requestKey") == request.runId &&
+                            binding.getLong("deadlineMs") == request.deadlineMs && binding.getLong("leaseGeneration") == 3L &&
+                            binding.getString("scopeDigest") == request.scopeDigest && binding.getLong("serverSequence") == serverSequence &&
+                            binding.getString("requesterId") == "ptt-registered-device")
+                        val asr = binding.getInt("stepIndex") == 0
+                        if (asr) {
+                            check(command.getString("mediaSha256") == sha(canonical(manifest)) && !binding.has("queryDigest"))
+                        } else {
+                            check(!command.has("mediaSha256") && binding.getString("queryDigest") == sha(transcript))
+                        }
+                    }
                     val result = when (command.getString("operation")) {
                         "register_scope" -> {
                             check(++openedSteps == 1 && gatesChecked >= openedSteps)
@@ -1279,36 +1297,50 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                             JSONObject().put("queryDigest", sha(transcript)).put("queryGeneration", 1)
                                 .put("serverSequence", serverSequence)
                         }
+                        "claim_measurement" -> {
+                            val binding = command.getJSONObject("binding")
+                            checkBinding(binding)
+                            check(claimed.add(binding.getString("effectId")))
+                            JSONObject().put("dispatch", true).put("status", "claimed")
+                                .put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
+                        "reserve" -> {
+                            val binding = command.getJSONObject("binding")
+                            checkBinding(binding)
+                            check(settled.size % 2 == 1)
+                            val id = command.getString("coreReservationId")
+                            check(binding.getString("effectId") == id)
+                            val receipt = "ptt-fixture-$id"
+                            permits[id] = receipt
+                            JSONObject().put("ownerId", owner).put("binding", binding).put("reservationId", id)
+                                .put("receiptId", receipt).put("issuedAtMs", System.currentTimeMillis())
+                                .put("expiresAtMs", minOf(request.deadlineMs - 1_000, command.getLong("permitExpiresAtMs")))
+                        }
+                        "claim_dispatch" -> {
+                            check(command.getString("receiptId") == permits[command.getString("reservationId")])
+                            check(claimed.add(command.getString("effectId")))
+                            JSONObject().put("dispatch", true).put("status", "claimed")
+                                .put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
+                        "release" -> JSONObject().put("status", "unknown_consumption").put("refunded", 0)
                         else -> error("UNEXPECTED_AUTHORITY_OPERATION")
                     }
                     JSONObject().put("result", result).toString()
                 }
-                val host = object : MemoedPorts {
-                    override suspend fun authority() = authority.snapshot(workspace, scopeId, request)
-
-                    override suspend fun registerPttQuery(change: String) =
-                        authority.registerPttQuery(workspace, scopeId, request, change)
-
-                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
-                        val command = JSONObject(effect)
-                        val event = JSONObject().put("effectId", command.getString("id"))
-                        return when (command.getString("kind")) {
-                            "reserve_attempts" -> event.put("type", "reservation_committed")
-                                .put("receiptId", "ptt-fixture-${command.getString("id")}")
-                            "release_reservation", "cancel_operation" -> event.put("type", "cleanup_finished").put("success", true)
-                            else -> error("UNEXPECTED_PTT_GOAL_EFFECT")
-                        }.toString()
-                    }
-                }
                 val voiceRun = authority.openVoiceRun(workspace, owner, request, policyIds) { gatesChecked++ }
                 assertEquals(3, openedSteps)
                 assertEquals(4, gatesChecked)
-                Questions.Route(voiceRun.scope, syntheticQuestionConfiguration(), host,
-                    admitCloud = {}, cloudAuthority = voiceRun.lease) { effect, resolveMedia, authorize ->
+                val host = M103VoiceHost(authority, workspace, "ptt-registered-device", request, voiceRun, policies)
+                host.route(syntheticQuestionConfiguration(), verify = { operation, effect, _ ->
+                    val id = JSONObject(effect).getString("id")
+                    check(operation in setOf("claim_measurement", "claim_dispatch") && id in claimed)
+                    check(settled.add(id))
+                }) { effect, resolveMedia, authorize ->
                     authorize()
                     val command = JSONObject(effect)
                     val req = command.getJSONObject("request")
                     val event = JSONObject().put("effectId", command.getString("id"))
+                    check(command.getString("id") in claimed && command.getString("id") !in settled)
                     val task = req.getString("task")
                     val profile = req.getJSONObject("modelProfile")
                     val sdkManifest = req.optJSONObject("media")

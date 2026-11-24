@@ -46,6 +46,8 @@ private fun canonical(value: Any?): String = when (value) {
     else -> error("UNSUPPORTED_JSON")
 }
 
+fun firebaseWireDigest(value: JSONObject): String = sha(canonical(value).encodeToByteArray())
+
 /** Stateless official SDK18.2 + ondevicebeta08 bridge. No task selection,
  * prompt construction, result parsing, fallback loop or paid retry lives here. */
 @OptIn(PublicPreviewAPI::class)

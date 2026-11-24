@@ -68,7 +68,7 @@ internal class M103QuestionAuthority(
             .put("queryDigest", registration.getString("queryDigest"))).toString()
     }
 
-    private fun requireVoiceScope(scope: JSONObject, ownerId: String, question: Questions.RouteRequest, lease: Long) {
+    fun requireVoiceScope(scope: JSONObject, ownerId: String, question: Questions.RouteRequest, lease: Long) {
         val now = System.currentTimeMillis()
         check(scope.getString("ownerId") == ownerId && scope.getString("scopeDigest") == question.scopeDigest &&
             scope.getBoolean("cloudAi") && !scope.getBoolean("deleted") && !scope.getBoolean("sync") &&
@@ -84,7 +84,7 @@ internal class M103QuestionAuthority(
         .put("scopeId", scopeId)
         .put("runId", runId)
 
-    private suspend fun submit(body: JSONObject): JSONObject {
+    suspend fun submit(body: JSONObject): JSONObject {
         val envelope = JSONObject(post("/v0/authority", body.toString()))
         if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
         return envelope.getJSONObject("result")

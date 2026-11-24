@@ -1,0 +1,136 @@
+package co.twoweeks.memoed
+
+import dev.memoed.core.firebaseWireDigest
+import example.memoed.MemoedExecutionContext
+import example.memoed.MemoedPorts
+import org.json.JSONObject
+import java.security.MessageDigest
+
+internal class M103VoiceHost(
+    private val authority: M103QuestionAuthority,
+    private val workspaceId: String,
+    private val requesterId: String,
+    private val question: Questions.RouteRequest,
+    private val run: M103QuestionAuthority.VoiceRun,
+    private val policies: Map<String, Policy>,
+) : MemoedPorts {
+    data class Policy(val id: String, val digest: String)
+
+    private data class Admission(
+        val operation: String,
+        val effect: String,
+        val expiresAtMs: Long,
+    )
+
+    private var admitted: Admission? = null
+
+    fun route(
+        configuration: JSONObject,
+        verify: suspend (operation: String, effect: String, outcome: String) -> Unit,
+        transport: suspend (effect: String, resolveMedia: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
+    ): Questions.Route = Questions.Route(run.scope, configuration, this,
+        admitCloud = ::admit, cloudAuthority = run.lease) { effect, resolveMedia, authorize ->
+        val admission = checkNotNull(admitted)
+        admitted = null
+        check(admission.effect == effect)
+        val result = transport(effect, resolveMedia) {
+            authorize()
+            check(System.currentTimeMillis() < admission.expiresAtMs) { "QUESTION_PERMIT_EXPIRED" }
+        }
+        val outcome = JSONObject(result)
+        val measuring = admission.operation == "claim_measurement"
+        check(outcome.getString("effectId") == JSONObject(effect).getString("id"))
+        when (outcome.getString("type")) {
+            "input_measured" -> { check(measuring); verify(admission.operation, effect, result) }
+            "sdk_returned" -> { check(!measuring); verify(admission.operation, effect, result) }
+            "input_measurement_failed" -> check(measuring)
+            "sdk_failed" -> check(!measuring)
+            else -> error("INVALID_QUESTION_OUTCOME")
+        }
+        result
+    }
+
+    override suspend fun authority(): String = authority.snapshot(workspaceId, question.runId, question)
+
+    override suspend fun registerPttQuery(change: String): String =
+        authority.registerPttQuery(workspaceId, question.runId, question, change)
+
+    private suspend fun admit(admission: Questions.CloudAdmission) {
+        check(admission.runDeadlineMs == question.deadlineMs)
+        val effect = JSONObject(admission.effect)
+        val request = effect.getJSONObject("request")
+        check(request.getString("runId") == question.runId && request.getString("scopeDigest") == question.scopeDigest &&
+            request.getLong("leaseGeneration") == run.lease.leaseGeneration && request.getString("mode") == "only_in_cloud")
+        val policy = policies.getValue(request.getString("task"))
+        val id = effect.getString("id")
+        val payload = request.getJSONObject("payload").getString("sha256")
+        val operation = when (effect.getString("kind")) {
+            "measure_input" -> "claim_measurement"
+            "invoke_sdk" -> "claim_dispatch"
+            else -> error("INVALID_QUESTION_EFFECT")
+        }
+        val command = command(operation, id).put("effectSha256", firebaseWireDigest(effect))
+            .put("mediaSha256", request.optJSONObject("media")?.let(::firebaseWireDigest))
+        if (operation == "claim_measurement") {
+            command.put("binding", binding(id, request, payload, policy))
+                .put("sourceVersions", request.getJSONArray("sourceVersions")).put("policyId", policy.id)
+        } else {
+            command.put("effectId", id).put("payloadSha256", payload).put("policyDigest", policy.digest)
+                .put("reservationId", request.getString("reservationId")).put("receiptId", effect.getString("reservationReceipt"))
+        }
+        val accepted = authority.submit(command)
+        check(accepted.getBoolean("dispatch") && accepted.getString("status") == "claimed") { "QUESTION_DISPATCH_DENIED" }
+        val expiry = accepted.getLong("expiresAtMs")
+        check(System.currentTimeMillis() < expiry && expiry <= run.lease.leaseExpiresAtMs) { "QUESTION_PERMIT_EXPIRED" }
+        admitted = Admission(operation, admission.effect, expiry)
+    }
+
+    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+        val input = JSONObject(effect)
+        val id = input.getString("id")
+        val event = JSONObject().put("effectId", id)
+        when (input.getString("kind")) {
+            "reserve_attempts" -> {
+                val intent = input.getJSONObject("intent")
+                val policy = policies.getValue(intent.getString("task"))
+                val binding = binding(id, intent, intent.getString("payloadSha256"), policy)
+                val expiry = input.getLong("permitExpiresAtMs")
+                val permit = authority.submit(command("reserve", id).put("coreReservationId", id)
+                    .put("binding", binding).put("policyId", policy.id)
+                    .put("sourceVersions", intent.getJSONArray("sourceVersions"))
+                    .put("mediaSha256", intent.optString("mediaSha256").takeUnless { intent.isNull("mediaSha256") })
+                    .put("attempts", input.getInt("attempts")).put("cloudAttempts", input.getInt("cloudAttempts"))
+                    .put("permitExpiresAtMs", expiry))
+                check(permit.getString("ownerId") == run.lease.ownerId && permit.getString("reservationId") == id &&
+                    firebaseWireDigest(permit.getJSONObject("binding")) == firebaseWireDigest(binding) &&
+                    permit.getLong("expiresAtMs") in (System.currentTimeMillis() + 1)..minOf(expiry, run.lease.leaseExpiresAtMs))
+                return event.put("type", "reservation_committed").put("receiptId", permit.getString("receiptId")).toString()
+            }
+            "release_reservation" -> authority.submit(command("release", id).put("reservationId", input.getString("reservationId"))
+                .put("receiptId", input.getString("receiptId")).put("disposition", input.getString("disposition")))
+            "cancel_operation" -> Unit
+            else -> error("INVALID_QUESTION_EFFECT")
+        }
+        return event.put("type", "cleanup_finished").put("success", true).toString()
+    }
+
+    private suspend fun binding(id: String, input: JSONObject, payload: String, policy: Policy): JSONObject {
+        val current = JSONObject(authority())
+        authority.requireVoiceScope(current, run.lease.ownerId, question, run.lease.leaseGeneration)
+        check(input.getString("runId") == question.runId && input.getString("scopeDigest") == question.scopeDigest &&
+            input.getLong("epoch") == current.getLong("epoch") && current.getLong("epoch") == run.scope.getLong("epoch") &&
+            input.getLong("leaseGeneration") == run.lease.leaseGeneration && input.getJSONArray("sourceVersions").length() == 0 &&
+            input.getString("mode") == "only_in_cloud")
+        return JSONObject().put("workspaceId", workspaceId).put("scopeId", question.runId)
+            .put("runId", question.runId).put("requestKey", question.runId).put("requesterId", requesterId)
+            .put("effectId", id).put("stepIndex", input.getInt("stepIndex")).put("leaseGeneration", run.lease.leaseGeneration)
+            .put("scopeDigest", question.scopeDigest).put("epoch", current.getLong("epoch"))
+            .put("sourceRevision", current.getLong("sourceRevision")).put("serverSequence", current.getLong("serverSequence"))
+            .put("payloadSha256", payload).put("policyDigest", policy.digest).put("deadlineMs", question.deadlineMs)
+            .put("queryDigest", input.opt("queryDigest").takeUnless { input.isNull("queryDigest") })
+    }
+
+    private fun command(operation: String, id: String): JSONObject = JSONObject().put("operation", operation)
+        .put("workspaceId", workspaceId).put("runId", question.runId).put("scopeId", question.runId)
+        .put("idempotencyKey", MessageDigest.getInstance("SHA-256").digest(id.encodeToByteArray()).toHexString())
+}
