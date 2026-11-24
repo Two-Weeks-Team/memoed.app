@@ -29,7 +29,7 @@ export const CAPABILITY_FIELDS: readonly string[] = Object.freeze([
   'context', 'deadlineMs', 'effectId', 'effectSha256', 'epoch', 'expiresAtMs', 'kind', 'nonce', 'origin', 'ownerId',
   'payloadSha256', 'requestedMode', 'runId', 'scopeDigest', 'sdkVersion', 'sourceRevision', 'surface', 'transportId', 'version',
 ]);
-const MAX_AUTHORITY_ROUND_TRIP_MS = 5_000;
+export const MAX_AUTHORITY_ROUND_TRIP_MS = 5_000;
 const INTEGER_FIELDS = new Set(['deadlineMs', 'epoch', 'expiresAtMs', 'sourceRevision', 'version']);
 const NONCE = /^[A-Za-z0-9_-]{22,128}$/;
 const IDENTITY = /^[A-Za-z0-9._:-]{1,256}$/;

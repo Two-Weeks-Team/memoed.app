@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Memoed",
+  "version": "0.1.0",
+  "minimum_chrome_version": "157",
+  "description": "Save passages, find source evidence, and ask about the page you are reading.",
+  "icons": {
+    "16": "icons/memoed-icon-dark-16.png",
+    "24": "icons/memoed-icon-dark-24.png",
+    "32": "icons/memoed-icon-dark-32.png",
+    "48": "icons/memoed-icon-dark-48.png",
+    "128": "icons/memoed-icon-dark-128.png"
+  },
+  "action": {
+    "default_title": "Open Memoed",
+    "default_icon": {
+      "16": "icons/memoed-icon-dark-16.png",
+      "32": "icons/memoed-icon-dark-32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "scripting",
+    "storage",
+    "sidePanel"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+  }
+}

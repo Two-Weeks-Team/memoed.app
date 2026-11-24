@@ -29,7 +29,7 @@ import type { CompanionEnvironment, CompanionStore, CoreEvent, OutcomeRecord, Po
 type Dict = Record<string, any>;
 export type LocalRefusal =
   | 'not_local_only' | 'owner' | 'support' | 'language' | 'availability' | 'readiness'
-  | 'user_activation' | 'input' | 'no_cloud_guard';
+  | 'user_activation' | 'input' | 'no_cloud_guard' | 'cancelled';
 export type LocalRunResult =
   | { status: 'refused'; reason: LocalRefusal; generationCalls: 0 }
   | { status: 'ran'; view: Dict; state: Dict; generationCalls: number }
@@ -50,6 +50,7 @@ export interface LocalRunOptions {
   noCloudGuard: () => boolean;
   clock?: () => number;
   onView?: (view: Dict) => void;
+  signal?: AbortSignal;
   port?: Pick<PortHooks, 'measureLocalInput' | 'measureLocalOutput' | 'observeResponse'>;
 }
 const SDK_KINDS = new Set(['measure_input', 'invoke_sdk']);
@@ -168,7 +169,7 @@ export function companionLocalJournal(store: CompanionStore, ownerId: string, ru
 
 function runtimeFor(options: LocalRunOptions, runId: string, locale: () => string, counter: { generation: number }) {
   const clock = options.clock ?? Date.now;
-  const conditions = async () => await environmentRefusal(options, locale()) === null;
+  const conditions = async () => !options.signal?.aborted && await environmentRefusal(options, locale()) === null;
   const sdk = (firebasePort.createFirebaseSdkPort as unknown as (o: Dict) => (effect: Dict, c: Dict) => Promise<CoreEvent>)({
     firebaseAi: options.firebaseAi, createAi: options.createAi, sdkVersion: options.sdkVersion, clock,
     // The port asks this before every ONLY_ON_DEVICE measurement and
@@ -182,11 +183,16 @@ function runtimeFor(options: LocalRunOptions, runId: string, locale: () => strin
   });
   const ports = {
     authority: options.authority,
-    execute: (effect: Dict, context: { signal?: AbortSignal }) => SDK_KINDS.has(effect.kind) ? sdk(effect, { signal: context?.signal }) : options.hostEffect(effect, { signal: context?.signal }),
+    execute: (effect: Dict, context: { signal?: AbortSignal }) => {
+      if (!SDK_KINDS.has(effect.kind)) return options.hostEffect(effect, context);
+      const signals = [options.signal, context?.signal].filter((signal): signal is AbortSignal => !!signal);
+      return sdk(effect, {signal: AbortSignal.any(signals)});
+    },
   };
   // runtime.mjs is untyped JS; its option and method shapes are these.
   const create = createMemoedRuntime as unknown as (o: Dict) => {
-    start(spec: Dict, configuration: Dict): Promise<Dict>; restore(runId: string): Promise<Dict>; run(): Promise<Dict>; readonly state: Dict;
+    start(spec: Dict, configuration: Dict): Promise<Dict>; restore(runId: string): Promise<Dict>; run(): Promise<Dict>;
+    cancel(): Promise<Dict>; readonly state: Dict;
   };
   const journal = companionLocalJournal(options.store, options.ownerId, runId);
   const runtime = create({ core: createMemoedCore({ process_bytes: options.process_bytes }), ports,
@@ -223,14 +229,28 @@ export async function startCompanionLocalRun(options: LocalRunOptions & { spec: 
   const refusal = requestRefusal(spec, configuration, options.ownerId)
     ?? (inputClear(spec) ? null : 'input')
     ?? await environmentRefusal(options, spec.locale);
-  if (refusal) return { status: 'refused', reason: refusal, generationCalls: 0 };
+  if (refusal || options.signal?.aborted) return { status: 'refused', reason: refusal ?? 'cancelled', generationCalls: 0 };
   // Core sees exactly what this document observed; no cloud route exists.
   const host = { platform: 'chrome', surface: 'firebase_web', sdkVersion: options.sdkVersion, localApi: true, localReady: true, secureContext: true,
     userActivation: true, noCloudGuardVerified: true, cloudApi: false, appCheckReady: false };
   const counter = { generation: 0 };
   const pump = runtimeFor(options, spec.runId, () => spec.locale, counter);
   await pump.runtime.start(structuredClone(spec), { ...structuredClone(configuration), host });
-  return drive(pump, () => runtimeFor(options, spec.runId, () => spec.locale, counter), spec.runId, counter);
+  const signal = options.signal;
+  let cancellation: Promise<Dict> | undefined;
+  const cancel = () => {
+    cancellation ??= pump.runtime.cancel();
+    void cancellation.catch(() => {});
+  };
+  signal?.addEventListener('abort', cancel, {once: true});
+  try {
+    if (signal?.aborted) cancel();
+    const result = await drive(pump, () => runtimeFor(options, spec.runId, () => spec.locale, counter), spec.runId, counter);
+    if (cancellation) return {status: 'ran', view: await cancellation, state: pump.runtime.state, generationCalls: counter.generation};
+    return result;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 /** Resumes a local run in a new document (restart or tab move) from the same
