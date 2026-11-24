@@ -8,6 +8,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
@@ -96,16 +97,36 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
     private fun contains(view: View?, text: String) = descendants(view).filterIsInstance<TextView>()
         .any { it.text.contains(text) }
 
-    private fun clickInPopup(label: String, open: () -> Unit) {
+    private fun accessibilityRoots(): List<AccessibilityNodeInfo> {
         val automation = instrumentation.uiAutomation
-        fun roots() = (automation.windows.sortedByDescending { it.layer }.mapNotNull { it.root } +
+        return (automation.windows.sortedByDescending { it.layer }.mapNotNull { it.root } +
             listOfNotNull(automation.rootInActiveWindow)).distinctBy { it.windowId }
-        val previousWindows = roots().map { it.windowId }.toSet()
+    }
+
+    private fun accessibleControl(id: Int): AccessibilityNodeInfo? {
+        val name = screen.resources.getResourceName(id)
+        return accessibilityRoots().asSequence()
+            .filter { it.packageName == context.packageName }
+            .flatMap { it.findAccessibilityNodeInfosByViewId(name).asSequence() }
+            .firstOrNull { it.isVisibleToUser && it.isEnabled }
+    }
+
+    private fun waitForAccessibleControl(id: Int): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            accessibleControl(id)?.let { return it }
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Could not find accessible control $id")
+    }
+
+    private fun clickInPopup(label: String, open: () -> Unit) {
+        val previousWindows = accessibilityRoots().map { it.windowId }.toSet()
         open()
         val deadline = SystemClock.uptimeMillis() + 10_000
         var clickedWindow: Int? = null
         do {
-            val popupRoots = roots().filter { it.windowId !in previousWindows && it.packageName == context.packageName }
+            val popupRoots = accessibilityRoots().filter { it.windowId !in previousWindows && it.packageName == context.packageName }
             for (popup in popupRoots) {
                 val option = popup.findAccessibilityNodeInfosByText(label).asSequence()
                     .filter { it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label) }
@@ -121,7 +142,7 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         assertNotNull("Could not select $label in the newly opened popup", clickedWindow)
         val closeDeadline = SystemClock.uptimeMillis() + 10_000
         do {
-            if (roots().none { it.windowId == clickedWindow }) return
+            if (accessibilityRoots().none { it.windowId == clickedWindow }) return
             SystemClock.sleep(25)
         } while (SystemClock.uptimeMillis() < closeDeadline)
         fail("Popup did not close after selecting $label")
@@ -415,16 +436,12 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         onMain { opened = openAction()?.performClick() == true }
         assertTrue(opened)
         click(R.id.original_correct_action)
-        fun editor() = android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
-            .firstOrNull { it.findViewById<View>(R.id.correction_input) != null }
-        await("correction editor is open") { editor() != null }
-        var saved = false
-        onMain {
-            val window = checkNotNull(editor())
-            window.findViewById<TextView>(R.id.correction_input).text = correction
-            saved = window.findViewById<View>(R.id.save_correction).performClick()
+        val replacement = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, correction)
         }
-        assertTrue(saved)
+        assertTrue(waitForAccessibleControl(R.id.correction_input)
+            .performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, replacement))
+        assertTrue(waitForAccessibleControl(R.id.save_correction).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         await("the correction was committed") {
             (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.correction_saved)
         }
@@ -474,22 +491,25 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
                     view(R.id.feed_original_status)?.isShown == true && view(R.id.share_original_excerpt)?.isShown == true
                 }
             }
-            fun previewWindow() = android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
-                .firstOrNull { window ->
-                    val message = window.findViewById<TextView>(android.R.id.message)?.text?.toString()
-                    message == screen.getString(R.string.excerpt_share_preview_message, expected)
-                }
-            fun preview() {
+            val message = screen.getString(R.string.excerpt_share_preview_message, expected)
+            fun choosePreviewAction(buttonId: Int) {
                 click(R.id.share_original_excerpt)
-                await("the preview shows the exact excerpt and attachment scope") { previewWindow() != null }
+                val preview = waitForAccessibleControl(android.R.id.message)
+                assertEquals(message, preview.text.toString())
+                val action = waitForAccessibleControl(buttonId)
+                assertEquals(preview.windowId, action.windowId)
+                assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val deadline = SystemClock.uptimeMillis() + 10_000
+                do {
+                    if (accessibilityRoots().none { it.windowId == preview.windowId }) return
+                    SystemClock.sleep(25)
+                } while (SystemClock.uptimeMillis() < deadline)
+                fail("Excerpt preview did not close")
             }
-            preview()
-            onMain { checkNotNull(previewWindow()).findViewById<View>(android.R.id.button2).performClick() }
-            await("cancel closes the preview") { previewWindow() == null }
+            choosePreviewAction(android.R.id.button2)
             assertNull(chooser.get())
 
-            preview()
-            onMain { checkNotNull(previewWindow()).findViewById<View>(android.R.id.button1).performClick() }
+            choosePreviewAction(android.R.id.button1)
             await("Android receives a chooser request") { chooser.get() != null }
             @Suppress("DEPRECATION")
             val send = checkNotNull(chooser.get()?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
