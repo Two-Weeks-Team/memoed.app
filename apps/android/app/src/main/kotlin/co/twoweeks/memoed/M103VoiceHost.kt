@@ -27,9 +27,10 @@ internal class M103VoiceHost(
     fun route(
         configuration: JSONObject,
         verify: suspend (operation: String, effect: String, outcome: String) -> Unit,
+        registrationDigest: String?,
         transport: suspend (effect: String, resolveMedia: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ): Questions.Route = Questions.Route(run.scope, configuration, this,
-        admitCloud = ::admit, cloudAuthority = run.lease) { effect, resolveMedia, authorize ->
+        admitCloud = ::admit, cloudAuthority = run.lease, registrationDigest = registrationDigest) { effect, resolveMedia, authorize ->
         val admission = checkNotNull(admitted)
         admitted = null
         check(admission.effect == effect)

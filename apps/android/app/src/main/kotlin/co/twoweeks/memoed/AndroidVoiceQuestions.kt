@@ -15,6 +15,7 @@ internal class AndroidVoiceQuestions(
         val policies: Map<String, M103VoiceHost.Policy>,
         val configuration: JSONObject,
         val verify: suspend (operation: String, effect: String, outcome: String) -> Unit,
+        val registrationDigest: String? = null,
         val invoke: suspend (effect: String, resolveMedia: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         init {
@@ -29,6 +30,7 @@ internal class AndroidVoiceQuestions(
         val run = connection.authority.openVoiceRun(connection.workspaceId, connection.ownerId,
             request, connection.policies.values.map { it.id }, request.requireCurrentConsent)
         return M103VoiceHost(connection.authority, connection.workspaceId, connection.requesterId,
-            request, run, connection.policies).route(connection.configuration, connection.verify, connection.invoke)
+            request, run, connection.policies).route(connection.configuration, connection.verify,
+                connection.registrationDigest, connection.invoke)
     }
 }

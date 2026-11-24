@@ -1684,12 +1684,18 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         readObject("question_audio_draft", runId)?.let { PendingQuestionAudio(it.getLong("createdAtMs"), it.getLong("durationMs")) }
     }
 
-    fun questionCloudConsentRevision(runId: String, generation: Long): Long? = transaction {
+    data class QuestionRestoreBinding(val cloudAiRevision: Long, val registrationDigest: String)
+
+    fun questionRestoreBinding(runId: String, generation: Long): QuestionRestoreBinding? = transaction {
         opaque(runId)
         checkGeneration(generation)
         val row = stored("question_cloud_consent", runId) ?: return@transaction null
         requireStore(row.getLong("generation") == generation && row.getString("sourceId") == runId, "FOREIGN_JOURNAL")
-        JSONObject(unseal(row).decodeToString()).getLong("revision")
+        val binding = JSONObject(unseal(row).decodeToString())
+        val digest = binding.optString("registrationDigest")
+        val revision = binding.optLong("cloudAiRevision", -1)
+        if (revision >= 0 && digest.matches(Regex("[0-9a-f]{64}"))) QuestionRestoreBinding(revision, digest)
+        else null
     }
 
     private fun saveQuestionAudio(runId: String, audio: ByteArray) {
@@ -1769,9 +1775,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     ) {
         private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input,
             false, true, questionAuthority = authority)
-        fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null, consentRevision: Long? = null) =
+        fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null, consentRevision: Long? = null,
+            registrationDigest: String? = null) =
             journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
-                "result" to JSONObject(result)), false, true, initialAudio, consentRevision, authority) as Boolean
+                "result" to JSONObject(result)), false, true, initialAudio, consentRevision, authority,
+                registrationDigest) as Boolean
         fun load() = operation("load", JSONObject()) as String?
         fun matchesPending(effect: String): Boolean =
             load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
@@ -1789,12 +1797,19 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     fun questionJournal(runId: String, generation: Long, authority: QuestionAuthority? = null) =
         QuestionJournal(opaque(runId), generation, authority)
 
-    data class PurposeConsent(val revision: Long, val sync: Boolean, val cloudAi: Boolean, val share: Boolean)
+    data class PurposeConsent(
+        val revision: Long,
+        val sync: Boolean,
+        val cloudAi: Boolean,
+        val share: Boolean,
+        val cloudAiRevision: Long = revision,
+    )
 
     private fun purposeConsentLocked(): PurposeConsent {
         val record = readObject("purpose_consent", ownerId) ?: return PurposeConsent(0, false, false, false)
-        return PurposeConsent(record.getLong("revision"), record.getBoolean("sync"), record.getBoolean("cloudAi"),
-            record.getBoolean("share"))
+        val revision = record.getLong("revision")
+        return PurposeConsent(revision, record.getBoolean("sync"), record.getBoolean("cloudAi"),
+            record.getBoolean("share"), record.optLong("cloudAiRevision", revision))
     }
 
     fun purposeConsent(): PurposeConsent = transaction { purposeConsentLocked() }
@@ -1829,9 +1844,11 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
         if (updated == current) return@transaction current
         val revision = current.revision + 1
+        val cloudAiRevision = if (purpose == "cloudAi") revision else current.cloudAiRevision
         put("purpose_consent", ownerId, ownerId, revision, canonical(obj("revision" to revision,
-            "sync" to updated.sync, "cloudAi" to updated.cloudAi, "share" to updated.share)).encodeToByteArray())
-        updated.copy(revision = revision)
+            "sync" to updated.sync, "cloudAi" to updated.cloudAi, "share" to updated.share,
+            "cloudAiRevision" to cloudAiRevision)).encodeToByteArray())
+        updated.copy(revision = revision, cloudAiRevision = cloudAiRevision)
     }
 
     private fun requireCollectionReady() {
@@ -2125,7 +2142,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
         collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null,
-        questionConsentRevision: Long? = null, questionAuthority: QuestionAuthority? = null): Any? = transaction {
+        questionConsentRevision: Long? = null, questionAuthority: QuestionAuthority? = null,
+        questionRegistrationDigest: String? = null): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
         fun requireCurrentQuestionConsent() {
@@ -2194,9 +2212,13 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 requireStore(draft.getInt("bytes") == audio.size && draft.getString("sha256") == hash(audio), "INVALID_QUESTION_AUDIO")
                 db.delete("records", "kind='question_audio_draft' AND id=?", arrayOf(runId))
             }
-            if (question && expected == 0L && questionConsentRevision != null) {
+            if (question && expected == 0L && questionRegistrationDigest != null) {
+                requireStore(questionConsentRevision != null && questionRegistrationDigest.matches(Regex("[0-9a-f]{64}")),
+                    "QUESTION_SCOPE_DENIED")
                 requireCurrentQuestionConsent()
-                put("question_cloud_consent", runId, runId, 1L, canonical(obj("revision" to questionConsentRevision)).encodeToByteArray())
+                put("question_cloud_consent", runId, runId, 1L, canonical(obj(
+                    "cloudAiRevision" to purposeConsentLocked().cloudAiRevision,
+                    "registrationDigest" to questionRegistrationDigest)).encodeToByteArray())
             }
             write("journal",runId,revision,result)
             if (question && expected == 0L && draft == null) put("question_pointer", ownerId, ownerId, 1,

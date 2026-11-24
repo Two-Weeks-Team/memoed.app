@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.KeyStore
+import java.util.Base64
 
 internal object AndroidVoiceProvisioning {
     const val REGISTRATION_FILE = "memoed-voice-registration-v1.json"
@@ -58,13 +59,18 @@ internal object AndroidVoiceProvisioning {
         openSession: (Binding) -> Session? = ::firebaseSession,
     ): AndroidVoiceQuestions = AndroidVoiceQuestions(online, completedSnapshot = snapshot@{ request ->
         val binding = readRegistration(context)?.takeIf { it.ownerId == request.ownerId } ?: return@snapshot null
+        val key = requesterKey(binding) ?: return@snapshot null
+        if (registrationDigest(binding, key) != request.registrationDigest) return@snapshot null
         val session = openSession(binding) ?: return@snapshot null
-        val transport = authority(context, binding, session, request.requireCurrentConsent) ?: return@snapshot null
-        M103QuestionAuthority(beforeExpiry = transport::beforeExpiry, post = transport::post).completedSnapshot(binding.workspaceId, request)
+        val transport = authority(context, binding, key, session, request.requireCurrentConsent)
+        M103QuestionAuthority(beforeExpiry = transport::beforeExpiry, post = transport::post)
+            .completedSnapshot(binding.workspaceId, request)
+            .takeIf { registrationIsCurrent(context, binding, key) }
     }) { request ->
         val binding = readRegistration(context) ?: return@AndroidVoiceQuestions null
+        val key = requesterKey(binding) ?: return@AndroidVoiceQuestions null
         val session = openSession(binding) ?: return@AndroidVoiceQuestions null
-        val transport = authority(context, binding, session, request.requireCurrentConsent) ?: return@AndroidVoiceQuestions null
+        val transport = authority(context, binding, key, session, request.requireCurrentConsent)
         suspend fun verify(operation: String, extra: JSONObject, effectId: String? = null) {
             val command = extra.put("operation", operation).put("workspaceId", binding.workspaceId)
                 .put("scopeId", request.runId).put("runId", request.runId).put("scopeDigest", request.scopeDigest)
@@ -84,16 +90,37 @@ internal object AndroidVoiceProvisioning {
                 val extra = JSONObject().put("effectId", effectId).put("effectSha256", firebaseWireDigest(effect))
                     .put("receiptSha256", firebaseWireDigest(JSONObject(outcome)))
                 verify(if (measurement) "question_verify_measurement" else "question_verify_invocation", extra, effectId)
-            }, invoke = session.invoke)
+            }, registrationDigest = registrationDigest(binding, key), invoke = session.invoke)
     }
 
-    private fun authority(context: Context, binding: Binding, session: Session, consent: suspend () -> Unit): AndroidVoiceAuthority? {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val entry = keyStore.getEntry(binding.keyAlias, null) as? KeyStore.PrivateKeyEntry ?: return null
-        return AndroidVoiceAuthority(binding.ownerId, binding.workspaceId, binding.sessionId, entry.certificate.publicKey, entry.privateKey,
-            requireRegistration = { check(readRegistration(context) == binding) { "QUESTION_REGISTRATION_CHANGED" } },
-            consent = consent, tokens = session.credentials, send = AndroidVoiceAuthority.https(binding.origin))
+    private fun requesterKeyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun requesterKey(binding: Binding): KeyStore.PrivateKeyEntry? =
+        requesterKeyStore().getEntry(binding.keyAlias, null) as? KeyStore.PrivateKeyEntry
+
+    private fun registrationIsCurrent(context: Context, binding: Binding, originalKey: KeyStore.PrivateKeyEntry): Boolean =
+        readRegistration(context) == binding &&
+            requesterKeyStore().getCertificate(binding.keyAlias)?.publicKey?.encoded
+                ?.contentEquals(originalKey.certificate.publicKey.encoded) == true
+
+    private fun registrationDigest(binding: Binding, key: KeyStore.PrivateKeyEntry): String {
+        val policies = JSONObject()
+        binding.policies.forEach { (task, policy) ->
+            policies.put(task, JSONObject().put("id", policy.id).put("digest", policy.digest))
+        }
+        val publicKey = Base64.getUrlEncoder().withoutPadding().encodeToString(key.certificate.publicKey.encoded)
+        return firebaseWireDigest(JSONObject()
+            .put("authorityOrigin", binding.origin.toString()).put("firebaseAppId", binding.firebaseAppId)
+            .put("ownerId", binding.ownerId).put("workspaceId", binding.workspaceId)
+            .put("requesterId", binding.requesterId).put("sessionId", binding.sessionId)
+            .put("policies", policies).put("requesterPublicKey", publicKey))
     }
+
+    private fun authority(context: Context, binding: Binding, key: KeyStore.PrivateKeyEntry, session: Session,
+        consent: suspend () -> Unit): AndroidVoiceAuthority =
+        AndroidVoiceAuthority(binding.ownerId, binding.workspaceId, binding.sessionId, key.certificate.publicKey, key.privateKey,
+            requireRegistration = { check(registrationIsCurrent(context, binding, key)) { "QUESTION_REGISTRATION_CHANGED" } },
+            consent = consent, tokens = session.credentials, send = AndroidVoiceAuthority.https(binding.origin))
 
     private fun firebaseSession(binding: Binding): Session? {
         val firebase = FirebaseVoiceSession.open(binding.firebaseAppId, binding.ownerId) ?: return null

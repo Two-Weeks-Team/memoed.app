@@ -1600,20 +1600,23 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 check(response.has("result")) { response.optString("error", "TEST_ENROLLMENT_FAILED") }
                 val enrollment = response.getJSONObject("result")
                 context.noBackupFilesDir.mkdirs()
-                File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE).writeText(
-                    JSONObject().put("schemaVersion", 1).put("authorityOrigin", origin.toString())
+                val registrationFile = File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+                val registration = JSONObject().put("schemaVersion", 1).put("authorityOrigin", origin.toString())
                         .put("firebaseAppId", enrollment.getString("firebaseAppId")).put("ownerId", fixture.getString("ownerId"))
                         .put("workspaceId", enrollment.getString("workspaceId")).put("sessionId", enrollment.getString("sessionId"))
                         .put("requesterId", enrollment.getString("requesterId")).put("policies", fixture.getJSONObject("policies"))
-                        .toString())
+                registrationFile.writeText(registration.toString())
                 val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
                 val pcm = ByteArray(3_200)
                 val audio = recordingWavHeader(pcm.size) + pcm
                 val calls = mutableListOf<String>()
+                var credentialReads = 0
+                var removeKeyBeforeCredentialRead = false
                 val transcript = "Find my saved beach references."
                 val configured = AndroidVoiceProvisioning.connection(context, { true }) { binding ->
                     check(binding.requesterId == enrollment.getString("requesterId"))
-                    AndroidVoiceProvisioning.Session({ credentials }) { raw, resolveMedia, authorize ->
+                    if (removeKeyBeforeCredentialRead) keyStore.deleteEntry(alias)
+                    AndroidVoiceProvisioning.Session({ credentialReads++; credentials }) { raw, resolveMedia, authorize ->
                         authorize()
                         val effect = JSONObject(raw)
                         val request = effect.getJSONObject("request")
@@ -1681,12 +1684,30 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertTrue(audio.contentEquals(reopened.useStore { questions.openVoiceAudio(restored) }))
                         assertEquals(6, calls.size)
                         reopened.useStore {
+                            setPurposeConsent("share", true)
+                            setPurposeConsent("sync", true)
+                            assertEquals("Changing other purposes preserves the approved Cloud AI result", artifact.toString(), questions.restore()?.artifact)
+                        }
+                        val credentialsBeforeChange = credentialReads
+                        registrationFile.writeText(JSONObject(registration.toString()).put("workspaceId", "unrelated-workspace-fixture").toString())
+                        assertNull(reopened.useStore { questions.restore()?.artifact })
+                        assertEquals("A replacement registration must not receive a previous question's scope", credentialsBeforeChange, credentialReads)
+                        registrationFile.writeText(registration.toString())
+                        assertEquals(artifact.toString(), reopened.useStore { questions.restore()?.artifact })
+                        reopened.useStore {
                             setPurposeConsent("cloudAi", false)
                             assertNull(questions.restore()?.artifact)
                             setPurposeConsent("cloudAi", true)
                             assertNull(questions.restore()?.artifact)
                         }
                         assertEquals(6, calls.size)
+                        val second = reopened.submitRecordedVoice(audio, "en")
+                        assertEquals("completed", second.status)
+                        val credentialsBeforeKeyRemoval = credentialReads
+                        removeKeyBeforeCredentialRead = true
+                        assertNull(reopened.useStore { questions.restore()?.artifact })
+                        assertEquals("The registered key must still exist before reading credentials",
+                            credentialsBeforeKeyRemoval, credentialReads)
                     } finally {
                         reopened.useStore { close() }
                     }

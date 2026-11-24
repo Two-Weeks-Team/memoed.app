@@ -42,6 +42,7 @@ internal class Questions(
         val runId: String,
         val ownerId: String,
         val scopeDigest: String,
+        val registrationDigest: String,
         val requireCurrentConsent: suspend () -> Unit,
     )
 
@@ -68,13 +69,14 @@ internal class Questions(
         val host: MemoedPorts,
         val admitCloud: (suspend (CloudAdmission) -> Unit)? = null,
         val cloudAuthority: ProtectedStore.QuestionAuthority? = null,
+        val registrationDigest: String? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
             sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort,
             admitCloud: suspend (CloudAdmission) -> Unit,
             cloudAuthority: ProtectedStore.QuestionAuthority) :
-            this(scope, configuration, host, admitCloud, cloudAuthority, { effect, media, authorize ->
+            this(scope, configuration, host, admitCloud, cloudAuthority, transport = { effect, media, authorize ->
                 sdk(media).let { port ->
                     if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
                     else port.invoke(effect, authorizeDispatch = authorize)
@@ -173,7 +175,7 @@ internal class Questions(
         if (pttAudio != null) spec.put("media", JSONObject(pttAudio))
         val journal = store.questionJournal(id, generation, cloudAuthority)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
-            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
+            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null }, cloudRoute?.registrationDigest)), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
         val view = try {
             runtime.run()
@@ -231,11 +233,15 @@ internal class Questions(
         val voiceCache = spec.getString("kind") == "ptt_goal" && scope.getBoolean("cloudAi") &&
             (state.optString("status") in setOf("completed", "partial") ||
                 state.optString("reason") == "artifact_authority_changed")
-        val consentRevision = if (voiceCache) store.questionCloudConsentRevision(id, generation) else null
+        val binding = if (voiceCache) store.questionRestoreBinding(id, generation) else null
+        val consentRevision = binding?.let { saved ->
+            store.purposeConsent().takeIf { it.cloudAi && it.cloudAiRevision == saved.cloudAiRevision }?.revision
+        }
         suspend fun readCompletedSnapshot(): String? {
             val revision = consentRevision ?: return null
             if (!cloudAllowed(generation, revision)) return null
-            val request = RestoreRequest(id, spec.getString("ownerId"), scope.getString("digest")) {
+            val request = RestoreRequest(id, spec.getString("ownerId"), scope.getString("digest"),
+                checkNotNull(binding).registrationDigest) {
                 currentCoroutineContext().ensureActive()
                 check(cloudAllowed(generation, revision)) { "QUESTION_SCOPE_DENIED" }
             }
@@ -276,8 +282,10 @@ internal class Questions(
             }
         } else emptyList()
         val restoredOriginals = citedOriginals(result.artifact, scoped)
-        val canDisplay = pinned.isEmpty() || result.artifact == null ||
-            (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))
+        val canDisplay = result.artifact == null ||
+            ((!voiceCache || consentRevision?.let { cloudAllowed(generation, it) } == true) &&
+                (pinned.isEmpty() ||
+                    (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))))
         val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
         restored.copy(
             localOriginals = if (canDisplay) restoredOriginals else emptyList(),
@@ -492,9 +500,10 @@ internal class Questions(
         }
     }
 
-    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null, consentRevision: Long? = null) = object : MemoedJournal {
+    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null, consentRevision: Long? = null,
+        registrationDigest: String? = null) = object : MemoedJournal {
         override suspend fun commit(expectedRevision: Long, result: String) =
-            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L }, consentRevision)
+            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L }, consentRevision, registrationDigest)
         override suspend fun load(runId: String) = this@adapter.load()
         override suspend fun claim(effectId: String, expectedRevision: Long) = this@adapter.claim(effectId, expectedRevision)
         override suspend fun recordOutcome(effect: String, event: String) = this@adapter.recordOutcome(effect, event, consentRevision)
