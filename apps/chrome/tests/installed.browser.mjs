@@ -238,6 +238,35 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
       await popup.close();
     });
 
+    await t.test('a page with control characters delivers a readable Companion excerpt', async () => {
+      const raw = 'control\u0007marker\u007f한국어\u0081문장\nSecond line';
+      await article.evaluate(value => {
+        const block = document.createElement('pre');
+        block.id = 'control-fixture';
+        block.textContent = value;
+        document.querySelector('article').append(block);
+      }, raw);
+      try {
+        await panel.locator('#current-page').click();
+        await article.bringToFront();
+        await panel.locator('#question').fill('control');
+        await panel.locator('#ask').click();
+        await panel.locator('#evidence').waitFor({state:'visible'});
+        const popupEvent = context.waitForEvent('page', {predicate: page => page !== panel && page !== article});
+        await panel.locator('#companion').click();
+        const popup = await popupEvent;
+        try {
+          await waitText(popup,'#reference','control marker 한국어 문장\nSecond line');
+          assert.equal(await article.locator('#control-fixture').textContent(),raw);
+        } finally {
+          await popup.close();
+        }
+      } finally {
+        await article.locator('#control-fixture').evaluate(block => block.remove());
+        await panel.getByRole('button',{name:'Ask about passage'}).click();
+      }
+    });
+
     await t.test('the real Firebase adapter and WASM return a checked reference with a synthetic local model', async () => {
       await panel.locator('#question').fill('parking');
       await panel.locator('#ask').click();
@@ -314,6 +343,7 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
     await t.test('removal clears the saved reading after reload', async () => {
       await panel.getByRole('button',{name:'Remove',exact:true}).click();
       await waitText(panel,'#status','Reading removed.');
+      await panel.locator('#empty').waitFor({state:'visible'});
       assert.equal(await panel.locator('#readings li').count(),0);
       await panel.reload();
       await panel.locator('#empty').waitFor({state:'visible'});

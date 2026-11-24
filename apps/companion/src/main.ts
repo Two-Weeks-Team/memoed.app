@@ -23,12 +23,12 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
       output.textContent = 'Review the reading before continuing.';
     },
     onClose(result) {
-      if (goalSection.hidden) return;
       goalSection.hidden = true;
       question.textContent = '';
       reference.textContent = '';
       output.textContent = result?.status === 'answered' ? 'Answer returned to Memoed.'
         : result?.status === 'cancelled' ? 'Question stopped.'
+        : result?.reason === 'offer_timeout' ? 'No question arrived from Memoed.'
         : result ? 'On-device answer unavailable.' : 'This question ended.';
     },
     async run(goal, signal) {

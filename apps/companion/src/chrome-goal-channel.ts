@@ -5,6 +5,7 @@ const EXTENSION = /^chrome-extension:\/\/[a-p]{32}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OFFER = 'challenge,channel,deadline,excerpt,id,locale,nonce,question,type';
 const CANCEL = 'challenge,channel,id,nonce,type';
+const OFFER_WAIT_MS = 10_000;
 const MAX_DURATION = 90_000;
 
 export interface ChromeGoal {
@@ -22,9 +23,11 @@ export type GoalResult =
 export const recordKeys = (value: unknown, keys: string): value is Record<string, any> =>
   !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === keys;
 export const goalId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+/** Match Core's text control-character rule while keeping word boundaries. */
+export const normalizeChromeGoalText = (value: string) => value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, ' ');
 function boundedText(value: unknown, limit: number): value is string {
   return typeof value === 'string' && value.trim().length > 0
-    && new TextEncoder().encode(value).length <= limit && !/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(value);
+    && new TextEncoder().encode(value).length <= limit && normalizeChromeGoalText(value) === value;
 }
 function validOffer(data: Record<string, any>, clock: number): data is typeof data & Offer {
   return goalId(data.id) && goalId(data.nonce) && Number.isSafeInteger(data.deadline)
@@ -46,6 +49,7 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
 
   const challenge = crypto.randomUUID();
   const controller = new AbortController();
+  const offerDeadline = Date.now() + OFFER_WAIT_MS;
   let current: Offer | null = null;
   let started = false;
   let closed = false;
@@ -66,16 +70,21 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
     if (closed || event.origin !== extensionOrigin || event.source !== opener || host.opener !== opener
       || event.ports?.length || event.data?.channel !== GOAL_CHANNEL || event.data?.challenge !== challenge) return;
     const body: unknown = event.data;
-    if (!current && recordKeys(body, OFFER) && body.type === 'offer' && validOffer(body, Date.now())) {
+    const now = Date.now();
+    if (!current && now >= offerDeadline) { expireOffer(); return; }
+    if (!current && recordKeys(body, OFFER) && body.type === 'offer' && validOffer(body, now)) {
       current = {id: body.id, nonce: body.nonce, challenge, deadline: body.deadline,
         question: body.question, excerpt: body.excerpt, locale: body.locale};
-      expiry = setTimeout(() => close(), body.deadline - Date.now());
-      watch = setInterval(() => { if (host.opener !== opener || opener!.closed) close(); }, 500);
+      clearTimeout(expiry);
+      expiry = setTimeout(() => close(), body.deadline - now);
       onReady({id: body.id, deadline: body.deadline, question: body.question, excerpt: body.excerpt, locale: body.locale});
     } else if (current && recordKeys(body, CANCEL) && body.type === 'cancel'
       && body.id === current.id && body.nonce === current.nonce) {
       publish({status: 'cancelled', reason: 'cancelled'});
     }
+  }
+  function expireOffer() {
+    close({status: 'deferred', reason: 'offer_timeout'});
   }
   const pagehide = () => close();
   function close(result?: GoalResult) {
@@ -91,7 +100,10 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
   }
   host.addEventListener('message', receive);
   host.addEventListener('pagehide', pagehide, {once: true});
-  opener.postMessage({channel: GOAL_CHANNEL, type: 'ready', challenge}, extensionOrigin);
+  expiry = setTimeout(expireOffer, OFFER_WAIT_MS);
+  watch = setInterval(() => { if (host.opener !== opener || opener.closed) close(); }, 500);
+  try { opener.postMessage({channel: GOAL_CHANNEL, type: 'ready', challenge}, extensionOrigin); }
+  catch { close(); return null; }
   return {
     close,
     async start() {

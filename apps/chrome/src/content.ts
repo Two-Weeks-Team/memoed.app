@@ -1,5 +1,6 @@
 import {CONTEXT_LENGTH, locateQuote, pageUrl} from './anchor.ts';
 import type {QuoteAnchor} from './anchor.ts';
+import {normalizeChromeGoalText} from '../../companion/src/chrome-goal-channel.ts';
 
 const BLOCK = 'p,li,blockquote,pre,h1,h2,h3,h4,td,figcaption';
 const EXCLUDED = 'form,input,textarea,button,select,script,style,noscript,iframe,[contenteditable],[hidden],[aria-hidden="true"]';
@@ -46,7 +47,7 @@ function selection(): QuoteAnchor | null {
 function pageText() {
   let excerpt = '';
   for (const block of blocks()) {
-    const text = (block as HTMLElement).innerText?.trim();
+    const text = normalizeChromeGoalText((block as HTMLElement).innerText ?? '').trim();
     if (!text) continue;
     const remaining = MAX_PAGE - excerpt.length;
     if (remaining <= 1) break;
