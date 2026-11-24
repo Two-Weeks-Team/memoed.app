@@ -17,6 +17,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
+import android.widget.ListView
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.ProtectedStore.LocalSourceScope
@@ -34,6 +36,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -281,6 +284,122 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         assertNotNull(saved)
         assertEquals("ptt_goal", saved?.kind)
         assertFalse(previousId == saved?.id)
+    }
+
+    private fun windows(): Sequence<View> = WindowInspector.getGlobalWindowViews().asReversed().asSequence()
+
+    private fun changeCloudAi(allowed: Boolean) {
+        click(R.id.settings_button)
+        await("settings sheet shows data permissions") {
+            windows().mapNotNull { it.findViewById<View>(R.id.question_purposes) }.any { it.isShown }
+        }
+        onMain {
+            assertTrue(windows().mapNotNull { it.findViewById<View>(R.id.question_purposes) }.first().performClick())
+        }
+        val row = screen.getString(R.string.purpose_state, screen.getString(R.string.purpose_ai),
+            screen.getString(if (allowed) R.string.purpose_not_allowed else R.string.purpose_allowed))
+        await("permission list offers $row") {
+            windows().flatMap { descendants(it) }.filterIsInstance<ListView>().any { list ->
+                (0 until list.childCount).any { index ->
+                    val item = list.getChildAt(index)
+                    val position = list.firstVisiblePosition + index
+                    item.isShown && (item as? TextView)?.text?.toString() == row &&
+                        list.performItemClick(item, position, list.adapter.getItemId(position))
+                }
+            }
+        }
+        val action = screen.getString(if (allowed) R.string.purpose_allow else R.string.purpose_revoke)
+        await("Cloud AI dialog offers $action") {
+            windows().any { window ->
+                window.findViewById<TextView>(android.R.id.button1)?.let {
+                    it.isShown && it.text.toString() == action && it.performClick()
+                } == true
+            }
+        }
+        val end = SystemClock.uptimeMillis() + 10_000
+        while (runBlocking { application.useStore { purposeConsent().cloudAi } } != allowed) {
+            if (SystemClock.uptimeMillis() > end) fail("Cloud AI consent was not saved as $allowed")
+            SystemClock.sleep(25)
+        }
+    }
+
+    fun testCloudAiRevocationHidesDisplayedVoiceAnswerAndCancelsActiveQuestion() {
+        val token = "cloudrevoke" + UUID.randomUUID().toString().take(8)
+        val transcript = "Synthetic spoken question $token"
+        val answer = "Synthetic cloud answer $token"
+        val previous = runBlocking { application.useStore { purposeConsent().also { setPurposeConsent("cloudAi", true) } } }
+        try {
+            val evidence = runBlocking {
+                application.useStore {
+                    saveNote("Synthetic cited memo $token")
+                    search(token).cards.single()
+                }
+            }
+            launch()
+            val permission = android.Manifest.permission.RECORD_AUDIO
+            if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                shell("pm grant ${context.packageName} $permission")
+            }
+            val captureField = MainActivity::class.java.getDeclaredField("captureTab").apply { isAccessible = true }
+            fun show(result: Questions.Result) = onMain { (captureField.get(screen) as CaptureTabView).showSavedQuestion(result) }
+            fun synthetic(kind: String, cloudAi: Boolean): Questions.Result {
+                val id = UUID.randomUUID().toString()
+                val artifact = JSONObject().put("answer", JSONObject().put("message", answer).put("sources", JSONArray()
+                    .put(JSONObject().put("originalId", evidence.sourceId).put("revision", evidence.version.getLong("rowRevision")))))
+                if (kind == "ptt_goal") artifact.put("transcripts", JSONArray().put(JSONObject().put("text", transcript)))
+                return Questions.Result(kind, id, "completed", artifact.toString(),
+                    localOriginals = listOf(Questions.LocalOriginal(id, evidence)),
+                    inputText = if (kind == "text_goal") "Synthetic typed question $token" else null,
+                    createdAtMs = System.currentTimeMillis(), durationMs = if (kind == "ptt_goal") 1_000L else null,
+                    cloudAi = cloudAi)
+            }
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            fun anyText(value: String) = descendants(root).filterIsInstance<TextView>().any { it.isShown && it.text.contains(value) }
+            fun answerShown(transcribed: Boolean) = questionText().contains(answer) &&
+                (!transcribed || questionText().contains(transcript)) &&
+                view(R.id.question_local_results)?.isShown == true && view(R.id.question_open_original)?.isShown == true
+            fun withheld() = view(R.id.saved_question_card)?.isShown == true &&
+                questionText() == screen.getString(R.string.question_voice_saved) &&
+                view(R.id.question_local_results) == null && view(R.id.question_open_original) == null &&
+                !anyText(transcript) && !anyText(answer)
+
+            show(synthetic("ptt_goal", cloudAi = true))
+            await("the Cloud AI voice result shows its transcript, answer and citation") { answerShown(transcribed = true) }
+
+            // A voice question that is still being captured belongs to the same consent.
+            val savedBefore = runBlocking { application.useStore { questions.restore()?.id } }
+            val captures = application.voiceCaptures.get()
+            click(R.id.question_voice)
+            await("voice question recording") {
+                view(R.id.question_voice_toggle)?.isShown == true && application.voiceCaptures.get() == captures + 1
+            }
+
+            changeCloudAi(allowed = false)
+            await("revocation withholds the transcript, answer and citation until revalidated") { withheld() }
+            await("revocation cancels the active voice question through the existing cancel path") {
+                view(R.id.question_voice_toggle)?.isShown != true && view(R.id.open_note_composer)?.isEnabled == true &&
+                    view(R.id.question_voice)?.isEnabled == true
+            }
+            assertEquals("The cancelled voice question was not saved", savedBefore,
+                runBlocking { application.useStore { questions.restore()?.id } })
+
+            changeCloudAi(allowed = true)
+            await("permission saved") {
+                (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.purpose_saved)
+            }
+            onMain { assertTrue("Allowing Cloud AI again must not show the withdrawn answer", withheld()) }
+
+            // An answer produced without Cloud AI stays visible when Cloud AI is revoked.
+            show(synthetic("text_goal", cloudAi = false))
+            await("the on-device answer shows its citation") { answerShown(transcribed = false) }
+            changeCloudAi(allowed = false)
+            await("permission revoked") {
+                (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.purpose_revoked)
+            }
+            onMain { assertTrue("A result without Cloud AI is not withdrawn", answerShown(transcribed = false)) }
+        } finally {
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
     }
 
     private fun isolatedStore(action: suspend AppServices.() -> Unit) {

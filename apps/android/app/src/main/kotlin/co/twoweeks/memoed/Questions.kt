@@ -108,6 +108,8 @@ internal class Questions(
         val durationMs: Long? = null,
         val generation: Long = 0L,
         val sourceRevisions: Map<String, Long> = emptyMap(),
+        // The run's scope allowed Cloud AI, so its displayed output depends on that consent.
+        val cloudAi: Boolean = false,
     )
 
     fun openVoiceAudio(result: Result): ByteArray? =
@@ -198,6 +200,7 @@ internal class Questions(
             durationMs = durationMs,
             generation = generation,
             sourceRevisions = sourceRevisions,
+            cloudAi = scope.optBoolean("cloudAi"),
         )
     }
 
@@ -294,6 +297,7 @@ internal class Questions(
             durationMs = durationMs,
             generation = generation,
             sourceRevisions = pinned.mapValues { (_, version) -> version.getLong("rowRevision") },
+            cloudAi = scope.getBoolean("cloudAi"),
         )
     }
 

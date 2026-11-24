@@ -902,6 +902,13 @@ internal class CaptureTabView(
         renderSavedQuestion()
     }
 
+    fun withdrawCloudQuestion() {
+        val question = savedQuestion ?: return
+        if (!question.cloudAi || (question.artifact == null && question.localOriginals.isEmpty())) return
+        savedQuestion = question.copy(status = "invalidated", artifact = null, localOriginals = emptyList())
+        renderSavedQuestion()
+    }
+
     fun withholdScopedQuestion(): Questions.Result? {
         val question = savedQuestion ?: return null
         if (question.status != "completed" || question.sourceRevisions.isEmpty()) return null

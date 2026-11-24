@@ -1512,6 +1512,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val localOnly = app.submitRecordedVoice(audio, "en")
                 assertEquals("deferred", localOnly.status)
                 assertNull(localOnly.artifact)
+                assertFalse("A locally saved voice question is outside Cloud AI", localOnly.cloudAi)
                 assertEquals(0, openedSteps)
                 assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(localOnly) }))
                 app.useStore { setPurposeConsent("cloudAi", true) }
@@ -1521,6 +1522,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "stale_sequence", "register", "measure_input:plan", "invoke_sdk:plan",
                         "measure_input:explain", "invoke_sdk:explain"), calls)
                 assertEquals("completed", result.status)
+                assertTrue("The transcript and answer depend on Cloud AI consent", result.cloudAi)
                 val artifact = JSONObject(checkNotNull(result.artifact))
                 assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
                 assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))

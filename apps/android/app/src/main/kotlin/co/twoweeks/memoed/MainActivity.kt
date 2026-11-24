@@ -1471,6 +1471,10 @@ class MainActivity : Activity() {
                 applyLargerReadingText(enabled)
             },
             onUpdatePurpose = { purpose, allowed ->
+                if (purpose == "cloudAi" && !allowed) {
+                    cancelVoiceQuestion()
+                    captureTab.withdrawCloudQuestion()
+                }
                 screenScope.launch {
                     try {
                         cachedPurposes = memoed.useStore { setPurposeConsent(purpose, allowed) }
