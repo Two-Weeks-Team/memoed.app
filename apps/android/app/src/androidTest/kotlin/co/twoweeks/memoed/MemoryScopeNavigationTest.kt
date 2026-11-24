@@ -369,6 +369,27 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         }
     }
 
+    fun testCompletedSearchUsesNewScopeWithoutResubmission() {
+        val fixture = pair()
+        launch()
+        startSearch(fixture.term)
+        await("All scope displays both categories") {
+            scopeIs(ALL) && searchCard(fixture.mine) != null && searchCard(fixture.saved) != null
+        }
+        selectSearch(MINE)
+        await("Mine replaces the completed search with personal records") {
+            scopeIs(MINE) && searchCard(fixture.mine) != null && searchCard(fixture.saved) == null
+        }
+        selectSearch(SAVED)
+        await("Saved replaces the completed search with saved articles") {
+            scopeIs(SAVED) && searchCard(fixture.mine) == null && searchCard(fixture.saved) != null
+        }
+        click(R.id.search_scope_chip)
+        await("Clearing the scope chip restores both All search cards") {
+            scopeIs(ALL) && searchCard(fixture.mine) != null && searchCard(fixture.saved) != null
+        }
+    }
+
     fun testPendingSearchUsesCurrentScopeAtStoreRead() {
         val fixture = pair()
         launch()

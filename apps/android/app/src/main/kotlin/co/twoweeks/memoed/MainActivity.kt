@@ -102,6 +102,7 @@ class MainActivity : Activity() {
 
     private var selectedTab = AppTab.CAPTURE
     private var searchScope = ProtectedStore.LocalSourceScope.ALL
+    private var queuedScopedSearch: String? = null
     private var feedScope = ProtectedStore.LocalSourceScope.ALL
     private var largerReadingText = false
 
@@ -276,10 +277,7 @@ class MainActivity : Activity() {
             onFinishVoiceHold = ::finishVoiceHold,
             onCancelVoiceQuestion = ::cancelVoiceQuestion,
             onOpenScopeSheet = ::openSearchScopeSheet,
-            onClearScope = {
-                searchScope = ProtectedStore.LocalSourceScope.ALL
-                captureTab.setScope(searchScope)
-            },
+            onClearScope = { changeSearchScope(ProtectedStore.LocalSourceScope.ALL) },
             onSeeAllMemories = { switchTab(AppTab.MEMORY) },
             onOpenLatest = { record -> openOriginalRecord(record, returnToFeed = null) },
             onOpenSearchOriginal = ::openSearchEvidenceOriginal,
@@ -875,27 +873,40 @@ class MainActivity : Activity() {
 
     private fun openSearchScopeSheet() {
         activeSheetDialog?.dismiss()
-        activeSheetDialog = MemoedSheets.showSearchScope(this, palette, searchScope) { chosen ->
-            searchScope = chosen
-            captureTab.setScope(chosen)
+        activeSheetDialog = MemoedSheets.showSearchScope(this, palette, searchScope, ::changeSearchScope)
+    }
+
+    private fun changeSearchScope(scope: ProtectedStore.LocalSourceScope) {
+        if (scope == searchScope) return
+        searchScope = scope
+        captureTab.setScope(scope)
+        captureTab.activeKeywordQuery?.let { query ->
+            if (busy || voiceCapture != null) queuedScopedSearch = query
+            else runKeywordSearch(query)
         }
     }
 
     private fun runKeywordSearch(query: String) {
         perform(R.string.search_failed) {
-            try {
-                val lookup = memoed.useStore { search(query, searchScope) }
-                captureTab.showSearchResults(lookup)
-                if (cachedFeedRecords.isEmpty() && lookup.cards.isNotEmpty()) {
-                    refreshFeed()
+            while (captureTab.activeKeywordQuery == query) {
+                val requestedScope = searchScope
+                val lookup = try {
+                    memoed.useStore { search(query, requestedScope) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (captureTab.activeKeywordQuery != query) return@perform
+                    if (requestedScope != searchScope) continue
+                    captureTab.clearSearch()
+                    captureTab.showLatest(null)
+                    clearFeed()
+                    throw failure
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                captureTab.clearSearch()
-                captureTab.showLatest(null)
-                clearFeed()
-                throw failure
+                if (requestedScope != searchScope || captureTab.activeKeywordQuery != query) continue
+                if (queuedScopedSearch == query) queuedScopedSearch = null
+                captureTab.showSearchResults(lookup)
+                if (cachedFeedRecords.isEmpty() && lookup.cards.isNotEmpty()) refreshFeed()
+                return@perform
             }
         }
     }
@@ -1476,7 +1487,14 @@ class MainActivity : Activity() {
         preparationView.setBusy(value)
         planDetailView.setBusy(value)
         originalDetailView.setBusy(value)
-        if (!value) maybeResumePendingMicAction()
+        if (!value) {
+            maybeResumePendingMicAction()
+            if (!busy) {
+                val queued = queuedScopedSearch
+                queuedScopedSearch = null
+                if (queued != null && captureTab.activeKeywordQuery == queued) runKeywordSearch(queued)
+            }
+        }
     }
 
     private fun perform(failureMessage: Int, action: suspend () -> Unit) {

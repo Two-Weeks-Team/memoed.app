@@ -192,6 +192,9 @@ internal class CaptureTabView(
     val isInSearchMode: Boolean
         get() = searchFocused || queryInput.text.toString().isNotBlank() || submittedQuery != null
 
+    val activeKeywordQuery: String?
+        get() = submittedQuery?.takeIf { it == queryInput.text.toString().trim() }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.paper)
@@ -704,10 +707,8 @@ internal class CaptureTabView(
     fun clearSearch() {
         searchFocused = false
         submittedQuery = null
-        lastLookup = null
         if (queryInput.text.isNotEmpty()) queryInput.text.clear()
-        searchResultsContainer.removeAllViews()
-        searchResultsContainer.visibility = GONE
+        clearKeywordResults()
         clearSearchFocus()
     }
 
@@ -717,7 +718,14 @@ internal class CaptureTabView(
         queryInput.requestFocus()
     }
 
+    private fun clearKeywordResults() {
+        lastLookup = null
+        searchResultsContainer.removeAllViews()
+        searchResultsContainer.visibility = GONE
+    }
+
     fun setScope(scope: ProtectedStore.LocalSourceScope) {
+        if (scope != currentScope) clearKeywordResults()
         currentScope = scope
         val filtered = scope != ProtectedStore.LocalSourceScope.ALL
         scopeButton.background = palette.circleBg(
@@ -915,9 +923,7 @@ internal class CaptureTabView(
                 queryInput.clearFocus()
             }
             submittedQuery = null
-            lastLookup = null
-            searchResultsContainer.removeAllViews()
-            searchResultsContainer.visibility = GONE
+            clearKeywordResults()
         }
         stopQuestionAudio()
         savedQuestion = result
