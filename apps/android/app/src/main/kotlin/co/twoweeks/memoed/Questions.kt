@@ -233,11 +233,12 @@ internal class Questions(
             store.purposeConsent().let { it.cloudAi && it.revision == revision }
 
     private fun routeMatches(route: Route, digest: String, text: Boolean): Boolean {
+        if (route.admitCloud == null) return false
         val host = route.configuration.optJSONObject("host") ?: return false
         val localAllowed = route.configuration.optBoolean("localAllowed")
         val modeAllowed = when (route.configuration.optString("mode")) {
             "only_in_cloud" -> !localAllowed
-            "prefer_on_device" -> text && route.admitCloud != null && localAllowed &&
+            "prefer_on_device" -> text && localAllowed &&
                 host.optBoolean("localApi") && host.optBoolean("localReady") && host.optBoolean("noCloudGuardVerified")
             else -> false
         }
@@ -343,7 +344,7 @@ internal class Questions(
                     authorize()
                     val selected = checkNotNull(route)
                     if (scope.getBoolean("cloudAi")) {
-                        selected.admitCloud?.invoke(effect)
+                        checkNotNull(selected.admitCloud).invoke(effect)
                         authorize()
                     }
                     selected.transport(effect, { raw ->

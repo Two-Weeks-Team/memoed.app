@@ -568,7 +568,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }.toString()
                         override suspend fun execute(effect: String, context: MemoedExecutionContext) = error("UNEXPECTED_HOST_EFFECT")
                     }
-                    Questions.Route(scope, config, host) { effect, _, authorize ->
+                    Questions.Route(scope, config, host, admitCloud = {}) { effect, _, authorize ->
                         authorize()
                         measured++
                         val command = JSONObject(effect)
@@ -761,7 +761,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 }
                             }
                         }
-                        Questions.Route(scope, syntheticQuestionConfiguration(), host) { effect, _, authorize ->
+                        Questions.Route(scope, syntheticQuestionConfiguration(), host, admitCloud = {}) { effect, _, authorize ->
                             val command = JSONObject(effect)
                             val effectKind = command.getString("kind")
                             if (effectKind == kind && beforeDispatch) {
@@ -871,6 +871,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         withStoreFixture { context ->
             var online = true
             var configured = false
+            var admissionConfigured = true
+            var admissionAllowed = true
+            val admissionKinds = mutableListOf<String>()
             var authorityTime: (() -> Long)? = null
             var authorityOwner = AppServices.OWNER
             var leaseGeneration = 1L
@@ -920,7 +923,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     override suspend fun execute(effect: String, context: MemoedExecutionContext): String =
                         error("UNEXPECTED_HOST_EFFECT")
                 }
-                Questions.Route(scope, config, host) { effect, _, authorize ->
+                val admit: (suspend (String) -> Unit)? = if (admissionConfigured) { effect ->
+                    admissionKinds += JSONObject(effect).getString("kind")
+                    check(admissionAllowed) { "SYNTHETIC_ADMISSION_DENIED" }
+                } else null
+                Questions.Route(scope, config, host, admitCloud = admit) { effect, _, authorize ->
                     beforeDispatch()
                     authorize()
                     dispatched++
@@ -968,7 +975,20 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 revoked = false
                 assertEquals(0, dispatched)
 
-                askAndCheckSaved("fresh authority")
+                admissionConfigured = false
+                askAndCheckSaved("fresh snapshot without dispatch admission")
+                assertEquals("No dispatch without a claim provider", 0, dispatched)
+                assertTrue(admissionKinds.isEmpty())
+
+                admissionConfigured = true
+                admissionAllowed = false
+                askAndCheckSaved("server denied measurement")
+                assertEquals(0, dispatched)
+                assertEquals(listOf("measure_input"), admissionKinds)
+
+                admissionAllowed = true
+                askAndCheckSaved("fresh authority and admitted measurement")
+                assertEquals(listOf("measure_input", "measure_input"), admissionKinds)
                 assertEquals(1, dispatched)
 
                 val entered = CompletableDeferred<Unit>()
