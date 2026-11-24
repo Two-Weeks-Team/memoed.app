@@ -74,6 +74,7 @@ internal static class QuestionJourneyChecks
         Ensure(cancelled.Gateway.Relayed == 1, "cancelled journal never re-dispatches on reopen");
 
         await CheckLocalCorrection();
+        await CheckServerClockSkew();
 
         using var badReceipt = new Scenario();
         badReceipt.Gateway.Tamper = true;
@@ -247,6 +248,68 @@ internal static class QuestionJourneyChecks
         Console.WriteLine("3 Windows local correction and remote withdrawal cases passed");
     }
 
+    // Only the gateway's snapshot observedAtMs differs from the workflow clock (Gateway.Now) here. The server
+    // tolerates 5 s of requester clock difference (server/src/authority.mjs:5) and Android uses the same bound.
+    private static async Task CheckServerClockSkew()
+    {
+        int cases = 0;
+        foreach (long offset in new[] { 1L, 5_000L, -5_000L })
+        {
+            using var skewed = new Scenario();
+            skewed.Gateway.Observed = now => JsonValue.Create(now + offset);
+            var answered = await skewed.Workflow().Ask(Input, "en", [skewed.Evidence]);
+            Ensure(answered.Status == "completed" && answered.Answer is { } answer && answer.Contains(Quote) && answered.Citations.Count == 1
+                && skewed.Gateway.Relayed == 2, $"server observation {offset:+0;-0} ms still answers: {answered.Status}, {skewed.Gateway.Calls}");
+            Ensure(skewed.Gateway.Snapshots.Count > 0 && skewed.Gateway.Snapshots.All(item =>
+                (long)item["observedAtMs"]! == skewed.Gateway.Now + offset && (bool?)item["deleted"] == false),
+                $"server snapshots keep their original observation at {offset:+0;-0} ms");
+            var reopened = await skewed.Workflow(reopen: true).Restore(answered.RunId);
+            Ensure(reopened.Status == "completed" && reopened.Answer == answered.Answer && reopened.Citations.Count == 1
+                && skewed.Gateway.Relayed == 2, $"completed answer restores with server observation {offset:+0;-0} ms");
+            cases++;
+            if (offset != 1) continue;
+            skewed.Gateway.Observed = now => JsonValue.Create(now + 5_001);
+            var hidden = await skewed.Workflow(reopen: true).Restore(answered.RunId);
+            Ensure(hidden.Answer is null && hidden.Citations.Count == 0 && skewed.Gateway.Relayed == 2,
+                "completed answer is hidden when the server observation is beyond the 5 s tolerance");
+            cases++;
+        }
+
+        var refusals = new (string Name, Action<FakeGateway> Arrange)[] {
+            ("+5001 ms future", gateway => gateway.Observed = now => JsonValue.Create(now + 5_001)),
+            ("-5001 ms stale", gateway => gateway.Observed = now => JsonValue.Create(now - 5_001)),
+            ("missing", gateway => gateway.OmitObserved = true),
+            ("null", gateway => gateway.Observed = _ => null),
+            ("text", gateway => gateway.Observed = now => JsonValue.Create(now.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            ("fractional", gateway => gateway.Observed = now => JsonValue.Create(now + 0.5)),
+        };
+        foreach (var (name, arrange) in refusals)
+        {
+            using var refused = new Scenario();
+            arrange(refused.Gateway);
+            await RejectAsync(() => refused.Workflow().Ask(Input, "en", [refused.Evidence]), "QUESTION_AUTHORITY_UNAVAILABLE",
+                $"{name} server observation refused");
+            Ensure(refused.Gateway.Relayed == 0 && refused.Gateway.Reserved == 0, $"{name} server observation dispatches nothing");
+            cases++;
+        }
+
+        using var drift = new Scenario();
+        drift.Gateway.Observed = now => JsonValue.Create(now + 1);
+        drift.Gateway.OnRelay = _ => drift.Gateway.Observed = now => JsonValue.Create(now + 5_001);
+        var fenced = await drift.Workflow().Ask(Input, "en", [drift.Evidence]);
+        Ensure(fenced.Answer is null && drift.Gateway.Relayed == 1 && drift.Gateway.Reserved == 0,
+            "server observation beyond the 5 s tolerance fences further effects");
+        cases++;
+        Console.WriteLine($"{cases} Windows server clock skew cases passed");
+    }
+
+    private static async Task RejectAsync(Func<Task> action, string code, string issue)
+    {
+        try { await action(); }
+        catch (InvalidOperationException error) when (error.Message == code) { return; }
+        throw new InvalidOperationException(issue);
+    }
+
     private static void Ensure(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
@@ -351,6 +414,9 @@ internal static class QuestionJourneyChecks
         internal Action<string>? OnVerify;
         internal Func<int, Task>? BeforeRelayResult;
         internal Func<JsonObject, CancellationToken, Task<JsonObject>>? CorrectingRevoke;
+        internal Func<long, JsonNode?> Observed = now => JsonValue.Create(now);
+        internal bool OmitObserved;
+        internal readonly List<JsonObject> Snapshots = [];
         internal TaskCompletionSource? Block;
         internal int Relayed, Reserved;
         internal JsonObject? ScopeApproval;
@@ -380,9 +446,12 @@ internal static class QuestionJourneyChecks
                     ["expiresAtMs"] = command["permitExpiresAtMs"]!.DeepClone(), ["binding"] = command["binding"]!.DeepClone() });
             }
             if (operation == "release") return Task.FromResult(new JsonObject());
-            return Task.FromResult(new JsonObject { ["ownerId"] = "owner-synthetic", ["scopeDigest"] = scope, ["epoch"] = 1L, ["sourceRevision"] = 1L,
+            var authority = new JsonObject { ["ownerId"] = "owner-synthetic", ["scopeDigest"] = scope, ["epoch"] = 1L, ["sourceRevision"] = 1L,
                 ["serverSequence"] = 1L, ["leaseGeneration"] = 1L, ["cloudAi"] = !Revoked, ["deleted"] = Revoked, ["sync"] = false, ["share"] = false,
-                ["observedAtMs"] = Now, ["sourceVersions"] = versions.DeepClone() });
+                ["observedAtMs"] = Observed(Now), ["sourceVersions"] = versions.DeepClone() };
+            if (OmitObserved) authority.Remove("observedAtMs");
+            if (operation == "snapshot") Snapshots.Add(authority);
+            return Task.FromResult(authority);
         }
 
         public Task<JsonObject> Verify(JsonObject command, CancellationToken token)
