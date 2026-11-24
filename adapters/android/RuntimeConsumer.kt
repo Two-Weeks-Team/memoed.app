@@ -127,6 +127,111 @@ private suspend fun sourceProtocolConformance(path:String,core:(String)->String,
     println("Kotlin actual Rust JNI Source/transfer shared pump: original/TX/index + preview/handoff state PASS; synthetic I/O, no OS/Firebase certification")
 }
 
+private fun pttJson(value: Any?): String = when (value) {
+    is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") {
+        JSONObject.quote(it) + ":" + pttJson(value.get(it))
+    }
+    is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { pttJson(value.get(it)) }
+    is String -> JSONObject.quote(value)
+    null, JSONObject.NULL -> "null"
+    else -> value.toString()
+}
+
+private fun pttSha(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+private suspend fun checkPttQueryRegistration(
+    fixture: JSONObject, core: (String) -> String, scope: CoroutineScope, denyRegistration: Boolean = false,
+) {
+    val transcript = "Find my saved beach references."
+    val inputRef = "synthetic-ptt-audio"
+    val config = JSONObject(fixture.getJSONObject("configuration").toString()).apply {
+        getJSONObject("modelProfile").getJSONArray("modalities").put("audio")
+    }
+    val spec = JSONObject(fixture.getJSONObject("spec").toString()).apply {
+        put("kind", "ptt_goal").put("inputRef", inputRef).put("inputText", JSONObject.NULL).put("locale", "en")
+        put("media", JSONObject().put("contextRef", inputRef).put("clockDomain", "synthetic").put("acquisitionStartMs", 0)
+            .put("acquisitionEndMs", 1000).put("frames", JSONArray()).put("audioSegments",
+                JSONArray().put(JSONObject().put("id", inputRef).put("sha256", pttSha("synthetic audio"))
+                    .put("mimeType", "audio/wav").put("startMs", 0).put("endMs", 1000).put("serializedBytes", 200))))
+    }
+    val dispatched = mutableListOf<String>()
+    var registered = false
+    var missingWhenPlanWasMeasured = false
+    val ports = object : MemoedPorts {
+        override suspend fun authority() = SyntheticPorts().authority().let {
+            JSONObject(it).put("serverSequence", if (registered) 2 else 1).toString()
+        }
+
+        override suspend fun registerPttQuery(change: String): String {
+            val request = JSONObject(change)
+            check(request.getString("runId") == spec.getString("runId"))
+            check(request.getLong("leaseGeneration") == 1L && request.getLong("serverSequence") == 1L)
+            check(request.isNull("priorQueryDigest") && request.getString("queryDigest") == pttSha(transcript))
+            check(!denyRegistration) { "SYNTHETIC_REGISTRATION_DENIED" }
+            registered = true
+            return JSONObject().put("queryDigest", pttSha(transcript)).put("queryGeneration", 1)
+                .put("serverSequence", 2).toString()
+        }
+
+        override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+            val command = JSONObject(effect)
+            val result = JSONObject().put("effectId", command.getString("id"))
+            return when (command.getString("kind")) {
+                "measure_input" -> {
+                    val req = command.getJSONObject("request")
+                    if (req.getString("task") == "plan" && !registered) {
+                        missingWhenPlanWasMeasured = true
+                        return result.put("type", "input_measurement_failed").put("error", "unsupported").toString()
+                    }
+                    val profile = req.getJSONObject("modelProfile")
+                    val media = req.optJSONObject("media")?.let { pttSha(pttJson(it)) } ?: JSONObject.NULL
+                    val observation = JSONObject().put("method", "firebase_cloud_count_tokens")
+                        .put("payloadSha256", req.getJSONObject("payload").getString("sha256")).put("mediaSha256", media)
+                        .put("sdkVersion", req.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                        .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 1)
+                        .put("startedAtMs", 1100).put("finishedAtMs", 1100).put("completeEnvelope", true)
+                        .put("responseSha256", "a".repeat(64))
+                    result.put("type", "input_measured").put("measurements", JSONArray().put(observation)).toString()
+                }
+                "invoke_sdk" -> {
+                    val req = command.getJSONObject("request")
+                    val task = req.getString("task")
+                    dispatched.add(task)
+                    val raw = when (task) {
+                        "ptt_asr" -> JSONObject().put("type", "transcript").put("inputRef", inputRef)
+                            .put("text", transcript).put("uncertainty", "low").put("method", "speech_transcription")
+                            .toString()
+                        "plan" -> """{"type":"plan","steps":[]}"""
+                        "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                        else -> error("UNEXPECTED_PTT_TASK")
+                    }
+                    result.put("type", "sdk_returned").put("request", req).put("provenance", "in_cloud")
+                        .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                        .put("finishReason", "stop").put("rawOutput", raw).put("observation", JSONObject()
+                            .put("sdkVersion", req.getString("sdkVersion")).put("modelId", req.getJSONObject("modelProfile").getString("cloudModel"))
+                            .put("startedAtMs", 1100).put("finishedAtMs", 1100).put("traceId", command.getString("id"))
+                            .put("usage", JSONObject.NULL)).toString()
+                }
+                else -> SyntheticPorts().execute(effect, context)
+            }
+        }
+    }
+    val runtime = MemoedRuntime(core, ports, SyntheticJournal(), scope, clock = { 1100 })
+    runtime.start(spec.toString(), config.toString())
+    val view = JSONObject(checkNotNull(runtime.run()))
+    val state = JSONObject(checkNotNull(runtime.snapshot())).getJSONObject("state")
+    if (denyRegistration) {
+        check(!missingWhenPlanWasMeasured && !registered && dispatched == listOf("ptt_asr"))
+        check(view.getString("status") == "invalidated" && view.isNull("artifact"))
+        return
+    }
+    check(!missingWhenPlanWasMeasured && registered) {
+        "PTT_PLAN_REQUIRES_SERVER_QUERY_REGISTRATION status=${view.getString("status")} dispatches=$dispatched query=${state.optString("pttQuery")} reason=${state.optString("reason")}"
+    }
+    check(dispatched == listOf("ptt_asr", "plan", "explain") && view.getString("status") == "completed")
+}
+
 fun main(args: Array<String>) = runBlocking {
     val fixture = JSONObject(File(args.single()).readText())
     val core: (String) -> String = { MemoedCore.process(it.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8) }
@@ -245,6 +350,8 @@ fun main(args: Array<String>) = runBlocking {
             restored.restore("synthetic-collection");restored.run();check(ports.commands==4)
             println("Kotlin shared collection pump + actual JNI: hold/no early OS, frame, release/drain/Store ACK, saved restore/no replay PASS; synthetic OS/Store, SDK0")
         }
+        checkPttQueryRegistration(fixture, core, portScope)
+        checkPttQueryRegistration(fixture, core, portScope, denyRegistration = true)
         sourceProtocolConformance(args.single(),core,portScope)
         println("Kotlin coroutines + actual Rust JNI: full task, strict no-op Tick, lost ACK, restore/no replay, recorded outcome crash recovery, UI waiter cancellation/late observer, expired restore/no dispatch, cancel/UNKNOWN PASS (synthetic ports)")
     } finally { portScope.cancel() }

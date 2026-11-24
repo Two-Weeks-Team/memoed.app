@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /** Atomic Store + outbox contract; claims must survive process restarts. */
 interface MemoedJournal {
@@ -17,6 +18,7 @@ data class MemoedExecutionContext(val checkInput: suspend (String) -> String)
 interface MemoedPorts {
     suspend fun authority(): String
     suspend fun execute(effect: String, context: MemoedExecutionContext): String
+    suspend fun registerPttQuery(change: String): String = error("PTT_QUERY_AUTHORITY_UNAVAILABLE")
 }
 /** The host serializes transport only. Rust owns all task/routing decisions. */
 enum class MemoedEngine { WORKFLOW, COLLECTION, SOURCE, SOURCE_TRANSFER }
@@ -119,6 +121,46 @@ class MemoedRuntime(
             .put("authority", snapshot).put("event", event)), expected, true)
     }
     suspend fun send(event: String): String = mutex.withLock { advance(JSONObject(event)) }
+    private suspend fun registerFirstPttQuery(state: JSONObject, snapshot: JSONObject): JSONObject {
+        if (engine != MemoedEngine.WORKFLOW || state.optInt("stepIndex") != 1 ||
+            state.optJSONObject("pending")?.optString("kind") != "refresh_authority") return snapshot
+        val spec = state.getJSONObject("spec")
+        if (spec.optString("kind") != "ptt_goal") return snapshot
+        val scope = spec.getJSONObject("scope")
+        val query = state.optString("pttQuery")
+        if (!scope.optBoolean("cloudAi") || query.isEmpty()) return snapshot
+
+        val generation = spec.getJSONObject("lease").getLong("generation")
+        val sequence = snapshot.optLong("serverSequence", -1)
+        val owner = spec.getString("ownerId")
+        val scopeDigest = scope.getString("digest")
+        if (snapshot.optString("ownerId") != owner || snapshot.optString("scopeDigest") != scopeDigest ||
+            snapshot.optLong("leaseGeneration") != generation || sequence < 0 ||
+            !snapshot.optBoolean("cloudAi") || snapshot.optBoolean("deleted", true)) return snapshot
+
+        val digest = MessageDigest.getInstance("SHA-256").digest(query.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val request = JSONObject().put("runId", spec.getString("runId")).put("leaseGeneration", generation)
+            .put("serverSequence", sequence).put("priorQueryDigest", JSONObject.NULL).put("queryDigest", digest)
+        val receipt = try {
+            JSONObject(ports.registerPttQuery(request.toString()))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return snapshot.put("deleted", true)
+        }
+        val registeredSequence = receipt.optLong("serverSequence", -1)
+        if (receipt.optString("queryDigest") != digest || registeredSequence < sequence ||
+            receipt.optLong("queryGeneration") <= 0 || receipt.optBoolean("withheld")) return snapshot.put("deleted", true)
+
+        val current = authority()
+        if (current.optString("ownerId") != owner || current.optString("scopeDigest") != scopeDigest ||
+            current.optLong("leaseGeneration") != generation || current.optLong("serverSequence") < registeredSequence) {
+            return current.put("deleted", true)
+        }
+        return current
+    }
+
     private data class Started(val completion: Deferred<Boolean>)
     suspend fun step(): Boolean {
         val recovered = mutex.withLock {
@@ -146,7 +188,7 @@ class MemoedRuntime(
             if (state.isNull("pending")) return@withLock null
             if (operations.containsKey(state.getJSONObject("pending").getString("id"))) return@withLock null
             val expected = state.getLong("revision")
-            val snapshot = authority()
+            val snapshot = registerFirstPttQuery(state, authority())
             val checked = response(JSONObject().put("schemaVersion", 1).put("operation", "runtime_prepare_effect")
                 .put("state", state).put("expectedRevision", expected).put("nowMs", clock()).put("authority", snapshot))
             if (checked.getJSONObject("state").getLong("revision") != expected) accept(checked, expected)

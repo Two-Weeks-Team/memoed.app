@@ -1175,6 +1175,152 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            fun canonical(input: Any?): String = when (input) {
+                is JSONObject -> input.keys().asSequence().sorted().joinToString(",", "{", "}") {
+                    JSONObject.quote(it) + ":" + canonical(input.get(it))
+                }
+                is JSONArray -> (0 until input.length()).joinToString(",", "[", "]") { canonical(input.get(it)) }
+                is String -> JSONObject.quote(input).replace("\\/", "/")
+                null, JSONObject.NULL -> "null"
+                else -> input.toString()
+            }
+            fun sha(input: String) = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray()).toHexString()
+            val transcript = "Find my saved beach references."
+            val owner = "synthetic-ptt-owner"
+            val calls = mutableListOf<String>()
+            var registered = false
+            var reason: String? = null
+            app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
+                object : MemoedJournal by journal {
+                    override suspend fun commit(expectedRevision: Long, result: String): Boolean {
+                        val committed = journal.commit(expectedRevision, result)
+                        if (committed) reason = JSONObject(result).getJSONObject("state").optString("reason")
+                        return committed
+                    }
+                }
+            }) { request ->
+                val scope = JSONObject("""{"digest":"${request.scopeDigest}","epoch":1,"sourceRevision":1,
+                    "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                val workspace = "ptt-workspace-fixture"
+                val scopeId = "ptt-scope-fixture"
+                val authority = M103QuestionAuthority { path, body ->
+                    check(path == "/v0/authority")
+                    val command = JSONObject(body)
+                    check(command.getString("runId") == request.runId &&
+                        command.getString("workspaceId") == workspace && command.getString("scopeId") == scopeId)
+                    val commandKeys = setOf("operation", "workspaceId", "scopeId", "runId")
+                    val result = when (command.getString("operation")) {
+                        "snapshot" -> {
+                            check(command.keys().asSequence().toSet() == commandKeys)
+                            JSONObject(scope.toString()).apply {
+                                remove("sources")
+                                put("scopeDigest", remove("digest"))
+                                put("ownerId", owner).put("leaseGeneration", 3).put("deleted", false)
+                                put("observedAtMs", System.currentTimeMillis()).put("serverSequence", if (registered) 2 else 1)
+                            }
+                        }
+                        "register_ptt_query" -> {
+                            check(command.keys().asSequence().toSet() == commandKeys + setOf(
+                                "leaseGeneration", "serverSequence", "priorQueryDigest", "queryDigest"))
+                            check(command.getLong("leaseGeneration") == 3L &&
+                                command.getLong("serverSequence") == 1L && command.isNull("priorQueryDigest"))
+                            check(command.getString("queryDigest") == sha(transcript))
+                            calls.add("register")
+                            registered = true
+                            JSONObject().put("queryDigest", sha(transcript)).put("queryGeneration", 1).put("serverSequence", 2)
+                        }
+                        else -> error("UNEXPECTED_AUTHORITY_OPERATION")
+                    }
+                    JSONObject().put("result", result).toString()
+                }
+                val host = object : MemoedPorts {
+                    override suspend fun authority() = authority.snapshot(workspace, scopeId, request)
+
+                    override suspend fun registerPttQuery(change: String) =
+                        authority.registerPttQuery(workspace, scopeId, request, change)
+
+                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                        val command = JSONObject(effect)
+                        val event = JSONObject().put("effectId", command.getString("id"))
+                        return when (command.getString("kind")) {
+                            "reserve_attempts" -> event.put("type", "reservation_committed")
+                                .put("receiptId", "ptt-fixture-${command.getString("id")}")
+                            "release_reservation", "cancel_operation" -> event.put("type", "cleanup_finished").put("success", true)
+                            else -> error("UNEXPECTED_PTT_GOAL_EFFECT")
+                        }.toString()
+                    }
+                }
+                val lease = ProtectedStore.QuestionAuthority(owner, 3, request.deadlineMs - 1_000,
+                    request.deadlineMs, request.scopeDigest)
+                Questions.Route(scope, syntheticQuestionConfiguration(), host,
+                    admitCloud = {}, cloudAuthority = lease) { effect, resolveMedia, authorize ->
+                    authorize()
+                    val command = JSONObject(effect)
+                    val req = command.getJSONObject("request")
+                    val event = JSONObject().put("effectId", command.getString("id"))
+                    val task = req.getString("task")
+                    val profile = req.getJSONObject("modelProfile")
+                    val manifest = req.optJSONObject("media")
+                    val now = System.currentTimeMillis()
+                    if (manifest != null) {
+                        check(task == "ptt_asr")
+                        val handle = manifest.getJSONArray("audioSegments").getJSONObject(0)
+                        check(resolveMedia(handle.toString()).size > 44)
+                    }
+                    if (task != "ptt_asr") check(registered)
+                    val kind = command.getString("kind")
+                    calls.add("$kind:$task")
+                    if (kind == "measure_input") {
+                        val measurement = JSONObject().put("method", "firebase_cloud_count_tokens")
+                            .put("payloadSha256", req.getJSONObject("payload").getString("sha256"))
+                            .put("mediaSha256", manifest?.let { sha(canonical(it)) } ?: JSONObject.NULL)
+                            .put("sdkVersion", req.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                            .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 20)
+                            .put("startedAtMs", now).put("finishedAtMs", now).put("completeEnvelope", true)
+                            .put("responseSha256", "a".repeat(64))
+                        event.put("type", "input_measured").put("measurements", JSONArray().put(measurement)).toString()
+                    } else {
+                        check(kind == "invoke_sdk")
+                        val raw = when (task) {
+                            "ptt_asr" -> JSONObject().put("type", "transcript").put("inputRef", request.runId)
+                                .put("text", transcript).put("uncertainty", "low").put("method", "speech_transcription").toString()
+                            "plan" -> """{"type":"plan","steps":[]}"""
+                            "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                            else -> error("UNEXPECTED_PTT_TASK")
+                        }
+                        event.put("type", "sdk_returned").put("request", req).put("provenance", "in_cloud")
+                            .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                            .put("finishReason", "stop").put("rawOutput", raw).put("observation", JSONObject()
+                                .put("sdkVersion", req.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                .put("startedAtMs", now).put("finishedAtMs", now).put("traceId", command.getString("id"))
+                                .put("usage", JSONObject.NULL)).toString()
+                    }
+                }
+            }
+            try {
+                val pcm = ByteArray(3_200)
+                val audio = recordingWavHeader(pcm.size) + pcm
+                val result = app.useStore {
+                    setPurposeConsent("cloudAi", true)
+                    questions.voice(audio, "en")
+                }
+                assertEquals("The product PTT route must register after ASR and before Plan (reason=$reason)",
+                    listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "register", "measure_input:plan", "invoke_sdk:plan",
+                        "measure_input:explain", "invoke_sdk:explain"), calls)
+                assertEquals("completed", result.status)
+                val artifact = JSONObject(checkNotNull(result.artifact))
+                assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
+                assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
+            } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
     fun testProductTextQuestionLocalAndGuardedHybrid() = runBlocking {
         withStoreFixture { context ->
             val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)

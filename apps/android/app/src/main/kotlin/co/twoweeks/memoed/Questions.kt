@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 internal class Questions(
     private val store: ProtectedStore,
@@ -302,6 +303,7 @@ internal class Questions(
         revision: Long, route: Route?, audio: ByteArray?, hash: String,
         scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
         private val versions = scope.getJSONArray("sourceVersions")
+        private val serverSequence = AtomicLong(scope.getLong("serverSequence"))
         private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
 
         override suspend fun authority(): String {
@@ -332,7 +334,7 @@ internal class Questions(
                 value.optLong("observedAtMs") in (now - 30_000)..now &&
                 value.optLong("epoch") == scope.getLong("epoch") &&
                 value.optLong("sourceRevision") == scope.getLong("sourceRevision") &&
-                value.optLong("serverSequence") == scope.getLong("serverSequence") &&
+                value.optLong("serverSequence") == serverSequence.get() &&
                 value.optJSONArray("sourceVersions")?.length() == 0
         }
 
@@ -343,6 +345,28 @@ internal class Questions(
             } else route != null && store.generation() == generation
             check(allowed) { "QUESTION_SCOPE_DENIED" }
             currentCoroutineContext().ensureActive()
+        }
+
+        override suspend fun registerPttQuery(change: String): String {
+            authorize()
+            val selected = checkNotNull(route)
+            val lease = checkNotNull(selected.cloudAuthority)
+            val request = JSONObject(change)
+            val sequence = serverSequence.get()
+            check(audio != null && request.getString("runId") == id &&
+                request.getLong("leaseGeneration") == lease.leaseGeneration &&
+                request.getLong("serverSequence") == sequence && request.isNull("priorQueryDigest")) {
+                "FOREIGN_PTT_QUERY_REGISTRATION"
+            }
+            val receipt = JSONObject(selected.host.registerPttQuery(change))
+            val registeredSequence = receipt.optLong("serverSequence", -1)
+            check(receipt.optString("queryDigest") == request.getString("queryDigest") &&
+                receipt.optLong("queryGeneration") > 0 && !receipt.optBoolean("withheld") &&
+                registeredSequence >= sequence && serverSequence.compareAndSet(sequence, registeredSequence)) {
+                "UNVERIFIED_PTT_QUERY_REGISTRATION"
+            }
+            authorize()
+            return receipt.toString()
         }
 
         override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
