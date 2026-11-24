@@ -1410,23 +1410,26 @@ class MainActivity : Activity() {
                 shareEvidence = null
                 excerptShareAction.visibility = View.GONE
                 refreshAllData()
-                // Refresh currently open Original detail with untouched original + new correction!
-                if (originalOpen) {
+                fun canRefreshOriginal() =
+                    foreground && originalOpen && originalDetailView.currentRecordId == record.id
+                if (canRefreshOriginal()) {
                     val fresh = memoed.useStore { currentRecord(record.id) }
-                    if (fresh != null) {
+                    if (fresh != null && canRefreshOriginal()) {
                         val media = fresh.media
                         if (media == null) {
                             val verifiedText = memoed.readFeedTextOriginal(fresh)
-                            if (foreground) originalDetailView.showTextOriginal(fresh, verifiedText, largerReadingText)
+                            if (canRefreshOriginal()) {
+                                originalDetailView.showTextOriginal(fresh, verifiedText, largerReadingText)
+                            }
                         } else {
                             val reader = memoed.useStore { openMedia(media, JSONObject(fresh.version)) }
-                            if (foreground) {
+                            if (canRefreshOriginal()) {
                                 originalDetailView.showMediaOriginal(fresh, media.kind, reader, largerReadingText)
                             } else {
                                 reader.close()
                             }
                         }
-                    } else {
+                    } else if (fresh == null && canRefreshOriginal()) {
                         closeOriginalDetail(restoreFocus = false)
                     }
                 }

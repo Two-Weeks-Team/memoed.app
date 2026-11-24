@@ -453,6 +453,96 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         }
     }
 
+    fun testClosingOriginalDuringCorrectionRefreshKeepsDetailClosed() {
+        val token = "originalclose" + UUID.randomUUID().toString().take(8)
+        val original = "Synthetic $token original"
+        val id = runBlocking { application.useStore { saveNote(original) } }
+        launch()
+        click(R.id.latest_open_original)
+        await("the exact original is open") {
+            view(R.id.feed_text_original)?.isShown == true && contains(view(R.id.feed_text_original), original)
+        }
+        click(R.id.original_correct_action)
+        val replacement = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "Synthetic $token corrected")
+        }
+        assertTrue(waitForAccessibleControl(R.id.correction_input)
+            .performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, replacement))
+        val held = FeedReadFixture(id)
+        application.feedRead = held
+        try {
+            assertTrue(waitForAccessibleControl(R.id.save_correction).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            runBlocking { withTimeout(10_000) { held.started.await() } }
+            click(R.id.feed_close_original)
+            await("the original is closed before its refresh returns") {
+                view(R.id.feed_text_original)?.isShown != true && view(R.id.feed_close_original)?.isShown != true
+            }
+            held.release.complete(Unit)
+            assertNull(runBlocking { withTimeout(10_000) { held.refusal.await() } })
+            await("the correction and refresh are finished") {
+                (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.correction_saved)
+            }
+            var reopened = false
+            onMain {
+                reopened = view(R.id.feed_text_original)?.isShown == true || view(R.id.feed_close_original)?.isShown == true
+            }
+            assertFalse("The late refresh reopened a closed protected original", reopened)
+        } finally {
+            held.release.complete(Unit)
+            application.feedRead = null
+        }
+    }
+
+    fun testLeavingCaptureDuringVoiceReadKeepsPlaybackStopped() = runBlocking {
+        val pcm = ByteArray(8 * 32_000)
+        val result = application.useStore { questions.voice(recordingWavHeader(pcm.size) + pcm, "en") }
+        assertTrue(result.id.isNotEmpty())
+        launch()
+        val playLabel = screen.getString(R.string.play_voice_question)
+        fun playAction() = descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>()
+            .firstOrNull { it.isShown && it.text.startsWith(playLabel) }?.parent as? View
+        await("the restored voice question's play action") {
+            playAction()?.let { it.isShown && it.isEnabled } == true
+        }
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val lock = launch(Dispatchers.Default) {
+            application.useStore {
+                held.complete(Unit)
+                release.await()
+            }
+        }
+        try {
+            withTimeout(10_000) { held.await() }
+            var clicked = false
+            onMain { clicked = playAction()?.performClick() == true }
+            assertTrue("Tapped play while the Store is held", clicked)
+            click(R.id.preparation_tab)
+            await("preparation replaced capture before the voice bytes are available") {
+                view(R.id.saved_question_card)?.isShown != true
+            }
+            val captureField = MainActivity::class.java.getDeclaredField("captureTab").apply { isAccessible = true }
+            val playerField = CaptureTabView::class.java.getDeclaredField("questionPlayer").apply { isAccessible = true }
+            release.complete(Unit)
+            val end = SystemClock.uptimeMillis() + 3000
+            var actualPlayback = false
+            do {
+                onMain {
+                    val capture = checkNotNull(captureField.get(screen))
+                    val player = playerField.get(capture) as? android.media.MediaPlayer
+                    actualPlayback = runCatching { player?.isPlaying == true }.getOrDefault(false)
+                }
+                if (actualPlayback) break
+                SystemClock.sleep(25)
+            } while (SystemClock.uptimeMillis() < end)
+            assertFalse("Voice playback started after leaving Capture", actualPlayback)
+        } finally {
+            release.complete(Unit)
+            lock.join()
+            onMain { screen.finish() }
+        }
+    }
+
     fun testSharePreviewCancelsOrHandsOnlyTheReviewedTextToAndroid() = shareExcerpt(withoutOriginal = false)
 
     fun testSharePreviewUsesLocalExcerptWhenTheOriginalFileIsMissing() = shareExcerpt(withoutOriginal = true)
