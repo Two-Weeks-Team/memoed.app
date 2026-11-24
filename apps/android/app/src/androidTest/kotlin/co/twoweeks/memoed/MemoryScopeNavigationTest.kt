@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -228,6 +229,35 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             }
             assertFalse(before == questionId())
         }
+    }
+
+    fun testKeyboardCanStartAndSaveVoiceQuestion() {
+        launch()
+        val permission = android.Manifest.permission.RECORD_AUDIO
+        if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            shell("pm grant ${context.packageName} $permission")
+        }
+        val previousId = runBlocking { application.useStore { questions.restore()?.id } }
+        val captures = application.voiceCaptures.get()
+        await("voice question ready for the keyboard") {
+            view(R.id.question_voice)?.isEnabled == true && screen.hasWindowFocus()
+        }
+        onMain { assertTrue(checkNotNull(view(R.id.question_voice)).requestFocusFromTouch()) }
+
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        await("voice recording started") {
+            view(R.id.question_voice_toggle)?.isShown == true && application.voiceCaptures.get() == captures + 1
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_SPACE)
+        await("keyboard saved the voice question") {
+            screen.findViewById<TextView>(R.id.question_status)?.text?.toString() ==
+                screen.getString(R.string.question_voice_saved) && view(R.id.open_note_composer)?.isEnabled == true
+        }
+
+        val saved = runBlocking { application.useStore { questions.restore() } }
+        assertNotNull(saved)
+        assertEquals("ptt_goal", saved?.kind)
+        assertFalse(previousId == saved?.id)
     }
 
     private fun isolatedStore(action: suspend AppServices.() -> Unit) {
