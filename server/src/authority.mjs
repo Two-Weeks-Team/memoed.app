@@ -335,9 +335,10 @@ async function runHasUnsettledEffects(tx, key, run) {
 }
 
 // Every model step an Android typed run measured or reserved has a reconciled reservation, and at least
-// one did. This alone does not say whether the run is finished: a run that stopped before measuring its
-// explanation looks the same. Only the device's settle_question, sent after Core saved an answer that
-// needs no further model step, completes the run.
+// one did. Before the run's deadline this alone does not say whether the run is finished: a run that stopped
+// before measuring its explanation looks the same, so only the device's settle_question, sent after Core saved
+// an answer that needs no further model step, completes it. From the deadline no step can open, so the
+// read-only completed snapshot also accepts such a run.
 async function settledTypedQuestion(tx, key, scope, run) {
   if (run.workflow !== 'text_goal' || scope.textInputSha256 === undefined || scope.sourceVersions.length === 0) return false;
   let reconciled = 0;
@@ -1210,7 +1211,10 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
             if (completed) requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
               && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
-            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow) && run.complete === true, 'authority_denied');
+            // A run is finished once complete, or for an Android typed run once its deadline has passed (no step
+            // can open any more) with every step it opened reconciled; this also covers a settle that never arrived.
+            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow) && (run.complete === true
+              || (readTime(clock) >= run.deadlineMs && await settledTypedQuestion(tx, key, scope, run))), 'authority_denied');
             const records = await scopeSources(tx, key, scope);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
               records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions) || run?.pttQuery?.retired === true);

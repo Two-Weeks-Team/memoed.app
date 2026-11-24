@@ -8,9 +8,10 @@ import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
 import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, setDoc, terminate } from 'firebase/firestore';
 
-import { createAuthority } from '../src/authority.mjs';
+import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createAuthorityHttpServer, createDemoAuthorityService } from '../src/main.mjs';
 import { createFirestoreAuthorityStore } from '../src/firestore-store.mjs';
+import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
 
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
 const projectId = process.env.GCLOUD_PROJECT;
@@ -417,5 +418,28 @@ test('closing during startup waits for the loopback socket to close', async () =
       (error) => error.cause?.code === 'ECONNREFUSED');
   } finally {
     await server.close();
+  }
+});
+
+test('demo Firestore restores an Android typed run after its deadline only when every opened step is reconciled', async () => {
+  const workspaceId = randomUUID();
+  const app = initializeAdminApp({ projectId }, 'android-text-' + workspaceId);
+  const db = getAdminFirestore(app);
+  try {
+    const actor = { ownerId: 'owner-android', workspaceId, requesterSessionId: 'android-session', requesterId: 'android-device',
+      generation: 1, role: 'android_requester', explicitRequest: true };
+    await db.doc(workspacePaths(actor.ownerId, workspaceId)('androidDeviceSessions', actor.requesterSessionId))
+      .set({ requesterId: actor.requesterId, generation: 1, revoked: false });
+    let now = 1_000;
+    const authority = createAuthority({ store: createFirestoreAuthorityStore(db), policies: androidTextPolicies, clock: () => now });
+    const settled = await planOnlyRun({ authority, actor, workspaceId, runId: 'plan-reconciled', now: () => now });
+    const open = await planOnlyRun({ authority, actor, workspaceId, runId: 'plan-claimed', now: () => now, reconcile: false });
+    await assert.rejects(authority.execute(actor, settled.read), { code: 'authority_denied' });
+    now = settled.deadlineMs;
+    assert.equal((await authority.execute(actor, settled.read)).cloudAi, true);
+    await assert.rejects(authority.execute(actor, open.read), { code: 'authority_denied' });
+  } finally {
+    await db.terminate();
+    await deleteAdminApp(app);
   }
 });

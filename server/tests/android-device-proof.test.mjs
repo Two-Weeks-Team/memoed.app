@@ -5,6 +5,7 @@ import test from 'node:test';
 import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createPairProofStore, proofBytes } from '../src/device-proof.mjs';
 import { createAndroidDeviceEnrollment } from '../src/provisioning.mjs';
+import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
 
 const base64 = (bytes) => Buffer.from(bytes).toString('base64url');
 const bodySha256 = createHash('sha256').update('{"operation":"snapshot"}').digest('hex');
@@ -498,4 +499,36 @@ test('Android text authority refuses to settle a run that stopped with an open s
   await assert.rejects(authority.execute(actor, { ...settle }), { code: 'expired' });
   await assert.rejects(authority.execute(actor, { operation: 'completed_question_snapshot', workspaceId, scopeId: runId, runId,
     scopeDigest: opening.scopeDigest }), { code: 'authority_denied' });
+});
+
+test('an Android typed run whose deadline passed with every opened step reconciled restores without settle', async () => {
+  const store = memoryStore();
+  const { ownerId, workspaceId, sessionId: requesterSessionId } = scope;
+  const actor = { ownerId, workspaceId, requesterSessionId, requesterId: 'text-principal', generation: 1,
+    role, explicitRequest: true };
+  const other = { ...actor, requesterSessionId: 'other-android', requesterId: 'other-principal' };
+  const paths = workspacePaths(ownerId, workspaceId);
+  for (const device of [actor, other]) {
+    store.records.set(paths('androidDeviceSessions', device.requesterSessionId),
+      { requesterId: device.requesterId, generation: 1, revoked: false });
+  }
+  let now = 1_000;
+  const authority = createAuthority({ store, policies: androidTextPolicies, clock: () => now });
+  const settled = await planOnlyRun({ authority, actor, workspaceId, runId: 'unsettled-plan', now: () => now });
+  const open = await planOnlyRun({ authority, actor, workspaceId, runId: 'open-plan', now: () => now, reconcile: false });
+
+  // Before the deadline the run could still open its explanation, so only settle completes it.
+  await assert.rejects(authority.execute(actor, settled.read), { code: 'authority_denied' });
+  now = settled.deadlineMs - 1;
+  await assert.rejects(authority.execute(actor, settled.read), { code: 'authority_denied' });
+
+  // From the deadline no step can open, so a run whose opened steps are all reconciled is finished.
+  now = settled.deadlineMs;
+  const restored = await authority.execute(actor, settled.read);
+  assert.equal(restored.cloudAi, true);
+  assert.equal(restored.leaseGeneration, settled.lease.generation);
+  assert.equal(store.records.get(paths('runs', 'unsettled-plan')).complete, false, 'reading does not complete the run');
+  // A run with an unreconciled dispatch stays closed, and another requester cannot read the finished one.
+  await assert.rejects(authority.execute(actor, open.read), { code: 'authority_denied' });
+  await assert.rejects(authority.execute(other, settled.read), { code: 'authority_denied' });
 });
