@@ -122,7 +122,7 @@ open class MemoedApplication internal constructor(
                 val local = services ?: AppServices.open(this@MemoedApplication,
                     questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(
                         online = { voiceQuestions.get()?.online?.invoke() ?: validatedNetwork() },
-                        localText = ::firebaseTextDevice,
+                        localText = { (voiceQuestions.get() ?: provisionedVoiceQuestions).textDevice() },
                         routeFor = { request -> (voiceQuestions.get() ?: provisionedVoiceQuestions).route(request) },
                         completedSnapshot = { request -> (voiceQuestions.get() ?: provisionedVoiceQuestions).completedSnapshot(request) },
                     )).also { opened ->

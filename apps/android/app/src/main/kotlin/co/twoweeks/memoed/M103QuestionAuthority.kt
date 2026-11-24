@@ -20,6 +20,33 @@ internal class M103QuestionAuthority(
     ): VoiceRun {
         val manifest = JSONObject(requireNotNull(question.pttAudio))
         require(policyIds.size == 3 && policyIds.toSet().size == 3)
+        return openRun(workspaceId, ownerId, question, policyIds, "ptt_goal", "pttAudio" to manifest, requireCurrentConsent)
+    }
+
+    /** A typed question binds the digest of its input text and the two text_goal policies; it has no original audio. */
+    suspend fun openTextRun(
+        workspaceId: String,
+        ownerId: String,
+        question: Questions.RouteRequest,
+        textInputSha256: String,
+        policyIds: List<String>,
+        requireCurrentConsent: suspend () -> Unit,
+    ): VoiceRun {
+        require(question.pttAudio == null && textInputSha256.matches(Regex("[0-9a-f]{64}")))
+        require(policyIds.size == 2 && policyIds.toSet().size == 2)
+        return openRun(workspaceId, ownerId, question, policyIds, "text_goal", "textInputSha256" to textInputSha256,
+            requireCurrentConsent)
+    }
+
+    private suspend fun openRun(
+        workspaceId: String,
+        ownerId: String,
+        question: Questions.RouteRequest,
+        policyIds: List<String>,
+        workflow: String,
+        input: Pair<String, Any>,
+        requireCurrentConsent: suspend () -> Unit,
+    ): VoiceRun {
         val runId = question.runId
         requireCurrentConsent()
         val registered = submit(command("register_scope", workspaceId, runId)
@@ -28,12 +55,12 @@ internal class M103QuestionAuthority(
             .put("sourceVersions", JSONArray())
             .put("cloudAi", true).put("sync", false).put("share", false)
             .put("policyIds", JSONArray(policyIds))
-            .put("pttAudio", manifest))
+            .put(input.first, input.second))
         requireVoiceScope(registered, ownerId, question, 0)
 
         requireCurrentConsent()
         val granted = submit(command("acquire_lease", workspaceId, runId, runId)
-            .put("workflow", "ptt_goal")
+            .put("workflow", workflow)
             .put("requestKey", runId)
             .put("goalId", runId)
             .put("deadlineMs", question.deadlineMs))

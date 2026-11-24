@@ -35,6 +35,10 @@ internal class Questions(
         val runId: String,
         val deadlineMs: Long,
         val pttAudio: String?,
+        /** SHA-256 of a text question's UTF-8 input; null for voice. */
+        val textInputSha256: String? = null,
+        /** The on-device text model was ready when this question started. */
+        val deviceTextReady: Boolean = false,
         val requireCurrentConsent: suspend () -> Unit,
     )
 
@@ -144,16 +148,18 @@ internal class Questions(
                 "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))).toString()
         }
+        // A text question learns whether its on-device model is ready before any cloud route is requested.
+        val device = if (text != null) available { localText() } else null
         val createdAt = System.currentTimeMillis()
         if (audio != null) store.stageQuestionAudio(id, generation, audio, createdAt)
-        val request = RouteRequest(scopeDigest, id, createdAt + 45_000, pttAudio) {
+        val request = RouteRequest(scopeDigest, id, createdAt + 45_000, pttAudio,
+            textInputSha256 = hash.takeIf { text != null }, deviceTextReady = device != null) {
             currentCoroutineContext().ensureActive()
             check(cloudAllowed(generation, consent.revision)) { "QUESTION_SCOPE_DENIED" }
         }
         val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, request, text != null)
         } else null
-        val device = if (text != null && cloudRoute == null) available { localText() } else null
         val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
         val scoped = if (route?.configuration?.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
             localOriginals.mapNotNull { local ->
@@ -326,8 +332,9 @@ internal class Questions(
         val localAllowed = route.configuration.optBoolean("localAllowed")
         val modeAllowed = when (route.configuration.optString("mode")) {
             "only_in_cloud" -> !localAllowed
-            "prefer_on_device" -> text && localAllowed &&
-                host.optBoolean("localApi") && host.optBoolean("localReady") && host.optBoolean("noCloudGuardVerified")
+            // A ready local model keeps the guarded hybrid. An unready one leaves Core only its cloud subset.
+            "prefer_on_device" -> text && localAllowed && host.optBoolean("localApi") &&
+                host.optBoolean("localReady") == host.optBoolean("noCloudGuardVerified")
             else -> false
         }
         return host.optString("platform") == "android" && host.optString("surface") == "firebase_android" &&
