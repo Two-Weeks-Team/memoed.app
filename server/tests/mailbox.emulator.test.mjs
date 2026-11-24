@@ -147,7 +147,13 @@ test('demo Firestore expiry sweeps an unpolled encrypted result', async () => {
     assert.equal((await invoke({ operation: 'mailbox_admit', nonce }, companion)).dispatch, true);
     at(start + 299_999);
     assert.deepEqual(await invoke({ operation: 'mailbox_return', nonce, envelope }, companion), { state: 'ready' });
-    const store = createFirestoreAuthorityStore(database);
+    // Test files share one emulator project and run in parallel. This sweep's clock is five minutes ahead, so the
+    // project-wide query would also return other files' live mailboxes; purge only this workspace's candidates.
+    const shared = createFirestoreAuthorityStore(database);
+    const workspace = slot.path.slice(0, slot.path.indexOf('/relayMailbox/') + 1);
+    const store = { ...shared, async expiredMailboxes(nowMs, limit) {
+      return (await shared.expiredMailboxes(nowMs, 1_000)).filter((path) => path.startsWith(workspace)).slice(0, limit);
+    } };
     assert.equal(await purgeMailboxes(store, clock), 0);
     at(start + 300_000);
     await purgeMailboxes(store, clock);
