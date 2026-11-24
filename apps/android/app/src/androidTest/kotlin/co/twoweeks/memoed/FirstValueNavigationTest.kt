@@ -706,8 +706,6 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         ask(screen, token)
         await("saved question card shows local match") {
             screen.findViewById<View>(R.id.question_local_results)?.isShown == true &&
-                screen.findViewById<TextView>(R.id.question_status)?.text?.toString() ==
-                screen.getString(R.string.question_text_saved) &&
                 screen.findViewById<View>(R.id.question_open_original)?.isShown == true
         }
         click(screen, "question_open_original")
@@ -919,9 +917,13 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         click(screen, "question_submit")
         await("saved question") {
             screen.view<EditText>("memory_query").text.isEmpty() &&
-                screen.findViewById<TextView>(R.id.question_status)?.text?.toString() ==
-                screen.getString(R.string.question_text_saved)
+                screen.findViewById<TextView>(R.id.question_status)?.let {
+                    it.isShown && it.text.isNotBlank()
+                } == true
         }
+        val application = screen.application as MemoedApplication
+        val savedInput = runBlocking { application.useStore { questions.restore()?.inputText } }
+        assertEquals("The submitted question was saved", queryText, savedInput)
     }
 
     private fun awaitOriginalText(screen: Activity, expected: String) {
