@@ -1240,6 +1240,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             if (proof == null) {
                 val command = JSONObject(payload)
                 assertEquals("issue_device_challenge", command.getString("operation"))
+                assertEquals("android_requester", command.getString("role"))
                 assertEquals("session-fixture", command.getString("sessionId"))
                 assertEquals("workspace-fixture", command.getString("workspaceId"))
                 val result = JSONObject(challengeFields.toString())
@@ -1250,7 +1251,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val signed = JSONObject(decoder.decode(proof).decodeToString())
                 assertEquals(sha(body), signed.getString("bodySha256"))
                 assertEquals(keyId, signed.getString("keyId"))
-                val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "requester",
+                assertEquals("android_requester", signed.getString("role"))
+                val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "android_requester",
                     "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body), now - 1, now + 2_000, true))
                 val signature = decoder.decode(signed.getString("signature"))
                 assertEquals(64, signature.size)

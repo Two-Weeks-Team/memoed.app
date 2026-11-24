@@ -31,7 +31,7 @@ function requiredString(value, maxLength) {
 }
 
 function createAuthenticators({
-  adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost, verifyDevice, verifyAppCheck, clock,
+  adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost, verifyDevice, verifyAppCheck, verifyAndroidAppCheck, clock,
 }) {
   function requireCurrent(claims) {
     if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
@@ -79,12 +79,23 @@ function createAuthenticators({
       requireCurrent(claims);
       const actor = { ownerId: claims.uid, requesterId: evidence.requesterId, explicitRequest: evidence.explicitRequest === true };
       if (evidence.role === undefined) return actor;
-      if (evidence.ownerId !== claims.uid || !['requester', 'companion'].includes(evidence.role)) throw failure('authority_denied');
+      if (evidence.ownerId !== claims.uid || !['requester', 'companion', 'android_requester'].includes(evidence.role)) {
+        throw failure('authority_denied');
+      }
+      if (evidence.role === 'android_requester') {
+        let verified;
+        try {
+          verified = requiredString(evidence.firebaseAppId, 128) && await verifyAndroidAppCheck?.(request.appCheckToken,
+            { ownerId: claims.uid, firebaseAppId: evidence.firebaseAppId }) === true;
+        } catch { throw failure('authority_denied'); }
+        if (!verified) throw failure('authority_denied');
+        requireCurrent(claims);
+      }
       return {
         ...actor, role: evidence.role, workspaceId: evidence.workspaceId, generation: evidence.generation,
-        ...(evidence.role === 'requester'
-          ? { requesterSessionId: evidence.requesterSessionId }
-          : { companionSessionId: evidence.companionSessionId }),
+        ...(evidence.role === 'companion'
+          ? { companionSessionId: evidence.companionSessionId }
+          : { requesterSessionId: evidence.requesterSessionId }),
       };
     },
   };
@@ -92,7 +103,8 @@ function createAuthenticators({
 
 export async function createDemoFirebasePorts({
   projectId, authEmulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST,
-  firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST, verifyDevice, createDeviceVerifier, verifyAppCheck, clock = Date.now,
+  firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST, verifyDevice, createDeviceVerifier, verifyAppCheck,
+  verifyAndroidAppCheck, clock = Date.now,
 }) {
   if (!demoProject(projectId) || !loopbackEndpoint(authEmulatorHost) || !loopbackEndpoint(firestoreEmulatorHost)
     || !emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)
@@ -113,7 +125,7 @@ export async function createDemoFirebasePorts({
     const deviceVerifier = createDeviceVerifier ? createDeviceVerifier(store) : verifyDevice;
     if (typeof deviceVerifier !== 'function') throw failure('invalid_emulator_config');
     const authenticators = createAuthenticators({ adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost,
-      verifyDevice: deviceVerifier, verifyAppCheck, clock });
+      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, clock });
     return {
       ...authenticators,
       store,

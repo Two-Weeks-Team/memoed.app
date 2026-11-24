@@ -47,6 +47,46 @@ export function registrationProofBytes(intent, role) {
   ]));
 }
 
+export function createAndroidDeviceEnrollment({ store, verifyEnrollment, clock = Date.now }) {
+  requireProvisioning(typeof verifyEnrollment === 'function');
+  return async (authenticated, input) => {
+    const { ownerId } = authenticated;
+    const selection = structuredClone(input);
+    const fields = ['workspaceId', 'sessionId', 'firebaseAppId', 'publicKey', 'enrollmentProof'];
+    requireProvisioning(selection && Object.keys(selection).length === fields.length
+      && fields.every((field) => Object.hasOwn(selection, field)) && id(selection.workspaceId) && id(selection.sessionId)
+      && typeof selection.firebaseAppId === 'string' && selection.firebaseAppId.length <= 128
+      && /^1:[0-9]+:android:[a-fA-F0-9]+$/u.test(selection.firebaseAppId)
+      && typeof selection.enrollmentProof === 'string' && selection.enrollmentProof.length > 0
+      && selection.enrollmentProof.length <= 24_576);
+    const { workspaceId, sessionId, firebaseAppId, publicKey: spki } = selection;
+    const key = await publicKey(spki);
+    const canonicalSpki = Buffer.from(await crypto.subtle.exportKey('spki', key)).toString('base64url');
+    requireProvisioning(spki === canonicalSpki);
+    const paths = workspacePaths(ownerId, workspaceId);
+    const approval = await verifyEnrollment({ ownerId, ...selection });
+    requireProvisioning(approval && id(approval.evidenceId) && time(approval.expiresAtMs));
+
+    const requesterId = 'device-' + randomUUID();
+    const sessionPath = paths('androidDeviceSessions', sessionId);
+    const keyPath = paths('deviceKeys', spki);
+    const evidencePath = paths('androidEnrollmentEvidence', approval.evidenceId);
+    const principalPath = paths('requesterPrincipals', requesterId);
+    return store.runTransaction(async (tx) => {
+      const prior = await Promise.all([sessionPath, keyPath, evidencePath, principalPath].map((path) => tx.get(path)));
+      const now = clock();
+      requireProvisioning(prior.every((record) => !record) && time(now)
+        && now < approval.expiresAtMs && approval.expiresAtMs - now <= lifetimeMs);
+      const generation = 1;
+      tx.set(sessionPath, { publicKey: spki, firebaseAppId, requesterId, generation, revoked: false });
+      tx.set(keyPath, { role: 'android_requester', sessionId });
+      tx.set(evidencePath, { deleteAfterMs: approval.expiresAtMs });
+      tx.set(principalPath, { requesterSessionId: sessionId });
+      return { workspaceId, sessionId, firebaseAppId, requesterId, generation };
+    });
+  };
+}
+
 export function createProvisioning({ store, verifyConfirmation, clock = Date.now }) {
   requireProvisioning(typeof verifyConfirmation === 'function');
   return {

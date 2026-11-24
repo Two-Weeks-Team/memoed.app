@@ -5,7 +5,7 @@ import { createDemoFirebasePorts } from './auth.mjs';
 import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
-import { createProvisioning } from './provisioning.mjs';
+import { createAndroidDeviceEnrollment, createProvisioning } from './provisioning.mjs';
 import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
 import { createWindowsQuestionVerification, windowsQuestionOperations, windowsQuestionPath } from './windows-question.mjs';
 
@@ -130,7 +130,7 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
   };
 }
 
-async function relayOperations({ config, authority, store, proofStore, clock }) {
+async function relayOperations({ config, authority, store, clock }) {
   const { signer, keys, verifyConfirmation } = config;
   await checkSigner(signer, keys);
   const provisioning = createProvisioning({ store, verifyConfirmation, clock });
@@ -146,9 +146,6 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
       const binding = await provisioning.confirm(actor, command.proof);
       return { ...binding, verificationKeys };
     } }],
-    ['issue_device_challenge', { ownerOnly: true, execute: (actor, command) => proofStore.challenge({
-      ownerId: actor.ownerId, workspaceId: command.workspaceId, sessionId: command.sessionId, role: command.role,
-    }) }],
     ['revoke_pair', { async execute(actor, command) {
       if (actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
       return authority.revokeRelayPair(actor);
@@ -166,18 +163,27 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
   ]);
 }
 
-export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification, ...firebase }) {
+export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification, androidEnrollment, ...firebase }) {
   let proofStore;
   const ports = await createDemoFirebasePorts({
     ...firebase, clock,
-    ...(relay ? { createDeviceVerifier(store) {
+    ...(relay || androidEnrollment ? { createDeviceVerifier(store) {
       proofStore = createPairProofStore({ store, clock });
       return proofStore.verify;
     } } : {}),
   });
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
-    const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, proofStore, clock }) : new Map();
+    const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, clock }) : new Map();
+    if (proofStore) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: (actor, command) => {
+      if ((command.role === 'android_requester' ? !androidEnrollment : !relay)) throw rejected('invalid_proof_scope');
+      return proofStore.challenge({ ownerId: actor.ownerId, workspaceId: command.workspaceId,
+        sessionId: command.sessionId, role: command.role });
+    } });
+    if (androidEnrollment) {
+      const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
+      relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
+    }
     const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;

@@ -20,6 +20,72 @@ const encode = (data) => Buffer.from(data).toString('base64url');
 const p256 = { name: 'ECDSA', namedCurve: 'P-256' };
 const ecdsa = { name: 'ECDSA', hash: 'SHA-256' };
 
+test('Android enrollment and signed requests use the registered Firebase app without relay credentials', async () => {
+  const workspaceId = randomUUID();
+  const app = initializeApp({ projectId, apiKey: 'demo-only' }, workspaceId);
+  let service;
+  try {
+    const auth = getAuth(app);
+    connectAuthEmulator(auth, 'http://' + authHost, { disableWarnings: true });
+    const { user } = await createUserWithEmailAndPassword(auth, workspaceId + '@example.test', 'SyntheticOnly-12345');
+    const identity = await crypto.subtle.generateKey(p256, true, ['sign', 'verify']);
+    const selection = { workspaceId, sessionId: 'demo-android', firebaseAppId: '1:42:android:abcdef',
+      publicKey: encode(await crypto.subtle.exportKey('spki', identity.publicKey)), enrollmentProof: 'synthetic-approved-device' };
+    const appChecks = [];
+    service = await createDemoAuthorityService({
+      projectId, policies: [], verifyAppCheck: (token) => ['fixture-web', 'fixture-android'].includes(token),
+      verifyAndroidAppCheck(token, binding) {
+        appChecks.push({ token, binding });
+        return token === 'fixture-android' && binding.ownerId === user.uid && binding.firebaseAppId === selection.firebaseAppId;
+      },
+      androidEnrollment: { verifyEnrollment: ({ ownerId, ...candidate }) => ownerId === user.uid
+        && JSON.stringify(candidate) === JSON.stringify(selection)
+        ? { evidenceId: 'fixture-confirmation', expiresAtMs: Date.now() + 20_000 } : null },
+    });
+    const origin = await service.listen();
+    const idToken = await user.getIdToken();
+    async function send(command, { proof, appCheck = 'fixture-android', authorized = true } = {}) {
+      const response = await fetch(origin + '/v0/authority', { method: 'POST', headers: {
+        'content-type': 'application/json', 'x-firebase-appcheck': appCheck,
+        ...(authorized ? { authorization: 'Bearer ' + idToken } : {}),
+        ...(proof ? { 'x-memoed-requester-proof': proof } : {}),
+      }, body: JSON.stringify(command) });
+      return { status: response.status, ...await response.json() };
+    }
+    const enroll = { operation: 'register_android_device', selection };
+    const role = 'android_requester';
+    const challenge = { operation: 'issue_device_challenge', workspaceId, role, sessionId: selection.sessionId };
+    assert.deepEqual(await send(enroll, { authorized: false }), { status: 401, error: 'authentication_required' });
+    assert.deepEqual(await send(challenge), { status: 403, error: 'invalid_proof_scope' });
+    const enrolled = await send(enroll);
+    assert.equal(enrolled.status, 200);
+    assert.equal(enrolled.result.firebaseAppId, selection.firebaseAppId);
+    assert.deepEqual(await send(enroll), { status: 403, error: 'provisioning_denied' });
+    assert.deepEqual(await send({ ...challenge, role: 'requester' }), { status: 403, error: 'invalid_proof_scope' });
+
+    const command = { operation: 'snapshot', workspaceId, scopeId: 'unregistered-scope' };
+    async function newProof() {
+      const opened = await send(challenge);
+      assert.equal(opened.status, 200);
+      const fields = { ...opened.result, role, ownerId: user.uid, workspaceId, sessionId: selection.sessionId,
+        bodySha256: sha256(JSON.stringify(command)), explicitRequest: false };
+      const signature = encode(await crypto.subtle.sign(ecdsa, identity.privateKey, proofBytes(fields)));
+      return encode(JSON.stringify({ ...fields, signature }));
+    }
+    assert.deepEqual(await send(command, { proof: await newProof(), appCheck: 'fixture-web' }),
+      { status: 403, error: 'authority_denied' });
+    const proof = await newProof();
+    const rejected = await send(command, { proof });
+    assert.equal(rejected.status, 403); // The registered device still has no authority over this scope.
+    assert.deepEqual(await send(command, { proof }), { status: 403, error: 'authority_denied' });
+    assert.deepEqual(appChecks, ['fixture-web', 'fixture-android'].map((token) => ({ token,
+      binding: { ownerId: user.uid, firebaseAppId: selection.firebaseAppId } })));
+  } finally {
+    await service?.close();
+    await deleteApp(app);
+  }
+});
+
 test('Auth Emulator and HTTP bind provisioned requester and companion to one server dispatch', async () => {
   const workspaceId = randomUUID();
   const policyId = 'policy-fixture';

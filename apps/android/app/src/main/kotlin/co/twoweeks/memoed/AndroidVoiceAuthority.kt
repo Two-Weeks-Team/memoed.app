@@ -45,7 +45,7 @@ internal class AndroidVoiceAuthority(
         val credentials = tokens()
         requireCurrent(operation)
         val request = JSONObject().put("operation", "issue_device_challenge")
-            .put("workspaceId", workspace).put("sessionId", session).put("role", "requester")
+            .put("workspaceId", workspace).put("sessionId", session).put("role", ROLE)
         val challenge = JSONObject(send(CONTROL_PATH, request.toString(), credentials, null)).getJSONObject("result")
         val issued = challenge.getLong("issuedAtMs")
         val expires = challenge.getLong("expiresAtMs")
@@ -58,7 +58,7 @@ internal class AndroidVoiceAuthority(
         val signed = JSONArray().put("memoed-pair-proof@1")
         val proof = JSONObject()
         for ((field, value) in listOf(
-            "ownerId" to owner, "workspaceId" to workspace, "role" to "requester", "sessionId" to session,
+            "ownerId" to owner, "workspaceId" to workspace, "role" to ROLE, "sessionId" to session,
             "generation" to generation, "keyId" to keyId, "nonce" to nonce, "bodySha256" to sha(body),
             "issuedAtMs" to issued, "expiresAtMs" to expires, "explicitRequest" to (operation in EXPLICIT_OPERATIONS),
         )) {
@@ -108,6 +108,7 @@ internal class AndroidVoiceAuthority(
     companion object {
         const val CONTROL_PATH = "/v0/authority"
         const val VERIFICATION_PATH = "/v0/android-question-verification"
+        private const val ROLE = "android_requester"
         private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready")
         private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "register_ptt_query",
             "claim_measurement", "reserve", "claim_dispatch", "release")
