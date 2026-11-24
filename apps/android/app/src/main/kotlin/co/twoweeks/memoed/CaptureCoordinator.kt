@@ -213,7 +213,15 @@ internal class VoiceQuestionSession(val hold: Boolean) {
     private val decision = CompletableDeferred<VoiceQuestionEnd>()
 
     fun stopped() = decision.isCompleted
-    fun finish(end: VoiceQuestionEnd) = decision.complete(end)
+
+    @Synchronized fun finish(end: VoiceQuestionEnd) = decision.complete(end)
+
+    @Synchronized fun whileRecording(action: () -> Unit): Boolean {
+        if (stopped()) return false
+        action()
+        return true
+    }
+
     fun limitReached() {
         if (!hold) finish(VoiceQuestionEnd.SUBMIT)
     }
@@ -232,16 +240,16 @@ internal suspend fun captureVoiceQuestion(context: Context, session: VoiceQuesti
         AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, CHECKPOINT_BYTES))
     try {
         check(recorder.state == AudioRecord.STATE_INITIALIZED) { "MICROPHONE_UNAVAILABLE" }
-        if (session.stopped()) return null
-        if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
-        recorder.startRecording()
+        if (!session.whileRecording {
+                if (!context.hasMicrophone()) throw VoiceQuestionInterrupted()
+                recorder.startRecording()
+            }) return null
         return collectVoiceQuestion(
-            stop = session::stopped,
+            session,
             interrupted = {
                 !context.hasMicrophone() || recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING ||
                     (Build.VERSION.SDK_INT >= 29 && recorder.activeRecordingConfiguration?.isClientSilenced == true)
             },
-            onLimit = session::limitReached,
             read = { samples, limit -> recorder.read(samples, 0, limit, AudioRecord.READ_NON_BLOCKING) },
         )
     } catch (_: SecurityException) {
@@ -253,28 +261,29 @@ internal suspend fun captureVoiceQuestion(context: Context, session: VoiceQuesti
 }
 
 internal suspend fun collectVoiceQuestion(
-    stop: () -> Boolean,
+    session: VoiceQuestionSession,
     interrupted: () -> Boolean,
-    onLimit: () -> Unit = {},
+    onLimit: () -> Unit = session::limitReached,
     read: (ShortArray, Int) -> Int,
 ): ByteArray? {
     val input = ByteArray(30 * CHECKPOINT_BYTES + WAV_HEADER_BYTES)
     val samples = ShortArray(1_600)
     var used = WAV_HEADER_BYTES
     try {
-        while (used < input.size) {
+        while (!session.stopped() && used < input.size) {
             if (interrupted()) throw VoiceQuestionInterrupted()
-            if (stop()) break
             val count = read(samples, minOf(samples.size, (input.size - used) / 2))
-            if (count < 0) throw VoiceQuestionInterrupted()
-            for (i in 0 until count) {
-                input[used++] = samples[i].toByte()
-                input[used++] = (samples[i].toInt() shr 8).toByte()
-            }
+            if (count < 0 || interrupted()) throw VoiceQuestionInterrupted()
+            if (!session.whileRecording {
+                    for (i in 0 until count) {
+                        input[used++] = samples[i].toByte()
+                        input[used++] = (samples[i].toInt() shr 8).toByte()
+                    }
+                    if (used == input.size) onLimit()
+                }) break
             if (count == 0) delay(20)
         }
         if (interrupted()) throw VoiceQuestionInterrupted()
-        if (used == input.size) onLimit()
         if (used == WAV_HEADER_BYTES) return null
         recordingWavHeader(used - WAV_HEADER_BYTES).copyInto(input)
         return input.copyOf(used)

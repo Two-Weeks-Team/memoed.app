@@ -95,7 +95,7 @@ class NavigationTestApplication : MemoedApplication() {
     override suspend fun captureQuestionAudio(session: VoiceQuestionSession): ByteArray? {
         val fixture = voiceLimit
         var samplesRead = 0
-        return collectVoiceQuestion(session::stopped, { false }, onLimit = {
+        return collectVoiceQuestion(session, { false }, onLimit = {
             session.limitReached()
             fixture?.limitReached?.countDown()
         }) { samples, limit ->

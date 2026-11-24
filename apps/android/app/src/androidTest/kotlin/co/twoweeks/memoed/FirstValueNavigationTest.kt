@@ -805,8 +805,8 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
                         await("cancel hides banner") { screen.findViewById<View>(R.id.question_cancel)?.isShown == false }
                     }
                     fixture.finishRead.countDown()
-                    assertTrue("Reached 30-second sample cap", fixture.limitReached.await(10, TimeUnit.SECONDS))
                     if (!cancelFirst) {
+                        assertTrue("Reached 30-second sample cap", fixture.limitReached.await(10, TimeUnit.SECONDS))
                         instrumentation.runOnMainSync { screen.findViewById<View>(R.id.question_cancel)?.performClick() }
                     }
                     assertEquals("No commit while Store is held", raceCount, journalCount())
@@ -822,6 +822,7 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
                     screen.view<TextView>("memory_status").text.toString() == screen.getString(R.string.question_cancelled) &&
                         mic.isEnabled
                 }
+                assertEquals("A boundary buffer returned after cancel cannot reach the cap", 1L, fixture.limitReached.count)
                 assertEquals(raceCount, journalCount())
                 assertEquals(beforeRace, snapshot())
             } else {
