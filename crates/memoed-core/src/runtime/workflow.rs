@@ -2445,11 +2445,16 @@ pub fn advance_run(
                 s.next_effect();
                 return Ok(s.finish());
             };
-            let typed_local_question = s.spec.kind == WorkflowKind::TextGoal
+            // An Android text question answers the same way on the device and through Cloud AI.
+            let android_text_question = s.spec.kind == WorkflowKind::TextGoal
                 && s.spec.policies.iter().any(|policy| {
                     policy.task == Task::Plan
                         && policy.host.platform == super::Platform::Android
                         && policy.host.surface == super::Surface::FirebaseAndroid
+                });
+            let typed_local_question = android_text_question
+                && s.spec.policies.iter().any(|policy| {
+                    policy.task == Task::Plan
                         && policy.mode == InferenceMode::OnlyOnDevice
                         && policy.transport_id == super::request::TYPED_PLAN_TRANSPORT
                 });
@@ -2472,12 +2477,20 @@ pub fn advance_run(
                 s.artifact.explain_packet =
                     super::build_explain_packet(s.query_spec().as_ref(), &s.artifact)?;
             }
+            // A Cloud AI explanation of an Android text question that read no
+            // original cannot change its answer: there is no read source to
+            // judge, so a paid model call would only restate missing evidence.
+            let unread_cloud_explanation = android_text_question
+                && task == Task::Explain
+                && s.spec.scope.cloud_ai
+                && s.artifact.sources.is_empty();
             // The registered literal policy has no free-form model wording.
             // Returning a Core-approved string to an SDK only to echo it adds
             // cost and cannot establish model quality. Render the current
             // packet directly, including the zero-focus case.
             if task == Task::Explain
                 && (s.artifact.explain_packet.is_some()
+                    || unread_cloud_explanation
                     || s.traces.iter().any(|trace| {
                         trace.typed_plan_receipt_v1.is_some()
                             && trace.finish_reason == Some(FinishReason::Stop)
@@ -2488,11 +2501,16 @@ pub fn advance_run(
                 let mut answer = super::answers::template_answer(
                     &s.spec.records,
                     &s.artifact.sources,
-                    "literal_projection",
+                    if s.artifact.explain_packet.is_none() && unread_cloud_explanation {
+                        "no_read_sources"
+                    } else {
+                        "literal_projection"
+                    },
                 )?;
                 if let Some(packet) = &s.artifact.explain_packet {
                     s.artifact.explanations = super::template_lines(packet);
-                    if typed_local_question
+                    // Its focus cards conclude an Android text answer, on the device or through Cloud AI.
+                    if android_text_question
                         && answer.status == crate::AnswerStatus::InsufficientEvidence
                     {
                         let focused = packet
