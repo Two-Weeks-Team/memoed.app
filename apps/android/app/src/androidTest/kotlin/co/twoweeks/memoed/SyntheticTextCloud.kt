@@ -36,6 +36,12 @@ internal class SyntheticTextCloud(private val question: String) {
     @Volatile var beforeDispatch: suspend (JSONObject) -> Unit = {}
     /** Whether the plan reads the allowed originals; a plan that reads none leaves nothing to cite. */
     @Volatile var planReads = true
+    /** The device's network state as the question connection reports it. */
+    @Volatile var online = true
+    /** The server has deleted or revoked every scope: snapshots report it deleted and without Cloud AI. */
+    @Volatile var scopesDeleted = false
+    /** Completed-snapshot requests that reached the authority, as runId:served. */
+    val snapshotLog: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     fun operations() = synchronized(commands) { commands.map { it.getString("operation") } }
 
@@ -52,10 +58,11 @@ internal class SyntheticTextCloud(private val question: String) {
     fun connection(
         textDevice: suspend () -> Questions.TextDevice? = { null },
         onRegistration: suspend (Questions.RouteRequest) -> Unit = {},
-    ) = AndroidVoiceQuestions(online = { true }, completedSnapshot = { request ->
+    ) = AndroidVoiceQuestions(online = { online }, completedSnapshot = { request ->
         snapshotReads++
         request.takeIf { it.ownerId == owner && it.runId in completed && it.registrationDigest == registrationDigest }
             ?.let { snapshot(it.runId, it.scopeDigest).toString() }
+            .also { snapshotLog += "${request.runId}:${it != null}" }
     }, textDevice = textDevice) { request ->
         check(request.pttAudio == null && request.textInputSha256 == sha(question)) { "UNEXPECTED_SYNTHETIC_QUESTION" }
         onRegistration(request)
@@ -128,8 +135,8 @@ internal class SyntheticTextCloud(private val question: String) {
 
     private fun snapshot(runId: String, scopeDigest: String, lease: Long = leaseGeneration) = JSONObject()
         .put("ownerId", owner).put("scopeDigest", scopeDigest)
-        .put("epoch", 1).put("sourceRevision", 1).put("serverSequence", 4).put("cloudAi", true)
-        .put("sync", false).put("share", false).put("deleted", false).put("leaseGeneration", lease)
+        .put("epoch", 1).put("sourceRevision", 1).put("serverSequence", 4).put("cloudAi", !scopesDeleted)
+        .put("sync", false).put("share", false).put("deleted", scopesDeleted).put("leaseGeneration", lease)
         .put("observedAtMs", System.currentTimeMillis()).put("sourceVersions", registered[runId] ?: JSONArray())
 
     /** A synthetic SDK outcome. A plan reads every allowed original; an explanation finds no confirmation. */

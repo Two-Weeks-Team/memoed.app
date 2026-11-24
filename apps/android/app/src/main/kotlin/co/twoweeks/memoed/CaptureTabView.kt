@@ -911,7 +911,7 @@ internal class CaptureTabView(
 
     fun withholdScopedQuestion(): Questions.Result? {
         val question = savedQuestion ?: return null
-        if (question.status != "completed" || question.sourceRevisions.isEmpty()) return null
+        if ((question.status != "completed" && !question.awaitingRecheck) || question.sourceRevisions.isEmpty()) return null
         val hidden = question.copy(artifact = null, localOriginals = emptyList())
         savedQuestion = hidden
         renderSavedQuestion()

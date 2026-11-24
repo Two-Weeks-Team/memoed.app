@@ -122,6 +122,12 @@ internal class Questions(
         val sourceRevisions: Map<String, Long> = emptyMap(),
         // The run's scope allowed Cloud AI, so its displayed output depends on that consent.
         val cloudAi: Boolean = false,
+        /**
+         * A saved Cloud AI answer is withheld only because the device was offline when it was rechecked: its Cloud AI
+         * consent and its originals were unchanged. A later recheck may show it again, but only after the server's
+         * completed snapshot and every local check pass. A withdrawn, changed or server-denied answer never carries this.
+         */
+        val awaitingRecheck: Boolean = false,
     )
 
     fun openVoiceAudio(result: Result): ByteArray? =
@@ -336,7 +342,10 @@ internal class Questions(
                 (pinned.isEmpty() ||
                     (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))))
         val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
+        val awaitingRecheck = restored.artifact == null && cloudCache && consentRevision != null && !online() &&
+            store.generation() == generation && store.questionSourcesCurrent(generation, versions)
         restored.copy(
+            awaitingRecheck = awaitingRecheck,
             localOriginals = if (canDisplay) restoredOriginals else emptyList(),
             inputText = inputText,
             createdAtMs = createdAtMs,

@@ -14,6 +14,7 @@ import android.os.LocaleList
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -326,6 +327,93 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         while (runBlocking { application.useStore { purposeConsent().cloudAi } } != allowed) {
             if (SystemClock.uptimeMillis() > end) fail("Cloud AI consent was not saved as $allowed")
             SystemClock.sleep(25)
+        }
+    }
+
+    /** Leaves the app through Home and returns to the same Activity, so it pauses and resumes for real. */
+    private fun leaveAndReturn() {
+        shell("input keyevent KEYCODE_HOME")
+        await("the app is behind Home") { !root.hasWindowFocus() && root.windowVisibility != View.VISIBLE }
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        await("the same screen resumed") { root.hasWindowFocus() && view(R.id.open_note_composer)?.isShown == true }
+    }
+
+    fun testOfflineResumeWaitsForTheServerBeforeShowingACloudAnswerAgain() {
+        val token = "offlineledger" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val body = "Synthetic offline memo $token kept under the red lamp"
+        val cloud = SyntheticTextCloud(token)
+        application.configureVoiceQuestions(cloud.connection())
+        val previous = runBlocking {
+            application.useStore {
+                saveNote(body)
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        try {
+            launch()
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            fun answerShown() = questionText().contains("red lamp") && view(R.id.question_open_original)?.isShown == true
+            fun withheld() = questionText() == screen.getString(R.string.question_text_saved) &&
+                view(R.id.question_local_results) == null &&
+                descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>().none { it.text.contains("red lamp") }
+            val captureField = MainActivity::class.java.getDeclaredField("captureTab").apply { isAccessible = true }
+            val savedField = CaptureTabView::class.java.getDeclaredField("savedQuestion").apply { isAccessible = true }
+            fun shownStatus() = (savedField.get(captureField.get(screen)) as Questions.Result?)?.status
+            // The resume hides the answer at once and then shows what the recheck returned; wait for that result so
+            // the next step does not depend on whether the recheck finished before the app left the foreground.
+            fun offlineResume(label: String) {
+                cloud.online = false
+                leaveAndReturn()
+                await("$label: the offline recheck result is on the screen") { withheld() && shownStatus() == "invalidated" }
+            }
+            fun ask() {
+                enterQuery(token)
+                click(R.id.question_submit)
+                await("the grounded Cloud AI answer is shown", timeoutMs = 20_000) { answerShown() }
+            }
+            ask()
+            val firstRun = runBlocking { application.useStore { questions.restore()?.id } }
+            val readsAfterAnswer = cloud.snapshotReads
+
+            // (a) Offline: the answer cannot be rechecked with the server, so it is not shown as current.
+            offlineResume("first answer")
+            assertEquals("Offline, no completed snapshot is requested", readsAfterAnswer, cloud.snapshotReads)
+
+            // (b) Back online with unchanged consent: the server is asked first, then the answer returns.
+            cloud.online = true
+            leaveAndReturn()
+            await("reconnected resume rechecks with the server and shows the answer again", timeoutMs = 20_000) { answerShown() }
+            assertEquals("The answer came back only after a completed snapshot was served",
+                "$firstRun:true", cloud.snapshotLog.last())
+
+            // (c) Cloud AI revoked while offline: reconnecting never shows the withdrawn answer.
+            offlineResume("before revocation")
+            changeCloudAi(allowed = false)
+            val readsBeforeRevokedReturn = cloud.snapshotReads
+            cloud.online = true
+            leaveAndReturn()
+            SystemClock.sleep(1_500)
+            onMain { assertTrue("A withdrawn answer is never shown again", withheld()) }
+            assertEquals("A withdrawn answer asks the server for nothing", readsBeforeRevokedReturn, cloud.snapshotReads)
+
+            // (d) The server deleted the scope while the device was offline: reconnecting shows nothing.
+            changeCloudAi(allowed = true)
+            ask()
+            val secondRun = runBlocking { application.useStore { questions.restore()?.id } }
+            offlineResume("second answer")
+            cloud.scopesDeleted = true
+            cloud.online = true
+            leaveAndReturn()
+            await("the reconnected recheck reached the server", timeoutMs = 20_000) {
+                cloud.snapshotLog.lastOrNull()?.startsWith("$secondRun:") == true
+            }
+            SystemClock.sleep(1_000)
+            onMain { assertTrue("A scope the server deleted is never shown again", withheld()) }
+            Log.i("MemoedOfflineRecheck", "snapshotLog=${cloud.snapshotLog}")
+        } finally {
+            cloud.online = true
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
         }
     }
 
