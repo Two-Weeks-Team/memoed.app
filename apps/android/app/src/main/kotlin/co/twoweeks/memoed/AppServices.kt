@@ -273,7 +273,9 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun openOriginalText(record: LatestRecord): String {
         check(record.media == null)
-        val bytes = store.openLocalTextOriginal(record.id, record.generation, JSONObject(record.version))
+        val bytes = verifyOriginal {
+            store.openLocalTextOriginal(record.id, record.generation, JSONObject(record.version))
+        }
         return try {
             bytes.decodeToString(throwOnInvalidSequence = true)
         } finally {
@@ -349,11 +351,11 @@ internal class AppServices private constructor(private val store: ProtectedStore
         return SavedMedia(id, kind, generation, original.getString("sha256"), source.getLong("recordedAtMs"))
     }
 
-    fun openMedia(selection: SavedMedia, expectedVersion: JSONObject? = null): ProtectedStore.MediaReader {
+    fun openMedia(selection: SavedMedia, expectedVersion: JSONObject? = null): ProtectedStore.MediaReader = verifyOriginal {
         if (store.generation() != selection.generation ||
             mediaSelection(selection.id, selection.generation) != selection
         ) throw StoreException("STALE_ORIGINAL")
-        return store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
+        store.openCapturedMedia(selection.id, selection.generation, selection.digest, expectedVersion)
     }
 
     suspend fun saveNote(
@@ -583,18 +585,21 @@ internal class AppServices private constructor(private val store: ProtectedStore
         return bytes.decodeToString(endIndex = end)
     }
 
-    fun openOriginalText(evidence: Evidence): String {
-        val response = try {
-            JSONObject(store.openTextOriginal(evidence.access, evidence.card))
-        } catch (failure: StoreException) {
-            when (failure.code) {
-                "FOREIGN_ORIGINAL", "FOREIGN_RECORD", "INVALID_GCM_NONCE", "NONCE_LEDGER_MISSING",
-                "PAYLOAD_AUTHENTICATION_FAILED" -> throw StoreException("ORIGINAL_INTEGRITY_FAILED").apply {
-                    initCause(failure)
-                }
-                else -> throw failure
+    private inline fun <T> verifyOriginal(read: () -> T): T = try {
+        read()
+    } catch (failure: StoreException) {
+        when (failure.code) {
+            "FOREIGN_ORIGINAL", "FOREIGN_RECORD", "FOREIGN_SOURCE", "RECORD_BINDING_FAILED",
+            "INVALID_GCM_NONCE", "NONCE_LEDGER_MISSING",
+            "PAYLOAD_AUTHENTICATION_FAILED" -> throw StoreException("ORIGINAL_INTEGRITY_FAILED").apply {
+                initCause(failure)
             }
+            else -> throw failure
         }
+    }
+
+    fun openOriginalText(evidence: Evidence): String {
+        val response = verifyOriginal { JSONObject(store.openTextOriginal(evidence.access, evidence.card)) }
         val result = coreResult(response)
         when (result.getString("status")) {
             "stale" -> throw StoreException("STALE_ORIGINAL")
