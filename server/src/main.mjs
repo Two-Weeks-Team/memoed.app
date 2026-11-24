@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import { createDemoFirebasePorts } from './auth.mjs';
+import { androidQuestionOperations, androidQuestionPath, createAndroidQuestionVerification } from './android-question.mjs';
 import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
@@ -70,23 +71,29 @@ async function parseCommand(request, admittedOperations) {
   return { command, bodySha256: createHash('sha256').update(body).digest('hex') };
 }
 
-export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(), questionVerification }) {
+export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(),
+  questionVerification, androidQuestionVerification }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function') {
     throw new TypeError('invalid_authority_service');
   }
   const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
   const verifyQuestion = createWindowsQuestionVerification({ authority, verification: questionVerification });
+  const verifyAndroidQuestion = createAndroidQuestionVerification({ authority, verification: androidQuestionVerification });
+  const verificationRoutes = new Map([
+    [windowsQuestionPath, { operations: windowsQuestionOperations, execute: verifyQuestion }],
+    [androidQuestionPath, { operations: androidQuestionOperations, execute: verifyAndroidQuestion }],
+  ]);
   // These timeouts limit HTTP header and body receipt.
   const server = createServer({
     requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
   },
     async (request, response) => {
       try {
-        const question = request.url === windowsQuestionPath;
+        const question = verificationRoutes.get(request.url);
         if (!question && request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
-        const { command, bodySha256 } = await parseCommand(request, question ? windowsQuestionOperations : admittedOperations);
-        const route = question ? { execute: verifyQuestion } : relayRoutes.get(command.operation);
+        const { command, bodySha256 } = await parseCommand(request, question?.operations ?? admittedOperations);
+        const route = question ?? relayRoutes.get(command.operation);
         const check = route?.ownerOnly ? authenticateOwner : authenticate;
         const actor = await check({
           authorization: request.headers.authorization,
@@ -163,7 +170,8 @@ async function relayOperations({ config, authority, store, clock }) {
   ]);
 }
 
-export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification, androidEnrollment, ...firebase }) {
+export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification,
+  androidEnrollment, androidQuestionVerification, ...firebase }) {
   let proofStore;
   const ports = await createDemoFirebasePorts({
     ...firebase, clock,
@@ -184,7 +192,7 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, r
       const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
       relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
     }
-    const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification,
+    const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;
     // Expiry is enforced by the access transaction even while the service is

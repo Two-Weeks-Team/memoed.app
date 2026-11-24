@@ -71,6 +71,7 @@ internal object AndroidVoiceProvisioning {
                 response.getString("scopeDigest") == request.scopeDigest && response.opt("effectId") == effectId)
         }
         verify("question_scope_ready", JSONObject().put("deadlineMs", request.deadlineMs)
+            .put("pttAudioSha256", firebaseWireDigest(JSONObject(requireNotNull(request.pttAudio))))
             .put("policyIds", JSONArray(binding.policies.values.map { it.id })))
         AndroidVoiceQuestions.Registration(M103QuestionAuthority(transport::post), binding.ownerId, binding.workspaceId,
             binding.requesterId, binding.policies, configuration(),

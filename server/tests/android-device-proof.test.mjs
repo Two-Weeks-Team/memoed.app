@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 
-import { workspacePaths } from '../src/authority.mjs';
+import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createPairProofStore, proofBytes } from '../src/device-proof.mjs';
 import { createAndroidDeviceEnrollment } from '../src/provisioning.mjs';
 
@@ -91,4 +91,103 @@ test('only a current enrolled Android key can consume an Android challenge', asy
   records.set(sessionPath, { ...session, revoked: true });
   assert.equal(await proofStore.verify({ ...request, proof: await signed(pending) }), null);
   await assert.rejects(proofStore.challenge({ ...scope, role }), { code: 'invalid_proof_scope' });
+});
+
+test('Android voice authority binds a current device, policy, original audio and exact deadline', async () => {
+  const store = memoryStore();
+  const { ownerId, workspaceId, sessionId: requesterSessionId } = scope;
+  const actor = { ownerId, workspaceId, requesterSessionId, requesterId: 'voice-principal', generation: 1,
+    role, explicitRequest: true };
+  const devicePath = workspacePaths(ownerId, workspaceId)('androidDeviceSessions', requesterSessionId);
+  const device = { requesterId: actor.requesterId, generation: 1, revoked: false };
+  store.records.set(devicePath, device);
+  const runId = 'voice-run';
+  const policies = ['ptt_asr', 'plan', 'explain'].map((task, index) => ({ id: 'android-' + task, task,
+    digest: String(index + 1).repeat(64), workflow: 'ptt_goal', attempts: 1, cloudAttempts: 1,
+    countTokens: true, androidQuestion: true }));
+  let now = 1_000;
+  const authority = createAuthority({ store, policies, clock: () => now });
+  const pttAudio = { acquisitionEndMs: 5_000, acquisitionStartMs: 1_000,
+    audioSegments: [{ endMs: 5_000, id: 'voice', mimeType: 'audio/wav', serializedBytes: 8_000,
+      sha256: 'a'.repeat(64), startMs: 1_000 }], clockDomain: 'demo', contextRef: 'audio-context', frames: [] };
+  const pttAudioSha256 = createHash('sha256').update(JSON.stringify(pttAudio)).digest('hex');
+  const opening = { operation: 'question_scope_ready', workspaceId, scopeId: runId, runId,
+    scopeDigest: 'd'.repeat(64), deadlineMs: 46_000, pttAudioSha256, policyIds: policies.map(({ id }) => id) };
+  const registration = { operation: 'register_scope', workspaceId, scopeId: runId, scopeDigest: opening.scopeDigest,
+    sourceRevision: 1, sourceVersions: [], cloudAi: true, sync: false, share: false, policyIds: opening.policyIds, pttAudio };
+
+  await assert.rejects(authority.execute(actor, registration), { code: 'authority_denied' });
+  await assert.rejects(authority.execute({ ownerId, requesterId: actor.requesterId, explicitRequest: true }, registration),
+    { code: 'authority_denied' });
+  const approved = await authority.approveAndroidQuestionScope(actor, opening, (binding) =>
+    binding.requesterSessionId === requesterSessionId && binding.pttAudioSha256 === pttAudioSha256
+    && binding.policyDigests.length === 3);
+  assert.deepEqual(approved, { verified: true, runId, scopeDigest: opening.scopeDigest });
+  const unrelated = { ...pttAudio, contextRef: 'other-local-original' };
+  await assert.rejects(authority.execute(actor, { ...registration, pttAudio: unrelated }), { code: 'authority_denied' });
+  assert.equal((await authority.execute(actor, registration)).leaseGeneration, 0);
+
+  const lease = { operation: 'acquire_lease', workspaceId, scopeId: runId, runId, goalId: runId,
+    requestKey: runId, workflow: 'ptt_goal', deadlineMs: opening.deadlineMs };
+  await assert.rejects(authority.execute(actor, { ...lease, deadlineMs: opening.deadlineMs + 1 }), { code: 'authority_denied' });
+  const currentLease = await authority.execute(actor, lease);
+  assert.equal(currentLease.runId, runId);
+  const snapshot = { operation: 'snapshot', workspaceId, scopeId: runId, runId };
+  const current = await authority.execute(actor, snapshot);
+  assert.equal(current.cloudAi, true);
+
+  const effectId = 'voice-measure';
+  const effectSha256 = 'b'.repeat(64);
+  const binding = { workspaceId, scopeId: runId, runId, requestKey: runId, requesterId: actor.requesterId,
+    effectId, stepIndex: 0, leaseGeneration: currentLease.generation, epoch: current.epoch,
+    sourceRevision: current.sourceRevision, serverSequence: current.serverSequence, deadlineMs: opening.deadlineMs,
+    scopeDigest: opening.scopeDigest, policyDigest: policies[0].digest, payloadSha256: 'c'.repeat(64) };
+  const claim = { operation: 'claim_measurement', workspaceId, scopeId: runId, runId, idempotencyKey: 'measure-once',
+    binding, policyId: policies[0].id, effectSha256, sourceVersions: [], mediaSha256: pttAudioSha256 };
+  const admitted = await authority.execute(actor, claim);
+  assert.equal(admitted.dispatch, true);
+  assert.equal((await authority.execute(actor, claim)).dispatch, false);
+
+  const outcome = { operation: 'question_verify_measurement', workspaceId, scopeId: runId, runId,
+    scopeDigest: opening.scopeDigest, effectId, effectSha256, receiptSha256: 'e'.repeat(64) };
+  await assert.rejects(authority.verifyAndroidQuestionOutcome(actor, outcome, () => null), { code: 'question_observation_unverified' });
+  const verified = await authority.verifyAndroidQuestionOutcome(actor, outcome, (observed) => ({
+    evidenceId: 'synthetic-model-measurement', bindingSha256: observed.bindingSha256,
+    kind: observed.kind, observedAtMs: now,
+  }));
+  assert.deepEqual(verified, { verified: true, runId, scopeDigest: opening.scopeDigest, effectId });
+  assert.equal((await authority.execute(actor, claim)).status, 'confirmed');
+  await assert.rejects(authority.verifyAndroidQuestionOutcome(actor, { ...outcome, receiptSha256: 'f'.repeat(64) }, () => null),
+    { code: 'outcome_conflict' });
+
+  const reservationId = 'voice-reservation';
+  const permit = await authority.execute(actor, { operation: 'reserve', workspaceId, scopeId: runId, runId,
+    idempotencyKey: 'reserve-once', coreReservationId: reservationId, binding: { ...binding, effectId: reservationId },
+    policyId: policies[0].id, attempts: 1, cloudAttempts: 1, permitExpiresAtMs: 20_000,
+    sourceVersions: [], mediaSha256: pttAudioSha256 });
+  const invocation = { workspaceId, scopeId: runId, runId, effectId: 'voice-asr', effectSha256: '4'.repeat(64),
+    reservationId, receiptId: permit.receiptId };
+  const authorized = await authority.execute(actor, { ...invocation, operation: 'claim_dispatch', idempotencyKey: 'invoke-once',
+    payloadSha256: binding.payloadSha256, policyDigest: binding.policyDigest, mediaSha256: pttAudioSha256 });
+  assert.equal(authorized.dispatch, true);
+  const query = { operation: 'register_ptt_query', workspaceId, scopeId: runId, runId, leaseGeneration: currentLease.generation,
+    serverSequence: current.serverSequence, priorQueryDigest: null, queryDigest: '5'.repeat(64) };
+  await assert.rejects(authority.execute(actor, query), { code: 'step_not_ready' });
+  const asr = { ...outcome, operation: 'question_verify_invocation', effectId: invocation.effectId, effectSha256: invocation.effectSha256 };
+  const observedAsr = (observed) => ({ evidenceId: 'synthetic-model-asr', bindingSha256: observed.bindingSha256,
+    kind: observed.kind, observedAtMs: now, observedCloud: 1 });
+  await assert.rejects(authority.verifyAndroidQuestionOutcome(actor, asr, (observed) => {
+    store.records.set(devicePath, { ...device, revoked: true });
+    return observedAsr(observed);
+  }), { code: 'authority_denied' });
+  store.records.set(devicePath, device);
+  await assert.rejects(authority.verifyAndroidQuestionOutcome(actor, asr, (observed) => ({ ...observedAsr(observed),
+    evidenceId: 'synthetic-model-measurement' })), { code: 'question_observation_unverified' });
+  assert.equal((await authority.verifyAndroidQuestionOutcome(actor, asr, observedAsr)).verified, true);
+  assert.equal((await authority.execute(actor, query)).queryDigest, query.queryDigest);
+  store.records.set(devicePath, { ...device, revoked: true });
+  await assert.rejects(authority.execute(actor, snapshot), { code: 'authority_denied' });
+  store.records.set(devicePath, device);
+  now = opening.deadlineMs;
+  await assert.rejects(authority.execute(actor, snapshot), { code: 'expired' });
 });

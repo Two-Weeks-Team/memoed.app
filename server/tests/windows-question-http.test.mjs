@@ -25,3 +25,24 @@ test('the real entrypoint recognizes the question verifier route and fails close
     assert.equal((await post('/v0/authority')).status, 400);
   } finally { await service.close(); }
 });
+
+test('the Android verification endpoint binds its signed actor and grants no scope without a trusted observer', async () => {
+  const command = { operation: 'question_scope_ready', workspaceId: 'workspace', scopeId: 'run', runId: 'run',
+    scopeDigest: 'a'.repeat(64), deadlineMs: 45_000, pttAudioSha256: 'b'.repeat(64),
+    policyIds: ['android-ptt_asr', 'android-plan', 'android-explain'] };
+  let role = 'android_requester';
+  const service = createAuthorityHttpServer({
+    authority: { execute() { throw new Error('Unexpected authority execution'); } },
+    authenticate() { return { role, workspaceId: 'workspace', ownerId: 'owner', requesterId: 'device' }; },
+    androidQuestionVerification: { approveScope() { throw new Error('Unexpected approval without observer'); } },
+  });
+  try {
+    const origin = await service.listen();
+    const post = (data) => fetch(origin + '/v0/android-question-verification', { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+    assert.equal((await post(command)).status, 503);
+    assert.equal((await post({ ...command, audio: 'unexpected' })).status, 400);
+    role = 'requester';
+    assert.equal((await post(command)).status, 403);
+  } finally { await service.close(); }
+});
