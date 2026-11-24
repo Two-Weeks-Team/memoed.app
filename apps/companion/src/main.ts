@@ -1,59 +1,75 @@
-/** Entry point of the Chrome document companion. It reports this document's
- * session and Chrome local availability, then connects the return channel
- * (PR-C2) when this document has been provisioned.
- *
- * The extension or Windows host will supply provisioning and the associated
- * Firebase app. Without this connection the page only displays its session
- * report. Its CSP sets connect-src 'none'. */
 import * as firebaseAi from 'firebase/ai';
-import { SDK_VERSION } from 'firebase/app';
-import { createCompanionSession, createLocalCapabilityVerifier, createOriginHmacAuthenticator, createServerCapabilityVerifier, describeSession, openCompanionStore } from './sdk-session.ts';
-import { createReturnChannel } from './return-channel.ts';
-import type { BoundEffect, ServerCapability, ServerDispatchDecision } from './sdk-session.ts';
-import type { ChannelTarget } from './return-channel.ts';
-
-interface Provisioning {
-  ownerId: string;
-  /** Requester origin → requester context. */
-  requesters: Readonly<Record<string, string>>;
-  /** Creates the Firebase AI instance for one bound request. */
-  createAi: (request: Record<string, unknown>) => unknown;
-  authority:
-    | { kind: 'local'; capabilityKeys: Readonly<Record<string, CryptoKey>> }
-    | {
-      kind: 'server';
-      verifier: Parameters<typeof createServerCapabilityVerifier>[0];
-      authorizeDispatch: (input: { capability: ServerCapability; effect: BoundEffect }) => Promise<ServerDispatchDecision>;
-    };
-}
-/** No requester, key or Firebase app is distributed to this page yet. */
-function provisioning(): Provisioning | null { return null; }
+import { SDK_VERSION, initializeApp } from 'firebase/app';
+import loadWasm from '#memoed-wasm';
+import { connectCompanionDocument } from './document.ts';
+import { listenForChromeGoal } from './chrome-goal-channel.ts';
+import { runChromeGoal } from './chrome-goal-run.ts';
 
 const output = document.getElementById('session');
+const goalSection = document.getElementById('goal');
+const question = document.getElementById('question');
+const reference = document.getElementById('reference');
+const start = document.querySelector<HTMLButtonElement>('#continue');
+const cancel = document.querySelector<HTMLButtonElement>('#cancel');
+
+if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && reference && start && cancel) {
+  output.textContent = 'Waiting for Memoed.';
+  const channel = listenForChromeGoal({
+    host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN,
+    onReady(goal) {
+      question.textContent = goal.question;
+      reference.textContent = goal.excerpt;
+      goalSection.hidden = false;
+      output.textContent = 'Review the reading before continuing.';
+    },
+    onClose(result) {
+      if (goalSection.hidden) return;
+      goalSection.hidden = true;
+      question.textContent = '';
+      reference.textContent = '';
+      output.textContent = result?.status === 'answered' ? 'Answer returned to Memoed.'
+        : result?.status === 'cancelled' ? 'Question stopped.'
+        : result ? 'On-device answer unavailable.' : 'This question ended.';
+    },
+    async run(goal, signal) {
+      const config = MEMOED_LOCAL_FIREBASE_CONFIG;
+      if (!config) {
+        return {status: 'deferred', reason: 'not_configured'};
+      }
+      const result = await runChromeGoal(goal, signal, {
+        process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION,
+        createAi: () => firebaseAi.getAI(initializeApp(config, 'memoed-chrome-local')),
+        noCloudGuard: () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')
+          ?.getAttribute('content')?.split(';').some(value => value.trim() === "connect-src 'none'") === true,
+      });
+      return result;
+    },
+  });
+  if (!channel) output.textContent = 'Open the companion from Memoed in Chrome.';
+  start.onclick = () => {
+    if (!navigator.userActivation.isActive) return;
+    start.disabled = true;
+    void channel?.start().catch(() => { output.textContent = 'On-device question failed.'; });
+  };
+  cancel.onclick = () => {
+    start.disabled = true;
+    cancel.disabled = true;
+    channel?.cancel();
+    output.textContent = 'Question stopped.';
+  };
+} else {
 try {
-  const report = await describeSession({ sdkVersion: SDK_VERSION, firebaseAi });
-  if (output) output.textContent = JSON.stringify(report, null, 1);
-  const provided = provisioning();
-  if (report.executable && provided) {
-    const authority = provided.authority;
-    if (authority.kind === 'server' && authority.verifier.subject.ownerId !== provided.ownerId) {
-      throw new TypeError('INVALID_PROVISIONING_OWNER');
-    }
-    const verifier = authority.kind === 'server'
-      ? createServerCapabilityVerifier(authority.verifier)
-      : createLocalCapabilityVerifier({ ownerId: provided.ownerId, allowedOrigins: Object.keys(provided.requesters),
-        authenticate: createOriginHmacAuthenticator(authority.capabilityKeys) });
-    const store = await openCompanionStore({ ownerId: provided.ownerId });
-    const session = await createCompanionSession({
-      ownerId: provided.ownerId, firebaseAi, createAi: provided.createAi, sdkVersion: SDK_VERSION, store,
-      verifier, authorizeServerDispatch: authority.kind === 'server' ? authority.authorizeDispatch : undefined,
-    });
-    // Only the window that opened this tab, at a provisioned origin, is heard.
-    const channel = createReturnChannel({ session, store, target: window as unknown as ChannelTarget, requesters: provided.requesters,
-      expectedSource: () => window.opener, self: window });
-    addEventListener('pagehide', () => { channel.close(); store.close(); session.dispose(); }, { once: true });
-  }
+  const { report } = await connectCompanionDocument({
+    host: window,
+    firebaseAi,
+    sdkVersion: SDK_VERSION,
+    provision: () => null,
+  });
+  if (output) output.textContent = report.executable
+    ? 'This companion is ready to be configured for Memoed.'
+    : 'This browser does not meet the companion requirements.';
 } catch {
-  // Do not render SDK errors: they can carry request or authentication data.
+  // SDK errors may contain request or authentication data.
   if (output) output.textContent = 'Session report unavailable.';
+}
 }

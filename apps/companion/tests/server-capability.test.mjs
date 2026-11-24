@@ -13,6 +13,8 @@ import {
 } from '../src/sdk-session.ts';
 import { verifyServerCapability } from '../../../server/authority/capability-wire.mjs';
 import { signServerCapability } from '../../../server/src/relay.mjs';
+import { connectCompanionDocument } from '../src/document.ts';
+import { ask, environment, execute, requesterWindow, sdkStub } from './companion-fixture.mjs';
 
 const cli = fileURLToPath(new URL('../../../target/debug/' + (process.platform === 'win32' ? 'memoed-cli.exe' : 'memoed-cli'), import.meta.url));
 const core = (request) => JSON.parse(execFileSync(cli, { input: JSON.stringify(request), timeout: 5000 }));
@@ -83,6 +85,64 @@ test('the actual Core measurement is verified with the provisioning pair and ECD
   assert.equal(await verifier.verify({ effect, capability: wrongReceipt }, sender, 1200), 'binding_mismatch');
   keyring.delete('signer-a');
   assert.equal(await verifier.verify({ effect, capability }, sender, 1200), 'capability_forged');
+});
+
+test('a provisioned document returns the Core measurement only after signed dispatch authorization', async () => {
+  const effect = coreEffect();
+  const capability = await signServerCapability(keys.privateKey, await fields(effect));
+  const opener = requesterWindow(subject.origin);
+  const listeners = new Map();
+  const sdk = sdkStub();
+  let authorizations = 0;
+  let signedBodyHash;
+  const host = {
+    ...environment, opener,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeEventListener(type, listener) {
+      if (listeners.get(type) === listener) listeners.delete(type);
+    },
+    dispatch(event) { listeners.get('message')?.(event); },
+    async fetch(url, init) {
+      assert.equal(url, subject.companionOrigin + '/v0/authority');
+      assert.equal(await sha256Hex(init.body), signedBodyHash);
+      assert.deepEqual(JSON.parse(init.body), {
+        operation: 'consume_capability', workspaceId: subject.workspaceId, capability,
+      });
+      assert.equal(sdk.calls.countTokens, 0);
+      authorizations++;
+      return Response.json({ result: { dispatch: true, observedAtMs: 1200, nonce: capability.nonce } });
+    },
+  };
+  const started = await connectCompanionDocument({
+    host, firebaseAi: sdk.firebaseAi, sdkVersion: '13.3.0', clock: () => 1200,
+    provision: async () => ({
+      ownerId: subject.ownerId,
+      requesters: { [subject.origin]: subject.context },
+      createAi: sdk.createAi,
+      authority: {
+        kind: 'server', verifier: { subject, keys: new Map([['signer-a', keys.publicKey]]) },
+        async getCredentials({ bodySha256 }) {
+          signedBodyHash = bodySha256;
+          return { idToken: 'fixture.IdToken', appCheckToken: 'fixture.AppCheck', deviceProof: 'fixture-Proof' };
+        },
+      },
+    }),
+  });
+  assert.equal(started.connected, true);
+  try {
+    const message = { effect, capability };
+    const response = await ask({ win: host }, opener, execute(message));
+    assert.equal(response.result.status, 'executed');
+    assert.equal(response.result.envelope.type, 'input_measured');
+    assert.equal(response.effectId, effect.id);
+    assert.equal(response.nonce, capability.nonce);
+    const replay = await ask({ win: host }, opener, execute(message));
+    assert.equal(replay.result.status, 'recorded');
+    assert.equal(authorizations, 1);
+    assert.equal(sdk.calls.countTokens, 1);
+  } finally {
+    listeners.get('pagehide')?.();
+  }
 });
 
 test('signed PTT query binding checks the digest of the prompt sent to the SDK', async () => {

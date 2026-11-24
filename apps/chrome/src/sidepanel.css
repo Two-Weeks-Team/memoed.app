@@ -1,0 +1,8 @@
+.question-section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 16px; }
+#question-form { display: grid; gap: 6px; justify-items: start; }
+#question { width: 100%; resize: vertical; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px; }
+#evidence-title { font-size: 14px; margin-bottom: 6px; }
+#matches blockquote { margin: 0 0 10px; border-inline-start: 2px solid var(--reading-line); padding-inline-start: 8px; white-space: pre-wrap; }
+#answer { white-space: pre-wrap; }
+#companion-excerpt { margin-inline: 0; white-space: pre-wrap; }
+#status { color: var(--muted); }

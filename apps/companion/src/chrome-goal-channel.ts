@@ -1,0 +1,108 @@
+/** One explicit, CloudAI=false text Goal per verified companion document.
+ * This channel has no Firebase credentials, authority capability or cloud route. */
+export const GOAL_CHANNEL = 'memoed-chrome-goal-v1';
+const EXTENSION = /^chrome-extension:\/\/[a-p]{32}$/;
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const OFFER = 'challenge,channel,deadline,excerpt,id,locale,nonce,question,type';
+const CANCEL = 'challenge,channel,id,nonce,type';
+const MAX_DURATION = 90_000;
+
+export interface ChromeGoal {
+  id: string;
+  deadline: number;
+  question: string;
+  excerpt: string;
+  locale: 'en' | 'ko';
+}
+type Offer = ChromeGoal & {nonce: string; challenge: string};
+export type GoalResult =
+  | {status: 'answered'; lines: string[]}
+  | {status: 'deferred' | 'cancelled' | 'failed'; reason: string};
+
+export const recordKeys = (value: unknown, keys: string): value is Record<string, any> =>
+  !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === keys;
+export const goalId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+function boundedText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+    && new TextEncoder().encode(value).length <= limit && !/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(value);
+}
+function validOffer(data: Record<string, any>, clock: number): data is typeof data & Offer {
+  return goalId(data.id) && goalId(data.nonce) && Number.isSafeInteger(data.deadline)
+    && data.deadline > clock && data.deadline - clock <= MAX_DURATION
+    && boundedText(data.question, 1024) && boundedText(data.excerpt, 14_000)
+    && (data.locale === 'en' || data.locale === 'ko');
+}
+
+export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = () => {}, run}: {
+  host: Window;
+  extensionOrigin: string;
+  onReady: (goal: ChromeGoal) => void;
+  onClose?: (result?: GoalResult) => void;
+  run: (goal: ChromeGoal, signal: AbortSignal) => Promise<GoalResult>;
+}) {
+  const opener = host.opener as Window | null;
+  if (!EXTENSION.test(extensionOrigin) || !host.isSecureContext || host.location.protocol !== 'https:'
+    || host.top !== host.self || !opener || opener === host) return null;
+
+  const challenge = crypto.randomUUID();
+  const controller = new AbortController();
+  let current: Offer | null = null;
+  let started = false;
+  let closed = false;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let watch: ReturnType<typeof setInterval> | undefined;
+
+  function publish(result: GoalResult) {
+    try {
+      if (!closed && current && host.opener === opener && !opener!.closed && Date.now() < current.deadline) {
+        opener!.postMessage({channel: GOAL_CHANNEL, type: 'result', challenge,
+          id: current.id, nonce: current.nonce, result}, extensionOrigin);
+      }
+    } finally {
+      close(result);
+    }
+  }
+  function receive(event: MessageEvent) {
+    if (closed || event.origin !== extensionOrigin || event.source !== opener || host.opener !== opener
+      || event.ports?.length || event.data?.channel !== GOAL_CHANNEL || event.data?.challenge !== challenge) return;
+    const body: unknown = event.data;
+    if (!current && recordKeys(body, OFFER) && body.type === 'offer' && validOffer(body, Date.now())) {
+      current = {id: body.id, nonce: body.nonce, challenge, deadline: body.deadline,
+        question: body.question, excerpt: body.excerpt, locale: body.locale};
+      expiry = setTimeout(() => close(), body.deadline - Date.now());
+      watch = setInterval(() => { if (host.opener !== opener || opener!.closed) close(); }, 500);
+      onReady({id: body.id, deadline: body.deadline, question: body.question, excerpt: body.excerpt, locale: body.locale});
+    } else if (current && recordKeys(body, CANCEL) && body.type === 'cancel'
+      && body.id === current.id && body.nonce === current.nonce) {
+      publish({status: 'cancelled', reason: 'cancelled'});
+    }
+  }
+  const pagehide = () => close();
+  function close(result?: GoalResult) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(expiry);
+    clearInterval(watch);
+    controller.abort();
+    current = null;
+    host.removeEventListener('message', receive);
+    host.removeEventListener('pagehide', pagehide);
+    onClose(result);
+  }
+  host.addEventListener('message', receive);
+  host.addEventListener('pagehide', pagehide, {once: true});
+  opener.postMessage({channel: GOAL_CHANNEL, type: 'ready', challenge}, extensionOrigin);
+  return {
+    close,
+    async start() {
+      if (started || closed || !current || Date.now() >= current.deadline || host.opener !== opener) return;
+      started = true;
+      const {id, deadline, question, excerpt, locale} = current;
+      let result: GoalResult;
+      try { result = await run({id, deadline, question, excerpt, locale}, controller.signal); }
+      catch { result = {status: 'failed', reason: 'local_run_failed'}; }
+      publish(result);
+    },
+    cancel() {publish({status: 'cancelled', reason: 'cancelled'});},
+  };
+}
