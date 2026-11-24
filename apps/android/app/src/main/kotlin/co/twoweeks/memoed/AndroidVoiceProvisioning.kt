@@ -25,6 +25,11 @@ internal object AndroidVoiceProvisioning {
         val keyAlias get() = "memoed.voice.requester.$sessionId"
     }
 
+    class Session(
+        val credentials: suspend () -> AndroidVoiceAuthority.Credentials,
+        val invoke: suspend (String, (String) -> ByteArray, suspend () -> Unit) -> String,
+    )
+
     fun readRegistration(context: Context): Binding? = runCatching {
         val file = File(context.noBackupFilesDir, REGISTRATION_FILE)
         if (!file.isFile || file.length() !in 1..8_192) return null
@@ -47,9 +52,13 @@ internal object AndroidVoiceProvisioning {
             identifier("sessionId"), bindings)
     }.getOrNull()
 
-    fun connection(context: Context, online: () -> Boolean): AndroidVoiceQuestions = AndroidVoiceQuestions(online) { request ->
+    fun connection(
+        context: Context,
+        online: () -> Boolean,
+        openSession: (Binding) -> Session? = ::firebaseSession,
+    ): AndroidVoiceQuestions = AndroidVoiceQuestions(online) { request ->
         val binding = readRegistration(context) ?: return@AndroidVoiceQuestions null
-        val firebase = FirebaseVoiceSession.open(binding.firebaseAppId, binding.ownerId) ?: return@AndroidVoiceQuestions null
+        val session = openSession(binding) ?: return@AndroidVoiceQuestions null
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val entry = keyStore.getEntry(binding.keyAlias, null) as? KeyStore.PrivateKeyEntry ?: return@AndroidVoiceQuestions null
         val transport = AndroidVoiceAuthority(binding.ownerId, binding.workspaceId, binding.sessionId,
@@ -58,10 +67,7 @@ internal object AndroidVoiceProvisioning {
                 request.requireCurrentConsent()
                 check(readRegistration(context) == binding) { "QUESTION_REGISTRATION_CHANGED" }
             },
-            tokens = {
-                val tokens = firebase.tokens()
-                AndroidVoiceAuthority.Credentials(tokens.idToken, tokens.appCheckToken)
-            },
+            tokens = session.credentials,
             send = AndroidVoiceAuthority.https(binding.origin))
         suspend fun verify(operation: String, extra: JSONObject, effectId: String? = null) {
             val command = extra.put("operation", operation).put("workspaceId", binding.workspaceId)
@@ -82,7 +88,15 @@ internal object AndroidVoiceProvisioning {
                 val extra = JSONObject().put("effectId", effectId).put("effectSha256", firebaseWireDigest(effect))
                     .put("receiptSha256", firebaseWireDigest(JSONObject(outcome)))
                 verify(if (measurement) "question_verify_measurement" else "question_verify_invocation", extra, effectId)
-            }) { effect, media, authorize ->
+            }, invoke = session.invoke)
+    }
+
+    private fun firebaseSession(binding: Binding): Session? {
+        val firebase = FirebaseVoiceSession.open(binding.firebaseAppId, binding.ownerId) ?: return null
+        return Session(credentials = {
+            val tokens = firebase.tokens()
+            AndroidVoiceAuthority.Credentials(tokens.idToken, tokens.appCheckToken)
+        }) { effect, media, authorize ->
             val port = firebase.sdk(media)
             if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
             else port.invoke(effect, authorizeDispatch = authorize)

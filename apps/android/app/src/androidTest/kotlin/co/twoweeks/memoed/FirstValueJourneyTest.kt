@@ -19,6 +19,7 @@ import dev.memoed.core.MemoedFirebaseSdkPort
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanInput
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanResult
 import dev.memoed.core.inferenceReceipt
+import dev.memoed.core.firebaseWireDigest
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
 import example.memoed.MemoedExecutionContext
@@ -37,11 +38,22 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
 
 @Suppress("DEPRECATION")
 class FirstValueJourneyTest : InstrumentationTestCase() {
@@ -1492,6 +1504,123 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             } finally {
                 app.useStore { close() }
             }
+        }
+    }
+
+    fun testRegisteredProductVoiceUsesAuthorityOverHttps() = runBlocking {
+        val encoded = (instrumentation as NavigationTestRunner).voiceIntegration ?: return@runBlocking
+        val fixture = JSONObject(Base64.getUrlDecoder().decode(encoded).decodeToString())
+        val origin = URI(fixture.getString("origin"))
+        check(origin.host in setOf("10.0.2.2", "127.0.0.1") && AndroidVoiceAuthority.isHttpsOrigin(origin))
+        val sessionId = fixture.getString("sessionId")
+        check(sessionId.startsWith("voice-integration-"))
+        val alias = "memoed.voice.requester.$sessionId"
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        check(!keyStore.containsAlias(alias))
+        val certificate = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(
+            Base64.getDecoder().decode(fixture.getString("certificate"))))
+        val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null)
+            setCertificateEntry("synthetic-authority", certificate)
+        }
+        val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+        val originalSockets = HttpsURLConnection.getDefaultSSLSocketFactory()
+        HttpsURLConnection.setDefaultSSLSocketFactory(SSLContext.getInstance("TLS").apply {
+            init(null, managers.trustManagers, null)
+        }.socketFactory)
+        try {
+            withStoreFixture { context ->
+                val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                    initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256).build())
+                }.generateKeyPair()
+                val credentials = AndroidVoiceAuthority.Credentials(fixture.getString("idToken"), fixture.getString("appCheck"))
+                val selection = JSONObject().put("workspaceId", fixture.getString("workspaceId"))
+                    .put("sessionId", sessionId).put("firebaseAppId", fixture.getString("firebaseAppId"))
+                    .put("enrollmentProof", fixture.getString("enrollmentProof"))
+                    .put("publicKey", Base64.getUrlEncoder().withoutPadding().encodeToString(pair.public.encoded))
+                val response = JSONObject(AndroidVoiceAuthority.https(origin)(AndroidVoiceAuthority.CONTROL_PATH,
+                    JSONObject().put("operation", "register_android_device").put("selection", selection).toString(), credentials, null))
+                check(response.has("result")) { response.optString("error", "TEST_ENROLLMENT_FAILED") }
+                val enrollment = response.getJSONObject("result")
+                context.noBackupFilesDir.mkdirs()
+                File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE).writeText(
+                    JSONObject().put("schemaVersion", 1).put("authorityOrigin", origin.toString())
+                        .put("firebaseAppId", enrollment.getString("firebaseAppId")).put("ownerId", fixture.getString("ownerId"))
+                        .put("workspaceId", enrollment.getString("workspaceId")).put("sessionId", enrollment.getString("sessionId"))
+                        .put("requesterId", enrollment.getString("requesterId")).put("policies", fixture.getJSONObject("policies"))
+                        .toString())
+                val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                val pcm = ByteArray(3_200)
+                val audio = recordingWavHeader(pcm.size) + pcm
+                val calls = mutableListOf<String>()
+                val transcript = "Find my saved beach references."
+                app.configureVoiceQuestions(AndroidVoiceProvisioning.connection(context, { true }) { binding ->
+                    check(binding.requesterId == enrollment.getString("requesterId"))
+                    AndroidVoiceProvisioning.Session({ credentials }) { raw, resolveMedia, authorize ->
+                        authorize()
+                        val effect = JSONObject(raw)
+                        val request = effect.getJSONObject("request")
+                        val task = request.getString("task")
+                        val kind = effect.getString("kind")
+                        val media = request.optJSONObject("media")
+                        if (media != null) {
+                            check(task == "ptt_asr")
+                            check(resolveMedia(media.getJSONArray("audioSegments").getJSONObject(0).toString()).contentEquals(audio))
+                        }
+                        calls.add("$kind:$task")
+                        val effectId = effect.getString("id")
+                        val event = JSONObject().put("effectId", effectId)
+                        val now = System.currentTimeMillis()
+                        val profile = request.getJSONObject("modelProfile")
+                        if (kind == "measure_input") {
+                            val measurement = JSONObject().put("method", "firebase_cloud_count_tokens")
+                                .put("payloadSha256", request.getJSONObject("payload").getString("sha256"))
+                                .put("mediaSha256", media?.let(::firebaseWireDigest) ?: JSONObject.NULL)
+                                .put("sdkVersion", request.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 20)
+                                .put("startedAtMs", now).put("finishedAtMs", now).put("completeEnvelope", true)
+                                .put("responseSha256", "a".repeat(64))
+                            event.put("type", "input_measured").put("measurements", JSONArray().put(measurement))
+                        } else {
+                            check(kind == "invoke_sdk")
+                            val output = when (task) {
+                                "ptt_asr" -> JSONObject().put("type", "transcript").put("inputRef", request.getString("runId"))
+                                    .put("text", transcript).put("uncertainty", "low").put("method", "speech_transcription").toString()
+                                "plan" -> """{"type":"plan","steps":[]}"""
+                                "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                                else -> error("UNEXPECTED_PTT_TASK")
+                            }
+                            event.put("type", "sdk_returned").put("request", request).put("provenance", "in_cloud")
+                                .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                                .put("finishReason", "stop").put("rawOutput", output).put("observation", JSONObject()
+                                    .put("sdkVersion", request.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                    .put("startedAtMs", now).put("finishedAtMs", now).put("traceId", effectId).put("usage", JSONObject.NULL))
+                        }
+                        event.toString()
+                    }
+                })
+                try {
+                    val local = app.submitRecordedVoice(audio, "en")
+                    assertEquals("deferred", local.status)
+                    assertTrue(calls.isEmpty())
+                    assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(local) }))
+                    app.useStore { setPurposeConsent("cloudAi", true) }
+                    val result = app.submitRecordedVoice(audio, "en")
+                    assertEquals("Provisioned HTTPS question ($calls)", "completed", result.status)
+                    assertEquals(listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "measure_input:plan", "invoke_sdk:plan",
+                        "measure_input:explain", "invoke_sdk:explain"), calls)
+                    val artifact = JSONObject(checkNotNull(result.artifact))
+                    assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
+                    assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
+                } finally {
+                    app.useStore { close() }
+                }
+            }
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(originalSockets)
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
         }
     }
 
