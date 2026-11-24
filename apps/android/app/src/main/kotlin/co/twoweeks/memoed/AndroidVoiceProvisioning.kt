@@ -63,10 +63,8 @@ internal object AndroidVoiceProvisioning {
         val entry = keyStore.getEntry(binding.keyAlias, null) as? KeyStore.PrivateKeyEntry ?: return@AndroidVoiceQuestions null
         val transport = AndroidVoiceAuthority(binding.ownerId, binding.workspaceId, binding.sessionId,
             entry.certificate.publicKey, entry.privateKey,
-            consent = {
-                request.requireCurrentConsent()
-                check(readRegistration(context) == binding) { "QUESTION_REGISTRATION_CHANGED" }
-            },
+            requireRegistration = { check(readRegistration(context) == binding) { "QUESTION_REGISTRATION_CHANGED" } },
+            consent = request.requireCurrentConsent,
             tokens = session.credentials,
             send = AndroidVoiceAuthority.https(binding.origin))
         suspend fun verify(operation: String, extra: JSONObject, effectId: String? = null) {

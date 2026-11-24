@@ -32,6 +32,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -1237,15 +1238,19 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
         val keyId = sha(JSONObject.quote(encoder.encodeToString(key.public.encoded)))
         val now = System.currentTimeMillis()
-        val body = """{"operation":"register_scope","workspaceId":"workspace-fixture","scopeId":"run-fixture","opaque":"한글"}"""
+        var body = """{"operation":"register_scope","workspaceId":"workspace-fixture","scopeId":"run-fixture","opaque":"한글"}"""
         val challengeFields = JSONObject().put("generation", 1L).put("keyId", keyId)
             .put("nonce", encoder.encodeToString(ByteArray(32) { it.toByte() }))
             .put("issuedAtMs", now - 1).put("expiresAtMs", now + 2_000)
         var expired = false
         var requests = 0
+        var tokenLoads = 0
+        var registered = true
+        var consented = true
         val credentials = AndroidVoiceAuthority.Credentials("id.fixture", "check.fixture")
         val connection = AndroidVoiceAuthority("owner-fixture", "workspace-fixture", "session-fixture",
-            key.public, key.private, consent = {}, tokens = { credentials }, clock = { now }) { path, payload, used, proof ->
+            key.public, key.private, requireRegistration = { check(registered) }, consent = { check(consented) },
+            tokens = { tokenLoads++; credentials }, clock = { now }) { path, payload, used, proof ->
             assertEquals("/v0/authority", path)
             assertEquals(credentials, used)
             requests++
@@ -1265,7 +1270,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(keyId, signed.getString("keyId"))
                 assertEquals("android_requester", signed.getString("role"))
                 val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "android_requester",
-                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body), now - 1, now + 2_000, true))
+                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body), now - 1, now + 2_000,
+                    JSONObject(body).getString("operation") == "register_scope"))
                 val signature = decoder.decode(signed.getString("signature"))
                 assertEquals(64, signature.size)
                 val der = java.io.ByteArrayOutputStream()
@@ -1288,6 +1294,14 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         expired = true
         assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
         assertEquals(3, requests)
+        expired = false
+        consented = false
+        body = """{"operation":"release","workspaceId":"workspace-fixture","scopeId":"run-fixture"}"""
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        registered = false
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(5, requests)
+        assertEquals(3, tokenLoads)
     }
 
     fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
@@ -1502,6 +1516,38 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
                 assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
             } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
+    fun testVoiceOriginalReopensWhenAuthorityStartupIsInterrupted() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            val waiting = CompletableDeferred<String>()
+            app.configureVoiceQuestions(AndroidVoiceQuestions(online = { true }) { request ->
+                waiting.complete(request.runId)
+                awaitCancellation()
+            })
+            val audio = recordingWavHeader(3_200) + ByteArray(3_200) { 87 }
+            app.useStore { setPurposeConsent("cloudAi", true) }
+            val submission = async { app.submitRecordedVoice(audio, "en") }
+            try {
+                val runId = withTimeout(10_000) { waiting.await() }
+                submission.cancelAndJoin()
+                app.useStore { close() }
+                AppServices.open(context).use { reopened ->
+                    val restored = reopened.questions.restore()
+                    assertNotNull("The original must be recoverable after interruption during authority startup", restored)
+                    checkNotNull(restored)
+                    assertEquals(runId, restored.id)
+                    assertEquals("deferred", restored.status)
+                    assertNull(restored.artifact)
+                    assertEquals(100L, restored.durationMs)
+                    assertTrue(audio.contentEquals(reopened.questions.openVoiceAudio(restored)))
+                }
+            } finally {
+                submission.cancelAndJoin()
                 app.useStore { close() }
             }
         }

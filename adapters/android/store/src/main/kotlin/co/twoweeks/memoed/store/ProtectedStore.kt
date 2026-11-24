@@ -1663,6 +1663,27 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         readObject("question_pointer", ownerId)?.getString("runId")
     }
 
+    data class PendingQuestionAudio(val createdAtMs: Long, val durationMs: Long)
+
+    fun stageQuestionAudio(runId: String, generation: Long, audio: ByteArray, createdAtMs: Long) = transaction {
+        opaque(runId)
+        checkGeneration(generation)
+        requireStore(createdAtMs >= 0 && audio.size in 46..960_044 && (audio.size - 44) % 2 == 0, "INVALID_QUESTION_AUDIO")
+        requireStore(stored("question_journal", runId) == null && stored("question_audio", "$runId:0") == null,
+            "QUESTION_AUDIO_ALREADY_STAGED")
+        saveQuestionAudio(runId, audio)
+        val pending = obj("createdAtMs" to createdAtMs, "durationMs" to ((audio.size - 44L + 31) / 32),
+            "sha256" to hash(audio), "bytes" to audio.size)
+        put("question_audio_draft", runId, runId, 1, canonical(pending).encodeToByteArray())
+        put("question_pointer", ownerId, ownerId, 1, canonical(obj("runId" to runId)).encodeToByteArray())
+    }
+
+    fun pendingQuestionAudio(runId: String, generation: Long): PendingQuestionAudio? = transaction {
+        opaque(runId)
+        checkGeneration(generation)
+        readObject("question_audio_draft", runId)?.let { PendingQuestionAudio(it.getLong("createdAtMs"), it.getLong("durationMs")) }
+    }
+
     private fun saveQuestionAudio(runId: String, audio: ByteArray) {
         requireStore(audio.size in 46..960_044, "INVALID_QUESTION_AUDIO")
         for (offset in audio.indices step CaptureChunkBytes) {
@@ -2154,13 +2175,19 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 if (!scope.getBoolean("cloudAi")) requireStore(
                     questionSourceVersionsCurrentLocked(scope.getJSONArray("sourceVersions")), "STALE_QUESTION_SOURCES")
             }
+            val draft = if (question && expected == 0L) readObject("question_audio_draft", runId) else null
             if (question && initialAudio != null) {
                 requireStore(expected == 0L && state.getJSONObject("spec").getString("kind") == "ptt_goal",
                     "INVALID_QUESTION_AUDIO")
-                saveQuestionAudio(runId, initialAudio)
+                if (draft == null) saveQuestionAudio(runId, initialAudio)
+            }
+            if (draft != null) {
+                val audio = checkNotNull(initialAudio)
+                requireStore(draft.getInt("bytes") == audio.size && draft.getString("sha256") == hash(audio), "INVALID_QUESTION_AUDIO")
+                db.delete("records", "kind='question_audio_draft' AND id=?", arrayOf(runId))
             }
             write("journal",runId,revision,result)
-            if (question && expected == 0L) put("question_pointer", ownerId, ownerId, 1,
+            if (question && expected == 0L && draft == null) put("question_pointer", ownerId, ownerId, 1,
                 canonical(obj("runId" to runId)).encodeToByteArray())
             return@transaction true
         }

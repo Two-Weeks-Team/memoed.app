@@ -20,6 +20,7 @@ internal class AndroidVoiceAuthority(
     private val session: String,
     publicKey: PublicKey,
     private val privateKey: PrivateKey,
+    private val requireRegistration: () -> Unit,
     private val consent: suspend () -> Unit,
     private val tokens: suspend () -> Credentials,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -78,6 +79,7 @@ internal class AndroidVoiceAuthority(
 
     private suspend fun requireCurrent(operation: String) {
         currentCoroutineContext().ensureActive()
+        requireRegistration()
         if (operation != "release") consent()
         currentCoroutineContext().ensureActive()
     }

@@ -131,7 +131,9 @@ internal class Questions(
                 "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))).toString()
         }
-        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000, pttAudio) {
+        val createdAt = System.currentTimeMillis()
+        if (audio != null) store.stageQuestionAudio(id, generation, audio, createdAt)
+        val request = RouteRequest(scopeDigest, id, createdAt + 45_000, pttAudio) {
             currentCoroutineContext().ensureActive()
             check(cloudAllowed(generation, consent.revision)) { "QUESTION_SCOPE_DENIED" }
         }
@@ -181,7 +183,7 @@ internal class Questions(
         current.copy(
             localOriginals = if (scoped == null) localOriginals else citedOriginals(current.artifact, scoped),
             inputText = text,
-            createdAtMs = now,
+            createdAtMs = createdAt,
             durationMs = durationMs,
             generation = generation,
             sourceRevisions = sourceRevisions,
@@ -209,6 +211,10 @@ internal class Questions(
     suspend fun restore(): Result? = coroutineScope {
         val generation = store.generation()
         val id = store.latestQuestion(generation) ?: return@coroutineScope null
+        store.pendingQuestionAudio(id, generation)?.let { pending ->
+            return@coroutineScope Result("ptt_goal", id, "deferred", null, createdAtMs = pending.createdAtMs,
+                durationMs = pending.durationMs, generation = generation)
+        }
         val journal = store.questionJournal(id, generation)
         val spec = JSONObject(checkNotNull(journal.load())).getJSONObject("state").getJSONObject("spec")
         val scope = spec.getJSONObject("scope")
