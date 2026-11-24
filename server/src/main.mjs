@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { createDemoFirebasePorts } from './auth.mjs';
 import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
+import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
 import { createProvisioning } from './provisioning.mjs';
 import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
 
@@ -133,6 +134,7 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
   const relay = createCapabilityRelay({ authority, signer, keys, clock });
 
   return new Map([
+    ...createMailboxRoutes({ store, keys, clock }),
     ['begin_provisioning', { ownerOnly: true, execute: (actor, command) => provisioning.begin(actor, command.selection) }],
     ['confirm_provisioning', { ownerOnly: true, async execute(actor, command) {
       const activeIds = await authority.activeRelaySigners([...keys.keys()]);
@@ -174,11 +176,24 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, r
     const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, proofStore, clock }) : new Map();
     const http = createAuthorityHttpServer({ authority, relayRoutes,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
+    let sweeping;
+    // Expiry is enforced by the access transaction even while the service is
+    // down. This sweep physically deletes overdue documents after restart.
+    const sweep = () => {
+      if (sweeping) return;
+      sweeping = purgeMailboxes(ports.store, clock).catch(() => {}).finally(() => { sweeping = undefined; });
+    };
+    const timer = relay ? setInterval(sweep, 10_000).unref() : undefined;
     let closing;
     return {
-      listen: http.listen,
+      async listen(port) {
+        const origin = await http.listen(port);
+        if (timer) sweep();
+        return origin;
+      },
       close() {
-        return closing ??= http.close().finally(() => ports.close());
+        clearInterval(timer);
+        return closing ??= http.close().finally(async () => { await sweeping; await ports.close(); });
       },
     };
   } catch (error) {

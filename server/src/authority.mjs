@@ -752,47 +752,67 @@ async function issueRelay(tx, key, actor, command, request, catalog, clock) {
   };
   requireAuthority(validSignedFields(capability), 'policy_denied');
   tx.set(nonceKey, {
-    capabilityHash: hash(capability), scopeId: scope.scopeId, requesterGeneration: pair.generation,
+    capabilityHash: hash(capability), scopeId: scope.scopeId, requesterSessionId: pair.requesterSessionId, requesterGeneration: pair.generation,
     companionGeneration: pair.companionGeneration, serverSequence: workspace.sequence,
     stepIndex: binding.stepIndex, usedAtMs: null, deleteAfterMs: now + DAY_MS,
   });
   return capability;
 }
 
-async function consumeRelay(tx, key, actor, signed, clock) {
+// The caller has checked the signature for a new capability, or loaded an
+// already authenticated capability from the transaction's mailbox document.
+export async function readRelayAuthority(tx, key, actor, signed) {
   const { signature: _signature, ...fields } = signed;
   const { nonce, requesterId, requesterSessionId, scopeDigest, sourceRevision, epoch, keyId,
-    runId, leaseGeneration, effectId, effectSha256, authorizationId, reservationId, kind,
-    companionSessionId, issuedAtMs, expiresAtMs } = fields;
+    runId, leaseGeneration, companionSessionId } = fields;
   const nonceKey = key('relayNonces', nonce);
   const record = await tx.get(nonceKey);
-  if (actor.role !== 'companion' || actor.workspaceId !== fields.workspaceId
-    || !record || record.usedAtMs !== null || record.capabilityHash !== hash(fields)
-    || actor.companionSessionId !== companionSessionId || actor.generation !== record.companionGeneration) return false;
+  if (actor.ownerId !== fields.ownerId || actor.workspaceId !== fields.workspaceId
+    || (actor.requesterId !== undefined && actor.requesterId !== requesterId)
+    || !record || record.capabilityHash !== hash(fields)) return null;
+  const matches = actor.role === 'requester'
+    ? actor.requesterSessionId === requesterSessionId && actor.generation === record.requesterGeneration
+    : actor.role === 'companion' && actor.companionSessionId === companionSessionId && actor.generation === record.companionGeneration;
+  if (!matches) return null;
   const signer = await tx.get(signerPath(keyId));
   const pair = await tx.get(key('relayPairs', requesterSessionId));
   if (signer?.active !== true || !pair || pair.revoked || pair.requesterId !== requesterId
-    || pair.generation !== record.requesterGeneration || pair.companionGeneration !== actor.generation
-    || pair.companionSessionId !== companionSessionId) return false;
+    || pair.generation !== record.requesterGeneration || pair.companionGeneration !== record.companionGeneration
+    || pair.companionSessionId !== companionSessionId) return null;
   const workspace = await tx.get(key());
   const scope = await loadScope(tx, key, { ownerId: actor.ownerId, requesterId }, record.scopeId);
   const run = await loadRun(tx, key, scope, runId);
   const goal = await tx.get(key('goals', run.goalId));
   if (goal?.runId !== runId || goal.generation !== leaseGeneration
     || record.serverSequence !== workspace?.sequence || scope.revoked || !scope.cloudAi
-    || scope.scopeDigest !== scopeDigest || scope.sourceRevision !== sourceRevision || scope.epoch !== epoch) return false;
+    || scope.scopeDigest !== scopeDigest || scope.sourceRevision !== sourceRevision || scope.epoch !== epoch) return null;
+  return { record, nonceKey, liveUntilMs: Math.min(run.expiresAtMs, scope.expiresAtMs) };
+}
+
+export async function readRelayDispatch(tx, key, signed, binding, clock) {
+  if (!binding || binding.record.usedAtMs !== null) return null;
+  const { runId, effectId, effectSha256, authorizationId, reservationId, kind, issuedAtMs, expiresAtMs } = signed;
+  const { record, liveUntilMs } = binding;
   if (kind === 'measure_input') {
     const measurement = await tx.get(key('measurements', [runId, record.stepIndex]));
-    if (measurement?.effectSha256 !== effectSha256 || measurement.confirmedAtMs !== undefined) return false;
+    if (measurement?.effectSha256 !== effectSha256 || measurement.confirmedAtMs !== undefined) return null;
   } else {
     const reservation = await tx.get(key('reservations', [runId, reservationId]));
     if (reservation?.status !== 'claimed' || reservation.permit.receiptId !== authorizationId
-      || reservation.effect.id !== effectId || reservation.effect.sha256 !== effectSha256) return false;
+      || reservation.effect.id !== effectId || reservation.effect.sha256 !== effectSha256) return null;
   }
   const now = readTime(clock);
-  if (now < issuedAtMs || now >= expiresAtMs || now >= run.expiresAtMs || now >= scope.expiresAtMs) return false;
-  tx.set(nonceKey, { ...record, usedAtMs: now });
-  return { dispatch: true, observedAtMs: now, nonce };
+  return now < issuedAtMs || now >= expiresAtMs || now >= liveUntilMs ? null : now;
+}
+
+async function consumeRelay(tx, key, actor, signed, clock) {
+  if (actor.role !== 'companion') return false;
+  const binding = await readRelayAuthority(tx, key, actor, signed);
+  if (binding?.record.mailboxPosted === true || binding?.record.mailboxCancelled === true) return false;
+  const now = await readRelayDispatch(tx, key, signed, binding, clock);
+  if (now === null) return false;
+  tx.set(binding.nonceKey, { ...binding.record, usedAtMs: now });
+  return { dispatch: true, observedAtMs: now, nonce: signed.nonce };
 }
 
 // The HTTP layer must establish actor.ownerId and prove actor.requesterId before calling this port.
