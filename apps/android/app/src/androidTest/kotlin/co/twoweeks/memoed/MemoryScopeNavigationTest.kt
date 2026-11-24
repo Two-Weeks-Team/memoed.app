@@ -390,6 +390,50 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         }
     }
 
+    fun testOriginalDetailCorrectionRemovesOnlyTheStaleSearchCard() {
+        val term = "revisecross" + UUID.randomUUID().toString().take(8)
+        val original = "Synthetic $term arrived Tuesday"
+        val correction = "Synthetic $term arrived Friday"
+        val unrelated = "Synthetic $term independent record"
+        val (id, otherId) = runBlocking {
+            application.useStore { saveNote(original) to saveNote(unrelated) }
+        }
+        launch()
+        startSearch(term)
+        await("search displays both source cards") {
+            contains(searchCard(id), original) && contains(searchCard(otherId), unrelated)
+        }
+        val openLabel = screen.getString(R.string.open_original)
+        fun openAction() = descendants(searchCard(id)).filterIsInstance<TextView>()
+            .firstOrNull { it.text.toString() == openLabel }?.parent as? View
+        await("the target card's original action is enabled") {
+            openAction()?.let { it.isShown && it.isEnabled } == true
+        }
+        var opened = false
+        onMain { opened = openAction()?.performClick() == true }
+        assertTrue(opened)
+        click(R.id.original_correct_action)
+        fun editor() = android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
+            .firstOrNull { it.findViewById<View>(R.id.correction_input) != null }
+        await("correction editor is open") { editor() != null }
+        var saved = false
+        onMain {
+            val window = checkNotNull(editor())
+            window.findViewById<TextView>(R.id.correction_input).text = correction
+            saved = window.findViewById<View>(R.id.save_correction).performClick()
+        }
+        assertTrue(saved)
+        await("the correction was committed") {
+            (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.correction_saved)
+        }
+        click(R.id.feed_close_original)
+        await("the old revision is removed and the unrelated search card remains") {
+            val card = searchCard(id)
+            !(card?.isShown == true && contains(card, original)) &&
+                searchCard(otherId)?.let { it.isShown && contains(it, unrelated) } == true
+        }
+    }
+
     fun testPendingSearchUsesCurrentScopeAtStoreRead() {
         val fixture = pair()
         launch()

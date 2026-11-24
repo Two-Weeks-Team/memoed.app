@@ -1313,7 +1313,7 @@ class MainActivity : Activity() {
                 } catch (_: AppServices.SavedSearchPending) {
                     false
                 }
-                captureTab.invalidateQuestionOriginal(record.id, JSONObject(record.version).getLong("rowRevision"))
+                captureTab.invalidateOriginalSource(record.id, JSONObject(record.version).getLong("rowRevision"))
                 refreshAllData()
                 // Refresh currently open Original detail with untouched original + new correction!
                 if (originalOpen) {
