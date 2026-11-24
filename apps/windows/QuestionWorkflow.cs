@@ -18,6 +18,12 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
     Func<string, string, QuestionEvidence?> resolve, Func<long> clock, string localOwnerBinding)
 {
     private const long RunWindow = 90_000;
+    // Snapshot observedAtMs is stamped by the authority server's clock, but this workflow, MemoedRuntime and
+    // Core compare it with the local PC clock and accept no future value. The server already tolerates 5 s of
+    // requester clock difference (server/src/authority.mjs:5, WINDOWS_QUESTION_MAX_MS), and Android accepts the
+    // same bound before moving the value to local now (AndroidVoiceAuthority.kt MAX_SERVER_AHEAD_MS,
+    // M103QuestionAuthority.kt). Only a value at most this far ahead is moved to now, and only on a copy.
+    private const long MaxServerAheadMs = 5_000;
     private QuestionHost Host => host;
     private long Now() => clock();
     private MemoedRuntime? active;
@@ -64,7 +70,8 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
                     return record;
                 }).ToArray()) };
             ct.ThrowIfCancellationRequested();
-            if (!Allowed(spec, snapshot, clock()) || (long)lease["expiresAtMs"]! <= clock() || !Current())
+            long checkedAt = clock();
+            if (!Allowed(spec, LocalView(snapshot, checkedAt), checkedAt) || (long)lease["expiresAtMs"]! <= clock() || !Current())
                 throw new InvalidOperationException("QUESTION_AUTHORITY_UNAVAILABLE");
             var journal = new QuestionJournal(run, rows(run), pointers.ToJsonString());
             var ports = new Ports(this, spec, pointers, ct);
@@ -142,7 +149,8 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
         try
         {
             var live = await host.Snapshot(run, CancellationToken.None);
-            if (!Allowed(spec, live, clock())) return new(run, input, "invalidated", null, []);
+            long checkedAt = clock();
+            if (!Allowed(spec, LocalView(live, checkedAt), checkedAt)) return new(run, input, "invalidated", null, []);
             var current = CurrentEvidence(pointers);
             var refs = answer["sources"]!.AsArray();
             var cited = refs.Select(reference => current.SingleOrDefault(item => JsonNode.DeepEquals(item.Reference(), reference))).ToArray();
@@ -167,6 +175,23 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
         return evidence;
     }
 
+    // Returns a copy for local checks and Core; the server snapshot itself is never changed. The past freshness
+    // limits stay with Allowed and Core. A missing, malformed or too-far-future value is copied unchanged, so
+    // the existing Allowed and Core checks still reject it.
+    private static JsonObject LocalView(JsonObject snapshot, long now)
+    {
+        var copy = snapshot.DeepClone().AsObject();
+        if (ObservedAt(snapshot) is { } observed && observed > now && observed - now <= MaxServerAheadMs)
+            copy["observedAtMs"] = now;
+        return copy;
+    }
+
+    private static long? ObservedAt(JsonObject authority)
+    {
+        try { return authority["observedAtMs"] is JsonValue value ? value.GetValue<long>() : null; }
+        catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException) { return null; }
+    }
+
     private static bool Allowed(JsonObject spec, JsonObject authority, long now)
     {
         var scope = spec["scope"]!;
@@ -174,7 +199,7 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
             && (string?)authority["scopeDigest"] == (string?)scope["digest"]
             && (bool?)authority["cloudAi"] == true && (bool?)authority["deleted"] == false
             && (bool?)authority["sync"] == false && (bool?)authority["share"] == false
-            && (long?)authority["observedAtMs"] is { } observed && observed >= now - 5_000 && observed <= now
+            && ObservedAt(authority) is { } observed && observed >= now - 5_000 && observed <= now
             && JsonNode.DeepEquals(authority["leaseGeneration"], spec["lease"]?["generation"])
             && new[] { "epoch", "sourceRevision", "sourceVersions", "serverSequence" }.All(field => JsonNode.DeepEquals(authority[field], scope[field]));
     }
@@ -185,7 +210,9 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
 
         public async Task<string> AuthorityAsync()
         {
-            var snapshot = await workflow.Host.Snapshot(Run, CancellationToken.None);
+            // MemoedRuntime reads nowMs from the same clock after this returns, so a corrected value is not ahead of
+            // Core's now unless the wall clock steps back in between, which Core then rejects (fails closed).
+            var snapshot = LocalView(await workflow.Host.Snapshot(Run, CancellationToken.None), workflow.Now());
             if (workflow.CurrentEvidence(pointers).Count != pointers.Count) snapshot["deleted"] = true;
             return snapshot.ToJsonString();
         }
@@ -197,7 +224,7 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
             if (workflow.Now() >= deadline) throw new InvalidOperationException("QUESTION_EXPIRED");
             var snapshot = await workflow.Host.Snapshot(Run, token);
             long now = workflow.Now();
-            if (now >= deadline || !Allowed(spec, snapshot, now) || workflow.CurrentEvidence(pointers).Count != pointers.Count)
+            if (now >= deadline || !Allowed(spec, LocalView(snapshot, now), now) || workflow.CurrentEvidence(pointers).Count != pointers.Count)
                 throw new InvalidOperationException("QUESTION_AUTHORITY_UNAVAILABLE");
             token.ThrowIfCancellationRequested();
         }
