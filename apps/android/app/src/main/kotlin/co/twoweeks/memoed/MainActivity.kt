@@ -1487,7 +1487,7 @@ class MainActivity : Activity() {
                 }
                 screenScope.launch {
                     try {
-                        cachedPurposes = memoed.useStore { setPurposeConsent(purpose, allowed) }
+                        cachedPurposes = memoed.changePurposeConsent(purpose, allowed).await()
                         captureTab.showStatus(if (allowed) R.string.purpose_saved else R.string.purpose_revoked)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
