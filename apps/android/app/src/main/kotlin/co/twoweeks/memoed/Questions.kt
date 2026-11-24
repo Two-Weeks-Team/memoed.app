@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -22,6 +23,8 @@ internal class Questions(
     private val store: ProtectedStore,
     private val online: () -> Boolean,
     private val localText: suspend () -> TextDevice? = { null },
+    private val lookupForRestore: (String, Long, List<String>) -> List<AppServices.Evidence> = { _, _, _ -> emptyList() },
+    private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
     data class RouteRequest(val scopeDigest: String, val runId: String)
@@ -29,6 +32,7 @@ internal class Questions(
     class Host(
         val online: () -> Boolean = { false },
         val localText: suspend () -> TextDevice? = { null },
+        val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
         val routeFor: suspend (RouteRequest) -> Route? = { null },
     )
 
@@ -79,6 +83,7 @@ internal class Questions(
         val createdAtMs: Long = 0L,
         val durationMs: Long? = null,
         val generation: Long = 0L,
+        val sourceRevisions: Map<String, Long> = emptyMap(),
     )
 
     fun openVoiceAudio(result: Result): ByteArray? =
@@ -98,7 +103,7 @@ internal class Questions(
     }
 
     private suspend fun run(kind: String, locale: String, text: String?, audio: ByteArray?,
-        lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = coroutineScope {
+        lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = supervisorScope {
         val id = UUID.randomUUID().toString()
         val generation = store.generation()
         val consent = store.purposeConsent()
@@ -138,7 +143,7 @@ internal class Questions(
         }
         val journal = store.questionJournal(id, generation)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
-            journal.adapter(audio, consent.revision.takeIf { cloudRoute != null }), this)
+            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
         val view = try {
             runtime.run()
@@ -147,23 +152,40 @@ internal class Questions(
             runtime.refresh()
         }
         val result = result(kind, checkNotNull(view)).also { check(it.id == id) }
-        result.copy(
-            localOriginals = if (scoped == null) localOriginals else citedOriginals(result.artifact, scoped),
+        val sourceRevisions = scoped.orEmpty().associate {
+            it.local.evidence.sourceId to it.ref.getLong("revision")
+        }
+        val current = if (sourceRevisions.isNotEmpty() && result.artifact != null &&
+            !store.questionSourcesCurrent(generation, scope.getJSONArray("sourceVersions"))) {
+            result.copy(status = "invalidated", artifact = null)
+        } else result
+        current.copy(
+            localOriginals = if (scoped == null) localOriginals else citedOriginals(current.artifact, scoped),
             inputText = text,
             createdAtMs = now,
             durationMs = durationMs,
             generation = generation,
+            sourceRevisions = sourceRevisions,
         )
     }
 
     private fun citedOriginals(artifact: String?, scoped: List<ScopedOriginal>): List<LocalOriginal> {
-        val sources = artifact?.let(::JSONObject)?.optJSONObject("answer")?.optJSONArray("sources") ?: return emptyList()
+        val sources = answerSources(artifact) ?: return emptyList()
         return (0 until sources.length()).mapNotNull { index ->
             val ref = sources.getJSONObject(index)
             scoped.singleOrNull { it.ref.getString("originalId") == ref.getString("originalId") &&
                 it.ref.getLong("revision") == ref.getLong("revision") }?.local
         }
     }
+
+    private fun answerSources(artifact: String?): JSONArray? =
+        artifact?.let(::JSONObject)?.optJSONObject("answer")?.optJSONArray("sources")
+
+    private fun matchesVersion(current: JSONObject, saved: JSONObject): Boolean =
+        current.getString("sourceId") == saved.getString("sourceId") &&
+            current.getString("contentDigest") == saved.getString("contentDigest") &&
+            listOf("rowRevision", "contentRevision", "accessEpoch", "tombstoneGeneration")
+                .all { current.getLong(it) == saved.getLong(it) }
 
     suspend fun restore(): Result? = coroutineScope {
         val generation = store.generation()
@@ -177,11 +199,32 @@ internal class Questions(
         val inputText = spec.optString("inputText").takeIf(String::isNotBlank)
         val createdAtMs = spec.optLong("nowMs", 0L)
         val durationMs = spec.optJSONObject("media")?.optLong("acquisitionEndMs")?.takeIf { it > 0L }
-        result(spec.getString("kind"), checkNotNull(runtime.view())).copy(
+        val result = result(spec.getString("kind"), checkNotNull(runtime.view()))
+        val versions = scope.getJSONArray("sourceVersions")
+        val pinned = (0 until versions.length()).map { versions.getJSONObject(it) }
+            .associateBy { it.getString("sourceId") }
+        val refs = answerSources(result.artifact)
+        val cited = (0 until (refs?.length() ?: 0)).map { checkNotNull(refs).getJSONObject(it).getString("originalId") }
+        val scoped = if (pinned.isNotEmpty() && cited.isNotEmpty() && inputText != null) {
+            val evidence = available { lookupForRestore(inputText, generation, cited.distinct()) }.orEmpty()
+            evidence.mapNotNull {
+                val expected = pinned[it.sourceId] ?: return@mapNotNull null
+                val candidate = LocalOriginal(id, it)
+                val snapshot = available { verifiedOriginal(candidate) } ?: return@mapNotNull null
+                ScopedOriginal(candidate, snapshot).takeIf { original -> matchesVersion(original.version, expected) }
+            }
+        } else emptyList()
+        val restoredOriginals = citedOriginals(result.artifact, scoped)
+        val canDisplay = pinned.isEmpty() || result.artifact == null ||
+            (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))
+        val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
+        restored.copy(
+            localOriginals = if (canDisplay) restoredOriginals else emptyList(),
             inputText = inputText,
             createdAtMs = createdAtMs,
             durationMs = durationMs,
             generation = generation,
+            sourceRevisions = pinned.mapValues { (_, version) -> version.getLong("rowRevision") },
         )
     }
 

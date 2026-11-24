@@ -868,17 +868,29 @@ internal class CaptureTabView(
         }
     }
 
-    fun invalidateOriginalSource(sourceId: String) {
+    fun invalidateOriginalSource(sourceId: String, throughRevision: Long? = null) {
         if (latestRecord?.id == sourceId) {
             latestRecord = null
             renderLatestRecord()
         }
         removeSearchSource(sourceId)
-        val q = savedQuestion
-        if (q != null && q.localOriginals.any { it.evidence.sourceId == sourceId }) {
-            savedQuestion = q.copy(localOriginals = q.localOriginals.filterNot { it.evidence.sourceId == sourceId })
-            renderSavedQuestion()
+        invalidateQuestionOriginal(sourceId, throughRevision)
+    }
+
+    fun invalidateQuestionOriginal(sourceId: String, throughRevision: Long?) {
+        val question = savedQuestion ?: return
+        val pinnedRevision = question.sourceRevisions[sourceId]
+        val originals = question.localOriginals.filterNot {
+            it.evidence.sourceId == sourceId &&
+                (throughRevision == null || it.evidence.version.getLong("rowRevision") <= throughRevision)
         }
+        savedQuestion = when {
+            pinnedRevision != null && (throughRevision == null || pinnedRevision <= throughRevision) && question.artifact != null ->
+                question.copy(status = "invalidated", artifact = null, localOriginals = emptyList())
+            originals.size != question.localOriginals.size -> question.copy(localOriginals = originals)
+            else -> return
+        }
+        renderSavedQuestion()
     }
 
     fun showSavedQuestion(result: Questions.Result?, clearInput: Boolean = false) {

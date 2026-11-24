@@ -134,7 +134,8 @@ open class MemoedApplication internal constructor(
 }
 
 internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
-    val questions = Questions(store, questionHost.online, questionHost.localText, questionHost.routeFor)
+    val questions = Questions(store, questionHost.online, questionHost.localText,
+        lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal, routeFor = questionHost.routeFor)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(
@@ -143,7 +144,9 @@ internal class AppServices private constructor(private val store: ProtectedStore
         val purpose: String,
         internal val card: String,
         internal val access: String,
-    )
+    ) {
+        internal val version get() = JSONObject(card).getJSONObject("version")
+    }
 
     data class Lookup(
         val cards: List<Evidence>,
@@ -526,16 +529,24 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun search(query: String, scopeFilter: ProtectedStore.LocalSourceScope = ProtectedStore.LocalSourceScope.ALL): Lookup {
         require(query.encodeToByteArray().size <= 1024) { "INVALID_QUERY" }
+        recoverSearchIfNeeded()
+        val scope = store.localSourceWindow(scopeFilter)
+        return searchSources(query, scope.ids, scope.generation, scope.hasMore)
+    }
+
+    private fun recoverSearchIfNeeded() {
         if (searchRecoveryPending) {
             store.recover(localAuthority())
             searchRecoveryPending = false
         }
-        val scope = store.localSourceWindow(scopeFilter)
-        val spec = json("ownerId" to OWNER, "sourceIds" to JSONArray(scope.ids), "query" to query, "limit" to 8)
+    }
+
+    private fun searchSources(query: String, ids: List<String>, generation: Long, hasMore: Boolean = false): Lookup {
+        val spec = json("ownerId" to OWNER, "sourceIds" to JSONArray(ids), "query" to query, "limit" to 8)
         val response = JSONObject(store.searchSources(spec.toString()))
         val result = coreResult(response)
         val access = response.getJSONObject("originalAccess")
-        check(access.getLong("generation") == scope.generation) { "STALE_GENERATION" }
+        check(access.getLong("generation") == generation) { "STALE_GENERATION" }
         val cards = result.getJSONArray("cards")
         return Lookup(
             cards = List(cards.length()) { index ->
@@ -548,19 +559,28 @@ internal class AppServices private constructor(private val store: ProtectedStore
                     access = access.toString(),
                 )
             },
-            checked = scope.ids.size,
+            checked = ids.size,
             missingText = result.getInt("sourcesWithoutText"),
-            truncated = scope.hasMore || result.optBoolean("truncated"),
+            truncated = hasMore || result.optBoolean("truncated"),
         )
     }
 
     fun questionOriginals(input: String, generation: Long): List<Evidence> {
+        return search(questionSearchText(input)).cards.filter { evidence ->
+            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
+        }
+    }
+
+    private fun restoreQuestionOriginals(input: String, generation: Long, ids: List<String>): List<Evidence> {
+        recoverSearchIfNeeded()
+        return searchSources(questionSearchText(input), ids, generation).cards
+    }
+
+    private fun questionSearchText(input: String): String {
         val bytes = input.encodeToByteArray()
         var end = minOf(bytes.size, 1024)
         while (end < bytes.size && bytes[end].toInt() and 0xc0 == 0x80) end--
-        return search(bytes.decodeToString(endIndex = end)).cards.filter { evidence ->
-            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
-        }
+        return bytes.decodeToString(endIndex = end)
     }
 
     fun openOriginalText(evidence: Evidence): String {
@@ -709,7 +729,6 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     private val Evidence.generation get() = JSONObject(access).getLong("generation")
-    private val Evidence.version get() = JSONObject(card).getJSONObject("version")
 
     private fun coreResult(response: JSONObject): JSONObject {
         check(response.getBoolean("ok")) { response.getJSONObject("error").getString("code") }

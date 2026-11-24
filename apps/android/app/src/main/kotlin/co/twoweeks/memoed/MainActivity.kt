@@ -644,10 +644,11 @@ class MainActivity : Activity() {
         screenScope.launch { loadFeed(epoch, afterRefusal = true) }
     }
 
-    private suspend fun refuseOriginal(sourceId: String, epoch: Long, failure: Exception): Long? {
+    private suspend fun refuseOriginal(sourceId: String, revision: Long, epoch: Long, failure: Exception): Long? {
         if (failure is CancellationException) throw failure
         if (!feedRequests.isCurrent(epoch)) return null
-        when ((failure as? StoreException)?.code) {
+        val code = (failure as? StoreException)?.code
+        when (code) {
             "ORIGINAL_UNAVAILABLE", "STALE_ORIGINAL", "STALE_WORK_GENERATION" -> Unit
             else -> return epoch
         }
@@ -655,7 +656,7 @@ class MainActivity : Activity() {
         FeedMediaCache.invalidateAll()
         cachedFeedRecords = cachedFeedRecords.filterNot { it.id == sourceId }
         memoryFeed.removeSource(sourceId)
-        captureTab.invalidateOriginalSource(sourceId)
+        captureTab.invalidateOriginalSource(sourceId, revision.takeIf { code == "STALE_ORIGINAL" })
         if (originalOpen && originalDetailView.currentRecordId == sourceId) {
             closeOriginalDetail(restoreFocus = false)
         }
@@ -1014,7 +1015,7 @@ class MainActivity : Activity() {
                 captureTab.clearOriginalUnavailableStatus()
                 renderChrome()
             } catch (failure: Exception) {
-                epoch = refuseOriginal(record.id, epoch, failure) ?: return@perform
+                epoch = refuseOriginal(record.id, JSONObject(record.version).getLong("rowRevision"), epoch, failure) ?: return@perform
                 if (!canOpen()) return@perform
                 originalOpen = true
                 originalDetailView.showUnavailable()
@@ -1041,7 +1042,7 @@ class MainActivity : Activity() {
                 captureTab.clearOriginalUnavailableStatus()
                 renderChrome()
             } catch (failure: Exception) {
-                epoch = refuseOriginal(evidence.sourceId, epoch, failure) ?: return@perform
+                epoch = refuseOriginal(evidence.sourceId, evidence.version.getLong("rowRevision"), epoch, failure) ?: return@perform
                 if (canShowOriginal(epoch, origin)) captureTab.showStatus(R.string.original_unavailable)
             }
         }
@@ -1295,6 +1296,7 @@ class MainActivity : Activity() {
                 } catch (_: AppServices.SavedSearchPending) {
                     false
                 }
+                captureTab.invalidateQuestionOriginal(record.id, JSONObject(record.version).getLong("rowRevision"))
                 refreshAllData()
                 // Refresh currently open Original detail with untouched original + new correction!
                 if (originalOpen) {
@@ -1331,6 +1333,7 @@ class MainActivity : Activity() {
                 } catch (_: AppServices.SavedSearchPending) {
                     false
                 }
+                captureTab.invalidateQuestionOriginal(evidence.sourceId, evidence.version.getLong("rowRevision"))
                 captureTab.clearSearch()
                 refreshAllData()
                 captureTab.showStatus(if (searchable) R.string.correction_saved else R.string.note_saved_search_pending)
