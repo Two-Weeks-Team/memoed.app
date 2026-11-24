@@ -533,7 +533,7 @@ test('#109(1) the return follows the stored late flag: a cancel that is not dura
  const running=a.session.execute(message,sender);await a.stub.started;
  globalThis.indexedDB.fault=({store})=>store==='cancellations'?new DOMException('quota','QuotaExceededError'):null;
  try{assert.deepEqual(await a.session.cancel({effectId:effect.id,capability:message.capability},sender),{status:'failed',reason:'cancel_not_durable'});}
- finally{globalThis.indexedDB.fault=null;}
+ finally{globalThis.indexedDB.fault=null;hold.release();}
  const done=await running,stored=await a.store.outcome(effect.id);
  assert.equal(stored.late,false);
  assert.deepEqual(done,{status:'executed',envelope:JSON.parse(stored.eventJson),receipt:stored.receipt});

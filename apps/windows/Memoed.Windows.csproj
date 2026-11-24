@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.26100.0</SupportedOSPlatformVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+    <ProjectReference Include="../../adapters/windows/store/Memoed.Store.csproj" />
+    <Compile Include="../../adapters/windows/MemoedCore.cs" Link="Core/MemoedCore.cs" />
+    <Compile Include="../../adapters/windows/MemoedRuntime.cs" Link="Core/MemoedRuntime.cs" />
+    <Compile Include="../../adapters/windows/QuestionJournal.cs" Link="Core/QuestionJournal.cs" />
+    <Compile Include="../../adapters/windows/StoreRuntime.cs" Link="Core/StoreRuntime.cs" />
+    <Compile Include="../../adapters/windows/StoreSearchRuntime.cs" Link="Core/StoreSearchRuntime.cs" />
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.IO" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+    <Content Include="$(MemoedNativeDll)" Condition="'$(MemoedNativeDll)' != ''" Link="memoed_native.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
