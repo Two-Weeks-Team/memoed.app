@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_original_excerpt">발췌 공유</string>
+    <string name="excerpt_share_preview_message">%1$s\n\n이 텍스트만 Android 공유 화면에 전달합니다. 첨부 파일은 없습니다.</string>
+    <string name="excerpt_share_confirm">Android 공유 화면 열기</string>
+    <string name="excerpt_share_consent">이 발췌를 공유하려면 설정에서 공유를 허용하세요.</string>
+    <string name="excerpt_share_unavailable">이 발췌를 공유할 수 없습니다. 다시 검색해 최신 텍스트를 확인하세요.</string>
+</resources>

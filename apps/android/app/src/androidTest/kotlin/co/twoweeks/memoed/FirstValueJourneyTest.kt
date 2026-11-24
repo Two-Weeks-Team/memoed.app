@@ -590,6 +590,43 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testShareApprovalRequiresTheCurrentPreviewAndIndependentConsent() = runBlocking {
+        withStoreFixture { context ->
+            AppServices.open(context).use { services ->
+                val token = "sharecheck" + UUID.randomUUID().toString().take(8)
+                val body = "합성 🏖️ é 반복 문장 ".repeat(40) + token
+                val id = services.saveNote(body)
+                val evidence = services.search(token).cards.single { it.sourceId == id }
+                services.setPurposeConsent("sync", true)
+                services.setPurposeConsent("cloudAi", true)
+                fun refuse(code: String, action: () -> Unit) {
+                    val failure = runCatching(action).exceptionOrNull()
+                    assertEquals(code, (failure as? StoreException)?.code)
+                }
+                refuse("SHARE_CONSENT_REQUIRED") { services.excerptShare.preview(evidence) }
+
+                services.setPurposeConsent("sync", false)
+                services.setPurposeConsent("cloudAi", false)
+                services.setPurposeConsent("share", true)
+                val preview = services.excerptShare.preview(evidence)
+                assertEquals(evidence.excerpt, preview.text)
+                assertTrue(preview.text.contains("🏖️"))
+                assertTrue(body.indexOf(preview.text) > 0)
+                assertEquals(preview.text, services.excerptShare.approve(preview))
+                assertFalse(services.purposeConsent().sync)
+                assertFalse(services.purposeConsent().cloudAi)
+
+                services.setPurposeConsent("share", false)
+                refuse("SHARE_CONSENT_REQUIRED") { services.excerptShare.approve(preview) }
+                services.setPurposeConsent("share", true)
+                refuse("STALE_SHARE") { services.excerptShare.approve(preview) }
+                val currentApproval = services.excerptShare.preview(evidence)
+                services.correct(evidence, "정정한 합성 메모 $token")
+                refuse("STALE_SHARE") { services.excerptShare.approve(currentApproval) }
+            }
+        }
+    }
+
     fun testQuestionPortRequiresCloudPurposeAndCurrentAuthority() = runBlocking {
         withStoreFixture { context ->
             ProtectedStore(context, AppServices.OWNER).use { store ->

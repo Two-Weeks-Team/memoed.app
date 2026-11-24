@@ -1770,6 +1770,26 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     fun purposeConsent(): PurposeConsent = transaction { purposeConsentLocked() }
 
+    /** Evaluate a local excerpt against the selected version and Share consent in one transaction. */
+    fun <T> withLocalShareSource(
+        sourceId: String,
+        generation: Long,
+        expectedVersion: JSONObject,
+        expectedConsentRevision: Long? = null,
+        evaluate: (JSONObject, Long) -> T,
+    ): T = transaction {
+        requireCollectionReady()
+        checkGeneration(generation)
+        val consent = purposeConsentLocked()
+        requireStore(consent.share, "SHARE_CONSENT_REQUIRED")
+        requireStore(expectedConsentRevision == null || consent.revision == expectedConsentRevision, "STALE_SHARE")
+        val source = searchableSourceLocked(opaque(sourceId))
+        requireStore(source != null && source.getString("status") in setOf("active", "origin_missing") &&
+            !source.getBoolean("isSample") && source.getString("origin") != "shared" &&
+            same(version(source), expectedVersion), "STALE_SHARE")
+        evaluate(checkNotNull(source), consent.revision)
+    }
+
     fun setPurposeConsent(purpose: String, allowed: Boolean): PurposeConsent = transaction {
         val current = purposeConsentLocked()
         val updated = when (purpose) {

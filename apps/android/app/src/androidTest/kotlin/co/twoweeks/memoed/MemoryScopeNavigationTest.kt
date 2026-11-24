@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -431,6 +433,103 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             val card = searchCard(id)
             !(card?.isShown == true && contains(card, original)) &&
                 searchCard(otherId)?.let { it.isShown && contains(it, unrelated) } == true
+        }
+    }
+
+    fun testSharePreviewCancelsOrHandsOnlyTheReviewedTextToAndroid() = shareExcerpt(withoutOriginal = false)
+
+    fun testSharePreviewUsesLocalExcerptWhenTheOriginalFileIsMissing() = shareExcerpt(withoutOriginal = true)
+
+    private fun originalFiles(): Set<File> = File(context.filesDir, "MemoedStore/Media")
+        .listFiles { file -> file.isFile && file.extension == "blob" }.orEmpty().toSet()
+
+    private fun shareExcerpt(withoutOriginal: Boolean) {
+        val token = "sharejourney" + UUID.randomUUID().toString().take(8)
+        val (expected, previousShare) = runBlocking {
+            application.useStore {
+                val before = if (withoutOriginal) originalFiles() else emptySet()
+                val id = saveNote("Synthetic memo 🏖️ $token")
+                val previous = purposeConsent().share
+                setPurposeConsent("share", true)
+                val excerpt = search(token).cards.single { it.sourceId == id }.excerpt
+                if (withoutOriginal) assertTrue((originalFiles() - before).single().delete())
+                excerpt to previous
+            }
+        }
+        val chooser = AtomicReference<Intent?>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                chooser.set(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            launch()
+            startSearch(token)
+            click(R.id.open_original)
+            if (withoutOriginal) {
+                await("the unavailable original offers its saved excerpt") {
+                    view(R.id.feed_original_status)?.isShown == true && view(R.id.share_original_excerpt)?.isShown == true
+                }
+            }
+            fun previewWindow() = android.view.inspector.WindowInspector.getGlobalWindowViews().asReversed()
+                .firstOrNull { window ->
+                    val message = window.findViewById<TextView>(android.R.id.message)?.text?.toString()
+                    message == screen.getString(R.string.excerpt_share_preview_message, expected)
+                }
+            fun preview() {
+                click(R.id.share_original_excerpt)
+                await("the preview shows the exact excerpt and attachment scope") { previewWindow() != null }
+            }
+            preview()
+            onMain { checkNotNull(previewWindow()).findViewById<View>(android.R.id.button2).performClick() }
+            await("cancel closes the preview") { previewWindow() == null }
+            assertNull(chooser.get())
+
+            preview()
+            onMain { checkNotNull(previewWindow()).findViewById<View>(android.R.id.button1).performClick() }
+            await("Android receives a chooser request") { chooser.get() != null }
+            @Suppress("DEPRECATION")
+            val send = checkNotNull(chooser.get()?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals("text/plain", send.type)
+            assertEquals(expected, send.getStringExtra(Intent.EXTRA_TEXT))
+            assertFalse(send.hasExtra(Intent.EXTRA_STREAM))
+            assertNull(send.data)
+            assertEquals(0, send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            send.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) {
+                    assertNull(clip.getItemAt(index).uri)
+                    assertNull(clip.getItemAt(index).intent)
+                }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            runBlocking { application.useStore { setPurposeConsent("share", previousShare) } }
+        }
+    }
+
+    fun testMissingQuestionOriginalRemovesTheUnsupportedCitation() {
+        val token = "lostcitation" + UUID.randomUUID().toString().take(8)
+        val original = runBlocking {
+            application.useStore {
+                val before = originalFiles()
+                saveNote("Synthetic citation $token")
+                (originalFiles() - before).single()
+            }
+        }
+        launch()
+        enterQuery(token)
+        click(R.id.question_submit)
+        await("the question shows its original link") { view(R.id.question_open_original)?.isShown == true }
+        assertTrue(original.delete())
+        click(R.id.question_open_original)
+        await("the unsupported citation is removed without offering it for share") {
+            view(R.id.question_open_original) == null &&
+                view(R.id.share_original_excerpt)?.isShown != true &&
+                (view(R.id.memory_status) as? TextView)?.text?.toString() == screen.getString(R.string.original_unavailable)
         }
     }
 

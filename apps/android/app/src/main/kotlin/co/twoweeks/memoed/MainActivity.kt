@@ -2,6 +2,7 @@ package co.twoweeks.memoed
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -36,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
@@ -97,6 +99,9 @@ class MainActivity : Activity() {
     private lateinit var preparationView: PreparationView
     private lateinit var planDetailView: PlanDetailView
     private lateinit var originalDetailView: OriginalDetailView
+    private lateinit var excerptShareAction: View
+    private var shareEvidence: AppServices.Evidence? = null
+    private var shareDialog: AlertDialog? = null
     private lateinit var bottomBarContainer: LinearLayout
     private lateinit var tabItems: Map<AppTab, TabNavItem>
 
@@ -371,11 +376,18 @@ class MainActivity : Activity() {
         }
 
         bottomBarContainer = buildBottomNavigationBar()
+        excerptShareAction = palette.textActionButton(getString(R.string.share_original_excerpt), onClick = ::previewExcerptShare).apply {
+            id = R.id.share_original_excerpt
+        }
 
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.paper)
             addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(excerptShareAction, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                marginEnd = palette.dp(16)
+            })
             addView(bottomBarContainer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
@@ -523,6 +535,7 @@ class MainActivity : Activity() {
         planDetailView.visibility = if (!originalOpen && openPlanId != null) View.VISIBLE else View.GONE
         originalDetailView.visibility = if (originalOpen) View.VISIBLE else View.GONE
         bottomBarContainer.visibility = if (detailVisible) View.GONE else View.VISIBLE
+        excerptShareAction.visibility = if (shareEvidence?.let(::isCurrentShareEvidence) == true) View.VISIBLE else View.GONE
 
         val reviewCount = cachedPlans.sumOf { it.needsReviewCount }
         tabItems.forEach { (tab, nav) ->
@@ -1028,12 +1041,14 @@ class MainActivity : Activity() {
                     pendingReader = null
                     originalDetailView.showMediaOriginal(record, selection.kind, reader, largerReadingText)
                 }
+                shareEvidence = null
                 originalOpen = true
                 captureTab.clearOriginalUnavailableStatus()
                 renderChrome()
             } catch (failure: Exception) {
                 epoch = refuseOriginal(record.id, JSONObject(record.version).getLong("rowRevision"), epoch, failure) ?: return@perform
                 if (!canOpen()) return@perform
+                shareEvidence = null
                 originalOpen = true
                 originalDetailView.showUnavailable()
                 renderChrome()
@@ -1043,19 +1058,29 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openSearchEvidenceOriginal(evidence: AppServices.Evidence) {
+    private fun openSearchEvidenceOriginal(evidence: AppServices.Evidence) =
+        openEvidenceOriginal(evidence, allowExcerptWithoutOriginal = true)
+
+    private fun openEvidenceOriginal(evidence: AppServices.Evidence, allowExcerptWithoutOriginal: Boolean) {
         val origin = currentOrigin()
         perform(R.string.original_unavailable) {
             var epoch = feedRequests.current
             try {
                 val (record, verifiedText) = memoed.useStore {
                     val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
-                    current to openOriginalText(evidence)
+                    val text = if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence)
+                    current to text
                 }
                 if (!canShowOriginal(epoch, origin)) return@perform
                 feedReturnState = null
                 originalOpen = true
-                originalDetailView.showTextOriginal(record, verifiedText, largerReadingText)
+                shareEvidence = evidence
+                if (verifiedText == null) {
+                    captureTab.invalidateQuestionOriginal(evidence.sourceId, evidence.version.getLong("rowRevision"))
+                    originalDetailView.showUnavailable()
+                } else {
+                    originalDetailView.showTextOriginal(record, verifiedText, largerReadingText)
+                }
                 captureTab.clearOriginalUnavailableStatus()
                 renderChrome()
             } catch (failure: Exception) {
@@ -1066,12 +1091,79 @@ class MainActivity : Activity() {
     }
 
     private fun openQuestionOriginal(match: Questions.LocalOriginal) {
-        openSearchEvidenceOriginal(match.evidence)
+        openEvidenceOriginal(match.evidence, allowExcerptWithoutOriginal = false)
+    }
+
+    private fun isCurrentShareEvidence(evidence: AppServices.Evidence) =
+        foreground && originalOpen && shareEvidence === evidence
+
+    private fun previewExcerptShare() {
+        val evidence = shareEvidence ?: return
+        if (!isCurrentShareEvidence(evidence) || shareDialog != null) return
+        perform(R.string.excerpt_share_unavailable) {
+            try {
+                val preview = memoed.useStore { excerptShare.preview(evidence) }
+                if (!isCurrentShareEvidence(evidence)) return@perform
+                showExcerptShareDialog(AlertDialog.Builder(this)
+                    .setTitle(R.string.share_original_excerpt)
+                    .setMessage(getString(R.string.excerpt_share_preview_message, preview.text))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.excerpt_share_confirm) { _, _ -> handOffExcerpt(preview) }
+                    .create())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                showExcerptShareError(evidence, failure)
+            }
+        }
+    }
+
+    private fun handOffExcerpt(preview: ExcerptShare.Preview) {
+        if (!isCurrentShareEvidence(preview.evidence)) return
+        perform(R.string.excerpt_share_unavailable) {
+            try {
+                memoed.useStore {
+                    val text = excerptShare.approve(preview)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (isCurrentShareEvidence(preview.evidence)) {
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                            startActivity(Intent.createChooser(send, null))
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                showExcerptShareError(preview.evidence, failure)
+            }
+        }
+    }
+
+    private fun showExcerptShareError(evidence: AppServices.Evidence, failure: Exception) {
+        if (!isCurrentShareEvidence(evidence)) return
+        val message = if ((failure as? StoreException)?.code == "SHARE_CONSENT_REQUIRED") {
+            R.string.excerpt_share_consent
+        } else {
+            R.string.excerpt_share_unavailable
+        }
+        showExcerptShareDialog(AlertDialog.Builder(this)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .create())
+    }
+
+    private fun showExcerptShareDialog(dialog: AlertDialog) {
+        shareDialog?.dismiss()
+        shareDialog = dialog
+        dialog.setOnDismissListener { if (shareDialog === dialog) shareDialog = null }
+        dialog.show()
     }
 
     private fun closeOriginalDetail(restoreFocus: Boolean = true) {
         if (!originalOpen) return
         originalOpen = false
+        shareEvidence = null
+        shareDialog?.dismiss()
         originalDetailView.close()
         renderChrome()
         val ret = feedReturnState
@@ -1314,6 +1406,8 @@ class MainActivity : Activity() {
                     false
                 }
                 captureTab.invalidateOriginalSource(record.id, JSONObject(record.version).getLong("rowRevision"))
+                shareEvidence = null
+                excerptShareAction.visibility = View.GONE
                 refreshAllData()
                 // Refresh currently open Original detail with untouched original + new correction!
                 if (originalOpen) {
@@ -1487,6 +1581,7 @@ class MainActivity : Activity() {
         preparationView.setBusy(value)
         planDetailView.setBusy(value)
         originalDetailView.setBusy(value)
+        excerptShareAction.isEnabled = !value
         if (!value) {
             maybeResumePendingMicAction()
             if (!busy) {

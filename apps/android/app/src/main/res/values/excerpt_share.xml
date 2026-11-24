@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="share_original_excerpt" type="id" />
+    <string name="share_original_excerpt">Share excerpt</string>
+    <string name="excerpt_share_preview_message">%1$s\n\nOnly this text will be passed to Android. No attachments.</string>
+    <string name="excerpt_share_confirm">Open Android share sheet</string>
+    <string name="excerpt_share_consent">Allow sharing in Settings to share this excerpt.</string>
+    <string name="excerpt_share_unavailable">This excerpt is no longer available to share. Search again to review the current text.</string>
+</resources>

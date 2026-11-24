@@ -136,6 +136,7 @@ open class MemoedApplication internal constructor(
 internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
     val questions = Questions(store, questionHost.online, questionHost.localText,
         lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal, routeFor = questionHost.routeFor)
+    val excerptShare = ExcerptShare(store)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
     class Evidence internal constructor(
@@ -598,9 +599,22 @@ internal class AppServices private constructor(private val store: ProtectedStore
         }
     }
 
-    fun openOriginalText(evidence: Evidence): String {
+    private fun resolveOriginalText(evidence: Evidence): JSONObject {
         val response = verifyOriginal { JSONObject(store.openTextOriginal(evidence.access, evidence.card)) }
-        val result = coreResult(response)
+        return coreResult(response)
+    }
+
+    fun openOriginalText(evidence: Evidence): String = readResolvedOriginalText(resolveOriginalText(evidence))
+
+    fun openOriginalForExcerpt(evidence: Evidence): String? {
+        val result = resolveOriginalText(evidence)
+        return when (result.getString("status")) {
+            "missing", "other_device" -> null
+            else -> readResolvedOriginalText(result)
+        }
+    }
+
+    private fun readResolvedOriginalText(result: JSONObject): String {
         when (result.getString("status")) {
             "stale" -> throw StoreException("STALE_ORIGINAL")
             "denied", "other_device" -> throw StoreException("ORIGINAL_UNAVAILABLE")
