@@ -80,7 +80,9 @@ internal object AndroidVoiceProvisioning {
     }) { request ->
         val binding = readRegistration(context) ?: return@AndroidVoiceQuestions null
         val text = request.pttAudio == null
-        if (text && (binding.textPolicies.isEmpty() || request.textInputSha256 == null)) return@AndroidVoiceQuestions null
+        if (text && (binding.textPolicies.isEmpty() || request.textInputSha256 == null || request.sourceVersions.isEmpty())) {
+            return@AndroidVoiceQuestions null
+        }
         val key = requesterKey(binding) ?: return@AndroidVoiceQuestions null
         val session = openSession(binding) ?: return@AndroidVoiceQuestions null
         val transport = authority(context, binding, key, session, request.requireCurrentConsent)
@@ -94,6 +96,7 @@ internal object AndroidVoiceProvisioning {
         val opening = JSONObject().put("deadlineMs", request.deadlineMs)
         if (text) {
             opening.put("textInputSha256", requireNotNull(request.textInputSha256))
+                .put("sourceVersions", JSONArray(request.sourceVersions.map(::JSONObject)))
                 .put("policyIds", JSONArray(binding.textPolicies.values.map { it.id }))
         } else {
             opening.put("pttAudioSha256", firebaseWireDigest(JSONObject(requireNotNull(request.pttAudio))))

@@ -40,13 +40,15 @@ internal class AndroidVoiceQuestions(
     }
 
     /**
-     * A text question prefers the device. When the on-device model is ready, no cloud route is opened and the
-     * question runs on the device route. Otherwise a registered device with current Cloud AI consent opens a
-     * server-bound PREFER_ON_DEVICE route; with the local model unavailable, Core selects its cloud subset.
+     * The app chooses a text question's route from the on-device model's readiness when the question starts; the
+     * SDK does not fall back between them. A ready model keeps the question on the device route and no server scope
+     * is opened. Otherwise a registered device with current Cloud AI consent and at least one verified original
+     * opens a server-bound route configured as PREFER_ON_DEVICE with the local model unready, so Core selects its
+     * ONLY_IN_CLOUD subset. The grant names exactly those originals, and Core reads and cites only them.
      */
     private suspend fun textRoute(request: Questions.RouteRequest): Questions.Route? {
         val input = request.textInputSha256 ?: return null
-        if (request.deviceTextReady) return null
+        if (request.deviceTextReady || request.sourceVersions.isEmpty()) return null
         request.requireCurrentConsent()
         val connection = registration(request)?.takeIf { it.textPolicies.isNotEmpty() } ?: return null
         val run = connection.authority.openTextRun(connection.workspaceId, connection.ownerId, request, input,
@@ -60,9 +62,10 @@ internal class AndroidVoiceQuestions(
         const val TEXT_TRANSPORT = "android-text-firebase-v1"
 
         /**
-         * PREFER_ON_DEVICE for a text question whose on-device model is not ready. The local route stays
-         * allowed but unready, so Core narrows the request to its server-admitted cloud subset (one cloud
-         * attempt per step within the two-attempt hybrid bound) and never dispatches unmeasured local work.
+         * PREFER_ON_DEVICE for a text question whose on-device model was not ready when it started. The local route
+         * stays allowed but unready, so Core narrows the request to its server-admitted ONLY_IN_CLOUD subset (one
+         * cloud attempt per step within the two-attempt hybrid bound) and never dispatches unmeasured local work.
+         * The official SDK hybrid branch is not used.
          */
         fun textConfiguration() = JSONObject("""{
           "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",

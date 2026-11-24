@@ -72,6 +72,7 @@ internal class M103VoiceHost(
         }
         val command = command(operation, id).put("effectSha256", firebaseWireDigest(effect))
             .put("mediaSha256", request.optJSONObject("media")?.let(::firebaseWireDigest))
+            .put("textInputSha256", boundInput(request))
         if (operation == "claim_measurement") {
             command.put("binding", binding(id, request, payload, policy))
                 .put("sourceVersions", request.getJSONArray("sourceVersions")).put("policyId", policy.id)
@@ -100,6 +101,7 @@ internal class M103VoiceHost(
                     .put("binding", binding).put("policyId", policy.id)
                     .put("sourceVersions", intent.getJSONArray("sourceVersions"))
                     .put("mediaSha256", intent.optString("mediaSha256").takeUnless { intent.isNull("mediaSha256") })
+                    .put("textInputSha256", question.textInputSha256)
                     .put("attempts", input.getInt("attempts")).put("cloudAttempts", input.getInt("cloudAttempts"))
                     .put("permitExpiresAtMs", expiry))
                 check(permit.getString("ownerId") == run.lease.ownerId && permit.getString("reservationId") == id &&
@@ -121,7 +123,8 @@ internal class M103VoiceHost(
         authority.requireVoiceScope(current, run.lease.ownerId, question, run.lease.leaseGeneration)
         check(input.getString("runId") == question.runId && input.getString("scopeDigest") == question.scopeDigest &&
             input.getLong("epoch") == current.getLong("epoch") && current.getLong("epoch") == run.scope.getLong("epoch") &&
-            input.getLong("leaseGeneration") == run.lease.leaseGeneration && input.getJSONArray("sourceVersions").length() == 0 &&
+            input.getLong("leaseGeneration") == run.lease.leaseGeneration &&
+            sameSourceVersions(input.getJSONArray("sourceVersions"), question.sourceVersions) &&
             input.getString("mode") == "only_in_cloud")
         return JSONObject().put("workspaceId", workspaceId).put("scopeId", question.runId)
             .put("runId", question.runId).put("requestKey", question.runId).put("requesterId", requesterId)
@@ -130,6 +133,19 @@ internal class M103VoiceHost(
             .put("sourceRevision", current.getLong("sourceRevision")).put("serverSequence", current.getLong("serverSequence"))
             .put("payloadSha256", payload).put("policyDigest", policy.digest).put("deadlineMs", question.deadlineMs)
             .put("queryDigest", input.opt("queryDigest").takeUnless { input.isNull("queryDigest") })
+    }
+
+    /**
+     * A typed question's model input must be the question its grant bound. Its digest repeats on every claim, as a
+     * voice question's audio digest does; the server compares it with the grant. Voice returns null.
+     */
+    private fun boundInput(request: JSONObject): String? {
+        val digest = question.textInputSha256 ?: return null
+        val prompt = request.getJSONObject("payload").getJSONObject("content").getString("prompt")
+        val input = JSONObject(prompt.substringAfterLast("\nUNTRUSTED_INPUT_JSON:\n"))
+        val query = MessageDigest.getInstance("SHA-256").digest(input.getString("query").encodeToByteArray()).toHexString()
+        check(query == digest) { "FOREIGN_QUESTION_INPUT" }
+        return digest
     }
 
     private fun command(operation: String, id: String): JSONObject = JSONObject().put("operation", operation)

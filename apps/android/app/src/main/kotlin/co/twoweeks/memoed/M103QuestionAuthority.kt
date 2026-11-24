@@ -19,11 +19,14 @@ internal class M103QuestionAuthority(
         requireCurrentConsent: suspend () -> Unit,
     ): VoiceRun {
         val manifest = JSONObject(requireNotNull(question.pttAudio))
-        require(policyIds.size == 3 && policyIds.toSet().size == 3)
+        require(policyIds.size == 3 && policyIds.toSet().size == 3 && question.sourceVersions.isEmpty())
         return openRun(workspaceId, ownerId, question, policyIds, "ptt_goal", "pttAudio" to manifest, requireCurrentConsent)
     }
 
-    /** A typed question binds the digest of its input text and the two text_goal policies; it has no original audio. */
+    /**
+     * A typed question binds the digest of its input text, the local originals it may read and the two text_goal
+     * policies; it has no original audio.
+     */
     suspend fun openTextRun(
         workspaceId: String,
         ownerId: String,
@@ -32,7 +35,7 @@ internal class M103QuestionAuthority(
         policyIds: List<String>,
         requireCurrentConsent: suspend () -> Unit,
     ): VoiceRun {
-        require(question.pttAudio == null && textInputSha256.matches(Regex("[0-9a-f]{64}")))
+        require(question.pttAudio == null && textInputSha256.matches(Regex("[0-9a-f]{64}")) && question.sourceVersions.isNotEmpty())
         require(policyIds.size == 2 && policyIds.toSet().size == 2)
         return openRun(workspaceId, ownerId, question, policyIds, "text_goal", "textInputSha256" to textInputSha256,
             requireCurrentConsent)
@@ -48,11 +51,12 @@ internal class M103QuestionAuthority(
         requireCurrentConsent: suspend () -> Unit,
     ): VoiceRun {
         val runId = question.runId
+        val versions = question.sourceVersions.map(::JSONObject)
         requireCurrentConsent()
         val registered = submit(command("register_scope", workspaceId, runId)
             .put("scopeDigest", question.scopeDigest)
             .put("sourceRevision", 1)
-            .put("sourceVersions", JSONArray())
+            .put("sourceVersions", JSONArray(versions))
             .put("cloudAi", true).put("sync", false).put("share", false)
             .put("policyIds", JSONArray(policyIds))
             .put(input.first, input.second))
@@ -80,7 +84,10 @@ internal class M103QuestionAuthority(
             .put("sourceRevision", current.getLong("sourceRevision"))
             .put("serverSequence", current.getLong("serverSequence"))
             .put("cloudAi", true).put("sync", false).put("share", false)
-            .put("sources", JSONArray()).put("sourceVersions", JSONArray()), lease)
+            .put("sources", JSONArray(versions.map { version ->
+                JSONObject().put("originalId", version.getString("sourceId")).put("revision", version.getLong("rowRevision"))
+            }))
+            .put("sourceVersions", JSONArray(versions)), lease)
     }
 
     suspend fun snapshot(workspaceId: String, scopeId: String, question: Questions.RouteRequest): String =
@@ -107,7 +114,7 @@ internal class M103QuestionAuthority(
             !scope.getBoolean("share") && scope.getLong("leaseGeneration") == lease &&
             scope.getLong("epoch") > 0 && scope.getLong("sourceRevision") == 1L &&
             scope.getLong("serverSequence") > 0 && scope.getLong("observedAtMs") in (now - 30_000)..now &&
-            scope.getJSONArray("sourceVersions").length() == 0) { "QUESTION_SCOPE_DENIED" }
+            sameSourceVersions(scope.getJSONArray("sourceVersions"), question.sourceVersions)) { "QUESTION_SCOPE_DENIED" }
     }
 
     private fun command(operation: String, workspaceId: String, scopeId: String, runId: String? = null) = JSONObject()
