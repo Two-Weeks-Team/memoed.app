@@ -4,6 +4,27 @@ use crate::{CoreResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+pub(super) const TYPED_PLAN_TRANSPORT: &str = "android-question-mlkit-typed-plan-v1";
+
+pub(super) fn is_typed_plan(r: &super::RequestIdentity) -> bool {
+    r.transport_id == TYPED_PLAN_TRANSPORT
+        && r.surface == super::Surface::FirebaseAndroid
+        && r.mode == super::InferenceMode::OnlyOnDevice
+        && r.task == Task::Plan
+        && r.schema_id == "plan@1"
+        && r.media.is_none()
+}
+
+pub(super) fn bound_prompt_version(task: Task, locale: Locale, typed: bool) -> String {
+    if typed {
+        format!(
+            "{}:mlkit-typed-schema-in-prompt@1",
+            prompt_version(task, locale)
+        )
+    } else {
+        prompt_version(task, locale)
+    }
+}
 pub(super) fn media_digest(media: &Option<super::MediaInputs>) -> CoreResult<Option<String>> {
     media
         .as_ref()
@@ -329,7 +350,11 @@ pub(super) fn build_payload(
         thinking_level: policy.model_profile.as_ref().and_then(|m| m.thinking_level),
         schema_id: schema_id(task).into(),
         locale: Some(locale),
-        prompt_version: prompt_version(task, locale),
+        prompt_version: bound_prompt_version(
+            task,
+            locale,
+            task == Task::Plan && policy.transport_id == TYPED_PLAN_TRANSPORT,
+        ),
         validator_version: validator_version(task, locale),
     };
     let canonical =

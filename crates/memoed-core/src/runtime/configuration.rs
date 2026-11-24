@@ -33,6 +33,14 @@ pub fn begin_run(spec: RunSpec, config: RuntimeConfiguration) -> CoreResult<Runt
 pub(super) fn configure(mut spec: RunSpec, config: &RuntimeConfiguration) -> CoreResult<RunSpec> {
     if !spec.policies.is_empty()
         || config.bounds.len() > 4
+        || (config.transport_id == super::request::TYPED_PLAN_TRANSPORT
+            && (spec.kind != WorkflowKind::TextGoal
+                || spec.media.is_some()
+                || spec.scope.cloud_ai
+                || config.host.surface != Surface::FirebaseAndroid
+                || config.mode != InferenceMode::OnlyOnDevice
+                || !matches!(&config.bounds[..], [bound] if bound.mode == InferenceMode::OnlyOnDevice
+                    && bound.maximum == 1 && bound.cloud_maximum == 0)))
         || config
             .bounds
             .iter()

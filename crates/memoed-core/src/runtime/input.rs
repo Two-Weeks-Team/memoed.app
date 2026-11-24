@@ -69,6 +69,7 @@ pub enum TokenMeasurementMethod {
     FirebaseCloudCountTokens,
     ChromePromptMeasureContext,
     FirebaseAndroidOnDeviceCountTokens,
+    MlKitAndroidTypedPlanCountTokensV1,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -143,8 +144,11 @@ pub fn admit_input(
     }
     use TokenMeasurementMethod::{
         ChromePromptMeasureContext, FirebaseAndroidOnDeviceCountTokens, FirebaseCloudCountTokens,
+        MlKitAndroidTypedPlanCountTokensV1,
     };
-    let local_method = if request.surface == super::Surface::FirebaseAndroid {
+    let local_method = if super::request::is_typed_plan(request) {
+        MlKitAndroidTypedPlanCountTokensV1
+    } else if request.surface == super::Surface::FirebaseAndroid {
         FirebaseAndroidOnDeviceCountTokens
     } else {
         ChromePromptMeasureContext
@@ -179,7 +183,7 @@ pub fn admit_input(
     for measurement in measurements {
         let model = match measurement.method {
             FirebaseCloudCountTokens => request.model_profile.cloud_model.as_deref(),
-            FirebaseAndroidOnDeviceCountTokens => {
+            FirebaseAndroidOnDeviceCountTokens | MlKitAndroidTypedPlanCountTokensV1 => {
                 if request.surface != super::Surface::FirebaseAndroid
                     || request.sdk_version != "18.2.0+ondevice16.0.0-beta08"
                 {

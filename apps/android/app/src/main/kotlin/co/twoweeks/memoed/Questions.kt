@@ -1,6 +1,8 @@
 package co.twoweeks.memoed
 
 import co.twoweeks.memoed.store.ProtectedStore
+import co.twoweeks.memoed.store.StoreException
+import dev.memoed.core.ANDROID_TYPED_PLAN_TRANSPORT
 import dev.memoed.core.MemoedFirebaseSdkPort
 import example.memoed.MemoedCore
 import example.memoed.MemoedExecutionContext
@@ -11,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -19,21 +22,37 @@ import java.util.UUID
 internal class Questions(
     private val store: ProtectedStore,
     private val online: () -> Boolean,
+    private val localText: suspend () -> TextDevice? = { null },
+    private val lookupForRestore: (String, Long, List<String>) -> List<AppServices.Evidence> = { _, _, _ -> emptyList() },
+    private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
     data class RouteRequest(val scopeDigest: String, val runId: String)
 
-    class Host(val online: () -> Boolean = { false }, val routeFor: suspend (RouteRequest) -> Route? = { null })
+    class Host(
+        val online: () -> Boolean = { false },
+        val localText: suspend () -> TextDevice? = { null },
+        val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
+        val routeFor: suspend (RouteRequest) -> Route? = { null },
+    )
+
+    class TextDevice(
+        val model: String,
+        val typedPlan: Boolean = false,
+        val transport: suspend (effect: String, authorize: suspend () -> Unit) -> String,
+    )
 
     class Route(
         val scope: JSONObject,
         val configuration: JSONObject,
         val host: MemoedPorts,
+        val admitCloud: (suspend (String) -> Unit)? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
-            sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort) :
-            this(scope, configuration, host, { effect, media, authorize ->
+            sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort,
+            admitCloud: suspend (String) -> Unit) :
+            this(scope, configuration, host, admitCloud, { effect, media, authorize ->
                 sdk(media).let { port ->
                     if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
                     else port.invoke(effect, authorizeDispatch = authorize)
@@ -42,6 +61,17 @@ internal class Questions(
     }
 
     data class LocalOriginal(val runId: String, val evidence: AppServices.Evidence)
+
+    private inner class ScopedOriginal(val local: LocalOriginal, val snapshot: ProtectedStore.QuestionTextSource) {
+        val version = JSONObject(snapshot.sourceVersion)
+        val ref = json("originalId" to version.getString("sourceId"), "revision" to version.getLong("rowRevision"))
+        val metadata = JSONObject(snapshot.record).apply { remove("content") }
+    }
+
+    private fun verifiedOriginal(original: LocalOriginal): ProtectedStore.QuestionTextSource? =
+        store.questionTextSource(original.evidence.access, original.evidence.card, ::core) { request, bytes ->
+            MemoedCore.processOriginal(request.encodeToByteArray(), bytes).decodeToString()
+        }
 
     data class Result(
         val kind: String,
@@ -53,6 +83,7 @@ internal class Questions(
         val createdAtMs: Long = 0L,
         val durationMs: Long? = null,
         val generation: Long = 0L,
+        val sourceRevisions: Map<String, Long> = emptyMap(),
     )
 
     fun openVoiceAudio(result: Result): ByteArray? =
@@ -72,7 +103,7 @@ internal class Questions(
     }
 
     private suspend fun run(kind: String, locale: String, text: String?, audio: ByteArray?,
-        lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = coroutineScope {
+        lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = supervisorScope {
         val id = UUID.randomUUID().toString()
         val generation = store.generation()
         val consent = store.purposeConsent()
@@ -81,15 +112,26 @@ internal class Questions(
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
         val request = RouteRequest(scopeDigest, id)
-        val route = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
-            cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest)
+        val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
+            cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest, text != null)
+        } else null
+        val device = if (text != null && cloudRoute == null) available { localText() } else null
+        val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
+        val scoped = if (route?.configuration?.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
+            localOriginals.mapNotNull { local ->
+                available { verifiedOriginal(local) }?.let { ScopedOriginal(local, it) }
+            }
         } else null
         val now = System.currentTimeMillis()
         val scope = route?.scope ?: localScope(scopeDigest, consent.revision)
+        if (scoped != null) {
+            scope.put("sources", JSONArray(scoped.map { it.ref }))
+            scope.put("sourceVersions", JSONArray(scoped.map { it.version }))
+        }
         val spec = json("runId" to id, "requestKey" to id, "ownerId" to AppServices.OWNER, "kind" to kind,
             "scope" to scope, "lease" to json("generation" to generation, "expiresAtMs" to now + 90_000),
             "locale" to if (locale == "ko") "ko" else "en", "nowMs" to now, "deadlineMs" to now + 45_000,
-            "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray())
+            "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray(scoped.orEmpty().map { it.metadata }))
         if (text != null) spec.put("inputText", text)
         val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
         if (audio != null) {
@@ -100,17 +142,50 @@ internal class Questions(
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))))
         }
         val journal = store.questionJournal(id, generation)
-        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
-            journal.adapter(audio, consent.revision.takeIf { route != null }), this)
+        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
+            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
-        result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(
-            localOriginals = localOriginals,
+        val view = try {
+            runtime.run()
+        } catch (failure: StoreException) {
+            if (failure.code != "STALE_QUESTION_SOURCES") throw failure
+            runtime.refresh()
+        }
+        val result = result(kind, checkNotNull(view)).also { check(it.id == id) }
+        val sourceRevisions = scoped.orEmpty().associate {
+            it.local.evidence.sourceId to it.ref.getLong("revision")
+        }
+        val current = if (sourceRevisions.isNotEmpty() && result.artifact != null &&
+            !store.questionSourcesCurrent(generation, scope.getJSONArray("sourceVersions"))) {
+            result.copy(status = "invalidated", artifact = null)
+        } else result
+        current.copy(
+            localOriginals = if (scoped == null) localOriginals else citedOriginals(current.artifact, scoped),
             inputText = text,
             createdAtMs = now,
             durationMs = durationMs,
             generation = generation,
+            sourceRevisions = sourceRevisions,
         )
     }
+
+    private fun citedOriginals(artifact: String?, scoped: List<ScopedOriginal>): List<LocalOriginal> {
+        val sources = answerSources(artifact) ?: return emptyList()
+        return (0 until sources.length()).mapNotNull { index ->
+            val ref = sources.getJSONObject(index)
+            scoped.singleOrNull { it.ref.getString("originalId") == ref.getString("originalId") &&
+                it.ref.getLong("revision") == ref.getLong("revision") }?.local
+        }
+    }
+
+    private fun answerSources(artifact: String?): JSONArray? =
+        artifact?.let(::JSONObject)?.optJSONObject("answer")?.optJSONArray("sources")
+
+    private fun matchesVersion(current: JSONObject, saved: JSONObject): Boolean =
+        current.getString("sourceId") == saved.getString("sourceId") &&
+            current.getString("contentDigest") == saved.getString("contentDigest") &&
+            listOf("rowRevision", "contentRevision", "accessEpoch", "tombstoneGeneration")
+                .all { current.getLong(it) == saved.getLong(it) }
 
     suspend fun restore(): Result? = coroutineScope {
         val generation = store.generation()
@@ -124,11 +199,32 @@ internal class Questions(
         val inputText = spec.optString("inputText").takeIf(String::isNotBlank)
         val createdAtMs = spec.optLong("nowMs", 0L)
         val durationMs = spec.optJSONObject("media")?.optLong("acquisitionEndMs")?.takeIf { it > 0L }
-        result(spec.getString("kind"), checkNotNull(runtime.view())).copy(
+        val result = result(spec.getString("kind"), checkNotNull(runtime.view()))
+        val versions = scope.getJSONArray("sourceVersions")
+        val pinned = (0 until versions.length()).map { versions.getJSONObject(it) }
+            .associateBy { it.getString("sourceId") }
+        val refs = answerSources(result.artifact)
+        val cited = (0 until (refs?.length() ?: 0)).map { checkNotNull(refs).getJSONObject(it).getString("originalId") }
+        val scoped = if (pinned.isNotEmpty() && cited.isNotEmpty() && inputText != null) {
+            val evidence = available { lookupForRestore(inputText, generation, cited.distinct()) }.orEmpty()
+            evidence.mapNotNull {
+                val expected = pinned[it.sourceId] ?: return@mapNotNull null
+                val candidate = LocalOriginal(id, it)
+                val snapshot = available { verifiedOriginal(candidate) } ?: return@mapNotNull null
+                ScopedOriginal(candidate, snapshot).takeIf { original -> matchesVersion(original.version, expected) }
+            }
+        } else emptyList()
+        val restoredOriginals = citedOriginals(result.artifact, scoped)
+        val canDisplay = pinned.isEmpty() || result.artifact == null ||
+            (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))
+        val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
+        restored.copy(
+            localOriginals = if (canDisplay) restoredOriginals else emptyList(),
             inputText = inputText,
             createdAtMs = createdAtMs,
             durationMs = durationMs,
             generation = generation,
+            sourceRevisions = pinned.mapValues { (_, version) -> version.getLong("rowRevision") },
         )
     }
 
@@ -136,20 +232,69 @@ internal class Questions(
         store.generation() == generation && online() &&
             store.purposeConsent().let { it.cloudAi && it.revision == revision }
 
-    private fun routeMatches(route: Route, digest: String): Boolean {
+    private fun routeMatches(route: Route, digest: String, text: Boolean): Boolean {
         val host = route.configuration.optJSONObject("host") ?: return false
+        val localAllowed = route.configuration.optBoolean("localAllowed")
+        val modeAllowed = when (route.configuration.optString("mode")) {
+            "only_in_cloud" -> !localAllowed
+            "prefer_on_device" -> text && route.admitCloud != null && localAllowed &&
+                host.optBoolean("localApi") && host.optBoolean("localReady") && host.optBoolean("noCloudGuardVerified")
+            else -> false
+        }
         return host.optString("platform") == "android" && host.optString("surface") == "firebase_android" &&
             host.optString("sdkVersion") == SDK && host.optBoolean("cloudApi") && host.optBoolean("appCheckReady") &&
-            route.configuration.optString("mode") == "only_in_cloud" && !route.configuration.optBoolean("localAllowed") &&
+            modeAllowed &&
             route.scope.optString("digest") == digest && route.scope.optBoolean("cloudAi") &&
             !route.scope.optBoolean("sync") && !route.scope.optBoolean("share") &&
             route.scope.optJSONArray("sources")?.length() == 0 && route.scope.optJSONArray("sourceVersions")?.length() == 0
     }
 
+    private fun deviceRoute(device: TextDevice, digest: String, revision: Long): Route? {
+        if (!device.model.matches(Regex("[A-Za-z0-9._:-]{1,128}"))) return null
+        val config = JSONObject(configuration()).apply {
+            put("mode", "only_on_device")
+            put("localAllowed", true)
+            put("transportId", if (device.typedPlan) ANDROID_TYPED_PLAN_TRANSPORT else "android-question-device-text")
+            getJSONObject("host").put("localApi", true).put("localReady", true).put("noCloudGuardVerified", true)
+            getJSONObject("modelProfile").apply {
+                put("id", "android-question-device-text")
+                put("localModel", device.model)
+                put("configDigest", "android-question-device-text-v1")
+                put("evidenceId", "android-sdk-only-on-device")
+                put("modalities", JSONArray(listOf("text")))
+                put("thinkingLevel", JSONObject.NULL)
+            }
+            put("bounds", JSONArray().put(json("mode" to "only_on_device", "maximum" to 1, "cloudMaximum" to 0,
+                "evidenceId" to "android-sdk-only-on-device", "configDigest" to "android-question-device-text-v1")))
+        }
+        val localHost = object : MemoedPorts {
+            override suspend fun authority() = error("LOCAL_AUTHORITY_IS_STORE_BOUND")
+            override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                val command = JSONObject(effect)
+                val result = json("effectId" to command.getString("id"))
+                when (command.getString("kind")) {
+                    "reserve_attempts" -> result.put("type", "reservation_committed")
+                        .put("receiptId", "android-local-${digest(effect.encodeToByteArray())}")
+                    "release_reservation", "cancel_operation" -> result.put("type", "cleanup_finished").put("success", true)
+                    else -> error("UNSUPPORTED_LOCAL_QUESTION_EFFECT")
+                }
+                return result.toString()
+            }
+        }
+        return Route(localScope(digest, revision), config, localHost) { effect, _, authorize ->
+            check(JSONObject(effect).getJSONObject("request").getString("mode") == "only_on_device")
+            device.transport(effect, authorize)
+        }
+    }
+
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
-        revision: Long, route: Route?, audio: ByteArray?, hash: String): MemoedPorts = object : MemoedPorts {
+        revision: Long, route: Route?, audio: ByteArray?, hash: String,
+        scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
+        private val versions = scope.getJSONArray("sourceVersions")
+        private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
+
         override suspend fun authority(): String {
-            if (route != null && cloudAllowed(generation, revision)) {
+            if (route != null && scope.getBoolean("cloudAi") && cloudAllowed(generation, revision)) {
                 val value = available { JSONObject(route.host.authority()) }
                 if (value != null && cloudAllowed(generation, revision) && authorised(value)) return value.toString()
             }
@@ -159,7 +304,9 @@ internal class Questions(
                 put("scopeDigest", scope.getString("digest"))
                 put("ownerId", AppServices.OWNER)
                 put("leaseGeneration", generation)
-                put("deleted", store.generation() != generation)
+                val current = sourcesCurrent()
+                put("deleted", !current)
+                if (current) put("sourceVersions", versions)
                 put("observedAtMs", System.currentTimeMillis())
             }.toString()
         }
@@ -178,7 +325,10 @@ internal class Questions(
 
         private suspend fun authorize() {
             currentCoroutineContext().ensureActive()
-            check(cloudAllowed(generation, revision) && authorised(JSONObject(authority()))) { "QUESTION_SCOPE_DENIED" }
+            val allowed = if (scope.getBoolean("cloudAi")) {
+                cloudAllowed(generation, revision) && authorised(JSONObject(authority()))
+            } else route != null && store.generation() == generation
+            check(allowed) { "QUESTION_SCOPE_DENIED" }
             currentCoroutineContext().ensureActive()
         }
 
@@ -191,22 +341,52 @@ internal class Questions(
                 "refresh_authority" -> event("authority_refreshed").toString()
                 "measure_input", "invoke_sdk" -> {
                     authorize()
-                    checkNotNull(route).transport(effect, { raw ->
+                    val selected = checkNotNull(route)
+                    if (scope.getBoolean("cloudAi")) {
+                        selected.admitCloud?.invoke(effect)
+                        authorize()
+                    }
+                    selected.transport(effect, { raw ->
                         val handle = JSONObject(raw)
                         check(audio != null && handle.getString("id") == id && handle.getString("sha256") == hash &&
                             handle.getString("mimeType") == "audio/wav") { "FOREIGN_QUESTION_INPUT" }
                         audio
-                    }, ::authorize).also { authorize() }
+                    }, {
+                        authorize()
+                        if (scoped.isNotEmpty()) check(sourcesCurrent()) { "QUESTION_SCOPE_DENIED" }
+                    }).also { authorize() }
                 }
                 "reserve_attempts" -> {
                     authorize()
                     checkNotNull(route).host.execute(effect, context)
                 }
                 "release_reservation", "cancel_operation" -> checkNotNull(route).host.execute(effect, context)
+                "read_tool" -> {
+                    authorize()
+                    check(scoped.isNotEmpty() && journal.matchesPending(effect)) { "FOREIGN_QUESTION_READ" }
+                    val read = command.getJSONObject("command")
+                    check(read.getString("tool") in setOf("search_sources", "get_evidence", "get_related", "read_saved_source")) {
+                        "UNSUPPORTED_QUESTION_READ"
+                    }
+                    val refs = read.getJSONArray("sources")
+                    val records = (0 until refs.length()).mapNotNull { index ->
+                        val ref = refs.getJSONObject(index)
+                        val source = scoped.singleOrNull {
+                            it.ref.getString("originalId") == ref.getString("originalId") &&
+                                it.ref.getLong("revision") == ref.getLong("revision")
+                        } ?: return@mapNotNull null
+                        available { verifiedOriginal(source.local) }
+                            ?.takeIf { it.sourceVersion == source.snapshot.sourceVersion }
+                            ?.let { JSONObject(it.record) }
+                    }
+                    val success = records.size == refs.length() && sourcesCurrent()
+                    event("host_completed").put("success", success)
+                        .put("receiptId", "android-question-read-${digest(effect.encodeToByteArray())}")
+                        .put("records", JSONArray(if (success) records else emptyList<JSONObject>())).toString()
+                }
                 "commit_artifact" -> {
                     authorize()
-                    val pending = JSONObject(checkNotNull(journal.load())).getJSONObject("state").getJSONObject("pending")
-                    check(pending.toString() == command.toString()) { "FOREIGN_QUESTION_ARTIFACT" }
+                    check(journal.matchesPending(effect)) { "FOREIGN_QUESTION_ARTIFACT" }
                     event("host_completed").put("success", true).put("receiptId", "android-question-${digest(effect.encodeToByteArray())}")
                         .put("records", JSONArray()).toString()
                 }

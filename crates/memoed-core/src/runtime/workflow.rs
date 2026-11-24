@@ -466,6 +466,7 @@ impl RunState {
         }
         if q.schema_id.is_empty() {
             return c.schema_id.is_empty()
+                && q.transport_id != super::request::TYPED_PLAN_TRANSPORT
                 && c.locale.is_none()
                 && c.prompt_version.is_empty()
                 && c.validator_version.is_empty()
@@ -483,7 +484,12 @@ impl RunState {
             && q.source_revision == source_revision
             && q.base_revisions == base_revisions
             && locale.is_some_and(|l| {
-                c.prompt_version == super::request::prompt_version(q.task, l)
+                c.prompt_version
+                    == super::request::bound_prompt_version(
+                        q.task,
+                        l,
+                        super::request::is_typed_plan(q),
+                    )
                     && c.validator_version == super::request::validator_version(q.task, l)
             })
     }
@@ -871,6 +877,7 @@ impl RunState {
                 self.traces.push(InferenceTrace {
                     request: TraceRequest::from(request.as_ref()),
                     observation: None,
+                    typed_plan_receipt_v1: None,
                     provenance: Provenance::Unknown,
                     observed_local: 0,
                     observed_cloud: 0,
@@ -1335,6 +1342,7 @@ pub fn advance_run(
     // redelivery is idempotent only when every field is equal.
     let event_sha256 = match &event {
         RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::SdkTypedPlanReturnedV1 { .. }
         | RuntimeEvent::SdkCompleted { .. }
         | RuntimeEvent::SdkFailed { .. } => Some(crate::content::sha256(
             &serde_json::to_vec(&event).map_err(|_| ErrorCode::InternalError)?,
@@ -1449,7 +1457,71 @@ pub fn advance_run(
         }
         return Ok(s.finish());
     }
+    let mut typed_plan_receipt_v1 = None;
     let event = match event {
+        RuntimeEvent::SdkTypedPlanReturnedV1 {
+            effect_id,
+            typed_object,
+            typed_receipt,
+            request,
+            observation,
+        } => {
+            if !super::request::is_typed_plan(&request)
+                || !s.request_contract_matches(&request)
+                || observation.raw_sha256.is_some()
+                || observation.usage.is_some()
+                || observation.returned_model_id.is_some()
+                || observation.output_token_upper_bound.is_some()
+                || (typed_receipt.candidate_count != 1
+                    && (typed_object.is_some() || typed_receipt.sdk_finish.is_some()))
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let object_bytes = typed_object
+                .as_ref()
+                .map(serde_json::to_vec)
+                .transpose()
+                .map_err(|_| ErrorCode::InternalError)?;
+            if object_bytes
+                .as_ref()
+                .map(|bytes| crate::content::sha256(bytes))
+                != typed_receipt.typed_object_sha256
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let finish_reason = match typed_receipt.sdk_finish {
+                Some(0) => FinishReason::Stop,
+                Some(1) => FinishReason::MaxTokens,
+                _ => FinishReason::Other,
+            };
+            typed_plan_receipt_v1 = Some(typed_receipt);
+            RuntimeEvent::SdkCompleted {
+                effect_id,
+                provenance: Provenance::OnDevice,
+                observed_local: 1,
+                observed_cloud: 0,
+                verified_unused: 0,
+                finish_reason,
+                output: if object_bytes
+                    .as_ref()
+                    .is_some_and(|bytes| bytes.len() <= 65_536)
+                {
+                    typed_object
+                        .filter(serde_json::Value::is_object)
+                        .unwrap_or_default()
+                } else {
+                    serde_json::Value::Null
+                },
+                request,
+                observation,
+            }
+        }
+        RuntimeEvent::SdkReturned { ref request, .. }
+        | RuntimeEvent::SdkCompleted { ref request, .. }
+            if super::request::is_typed_plan(request) =>
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
         RuntimeEvent::SdkReturned {
             effect_id,
             provenance,
@@ -2000,7 +2072,8 @@ pub fn advance_run(
             // contract only if its hashed content is a genuine pre-A1 payload.
             let pre_a1 = s.pre_a1_request(&request)?;
             let observed_identity_valid =
-                observation_matches(&request, &observation, provenance, now);
+                observation_matches(&request, &observation, provenance, now)
+                    && super::request::is_typed_plan(&request) == typed_plan_receipt_v1.is_some();
             let output_admission = if request.surface == super::Surface::FirebaseWeb
                 && provenance == Provenance::OnDevice
             {
@@ -2011,6 +2084,7 @@ pub fn advance_run(
             s.traces.push(InferenceTrace {
                 request: TraceRequest::from(request.as_ref()),
                 observation: Some(*observation),
+                typed_plan_receipt_v1,
                 provenance,
                 observed_local,
                 observed_cloud,
@@ -2166,6 +2240,7 @@ pub fn advance_run(
                 s.traces.push(InferenceTrace {
                     request: TraceRequest::from(request.as_ref()),
                     observation: None,
+                    typed_plan_receipt_v1: None,
                     provenance: Provenance::Unknown,
                     observed_local: 0,
                     observed_cloud: 0,
@@ -2370,6 +2445,29 @@ pub fn advance_run(
                 s.next_effect();
                 return Ok(s.finish());
             };
+            let typed_local_question = s.spec.kind == WorkflowKind::TextGoal
+                && s.spec.policies.iter().any(|policy| {
+                    policy.task == Task::Plan
+                        && policy.host.platform == super::Platform::Android
+                        && policy.host.surface == super::Surface::FirebaseAndroid
+                        && policy.mode == InferenceMode::OnlyOnDevice
+                        && policy.transport_id == super::request::TYPED_PLAN_TRANSPORT
+                });
+            if typed_local_question
+                && task == Task::Plan
+                && s.spec.scope.sources.is_empty()
+                && s.input_request.is_none()
+                && s.ledger.logical_calls == 0
+            {
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &[],
+                    "no_scoped_sources",
+                )?);
+                s.step_index += 2;
+                s.next_effect();
+                return Ok(s.finish());
+            }
             if matches!(task, Task::Explain | Task::Prepare) {
                 s.artifact.explain_packet =
                     super::build_explain_packet(s.query_spec().as_ref(), &s.artifact)?;
@@ -2379,16 +2477,43 @@ pub fn advance_run(
             // cost and cannot establish model quality. Render the current
             // packet directly, including the zero-focus case.
             if task == Task::Explain
-                && let Some(packet) = &s.artifact.explain_packet
+                && (s.artifact.explain_packet.is_some()
+                    || s.traces.iter().any(|trace| {
+                        trace.typed_plan_receipt_v1.is_some()
+                            && trace.finish_reason == Some(FinishReason::Stop)
+                    }))
             {
                 // The answer is judged over every actually read source, not only
                 // the ≤8 display cards: an omitted card can hold the confirmation.
-                s.artifact.answer = Some(super::answers::template_answer(
+                let mut answer = super::answers::template_answer(
                     &s.spec.records,
                     &s.artifact.sources,
                     "literal_projection",
-                )?);
-                s.artifact.explanations = super::template_lines(packet);
+                )?;
+                if let Some(packet) = &s.artifact.explain_packet {
+                    s.artifact.explanations = super::template_lines(packet);
+                    if typed_local_question
+                        && answer.status == crate::AnswerStatus::InsufficientEvidence
+                    {
+                        let focused = packet
+                            .cards
+                            .iter()
+                            .filter(|card| card.focus)
+                            .collect::<Vec<_>>();
+                        if !focused.is_empty() {
+                            answer.status = crate::AnswerStatus::GroundedEvidence;
+                            answer.sources =
+                                focused.iter().map(|card| card.source.clone()).collect();
+                            answer.message = focused
+                                .iter()
+                                .map(|card| card.allowed_body.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            answer.reason = None;
+                        }
+                    }
+                }
+                s.artifact.answer = Some(answer);
                 s.step_index += 1;
                 s.next_effect();
                 return Ok(s.finish());
@@ -2843,6 +2968,7 @@ pub fn advance_run(
         RuntimeEvent::Cancel {}
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
+        | RuntimeEvent::SdkTypedPlanReturnedV1 { .. }
         | RuntimeEvent::PttQueryEdited { .. }
         | RuntimeEvent::PttQueryRegistrationSettled { .. }
         | RuntimeEvent::RetryCleanup {}

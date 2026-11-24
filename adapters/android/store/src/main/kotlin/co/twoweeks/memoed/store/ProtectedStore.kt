@@ -1515,17 +1515,68 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     /** Verifies the card's text anchor against the exact protected bytes. Both callbacks are
      * synchronous, pure Core calls inside the Store transaction that fenced the selection. */
     fun resolveTextOriginal(access: String, card: String, processCore: (String) -> String,
-        processOriginal: (String, ByteArray) -> String): String {
+        processOriginal: (String, ByteArray) -> String): String =
+        withVerifiedTextOriginal(access, card, processCore, processOriginal, { it }) { _, result -> result }
+
+    class QuestionTextSource internal constructor(val record: String, val sourceVersion: String)
+
+    fun questionTextSource(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String): QuestionTextSource? {
+        if (JSONObject(card).optString("matchOrigin") != "original_text") return null
+        return withVerifiedTextOriginal(access, card, processCore, processOriginal, { null }) { source, response ->
+            if (JSONObject(response).optJSONObject("result")?.optString("status") != "local" ||
+                source.getString("status") != "active" || source.getBoolean("isSample") ||
+                source.getString("origin") == "shared")
+                return@withVerifiedTextOriginal null
+            val kind = source.getString("kind")
+            val content = source.getJSONObject("content")
+            val manifest = JSONObject(processCore(obj("schemaVersion" to 1, "operation" to "content_manifest",
+                "sourceKind" to kind, "content" to content).toString())).getJSONObject("result")
+            val id = source.getString("id")
+            val revision = source.getLong("rowRevision")
+            val capturedAt = java.time.Instant.ofEpochMilli(source.getLong("firstObservedAtMs")).toString()
+            QuestionTextSource(
+                canonical(obj("original" to obj("id" to id, "kind" to kind, "capturedAt" to capturedAt),
+                    "revision" to revision, "deleted" to false, "content" to content)),
+                canonical(obj("sourceId" to id, "rowRevision" to revision,
+                    "contentRevision" to source.getLong("contentRevision"), "contentDigest" to manifest.getString("contentDigest"),
+                    "accessEpoch" to source.getLong("sourceEpoch"), "tombstoneGeneration" to 0)),
+            )
+        }
+    }
+
+    fun questionSourcesCurrent(generation: Long, versions: JSONArray): Boolean = transaction {
+        generation == generationLocked() && questionSourceVersionsCurrentLocked(versions)
+    }
+
+    private fun questionSourceVersionsCurrentLocked(versions: JSONArray): Boolean = (0 until versions.length()).all {
+        val expected = versions.getJSONObject(it)
+        val id = expected.getString("sourceId")
+        if (tombstoneLocked(id) != null) return@all false
+        val metadata = sourceMetadataLocked(id) ?: return@all false
+        val source = metadata.value
+        metadata.row.getLong("generation") == generationLocked() &&
+            source.getString("status") == "active" && !source.getBoolean("isSample") &&
+            source.getString("origin") != "shared" &&
+            source.optJSONObject("original")?.optString("availability") == "local" &&
+            source.getLong("rowRevision") == expected.getLong("rowRevision") &&
+            source.getLong("contentRevision") == expected.getLong("contentRevision") &&
+            source.getLong("sourceEpoch") == expected.getLong("accessEpoch")
+    }
+
+    private fun <T> withVerifiedTextOriginal(access: String, card: String, processCore: (String) -> String,
+        processOriginal: (String, ByteArray) -> String, unavailable: (String) -> T,
+        current: (JSONObject, String) -> T): T {
         val selection = parseOriginalRequest(access, card)
-        return withCurrentOriginal(selection, processCore, { it }) { selected ->
+        return withCurrentOriginal(selection, processCore, unavailable) { selected ->
             val anchor = selected.source.optJSONObject("content")?.optJSONObject("anchor")
             if (selected.preflight.opt("status") != "verification_required" || anchor?.optString("kind") != "text")
-                return@withCurrentOriginal originalStatus("unverified_anchor")
+                return@withCurrentOriginal unavailable(originalStatus("unverified_anchor"))
             val descriptor = originalMediaLocked(selection.id, selected.source.getJSONObject("original"), selection.generation,
                 MaxTextOriginalBytes)
-            if (!mediaFile(descriptor.handle).isFile) return@withCurrentOriginal originalStatus("missing")
+            if (!mediaFile(descriptor.handle).isFile) return@withCurrentOriginal unavailable(originalStatus("missing"))
             val raw = readOriginalLocked(selection.id, descriptor)
-            try { processOriginal(selected.request.toString(), raw) } finally { raw.fill(0) }
+            try { current(selected.source, processOriginal(selected.request.toString(), raw)) } finally { raw.fill(0) }
         }
     }
 
@@ -1665,6 +1716,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
                 "result" to JSONObject(result)), false, true, initialAudio, consentRevision) as Boolean
         fun load() = operation("load", JSONObject()) as String?
+        fun matchesPending(effect: String): Boolean =
+            load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
         fun claim(effectId: String, expectedRevision: Long) =
             operation("claim", obj("effectId" to effectId, "expected" to expectedRevision)) as Boolean
         fun recordOutcome(effect: String, event: String, consentRevision: Long? = null) {
@@ -2032,7 +2085,12 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(collection) requireStore(hasAndroidMemberLimit(state),"CONTEXT_MEMBER_LIMIT_REQUIRED")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
-            if (question && result.optJSONObject("view")?.optJSONObject("artifact") != null) requireCurrentQuestionConsent()
+            if (question && result.optJSONObject("view")?.optJSONObject("artifact") != null) {
+                requireCurrentQuestionConsent()
+                val scope = state.getJSONObject("spec").getJSONObject("scope")
+                if (!scope.getBoolean("cloudAi")) requireStore(
+                    questionSourceVersionsCurrentLocked(scope.getJSONArray("sourceVersions")), "STALE_QUESTION_SOURCES")
+            }
             if (question && initialAudio != null) {
                 requireStore(expected == 0L && state.getJSONObject("spec").getString("kind") == "ptt_goal",
                     "INVALID_QUESTION_AUDIO")
@@ -2054,7 +2112,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             "recordOutcome" -> {
                 val event=input.getJSONObject("event");val claim=scoped("claim",id)
                 requireStore(saved!=null&&effect!=null&&event.getString("effectId")==id&&claim?.optString("runId")==runId&&same(claim.getJSONObject("effect"),effect),"UNCLAIMED_OR_DIFFERENT_EFFECT")
-                if (question && (event.optString("type") in setOf("input_measured", "sdk_returned") ||
+                if (question && (event.optString("type") in setOf("input_measured", "sdk_returned", "sdk_typed_plan_returned_v1") ||
                     (effect?.optString("kind") == "commit_artifact" && event.optBoolean("success")))) requireCurrentQuestionConsent()
                 val record=obj("effect" to effect,"event" to event);val old=scoped("outcome",id)
                 if (collection && effect?.opt("kind") == "store_context" && event.opt("type") == "command_completed" && event.opt("success") == true)
