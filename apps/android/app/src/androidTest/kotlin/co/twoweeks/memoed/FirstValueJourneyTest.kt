@@ -1175,6 +1175,66 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testSignedVoiceTransportBindsTheCurrentChallengeAndExactBody() = runBlocking {
+        val key = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val decoder = java.util.Base64.getUrlDecoder()
+        fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
+        val keyId = sha(JSONObject.quote(encoder.encodeToString(key.public.encoded)))
+        val now = System.currentTimeMillis()
+        val body = """{"operation":"register_scope","workspaceId":"workspace-fixture","scopeId":"run-fixture","opaque":"한글"}"""
+        val challengeFields = JSONObject().put("generation", 1L).put("keyId", keyId)
+            .put("nonce", encoder.encodeToString(ByteArray(32) { it.toByte() }))
+            .put("issuedAtMs", now - 1).put("expiresAtMs", now + 2_000)
+        var expired = false
+        var requests = 0
+        val credentials = AndroidVoiceAuthority.Credentials("id.fixture", "check.fixture")
+        val connection = AndroidVoiceAuthority("owner-fixture", "workspace-fixture", "session-fixture",
+            key.public, key.private, consent = {}, tokens = { credentials }, clock = { now }) { path, payload, used, proof ->
+            assertEquals("/v0/authority", path)
+            assertEquals(credentials, used)
+            requests++
+            if (proof == null) {
+                val command = JSONObject(payload)
+                assertEquals("issue_device_challenge", command.getString("operation"))
+                assertEquals("session-fixture", command.getString("sessionId"))
+                assertEquals("workspace-fixture", command.getString("workspaceId"))
+                val result = JSONObject(challengeFields.toString())
+                if (expired) result.put("expiresAtMs", now)
+                JSONObject().put("result", result).toString()
+            } else {
+                assertEquals(body, payload)
+                val signed = JSONObject(decoder.decode(proof).decodeToString())
+                assertEquals(sha(body), signed.getString("bodySha256"))
+                assertEquals(keyId, signed.getString("keyId"))
+                val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "requester",
+                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body), now - 1, now + 2_000, true))
+                val signature = decoder.decode(signed.getString("signature"))
+                assertEquals(64, signature.size)
+                val der = java.io.ByteArrayOutputStream()
+                for (offset in listOf(0, 32)) {
+                    val integer = java.math.BigInteger(1, signature.copyOfRange(offset, offset + 32)).toByteArray()
+                    der.write(2)
+                    der.write(integer.size)
+                    der.write(integer)
+                }
+                val verifier = java.security.Signature.getInstance("SHA256withECDSA").apply {
+                    initVerify(key.public)
+                    update(wire.toString().encodeToByteArray())
+                }
+                assertTrue(verifier.verify(byteArrayOf(0x30, der.size().toByte()) + der.toByteArray()))
+                """{"result":{"accepted":true}}"""
+            }
+        }
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        assertEquals(2, requests)
+        expired = true
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(3, requests)
+    }
+
     fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
         withStoreFixture { context ->
             val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
