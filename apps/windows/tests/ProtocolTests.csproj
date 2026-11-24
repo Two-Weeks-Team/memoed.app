@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../RelayCipher.cs" Link="RelayCipher.cs" />
+    <Compile Include="../RelayAuthorityClient.cs" Link="RelayAuthorityClient.cs" />
+    <Compile Include="../RelayClaim.cs" Link="RelayClaim.cs" />
+    <Compile Include="../MemorySource.cs" Link="MemorySource.cs" />
+    <Compile Include="../QuestionWorkflow.cs" Link="QuestionWorkflow.cs" />
+    <Compile Include="../QuestionHost.cs" Link="QuestionHost.cs" />
+    <Compile Include="../QuestionRegistration.cs" Link="QuestionRegistration.cs" />
+    <Compile Include="../PcmCapture.cs" Link="PcmCapture.cs" />
+    <Compile Include="../MicrophoneStartGate.cs" Link="MicrophoneStartGate.cs" />
+    <Compile Include="../../../adapters/windows/store/OriginalIntegrity.cs" Link="OriginalIntegrity.cs" />
+    <Compile Include="../../../adapters/windows/MemoedRuntime.cs" Link="MemoedRuntime.cs" />
+    <Compile Include="../../../adapters/windows/QuestionJournal.cs" Link="QuestionJournal.cs" />
+    <Compile Include="../../../adapters/windows/MemoedCore.cs" Link="MemoedCore.cs" />
+  </ItemGroup>
+</Project>

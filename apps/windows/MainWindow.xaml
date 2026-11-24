@@ -1,0 +1,79 @@
+<Window x:Class="Memoed.Windows.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Memoed" Width="900" Height="720"
+        MinWidth="440" MinHeight="480" UseLayoutRounding="True" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="Margin" Value="0,0,8,8" />
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="7,5" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="24" LastChildFill="True">
+        <TextBlock x:Name="Status" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,14,0,0"
+                   AutomationProperties.LiveSetting="Polite" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock Text="Memoed" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12" />
+                <WrapPanel>
+                    <Button Content="_Capture screen" Click="CaptureScreen" />
+                    <Button x:Name="MicrophoneButton" Content="Start _microphone" Click="ToggleMicrophone" />
+                    <ComboBox x:Name="Shortcut" AutomationProperties.Name="Global capture shortcut" Width="155" Height="30"
+                              VerticalAlignment="Top" SelectionChanged="ShortcutChanged">
+                        <ComboBoxItem Content="Ctrl+Alt+M" />
+                        <ComboBoxItem Content="Ctrl+Alt+F9" />
+                        <ComboBoxItem Content="Shortcut off" />
+                    </ComboBox>
+                    <Button Content="Pair _Windows requester" Margin="8,0,0,8" Click="OpenHandoff" />
+                </WrapPanel>
+                <Label Content="New _note" Target="{Binding ElementName=Note}" />
+                <TextBox x:Name="Note" AutomationProperties.Name="New note" MinHeight="55" MaxLength="32768" AcceptsReturn="True" TextWrapping="Wrap" />
+                <WrapPanel>
+                    <Button Content="_Save note" Click="SaveNote" />
+                    <CheckBox x:Name="ReferenceNote" Content="Reference material" VerticalAlignment="Center" Margin="0,0,0,8" />
+                </WrapPanel>
+                <Label Content="_Find in your library" Target="{Binding ElementName=Query}" />
+                <DockPanel>
+                    <Button Content="_Find" Click="Search" DockPanel.Dock="Right" Margin="8,0,0,8" />
+                    <TextBox x:Name="Query" AutomationProperties.Name="Search memories" MaxLength="1024" KeyDown="SearchKey" />
+                </DockPanel>
+                <ListBox x:Name="Library" AutomationProperties.Name="Saved memories" DisplayMemberPath="Display" Height="140"
+                         SelectionChanged="SelectionChanged" Margin="0,0,0,8" />
+                <WrapPanel>
+                    <Button x:Name="OriginalButton" Content="Open _original" Click="OpenOriginal" IsEnabled="False" />
+                    <Button x:Name="PrepareButton" Content="_Prepare a draft" Click="Prepare" IsEnabled="False" />
+                    <Button x:Name="CorrectButton" Content="Save correc_tion" Click="Correct" IsEnabled="False" />
+                </WrapPanel>
+                <TextBox x:Name="OriginalText" AutomationProperties.Name="Original text" Visibility="Collapsed"
+                         IsReadOnly="True" TextWrapping="Wrap" MaxHeight="130" VerticalScrollBarVisibility="Auto" />
+                <Image x:Name="OriginalImage" AutomationProperties.Name="Original screen capture" Visibility="Collapsed"
+                       MaxHeight="320" Stretch="Uniform" HorizontalAlignment="Left" />
+                <TextBox x:Name="Correction" AutomationProperties.Name="Correction" Visibility="Collapsed"
+                         MaxLength="32768" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="55" />
+                <TextBox x:Name="Draft" AutomationProperties.Name="Preparation draft" Visibility="Collapsed"
+                         AcceptsReturn="True" TextWrapping="Wrap" MinHeight="55" />
+                <Separator Margin="0,9,0,9" />
+                <Label Content="Ask a _question" Target="{Binding ElementName=QuestionInput}" />
+                <TextBox x:Name="QuestionInput" AutomationProperties.Name="Question" MaxLength="1024" AcceptsReturn="True"
+                         TextWrapping="Wrap" MinHeight="55" />
+                <CheckBox x:Name="IncludeQuestionSource" Content="Allow the selected verified text original for this question"
+                          Margin="0,0,0,8" />
+                <WrapPanel>
+                    <Button x:Name="ConnectQuestionButton" Content="Connect registered _Chrome" Click="ConnectQuestion" />
+                    <Button x:Name="AskQuestionButton" Content="_Ask in Chrome" Click="AskQuestion" IsEnabled="False" />
+                    <Button x:Name="CancelQuestionButton" Content="_Cancel question" Click="CancelQuestion" IsEnabled="False" />
+                    <Button x:Name="RestoreQuestionButton" Content="Restore last question" Click="RestoreQuestion" IsEnabled="False" />
+                </WrapPanel>
+                <TextBlock x:Name="QuestionDestination" TextWrapping="Wrap" />
+                <TextBox x:Name="QuestionCode" AutomationProperties.Name="One-time Chrome handoff key" Visibility="Collapsed" IsReadOnly="True" />
+                <TextBlock x:Name="QuestionStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+                <TextBox x:Name="QuestionAnswer" AutomationProperties.Name="Answer" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" />
+                <Button x:Name="QuestionCitationButton" Visibility="Collapsed" HorizontalAlignment="Left"
+                        Content="Open cited original" Click="OpenQuestionCitation" />
+                <TextBox x:Name="QuestionQuote" AutomationProperties.Name="Cited original" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

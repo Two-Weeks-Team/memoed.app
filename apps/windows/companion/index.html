@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Memoed · Chrome handoff</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; padding: 0 1rem; max-width: 36rem; }
+    label, input, textarea { display: block; width: 100%; box-sizing: border-box; margin: .3rem 0 .8rem; }
+    button { min-height: 2.5rem; }
+  </style>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Memoed Chrome handoff</h1>
+    <label>Chrome companion public key <input id="public-key" readonly></label>
+    <details>
+      <summary>Pair this Chrome session</summary>
+      <label>Pairing intent <textarea id="intent" maxlength="2048"></textarea></label>
+      <button type="button" id="sign-intent" disabled>Confirm displayed pairing intent</button>
+      <label>Chrome confirmation signature <input id="signature" readonly></label>
+    </details>
+    <label>Confirmed workspace enrollment <textarea id="enrollment" required maxlength="16000"></textarea></label>
+    <label>Workspace account email <input type="email" id="email" required></label>
+    <label>Workspace account password <input type="password" id="password" required autocomplete="off"></label>
+    <button id="connect" type="button" disabled>Connect workspace</button>
+    <form method="post" autocomplete="off">
+      <label>One-time key from Windows <input type="password" id="handoff-key" maxlength="43"></label>
+      <button id="execute" type="submit" disabled>Execute the approved request</button>
+    </form>
+    <p role="status" id="status">Checking Chrome compatibility…</p>
+  </main>
+</body>
+</html>
