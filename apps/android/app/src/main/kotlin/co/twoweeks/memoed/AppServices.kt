@@ -32,6 +32,7 @@ import java.io.Closeable
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 open class MemoedApplication internal constructor(
     private val questionHost: ((MemoedApplication) -> Questions.Host)?,
@@ -40,6 +41,7 @@ open class MemoedApplication internal constructor(
 
     private val storeAccess = Mutex()
     private val localWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val voiceQuestions = AtomicReference<AndroidVoiceQuestions?>()
     internal val cameraOutputs = CameraOutputs(this)
     private var services: AppServices? = null
 
@@ -96,11 +98,18 @@ open class MemoedApplication internal constructor(
 
     internal open suspend fun captureQuestionAudio(session: VoiceQuestionSession) = captureVoiceQuestion(this, session)
 
+    internal fun configureVoiceQuestions(connection: AndroidVoiceQuestions) {
+        check(questionHost == null && voiceQuestions.compareAndSet(null, connection))
+    }
+
+    internal suspend fun submitRecordedVoice(audio: ByteArray, locale: String): Questions.Result =
+        useStore { questions }.voice(audio, locale)
+
     internal fun askVoice(locale: String, session: VoiceQuestionSession) = localWrites.async {
         val audio = captureQuestionAudio(session) ?: return@async null
         try {
             if (session.awaitEnd() != VoiceQuestionEnd.SUBMIT) return@async null
-            useStore { questions }.voice(audio, locale)
+            submitRecordedVoice(audio, locale)
         } finally {
             audio.fill(0)
         }
@@ -111,7 +120,9 @@ open class MemoedApplication internal constructor(
             storeAccess.withLock {
                 val local = services ?: AppServices.open(this@MemoedApplication,
                     questionHost?.invoke(this@MemoedApplication) ?: Questions.Host(
-                        online = ::validatedNetwork, localText = ::firebaseTextDevice,
+                        online = { voiceQuestions.get()?.online?.invoke() ?: validatedNetwork() },
+                        localText = ::firebaseTextDevice,
+                        routeFor = { request -> voiceQuestions.get()?.route(request) },
                     )).also { opened ->
                     try {
                         opened.recoverCaptures()

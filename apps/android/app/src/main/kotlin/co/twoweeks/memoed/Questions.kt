@@ -34,6 +34,7 @@ internal class Questions(
         val runId: String,
         val deadlineMs: Long,
         val pttAudio: String?,
+        val requireCurrentConsent: suspend () -> Unit,
     )
 
     // The server binds the original run deadline. The SDK effect can expire earlier with the lease.
@@ -130,7 +131,10 @@ internal class Questions(
                 "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))).toString()
         }
-        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000, pttAudio)
+        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000, pttAudio) {
+            currentCoroutineContext().ensureActive()
+            check(cloudAllowed(generation, consent.revision)) { "QUESTION_SCOPE_DENIED" }
+        }
         val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, request, text != null)
         } else null

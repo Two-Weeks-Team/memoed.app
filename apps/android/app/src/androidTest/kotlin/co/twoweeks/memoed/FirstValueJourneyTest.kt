@@ -1177,8 +1177,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
     fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
         withStoreFixture { context ->
-            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
-                as SyntheticQuestionsApplication
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
             fun canonical(input: Any?): String = when (input) {
                 is JSONObject -> input.keys().asSequence().sorted().joinToString(",", "{", "}") {
                     JSONObject.quote(it) + ":" + canonical(input.get(it))
@@ -1197,16 +1196,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val calls = mutableListOf<String>()
             var registered = false
             var serverSequence = 1L
-            var reason: String? = null
-            app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
-                object : MemoedJournal by journal {
-                    override suspend fun commit(expectedRevision: Long, result: String): Boolean {
-                        val committed = journal.commit(expectedRevision, result)
-                        if (committed) reason = JSONObject(result).getJSONObject("state").optString("reason")
-                        return committed
-                    }
-                }
-            }) { request ->
+            var openedSteps = 0
+            app.configureVoiceQuestions(AndroidVoiceQuestions(online = { true }) { request ->
                 val manifest = JSONObject(checkNotNull(request.pttAudio))
                 assertEquals(request.runId, manifest.getString("contextRef"))
                 assertEquals(100L, manifest.getLong("acquisitionEndMs"))
@@ -1222,8 +1213,6 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val policies = mapOf("ptt_asr" to "android-asr", "plan" to "android-plan", "explain" to "android-explain")
                     .mapValues { (_, id) -> M103VoiceHost.Policy(id, sha(id)) }
                 val policyIds = policies.values.map { it.id }
-                var gatesChecked = 0
-                var openedSteps = 0
                 val claimed = mutableSetOf<String>()
                 val settled = mutableSetOf<String>()
                 val permits = mutableMapOf<String, String>()
@@ -1236,8 +1225,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val authority = M103QuestionAuthority { path, body ->
                     check(path == "/v0/authority")
                     val command = JSONObject(body)
+                    val commandScope = command.optString("scopeId").ifEmpty {
+                        command.getJSONObject("binding").getString("scopeId")
+                    }
                     check(command.getString("workspaceId") == workspace &&
-                        command.optString("scopeId", command.optJSONObject("binding")?.getString("scopeId")) == scopeId)
+                        commandScope == scopeId)
                     val commandKeys = setOf("operation", "workspaceId", "scopeId", "runId")
                     fun checkBinding(binding: JSONObject) {
                         check(binding.getString("runId") == request.runId && binding.getString("requestKey") == request.runId &&
@@ -1253,7 +1245,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     }
                     val result = when (command.getString("operation")) {
                         "register_scope" -> {
-                            check(++openedSteps == 1 && gatesChecked >= openedSteps)
+                            check(++openedSteps == 1)
                             check(command.keys().asSequence().toSet() == (commandKeys - "runId") + setOf(
                                 "scopeDigest", "sourceRevision", "sourceVersions", "cloudAi", "sync", "share", "pttAudio", "policyIds"))
                             check(command.getString("scopeDigest") == request.scopeDigest &&
@@ -1264,7 +1256,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                             snapshot(0)
                         }
                         "acquire_lease" -> {
-                            check(++openedSteps == 2 && gatesChecked >= openedSteps)
+                            check(++openedSteps == 2)
                             check(command.keys().asSequence().toSet() == commandKeys + setOf(
                                 "requestKey", "goalId", "workflow", "deadlineMs"))
                             check(command.getString("runId") == request.runId &&
@@ -1276,7 +1268,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         "snapshot" -> {
                             check(command.keys().asSequence().toSet() == commandKeys && command.getString("runId") == request.runId)
                             if (openedSteps == 2) {
-                                check(++openedSteps == 3 && gatesChecked >= openedSteps)
+                                openedSteps++
                             }
                             snapshot(3)
                         }
@@ -1327,11 +1319,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     }
                     JSONObject().put("result", result).toString()
                 }
-                val voiceRun = authority.openVoiceRun(workspace, owner, request, policyIds) { gatesChecked++ }
-                assertEquals(3, openedSteps)
-                assertEquals(4, gatesChecked)
-                val host = M103VoiceHost(authority, workspace, "ptt-registered-device", request, voiceRun, policies)
-                host.route(syntheticQuestionConfiguration(), verify = { operation, effect, _ ->
+                AndroidVoiceQuestions.Registration(authority, owner, workspace, "ptt-registered-device", policies,
+                    syntheticQuestionConfiguration(), verify = { operation, effect, _ ->
                     val id = JSONObject(effect).getString("id")
                     check(operation in setOf("claim_measurement", "claim_dispatch") && id in claimed)
                     check(settled.add(id))
@@ -1380,13 +1369,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 .put("usage", JSONObject.NULL)).toString()
                     }
                 }
-            }
+            })
             try {
-                val result = app.useStore {
-                    setPurposeConsent("cloudAi", true)
-                    questions.voice(audio, "en")
-                }
-                assertEquals("The product PTT route must register after ASR and before Plan (reason=$reason)",
+                val localOnly = app.submitRecordedVoice(audio, "en")
+                assertEquals("deferred", localOnly.status)
+                assertNull(localOnly.artifact)
+                assertEquals(0, openedSteps)
+                assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(localOnly) }))
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val result = app.submitRecordedVoice(audio, "en")
+                assertEquals(3, openedSteps)
+                assertEquals("The product PTT route must register after ASR and before Plan",
                     listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "stale_sequence", "register", "measure_input:plan", "invoke_sdk:plan",
                         "measure_input:explain", "invoke_sdk:explain"), calls)
                 assertEquals("completed", result.status)
