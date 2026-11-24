@@ -1,6 +1,7 @@
 package co.twoweeks.memoed
 
 import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Feature
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -56,6 +57,19 @@ internal fun mlKitPlanRequest(input: TypedPlanInput) = generateTypedContentReque
     includeSchemaInPrompt = true,
 )
 
+/**
+ * AICore refuses ML Kit use while the app is not in the foreground ([ErrorCode 30] Background usage is blocked). The
+ * port reports that refusal as an unmeasured, retryable state instead of an unknown failure; other errors pass through.
+ */
+internal suspend fun <T> foregroundOnly(call: suspend () -> T): T = try {
+    call()
+} catch (refused: GenAiException) {
+    if (refused.errorCode == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED) {
+        throw MemoedFirebaseSdkPort.BackgroundUseBlocked(refused)
+    }
+    throw refused
+}
+
 private object MlKitPlanDevice : MemoedFirebaseSdkPort.TypedPlanDevice {
     private suspend fun <T> withModel(input: TypedPlanInput, dispatch: suspend (GenerativeModel) -> T): T {
         val model = Generation.getClient()
@@ -68,12 +82,13 @@ private object MlKitPlanDevice : MemoedFirebaseSdkPort.TypedPlanDevice {
         }
     }
 
-    override suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int =
+    override suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int = foregroundOnly {
         withModel(request) { model ->
             val typed = mlKitPlanRequest(request)
             authorize()
             model.countTokens(typed).totalTokens
         }
+    }
 
     override suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult =
         withModel(request) { model ->

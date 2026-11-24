@@ -344,6 +344,10 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             as Questions.Result?
     }
 
+    /** How many Cloud AI revocations the screen has handled: each one withdrew the shown answer. Call on the main thread. */
+    private fun handledWithdrawals(): Long =
+        MainActivity::class.java.getDeclaredField("cloudAiWithdrawals").apply { isAccessible = true }.getLong(screen)
+
     /** Leaves the app through Home and returns to the same Activity, so it pauses and resumes for real. */
     private fun leaveAndReturn() {
         shell("input keyevent KEYCODE_HOME")
@@ -460,15 +464,116 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             leaveAndReturn()
             runBlocking { withTimeout(20_000) { entered.await() } }
             var hidden: Questions.Result? = null
-            onMain { hidden = shownQuestion() }
+            var withdrawalsBefore = 0L
+            onMain {
+                hidden = shownQuestion()
+                withdrawalsBefore = handledWithdrawals()
+            }
             // Revoked from the screen while the recheck still waits; the consent commit waits for the Store lock.
             changeCloudAi(allowed = false, awaitSaved = false)
+            // The screen handles the revocation before the held recheck may finish, so the order of the two results
+            // on the main thread is fixed by the test rather than left to the main queue.
+            await("the screen handled the revocation while the recheck waits") { handledWithdrawals() > withdrawalsBefore }
             release.complete(Unit)
             await("the recheck result reached the screen", timeoutMs = 20_000) { shownQuestion() !== hidden }
             assertTrue("An answer rechecked across a revocation is not shown", onMainValue { withheld() })
             awaitCloudAi(allowed = false)
             assertTrue("It stays hidden once the revocation is saved", onMainValue { withheld() })
         } finally {
+            release.complete(Unit)
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
+        }
+    }
+
+    /** Shows the settings permission list and reports whether its Cloud AI row reads as allowed. */
+    private fun settingsShowCloudAi(): Boolean? {
+        click(R.id.settings_button)
+        await("settings sheet shows data permissions") {
+            windows().mapNotNull { it.findViewById<View>(R.id.question_purposes) }.any { it.isShown }
+        }
+        onMain {
+            assertTrue(windows().mapNotNull { it.findViewById<View>(R.id.question_purposes) }.first().performClick())
+        }
+        fun row(allowed: Boolean) = screen.getString(R.string.purpose_state, screen.getString(R.string.purpose_ai),
+            screen.getString(if (allowed) R.string.purpose_allowed else R.string.purpose_not_allowed))
+        var shown: Boolean? = null
+        await("permission list shows the Cloud AI row") {
+            val texts = windows().flatMap { descendants(it) }.filterIsInstance<TextView>().filter { it.isShown }
+                .map { it.text.toString() }.toList()
+            shown = when {
+                row(true) in texts -> true
+                row(false) in texts -> false
+                else -> null
+            }
+            shown != null
+        }
+        return shown
+    }
+
+    /**
+     * A Cloud AI revocation made while a resume recheck holds the Store is saved even when the screen is recreated
+     * before the save could start, and the recreated screen neither restores the withdrawn answer nor shows Cloud AI
+     * as allowed.
+     */
+    fun testRevocationSurvivesRecreatingTheScreenWhileARecheckHoldsTheStore() {
+        val token = "recreaterevoke" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val body = "Synthetic recreate memo $token kept under the silver bell"
+        val cloud = SyntheticTextCloud(token)
+        application.configureVoiceQuestions(cloud.connection())
+        val previous = runBlocking {
+            application.useStore {
+                saveNote(body)
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val recreated = CompletableDeferred<Activity>()
+        val watcher = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is MainActivity && activity !== screen && savedInstanceState != null) recreated.complete(activity)
+            }
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        try {
+            launch()
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            fun answerShown() = questionText().contains("silver bell")
+            enterQuery(token)
+            click(R.id.question_submit)
+            await("the grounded Cloud AI answer is shown", timeoutMs = 20_000) {
+                answerShown() && view(R.id.question_open_original)?.isShown == true
+            }
+            // The resume recheck holds in the server's completed snapshot while the Store lock is taken.
+            cloud.beforeSnapshot = { if (entered.complete(Unit)) release.await() }
+            leaveAndReturn()
+            runBlocking { withTimeout(20_000) { entered.await() } }
+            var withdrawalsBefore = 0L
+            onMain { withdrawalsBefore = handledWithdrawals() }
+            changeCloudAi(allowed = false, awaitSaved = false)
+            await("the screen handled the revocation while the recheck waits") { handledWithdrawals() > withdrawalsBefore }
+            // Recreate the screen (rotation, fold or similar) before the revocation could reach the held Store.
+            application.registerActivityLifecycleCallbacks(watcher)
+            onMain { screen.recreate() }
+            screen = runBlocking { withTimeout(20_000) { recreated.await() } }
+            release.complete(Unit)
+            await("the recreated screen finished its start", timeoutMs = 20_000) {
+                view(R.id.open_note_composer)?.isEnabled == true && shownQuestion() != null
+            }
+            val saved = runBlocking { application.useStore { purposeConsent() } }
+            Log.i("MemoedRecreateRevoke", "consent cloudAi=${saved.cloudAi} revision=${saved.revision} " +
+                "answerShown=${onMainValue { answerShown() }} status=${onMainValue { shownQuestion()?.status }} " +
+                "snapshotLog=${cloud.snapshotLog}")
+            assertFalse("The Cloud AI revocation is saved", saved.cloudAi)
+            assertFalse("The recreated screen does not show the withdrawn answer", onMainValue { answerShown() })
+            assertEquals("Settings show Cloud AI as not allowed", false, settingsShowCloudAi())
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(watcher)
             release.complete(Unit)
             runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
         }
@@ -1138,6 +1243,11 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
                 val other = saveNote(otherBody, timestamp = time - 1)
                 checkNotNull(currentRecord(saveNote(body, timestamp = time))) to other
             }
+        }
+        if (!correct) {
+            // On the local route a question lists every local match. A ready on-device model lists only the originals
+            // its plan cites, so the preview of the revoked source would depend on the model's choice; keep it off.
+            application.configureVoiceQuestions(AndroidVoiceQuestions(online = { false }, textDevice = { null }) { null })
         }
         launch()
         if (!correct) {

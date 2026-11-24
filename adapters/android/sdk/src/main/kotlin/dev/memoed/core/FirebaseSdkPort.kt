@@ -70,6 +70,12 @@ class MemoedFirebaseSdkPort(
     data class TypedPlanInput(val prompt: String, val maxOutputTokens: Int, val model: String)
     data class TypedPlanResult(val candidateCount: Int, val sdkFinish: Int?, val typedObject: JSONObject?)
 
+    /** A [TypedPlanDevice] throws this when the on-device model refuses use while the app is not in the
+     * foreground (AICore BACKGROUND_USE_BLOCKED). A measurement then reports `unavailable`: nothing was counted
+     * or dispatched and the question can be asked again in the foreground. A generation keeps `unknown`,
+     * because its dispatch is not verified as unused. */
+    class BackgroundUseBlocked(cause: Throwable? = null) : Exception("LOCAL_MODEL_BACKGROUND_USE_BLOCKED", cause)
+
     companion object {
         private fun defaultApp(): FirebaseApp? = try {
             FirebaseApp.getInstance()
@@ -264,6 +270,7 @@ class MemoedFirebaseSdkPort(
         catch (_: DeadlineClosed) { return fail("deadline") }
         catch (_: FirebaseAIOnDeviceNotAvailableException) { return fail("unsupported") }
         catch (_: UnsupportedOperationException) { return fail("unsupported") }
+        catch (_: BackgroundUseBlocked) { return fail(if (measuring) "unavailable" else "unknown") }
         catch (_: Exception) { return fail("unknown") }
     }
 }

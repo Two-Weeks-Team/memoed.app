@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createPairProofStore, proofBytes } from '../src/device-proof.mjs';
 import { createAndroidDeviceEnrollment } from '../src/provisioning.mjs';
-import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
+import { androidTextPolicies, androidVoicePolicies, asrOnlyVoiceRun, planOnlyRun } from './android-text-fixture.mjs';
 
 const base64 = (bytes) => Buffer.from(bytes).toString('base64url');
 const bodySha256 = createHash('sha256').update('{"operation":"snapshot"}').digest('hex');
@@ -531,4 +531,35 @@ test('an Android typed run whose deadline passed with every opened step reconcil
   // A run with an unreconciled dispatch stays closed, and another requester cannot read the finished one.
   await assert.rejects(authority.execute(actor, open.read), { code: 'authority_denied' });
   await assert.rejects(authority.execute(other, settled.read), { code: 'authority_denied' });
+});
+
+test('after its deadline neither a voice run nor a typed run with a measured unsettled step restores without completion', async () => {
+  const store = memoryStore();
+  const { ownerId, workspaceId, sessionId: requesterSessionId } = scope;
+  const actor = { ownerId, workspaceId, requesterSessionId, requesterId: 'deadline-principal', generation: 1,
+    role, explicitRequest: true };
+  const paths = workspacePaths(ownerId, workspaceId);
+  store.records.set(paths('androidDeviceSessions', requesterSessionId), { requesterId: actor.requesterId, generation: 1, revoked: false });
+  let now = 1_000;
+  const authority = createAuthority({ store, policies: [...androidTextPolicies, ...androidVoicePolicies], clock: () => now });
+  const settled = await planOnlyRun({ authority, actor, workspaceId, runId: 'deadline-plan', now: () => now });
+  const measured = await planOnlyRun({ authority, actor, workspaceId, runId: 'deadline-explain-measured', now: () => now,
+    measureExplanation: true });
+  const voice = await asrOnlyVoiceRun({ authority, actor, workspaceId, runId: 'deadline-voice', now: () => now });
+  assert.equal(store.records.get(paths('measurements', ['deadline-explain-measured', 1])).confirmedAtMs, now,
+    'the explanation was measured');
+
+  now = settled.deadlineMs;
+  // Control: the plan-only typed run whose opened steps are all reconciled restores from its deadline.
+  assert.equal((await authority.execute(actor, settled.read)).cloudAi, true);
+  // A measured explanation never reserved or reconciled keeps the typed run closed after the deadline.
+  await assert.rejects(authority.execute(actor, measured.read), { code: 'authority_denied' });
+  // The deadline path is for Android typed text runs only: a voice run with its transcription reconciled stays closed.
+  await assert.rejects(authority.execute(actor, voice.read), { code: 'authority_denied' });
+  for (const runId of ['deadline-explain-measured', 'deadline-voice']) {
+    assert.equal(store.records.get(paths('runs', runId)).complete, false, runId + ' was not completed by the reads');
+  }
+  // Only a completed voice run restores.
+  store.records.set(paths('runs', 'deadline-voice'), { ...store.records.get(paths('runs', 'deadline-voice')), complete: true });
+  assert.equal((await authority.execute(actor, voice.read)).cloudAi, true);
 });

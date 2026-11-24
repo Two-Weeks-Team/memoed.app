@@ -11,7 +11,7 @@ import { connectFirestoreEmulator, doc, getDocFromServer, getFirestore, setDoc, 
 import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createAuthorityHttpServer, createDemoAuthorityService } from '../src/main.mjs';
 import { createFirestoreAuthorityStore } from '../src/firestore-store.mjs';
-import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
+import { androidTextPolicies, androidVoicePolicies, asrOnlyVoiceRun, planOnlyRun } from './android-text-fixture.mjs';
 
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
 const projectId = process.env.GCLOUD_PROJECT;
@@ -438,6 +438,38 @@ test('demo Firestore restores an Android typed run after its deadline only when 
     now = settled.deadlineMs;
     assert.equal((await authority.execute(actor, settled.read)).cloudAi, true);
     await assert.rejects(authority.execute(actor, open.read), { code: 'authority_denied' });
+  } finally {
+    await db.terminate();
+    await deleteAdminApp(app);
+  }
+});
+
+test('demo Firestore keeps a voice run and a typed run with a measured unsettled step closed after the deadline', async () => {
+  const workspaceId = randomUUID();
+  const app = initializeAdminApp({ projectId }, 'android-deadline-' + workspaceId);
+  const db = getAdminFirestore(app);
+  try {
+    const actor = { ownerId: 'owner-android', workspaceId, requesterSessionId: 'android-session', requesterId: 'android-device',
+      generation: 1, role: 'android_requester', explicitRequest: true };
+    const paths = workspacePaths(actor.ownerId, workspaceId);
+    await db.doc(paths('androidDeviceSessions', actor.requesterSessionId))
+      .set({ requesterId: actor.requesterId, generation: 1, revoked: false });
+    let now = 1_000;
+    const authority = createAuthority({ store: createFirestoreAuthorityStore(db),
+      policies: [...androidTextPolicies, ...androidVoicePolicies], clock: () => now });
+    // Observation evidence ids are global, so these runs do not reuse another test's run ids.
+    const [planRun, explainRun, voiceRun] = ['plan', 'explain', 'voice'].map((name) => 'deadline-' + name + '-' + workspaceId);
+    const settled = await planOnlyRun({ authority, actor, workspaceId, runId: planRun, now: () => now });
+    const measured = await planOnlyRun({ authority, actor, workspaceId, runId: explainRun, now: () => now,
+      measureExplanation: true });
+    const voice = await asrOnlyVoiceRun({ authority, actor, workspaceId, runId: voiceRun, now: () => now });
+    now = settled.deadlineMs;
+    assert.equal((await authority.execute(actor, settled.read)).cloudAi, true);
+    await assert.rejects(authority.execute(actor, measured.read), { code: 'authority_denied' });
+    await assert.rejects(authority.execute(actor, voice.read), { code: 'authority_denied' });
+    for (const runId of [explainRun, voiceRun]) {
+      assert.equal((await db.doc(paths('runs', runId)).get()).data().complete, false, runId);
+    }
   } finally {
     await db.terminate();
     await deleteAdminApp(app);

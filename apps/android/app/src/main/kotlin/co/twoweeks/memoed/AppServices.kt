@@ -17,12 +17,14 @@ import example.memoed.MemoedStoreJournal
 import example.memoed.openTextOriginal
 import example.memoed.searchSources
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +34,7 @@ import java.io.Closeable
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
 
 open class MemoedApplication internal constructor(
@@ -116,6 +119,42 @@ open class MemoedApplication internal constructor(
         }
     }
 
+    private class PurposeChange(val purpose: String, val allowed: Boolean) {
+        val saved = CompletableDeferred<ProtectedStore.PurposeConsent>()
+    }
+
+    private val purposeChanges = ConcurrentLinkedQueue<PurposeChange>()
+
+    /**
+     * Saves a Sync, Cloud AI or Share consent change independently of the screen that made it. The change is queued
+     * at once in tap order and applied before any Store use that starts after it, so neither a recreated screen nor
+     * a destroyed one can drop it, and a screen opened before the write lands already reads the changed consent.
+     */
+    internal fun changePurposeConsent(purpose: String, allowed: Boolean): Deferred<ProtectedStore.PurposeConsent> {
+        val change = PurposeChange(purpose, allowed)
+        purposeChanges.add(change)
+        localWrites.launch {
+            try {
+                useStore {}
+            } catch (error: Exception) {
+                // The Store did not open: no queued change was applied, so report it instead of waiting.
+                generateSequence { purposeChanges.poll() }.forEach { it.saved.completeExceptionally(error) }
+            }
+        }
+        return change.saved
+    }
+
+    private fun AppServices.applyPurposeChanges() {
+        while (true) {
+            val change = purposeChanges.poll() ?: return
+            try {
+                change.saved.complete(setPurposeConsent(change.purpose, change.allowed))
+            } catch (error: Exception) {
+                change.saved.completeExceptionally(error)
+            }
+        }
+    }
+
     internal suspend fun <T> useStore(action: suspend AppServices.() -> T): T =
         withContext(Dispatchers.IO) {
             storeAccess.withLock {
@@ -134,6 +173,7 @@ open class MemoedApplication internal constructor(
                         throw error
                     }
                 }
+                local.applyPurposeChanges()
                 local.action()
             }
         }
