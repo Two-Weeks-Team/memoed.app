@@ -2419,13 +2419,33 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             assertEquals(mapOf("plan" to "text-plan-policy", "explain" to "text-explain-policy"),
                 read.textPolicies.mapValues { it.value.id })
 
+            // The default text device is the real on-device model: absent on an emulator, present on a ready phone.
+            val modelReady = firebaseTextDevice() != null
             val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
             try {
                 app.useStore { setPurposeConsent("cloudAi", true) }
                 val saved = app.askText("Synthetic registered text question", "en")
-                assertEquals("Without a requester key or Firebase session the question stays local", "deferred", saved.status)
-                assertNull(saved.artifact)
-                assertFalse(saved.cloudAi)
+                // With no saved original the Cloud AI route stays closed even with consent and a v2 registration:
+                // no account is created and nothing reaches the cloud.
+                assertFalse("A question without an original opens no Cloud AI scope", saved.cloudAi)
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                        .getJSONObject("state")
+                    assertFalse(state.getJSONObject("spec").getJSONObject("scope").getBoolean("cloudAi"))
+                    assertEquals("No cloud call", 0, state.getJSONObject("ledger").getInt("observedCloud"))
+                    if (modelReady) {
+                        assertEquals("A ready on-device model answers locally", "completed", saved.status)
+                        val policies = state.getJSONObject("spec").getJSONArray("policies")
+                        assertTrue((0 until policies.length()).all { policies.getJSONObject(it).getString("mode") == "only_on_device" })
+                        assertEquals("deterministic_template",
+                            JSONObject(checkNotNull(saved.artifact)).getJSONObject("answer").getString("origin"))
+                    } else {
+                        assertEquals("Without an on-device model the question is saved for later analysis", "deferred", saved.status)
+                        assertNull(saved.artifact)
+                    }
+                    Log.i("MemoedTextRoute", "modelReady=$modelReady status=${saved.status} cloudAi=${saved.cloudAi} " +
+                        "observedCloud=${state.getJSONObject("ledger").getInt("observedCloud")}")
+                }
             } finally {
                 app.useStore { close() }
             }
@@ -2491,48 +2511,59 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
     fun testOptInOfflineRealTypedDevicePlan() = runBlocking {
         if (!(instrumentation as NavigationTestRunner).fold8TypedPlanReal) return@runBlocking
-        withStoreFixture { context ->
-            assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
-                context.packageManager.checkPermission(android.Manifest.permission.INTERNET, context.packageName))
-            assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
-            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
-            try {
-                val input = "저장한 바닷가 기록이 있나요?"
-                val id = UUID.randomUUID()
-                assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
-                val saved = app.askText(input, "ko")
-                val reopened = if (saved.status == "completed") reopenGroundedCitation(app, saved, id, input) else null
-                ProtectedStore(context, AppServices.OWNER).use { store ->
-                    val journal = store.questionJournal(saved.id, saved.generation)
-                    val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
-                    probeTypedPlan(journal, state)
-                    val ledger = state.getJSONObject("ledger")
-                    val measurements = state.getJSONArray("inputMeasurements")
-                    val traces = state.getJSONArray("traces")
-                    val trace = traces.optJSONObject(0)
-                    val receipt = trace?.optJSONObject("typedPlanReceiptV1")
-                    Log.i("MemoedTypedPlan", "status=${saved.status} artifact=${saved.artifact != null} " +
-                        "invoke=${ledger.getInt("logicalCalls")} cloudInvoke=${ledger.getInt("observedCloud")} " +
-                        "cloudMeasure=${(0 until measurements.length()).count { measurements.getJSONObject(it).getString("method") == "firebase_cloud_count_tokens" }} " +
-                        "provenance=${trace?.optString("provenance")} sdkFinish=${receipt?.opt("sdkFinish")}")
-                    assertEquals("completed", saved.status)
-                    assertNotNull(saved.artifact)
-                    assertEquals(1, ledger.getInt("logicalCalls"))
-                    assertEquals(0, ledger.getInt("observedCloud"))
-                    assertEquals(1, measurements.length())
-                    assertEquals("ml_kit_android_typed_plan_count_tokens_v1", measurements.getJSONObject(0).getString("method"))
-                    assertEquals(1, traces.length())
-                    assertEquals("on_device", checkNotNull(trace).getString("provenance"))
-                    assertEquals(1, trace.getInt("observedLocal"))
-                    assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
-                    assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
-                    assertEquals(1, receipt.getInt("candidateCount"))
-                    assertEquals(64, receipt.getString("typedObjectSha256").length)
-                    checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), input)
+        // AICore refuses background use ([ErrorCode 30] Background usage is blocked), so the app stays in the foreground.
+        val activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        instrumentation.waitForIdleSync()
+        try {
+            withStoreFixture { context ->
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                    context.packageManager.checkPermission(android.Manifest.permission.INTERNET, context.packageName))
+                assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
+                val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                try {
+                    val input = "저장한 바닷가 기록이 있나요?"
+                    val id = UUID.randomUUID()
+                    assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
+                    val saved = app.askText(input, "ko")
+                    val reopened = if (saved.status == "completed") reopenGroundedCitation(app, saved, id, input) else null
+                    ProtectedStore(context, AppServices.OWNER).use { store ->
+                        val journal = store.questionJournal(saved.id, saved.generation)
+                        val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+                        Log.i("MemoedTypedPlan", "journal status=${state.optString("status")} reason=${state.opt("reason")} " +
+                            "inferenceError=${state.opt("inferenceError")}")
+                        probeTypedPlan(journal, state)
+                        val ledger = state.getJSONObject("ledger")
+                        val measurements = state.getJSONArray("inputMeasurements")
+                        val traces = state.getJSONArray("traces")
+                        val trace = traces.optJSONObject(0)
+                        val receipt = trace?.optJSONObject("typedPlanReceiptV1")
+                        Log.i("MemoedTypedPlan", "status=${saved.status} artifact=${saved.artifact != null} " +
+                            "invoke=${ledger.getInt("logicalCalls")} cloudInvoke=${ledger.getInt("observedCloud")} " +
+                            "cloudMeasure=${(0 until measurements.length()).count { measurements.getJSONObject(it).getString("method") == "firebase_cloud_count_tokens" }} " +
+                            "provenance=${trace?.optString("provenance")} sdkFinish=${receipt?.opt("sdkFinish")}")
+                        assertEquals("completed", saved.status)
+                        assertNotNull(saved.artifact)
+                        assertEquals(1, ledger.getInt("logicalCalls"))
+                        assertEquals(0, ledger.getInt("observedCloud"))
+                        assertEquals(1, measurements.length())
+                        assertEquals("ml_kit_android_typed_plan_count_tokens_v1", measurements.getJSONObject(0).getString("method"))
+                        assertEquals(1, traces.length())
+                        assertEquals("on_device", checkNotNull(trace).getString("provenance"))
+                        assertEquals(1, trace.getInt("observedLocal"))
+                        assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
+                        assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
+                        assertEquals(1, receipt.getInt("candidateCount"))
+                        assertEquals(64, receipt.getString("typedObjectSha256").length)
+                        checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), input)
+                    }
+                } finally {
+                    app.useStore { close() }
                 }
-            } finally {
-                app.useStore { close() }
             }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
     }
 
