@@ -33,9 +33,12 @@ test('Android enrollment and signed requests use the registered Firebase app wit
       publicKey: encode(await crypto.subtle.exportKey('spki', identity.publicKey)), enrollmentProof: 'synthetic-approved-device' };
     const policies = ['ptt_asr', 'plan', 'explain'].map((task) => ({ id: 'android-' + task, task,
       digest: sha256(task), workflow: 'ptt_goal', attempts: 1, cloudAttempts: 1, countTokens: true, androidQuestion: true }));
+    const textPolicies = ['plan', 'explain'].map((task) => ({ id: 'android-text-' + task, task,
+      digest: sha256('text-' + task), workflow: 'text_goal', attempts: 1, cloudAttempts: 1, countTokens: true, androidQuestion: true }));
+    const approvedScopes = [];
     const appChecks = [];
     service = await createDemoAuthorityService({
-      projectId, policies, verifyAppCheck: (token) => ['fixture-web', 'fixture-android'].includes(token),
+      projectId, policies: [...policies, ...textPolicies], verifyAppCheck: (token) => ['fixture-web', 'fixture-android'].includes(token),
       verifyAndroidAppCheck(token, binding) {
         appChecks.push({ token, binding });
         return token === 'fixture-android' && binding.ownerId === user.uid && binding.firebaseAppId === selection.firebaseAppId;
@@ -44,7 +47,8 @@ test('Android enrollment and signed requests use the registered Firebase app wit
         && JSON.stringify(candidate) === JSON.stringify(selection)
         ? { evidenceId: 'fixture-confirmation', expiresAtMs: Date.now() + 20_000 } : null },
       androidQuestionVerification: {
-        approveScope: (binding) => binding.ownerId === user.uid && binding.requesterSessionId === selection.sessionId,
+        approveScope: (binding) => approvedScopes.push(binding) > 0 && binding.ownerId === user.uid
+          && binding.requesterSessionId === selection.sessionId,
         readObservation: () => null,
       },
     });
@@ -104,6 +108,43 @@ test('Android enrollment and signed requests use the registered Firebase app wit
     const lease = { operation: 'acquire_lease', workspaceId, scopeId: runId, runId, goalId: runId, requestKey: runId,
       workflow: 'ptt_goal', deadlineMs: opening.deadlineMs };
     assert.equal((await send(lease, { proof: await newProof(lease, true) })).result?.deadlineMs, opening.deadlineMs);
+
+    // A typed question has no original recording: its grant binds the text input digest and text_goal policies.
+    const textRunId = 'android-text-fixture-run';
+    const textInputSha256 = sha256('Where did I save the synthetic beach note?');
+    const textOpening = { operation: 'question_scope_ready', workspaceId, scopeId: textRunId, runId: textRunId,
+      scopeDigest: sha256('synthetic-text-scope'), textInputSha256, deadlineMs: Date.now() + 45_000,
+      policyIds: textPolicies.map(({ id }) => id) };
+    const askText = (command) => newProof(command, true).then((proof) =>
+      send(command, { proof, path: '/v0/android-question-verification' }));
+    assert.deepEqual(await askText({ ...textOpening, policyIds: [textPolicies[0].id, policies[2].id] }),
+      { status: 403, error: 'policy_denied' });
+    assert.deepEqual(await askText({ ...textOpening, pttAudioSha256: opening.pttAudioSha256 }),
+      { status: 400, error: 'invalid_request' });
+    assert.deepEqual(await askText(textOpening),
+      { status: 200, result: { verified: true, runId: textRunId, scopeDigest: textOpening.scopeDigest } });
+    const textBinding = approvedScopes.at(-1);
+    assert.equal(textBinding.workflow, 'text_goal');
+    assert.equal(textBinding.textInputSha256, textInputSha256);
+    assert.equal(textBinding.pttAudioSha256, undefined);
+    assert.deepEqual(textBinding.policyIds, textPolicies.map(({ id }) => id).sort());
+    assert.deepEqual(textBinding.policyDigests, textBinding.policyIds.map((id) => textPolicies.find((policy) => policy.id === id).digest));
+    const textRegistration = { operation: 'register_scope', workspaceId, scopeId: textRunId, scopeDigest: textOpening.scopeDigest,
+      sourceRevision: 1, sourceVersions: [], cloudAi: true, sync: false, share: false, policyIds: textOpening.policyIds,
+      textInputSha256 };
+    const registerText = (command) => newProof(command, true).then((proof) => send(command, { proof }));
+    assert.deepEqual(await registerText({ ...textRegistration, textInputSha256: sha256('another question') }),
+      { status: 403, error: 'authority_denied' });
+    assert.deepEqual(await registerText({ ...textRegistration, pttAudio }), { status: 403, error: 'authority_denied' });
+    assert.equal((await registerText(textRegistration)).result?.scopeDigest, textOpening.scopeDigest);
+    const textLease = { operation: 'acquire_lease', workspaceId, scopeId: textRunId, runId: textRunId, goalId: textRunId,
+      requestKey: textRunId, workflow: 'text_goal', deadlineMs: textOpening.deadlineMs };
+    assert.deepEqual(await registerText({ ...textLease, workflow: 'ptt_goal' }), { status: 403, error: 'authority_denied' });
+    assert.equal((await registerText(textLease)).result?.deadlineMs, textOpening.deadlineMs);
+    const textSnapshot = { operation: 'snapshot', workspaceId, scopeId: textRunId, runId: textRunId };
+    const current = (await send(textSnapshot, { proof: await newProof(textSnapshot) })).result;
+    assert.equal(current.cloudAi, true);
+    assert.equal(current.scopeDigest, textOpening.scopeDigest);
   } finally {
     await service?.close();
     await deleteApp(app);

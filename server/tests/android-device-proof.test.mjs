@@ -207,3 +207,129 @@ test('Android voice authority binds a current device, policy, original audio and
   now = 1_000 + 86_400_000;
   assert.equal((await authority.execute(actor, read)).deleted, true);
 });
+
+test('Android text authority binds a current device, text policies, input digest and exact deadline without audio', async () => {
+  const store = memoryStore();
+  const { ownerId, workspaceId, sessionId: requesterSessionId } = scope;
+  const actor = { ownerId, workspaceId, requesterSessionId, requesterId: 'text-principal', generation: 1,
+    role, explicitRequest: true };
+  const paths = workspacePaths(ownerId, workspaceId);
+  const devicePath = paths('androidDeviceSessions', requesterSessionId);
+  const device = { requesterId: actor.requesterId, generation: 1, revoked: false };
+  store.records.set(devicePath, device);
+  const android = { attempts: 1, cloudAttempts: 1, countTokens: true, androidQuestion: true };
+  const voicePolicies = ['ptt_asr', 'plan', 'explain'].map((task, index) => ({ ...android, id: 'android-' + task, task,
+    digest: String(index + 1).repeat(64), workflow: 'ptt_goal' }));
+  const textPolicies = ['plan', 'explain'].map((task, index) => ({ ...android, id: 'android-text-' + task, task,
+    digest: String(index + 6).repeat(64), workflow: 'text_goal' }));
+  const plain = { id: 'plain-plan', task: 'plan', digest: '9'.repeat(64), workflow: 'text_goal', attempts: 1, cloudAttempts: 1 };
+  for (const invalid of [{ ...textPolicies[0], task: 'ptt_asr' }, { ...textPolicies[0], attempts: 2 },
+    { ...textPolicies[0], workflow: 'prepare' }]) {
+    assert.throws(() => createAuthority({ store: memoryStore(), policies: [invalid] }), { code: 'policy_denied' });
+  }
+  let now = 1_000;
+  const authority = createAuthority({ store, policies: [...voicePolicies, ...textPolicies, plain], clock: () => now });
+  const runId = 'text-run';
+  const textInputSha256 = createHash('sha256').update('Where did I save the synthetic beach note?').digest('hex');
+  const opening = { operation: 'question_scope_ready', workspaceId, scopeId: runId, runId,
+    scopeDigest: 'd'.repeat(64), deadlineMs: 46_000, textInputSha256, policyIds: textPolicies.map(({ id }) => id) };
+  const approve = (binding) => binding.requesterSessionId === requesterSessionId && binding.workflow === 'text_goal'
+    && binding.textInputSha256 === textInputSha256 && binding.pttAudioSha256 === undefined && binding.policyDigests.length === 2;
+
+  // Text and voice keep separate policy sets, and a text opening carries no original audio.
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, { ...opening,
+    policyIds: [textPolicies[0].id, voicePolicies[2].id] }, approve), { code: 'policy_denied' });
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, { ...opening,
+    policyIds: voicePolicies.map(({ id }) => id) }, approve), { code: 'invalid_request' });
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, { ...opening, pttAudioSha256: 'a'.repeat(64) }, approve),
+    { code: 'invalid_request' });
+  const { textInputSha256: _text, ...voiceShaped } = opening;
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, { ...voiceShaped, pttAudioSha256: textInputSha256,
+    policyIds: [...textPolicies.map(({ id }) => id), voicePolicies[0].id] }, () => true), { code: 'policy_denied' });
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, opening, () => false), { code: 'authority_denied' });
+  assert.deepEqual(await authority.approveAndroidQuestionScope(actor, opening, approve),
+    { verified: true, runId, scopeDigest: opening.scopeDigest });
+  await assert.rejects(authority.approveAndroidQuestionScope(actor, { ...opening, textInputSha256: 'b'.repeat(64) }, approve),
+    { code: 'authority_denied' });
+
+  const registration = { operation: 'register_scope', workspaceId, scopeId: runId, scopeDigest: opening.scopeDigest,
+    sourceRevision: 1, sourceVersions: [], cloudAi: true, sync: false, share: false, policyIds: opening.policyIds, textInputSha256 };
+  const pttAudio = { acquisitionEndMs: 5_000, acquisitionStartMs: 1_000,
+    audioSegments: [{ endMs: 5_000, id: 'voice', mimeType: 'audio/wav', serializedBytes: 8_000,
+      sha256: 'a'.repeat(64), startMs: 1_000 }], clockDomain: 'demo', contextRef: 'audio-context', frames: [] };
+  const { textInputSha256: _omitted, ...withoutInput } = registration;
+  for (const rejected of [withoutInput, { ...registration, textInputSha256: 'b'.repeat(64) },
+    { ...registration, pttAudio }, { ...registration, policyIds: [textPolicies[0].id] }]) {
+    await assert.rejects(authority.execute(actor, rejected), { code: 'authority_denied' });
+  }
+  // Another requester cannot attach a typed input digest to an ordinary scope.
+  const ordinary = { ownerId, requesterId: 'web-principal', explicitRequest: true };
+  const plainScope = { ...registration, scopeId: 'plain-scope', policyIds: [plain.id] };
+  await assert.rejects(authority.execute(ordinary, plainScope), { code: 'authority_denied' });
+  const { textInputSha256: _plain, ...plainWithoutInput } = plainScope;
+  assert.equal((await authority.execute(ordinary, plainWithoutInput)).cloudAi, true);
+  assert.equal((await authority.execute(actor, registration)).leaseGeneration, 0);
+  assert.equal(store.records.get(paths('scopes', runId)).textInputSha256, textInputSha256);
+
+  const lease = { operation: 'acquire_lease', workspaceId, scopeId: runId, runId, goalId: runId,
+    requestKey: runId, workflow: 'text_goal', deadlineMs: opening.deadlineMs };
+  await assert.rejects(authority.execute(actor, { ...lease, workflow: 'ptt_goal' }), { code: 'authority_denied' });
+  await assert.rejects(authority.execute(actor, { ...lease, deadlineMs: opening.deadlineMs + 1 }), { code: 'authority_denied' });
+  const currentLease = await authority.execute(actor, lease);
+  assert.equal(currentLease.deadlineMs, opening.deadlineMs);
+  const snapshot = { operation: 'snapshot', workspaceId, scopeId: runId, runId };
+  const current = await authority.execute(actor, snapshot);
+  assert.equal(current.cloudAi, true);
+  assert.equal(current.leaseGeneration, currentLease.generation);
+  await assert.rejects(authority.execute(actor, { operation: 'register_ptt_query', workspaceId, scopeId: runId, runId,
+    leaseGeneration: currentLease.generation, serverSequence: current.serverSequence, priorQueryDigest: null,
+    queryDigest: '5'.repeat(64) }), { code: 'stale_lease' });
+
+  const read = { ...snapshot, operation: 'completed_question_snapshot', scopeDigest: opening.scopeDigest };
+  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+  for (const [stepIndex, policy] of textPolicies.entries()) {
+    const effectId = `text-measure-${stepIndex}`;
+    const binding = { workspaceId, scopeId: runId, runId, requestKey: runId, requesterId: actor.requesterId,
+      effectId, stepIndex, leaseGeneration: currentLease.generation, epoch: current.epoch,
+      sourceRevision: current.sourceRevision, serverSequence: current.serverSequence, deadlineMs: opening.deadlineMs,
+      scopeDigest: opening.scopeDigest, policyDigest: policy.digest, payloadSha256: String(stepIndex).repeat(64) };
+    const claim = { operation: 'claim_measurement', workspaceId, scopeId: runId, runId, idempotencyKey: 'measure-' + stepIndex,
+      binding, policyId: policy.id, effectSha256: 'b'.repeat(64), sourceVersions: [] };
+    await assert.rejects(authority.execute(actor, { ...claim, mediaSha256: 'a'.repeat(64) }), { code: 'invalid_request' });
+    const voicePolicy = voicePolicies[stepIndex + 1];
+    await assert.rejects(authority.execute(actor, { ...claim, policyId: voicePolicy.id,
+      binding: { ...binding, policyDigest: voicePolicy.digest } }), { code: 'policy_denied' });
+    assert.equal((await authority.execute(actor, claim)).dispatch, true);
+    const outcome = { operation: 'question_verify_measurement', workspaceId, scopeId: runId, runId,
+      scopeDigest: opening.scopeDigest, effectId, effectSha256: claim.effectSha256, receiptSha256: 'e'.repeat(64) };
+    const observed = (kind, extra = {}) => (input) => ({ evidenceId: `text-${kind}-${stepIndex}`,
+      bindingSha256: input.bindingSha256, kind: input.kind, observedAtMs: now, ...extra });
+    assert.equal((await authority.verifyAndroidQuestionOutcome(actor, outcome, observed('measure'))).verified, true);
+
+    const reservationId = `text-reservation-${stepIndex}`;
+    const permit = await authority.execute(actor, { operation: 'reserve', workspaceId, scopeId: runId, runId,
+      idempotencyKey: 'reserve-' + stepIndex, coreReservationId: reservationId, binding: { ...binding, effectId: reservationId },
+      policyId: policy.id, attempts: 1, cloudAttempts: 1, permitExpiresAtMs: 20_000, sourceVersions: [] });
+    const invocation = { workspaceId, scopeId: runId, runId, effectId: `text-invoke-${stepIndex}`,
+      effectSha256: String(stepIndex + 3).repeat(64), reservationId, receiptId: permit.receiptId };
+    assert.equal((await authority.execute(actor, { ...invocation, operation: 'claim_dispatch',
+      idempotencyKey: 'invoke-' + stepIndex, payloadSha256: binding.payloadSha256, policyDigest: policy.digest })).dispatch, true);
+    const invoked = { ...outcome, operation: 'question_verify_invocation', effectId: invocation.effectId,
+      effectSha256: invocation.effectSha256 };
+    assert.equal((await authority.verifyAndroidQuestionOutcome(actor, invoked, observed('invoke', { observedCloud: 1 }))).verified,
+      true);
+  }
+  const run = store.records.get(paths('runs', runId));
+  assert.equal(run.workflow, 'text_goal');
+  assert.equal(run.complete, true);
+  assert.equal(run.cloudCharged, 2);
+  const restored = await authority.execute(actor, read);
+  assert.equal(restored.cloudAi, true);
+  assert.equal(restored.leaseGeneration, currentLease.generation);
+  store.records.set(devicePath, { ...device, revoked: true });
+  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+  store.records.set(devicePath, device);
+  now = opening.deadlineMs;
+  await assert.rejects(authority.execute(actor, snapshot), { code: 'expired' });
+  assert.equal((await authority.execute(actor, read)).cloudAi, true);
+});

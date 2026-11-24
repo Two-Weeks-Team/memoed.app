@@ -5,6 +5,8 @@ export const androidQuestionOperations = new Set([
 
 const baseFields = ['operation', 'workspaceId', 'scopeId', 'runId', 'scopeDigest'];
 const scopeFields = [...baseFields, 'deadlineMs', 'pttAudioSha256', 'policyIds'];
+// A typed question binds the digest of its text input instead of an original recording.
+const textScopeFields = [...baseFields, 'deadlineMs', 'textInputSha256', 'policyIds'];
 const outcomeFields = [...baseFields, 'effectId', 'effectSha256', 'receiptSha256'];
 
 function denied(code) {
@@ -15,7 +17,7 @@ export function createAndroidQuestionVerification({ authority, verification }) {
   return async (actor, command) => {
     if (actor.role !== 'android_requester' || actor.workspaceId !== command.workspaceId) throw denied('authority_denied');
     const opening = command.operation === 'question_scope_ready';
-    const fields = opening ? scopeFields : outcomeFields;
+    const fields = !opening ? outcomeFields : Object.hasOwn(command, 'textInputSha256') ? textScopeFields : scopeFields;
     if (Object.keys(command).length !== fields.length || !fields.every((field) => Object.hasOwn(command, field))) {
       throw denied('invalid_request');
     }

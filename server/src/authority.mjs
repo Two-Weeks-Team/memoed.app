@@ -153,11 +153,15 @@ async function recordSource(tx, key, input) {
 }
 
 async function registerScope(tx, key, actor, command, workspace, now, policies) {
-  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio } = command;
+  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio, textInputSha256 } = command;
   requireAuthority(validId(scopeId) && digest(scopeDigest) && counter(sourceRevision) && sourceRevision > 0);
   requireAuthority([cloudAi, sync, share].every((value) => typeof value === 'boolean'));
   requireAuthority(Array.isArray(policyIds) && policyIds.length <= 8 && policyIds.every((id) => policies.has(id)));
   if (pttAudio !== undefined) requireAuthority(validPttAudioManifest(pttAudio));
+  // Only an approved Android text question carries its input digest into the scope.
+  if (textInputSha256 !== undefined) {
+    requireAuthority(actor.role === 'android_requester' && pttAudio === undefined && digest(textInputSha256), 'authority_denied');
+  }
   const question = await tx.get(key('windowsQuestionScopes', scopeId));
   const questionLane = question || policyIds.some((id) => policies.get(id).windowsQuestion === true);
   const registration = {
@@ -165,6 +169,7 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
     ...(pttAudio === undefined ? {} : { pttAudio: {
       mediaSha256: hash(pttAudio), audioMs: pttAudio.audioSegments[0].endMs - pttAudio.audioSegments[0].startMs,
     } }),
+    ...(textInputSha256 === undefined ? {} : { textInputSha256 }),
     scopeId, ownerId: actor.ownerId, requesterId: actor.requesterId, scopeDigest, sourceRevision,
     sourceVersions: sourceVersions(command.sourceVersions), cloudAi, sync, share,
     policyIds: [...new Set(policyIds)].sort(),
@@ -318,6 +323,7 @@ async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
   requireAuthority([goalId, runId, requestKey].every((value) => validId(value)) && counter(deadlineMs));
   const steps = stepsFor(command);
   if (workflow === 'ptt_goal') requireAuthority(scope.pttAudio, 'authority_denied');
+  if (scope.textInputSha256 !== undefined) requireAuthority(workflow === 'text_goal', 'authority_denied');
   const goal = await tx.get(key('goals', goalId));
   const activeRun = goal ? await tx.get(key('runs', goal.runId)) : null;
   const priorRun = await tx.get(key('runs', runId));
@@ -728,17 +734,24 @@ async function requireAndroidDevice(tx, key, actor) {
     'authority_denied');
 }
 
+// A voice question binds its original recording and three ptt_goal policies. A text question binds
+// the digest of its typed input and the two text_goal policies; it never carries original audio.
 function androidQuestionBinding(actor, command, catalog) {
-  const { runId, scopeId, scopeDigest, pttAudioSha256, deadlineMs, policyIds } = command;
-  requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest) && digest(pttAudioSha256)
-    && counter(deadlineMs) && Array.isArray(policyIds) && policyIds.length === 3 && policyIds.every((id) => validId(id)));
+  const { runId, scopeId, scopeDigest, pttAudioSha256, textInputSha256, deadlineMs, policyIds } = command;
+  const text = textInputSha256 !== undefined;
+  const workflow = text ? 'text_goal' : 'ptt_goal';
+  const tasks = text ? 2 : 3;
+  requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest)
+    && (text ? pttAudioSha256 === undefined && digest(textInputSha256) : digest(pttAudioSha256))
+    && counter(deadlineMs) && Array.isArray(policyIds) && policyIds.length === tasks && policyIds.every((id) => validId(id)));
   const orderedIds = [...policyIds].sort();
   const policies = orderedIds.map((id) => catalog.get(id));
-  requireAuthority(policies.every((policy) => policy?.androidQuestion === true)
-    && new Set(policies.map((policy) => policy.task)).size === 3
-    && new Set(policies.map((policy) => policy.digest)).size === 3, 'policy_denied');
+  requireAuthority(policies.every((policy) => policy?.androidQuestion === true && policy.workflow === workflow)
+    && new Set(policies.map((policy) => policy.task)).size === tasks
+    && new Set(policies.map((policy) => policy.digest)).size === tasks, 'policy_denied');
   return { ownerId: actor.ownerId, workspaceId: actor.workspaceId, requesterId: actor.requesterId,
-    requesterSessionId: actor.requesterSessionId, generation: actor.generation, runId, scopeDigest, pttAudioSha256,
+    requesterSessionId: actor.requesterSessionId, generation: actor.generation, runId, scopeDigest,
+    ...(text ? { workflow, textInputSha256 } : { pttAudioSha256 }),
     deadlineMs, policyIds: orderedIds, policyDigests: policies.map((policy) => policy.digest) };
 }
 
@@ -758,15 +771,20 @@ async function requireAndroidQuestion(tx, key, actor, command, catalog, clock) {
       return policy?.androidQuestion === true && policy.digest === grant.policyDigests[index];
     }), 'policy_denied');
   }
+  const text = grant.textInputSha256 !== undefined;
   if (command.operation === 'register_scope') {
+    const input = text
+      ? command.pttAudio === undefined && command.textInputSha256 === grant.textInputSha256
+      : command.textInputSha256 === undefined && validPttAudioManifest(command.pttAudio)
+        && hash(command.pttAudio) === grant.pttAudioSha256;
     requireAuthority(actor.explicitRequest && command.scopeDigest === grant.scopeDigest && command.cloudAi === true
       && command.sync === false && command.share === false && command.sourceRevision === 1
       && Array.isArray(command.sourceVersions) && command.sourceVersions.length === 0
       && Array.isArray(command.policyIds) && canonical([...command.policyIds].sort()) === canonical(grant.policyIds)
-      && validPttAudioManifest(command.pttAudio) && hash(command.pttAudio) === grant.pttAudioSha256, 'authority_denied');
+      && input, 'authority_denied');
   } else if (command.operation === 'acquire_lease') {
     requireAuthority(command.runId === scopeId && command.goalId === scopeId && command.requestKey === scopeId
-      && command.workflow === 'ptt_goal' && command.deadlineMs === grant.deadlineMs, 'authority_denied');
+      && command.workflow === (text ? 'text_goal' : 'ptt_goal') && command.deadlineMs === grant.deadlineMs, 'authority_denied');
   }
   return grant;
 }
@@ -1107,7 +1125,8 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     if (policy.windowsQuestion === true) requireAuthority(workflow === 'text_goal' && ['plan', 'explain'].includes(task)
       && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && policy.relay?.requestedMode === 'only_in_cloud'
       && policy.relay?.transportId === 'chrome-document-companion-v1', 'policy_denied');
-    if (policy.androidQuestion === true) requireAuthority(workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task)
+    if (policy.androidQuestion === true) requireAuthority(((workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task))
+      || (workflow === 'text_goal' && ['plan', 'explain'].includes(task)))
       && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
     return [id, structuredClone(policy)];
   }));
@@ -1144,7 +1163,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
             if (completed) requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
               && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
-            if (completed) requireAuthority(run?.workflow === 'ptt_goal' && run.complete === true, 'authority_denied');
+            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow) && run.complete === true, 'authority_denied');
             const records = await scopeSources(tx, key, scope);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
               records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions) || run?.pttQuery?.retired === true);
