@@ -188,6 +188,7 @@ internal class CaptureTabView(
     private var questionPlayer: MediaPlayer? = null
     private var questionDataSource: MemoryWavDataSource? = null
     private var playingQuestionId: String? = null
+    private var questionAudioEpoch = 0L
 
     val isInSearchMode: Boolean
         get() = searchFocused || queryInput.text.toString().isNotBlank() || submittedQuery != null
@@ -1050,8 +1051,13 @@ internal class CaptureTabView(
 
     private fun playQuestionAudio(q: Questions.Result) {
         stopQuestionAudio()
+        val epoch = questionAudioEpoch
         loadQuestionAudio(q) { bytes ->
-            if (bytes == null || bytes.size <= 44) return@loadQuestionAudio
+            if (epoch != questionAudioEpoch || !isShown || savedQuestion?.id != q.id ||
+                bytes == null || bytes.size <= 44) {
+                bytes?.fill(0)
+                return@loadQuestionAudio
+            }
             val ds = MemoryWavDataSource(bytes)
             val player = MediaPlayer()
             questionDataSource = ds
@@ -1060,13 +1066,17 @@ internal class CaptureTabView(
             renderSavedQuestion()
             try {
                 player.setDataSource(ds)
-                player.setOnCompletionListener {
-                    stopQuestionAudio()
-                    renderSavedQuestion()
+                player.setOnCompletionListener { completed ->
+                    if (questionPlayer === completed) {
+                        stopQuestionAudio()
+                        renderSavedQuestion()
+                    }
                 }
-                player.setOnErrorListener { _, _, _ ->
-                    stopQuestionAudio()
-                    renderSavedQuestion()
+                player.setOnErrorListener { failed, _, _ ->
+                    if (questionPlayer === failed) {
+                        stopQuestionAudio()
+                        renderSavedQuestion()
+                    }
                     true
                 }
                 player.prepare()
@@ -1079,6 +1089,7 @@ internal class CaptureTabView(
     }
 
     fun stopQuestionAudio() {
+        questionAudioEpoch++
         playingQuestionId = null
         val p = questionPlayer
         questionPlayer = null
