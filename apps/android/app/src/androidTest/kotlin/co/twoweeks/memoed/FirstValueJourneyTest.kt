@@ -15,6 +15,7 @@ import android.widget.EditText
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.StoreException
+import com.google.mlkit.genai.common.GenAiException
 import dev.memoed.core.MemoedFirebaseSdkPort
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanInput
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanResult
@@ -2508,6 +2509,96 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
     fun testTypedDevicePlanNullObjectFails() = typedDevicePlan(null, 0, 1, "failed")
 
     fun testTypedDevicePlanOverLimitSkipsInvocation() = typedDevicePlan(null, null, 0, "failed", overLimit = true)
+
+    /**
+     * AICore refuses the on-device count while the app is in the background ([ErrorCode 30], as observed on Fold8). The
+     * question is saved for later analysis with nothing reserved or dispatched, restores that way, and the same
+     * question asked again in the foreground is answered from the original it reads.
+     */
+    fun testTypedDevicePlanRefusedInTheBackgroundIsDeferredAndCanBeAskedAgain() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            val question = "합성 배경 질문 기록이 있나요?"
+            val originalId = UUID.randomUUID()
+            var foreground = false
+            var refusals = 0
+            var counts = 0
+            var invokes = 0
+            var cloudRoutes = 0
+            val synthetic = object : MemoedFirebaseSdkPort.TypedPlanDevice {
+                override suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int = foregroundOnly {
+                    authorize()
+                    if (!foreground) {
+                        refusals++
+                        throw GenAiException("[ErrorCode 30] Background usage is blocked. Please use the API when " +
+                            "your app is in the foreground instead.", null, GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+                    }
+                    counts++
+                    120
+                }
+
+                override suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult {
+                    authorize()
+                    invokes++
+                    return TypedPlanResult(1, 0, JSONObject("""{"type":"plan","steps":[{"tool":"read_saved_source",""" +
+                        """"sources":[{"originalId":"$originalId","revision":1}]}]}"""))
+                }
+            }
+            val port = MemoedFirebaseSdkPort.localTypedPlanPort(synthetic, localGuard = { true })
+            app.host = Questions.Host(online = { true }, localText = {
+                Questions.TextDevice("synthetic-nano", typedPlan = true) { effect, authorize ->
+                    if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
+                    else port.invoke(effect, authorizeDispatch = authorize)
+                }
+            }) {
+                cloudRoutes++
+                error("UNEXPECTED_CLOUD_AUTHORITY")
+            }
+            val deferred = try {
+                assertEquals(originalId.toString(), app.useStore { saveNote(question, id = originalId) })
+                val deferred = app.askText(question, "ko")
+                assertEquals("deferred", deferred.status)
+                assertNull(deferred.artifact)
+                assertTrue(deferred.localOriginals.isEmpty())
+                assertEquals(1, refusals)
+                assertEquals(0, counts)
+                assertEquals(0, invokes)
+                val restored = checkNotNull(app.useStore { questions.restore() })
+                assertEquals(deferred.id, restored.id)
+                assertEquals("deferred", restored.status)
+                assertNull(restored.artifact)
+
+                foreground = true
+                val answered = app.askText(question, "ko")
+                assertEquals("completed", answered.status)
+                assertTrue(answered.id != deferred.id)
+                reopenGroundedCitation(app, answered, originalId, question)
+                assertEquals(1, refusals)
+                assertEquals(1, counts)
+                assertEquals(1, invokes)
+                assertEquals(0, cloudRoutes)
+                deferred
+            } finally {
+                app.useStore { close() }
+            }
+            // The refused run saved nothing measured, reserved or dispatched. Read once the app closed its Store.
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val state = JSONObject(checkNotNull(store.questionJournal(deferred.id, deferred.generation).load()))
+                    .getJSONObject("state")
+                assertEquals("deferred", state.getString("status"))
+                assertEquals("sdk_input_measurement_unavailable", state.getString("reason"))
+                val ledger = state.getJSONObject("ledger")
+                assertEquals(0, ledger.getInt("logicalCalls"))
+                assertEquals(0, ledger.getInt("reserved"))
+                assertEquals(0, ledger.getInt("unknown"))
+                assertEquals(0, state.getJSONArray("inputMeasurements").length())
+                assertEquals(0, state.getJSONArray("traces").length())
+            }
+            Log.i("MemoedTypedPlan", "background=deferred reason=sdk_input_measurement_unavailable invoke=0 " +
+                "foreground=completed answer=grounded_evidence invoke=1 cloud=0")
+        }
+    }
 
     fun testOptInOfflineRealTypedDevicePlan() = runBlocking {
         if (!(instrumentation as NavigationTestRunner).fold8TypedPlanReal) return@runBlocking
