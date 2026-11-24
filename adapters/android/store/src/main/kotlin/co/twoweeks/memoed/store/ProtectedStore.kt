@@ -1684,6 +1684,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         readObject("question_audio_draft", runId)?.let { PendingQuestionAudio(it.getLong("createdAtMs"), it.getLong("durationMs")) }
     }
 
+    fun questionCloudConsentRevision(runId: String, generation: Long): Long? = transaction {
+        opaque(runId)
+        checkGeneration(generation)
+        val row = stored("question_cloud_consent", runId) ?: return@transaction null
+        requireStore(row.getLong("generation") == generation && row.getString("sourceId") == runId, "FOREIGN_JOURNAL")
+        JSONObject(unseal(row).decodeToString()).getLong("revision")
+    }
+
     private fun saveQuestionAudio(runId: String, audio: ByteArray) {
         requireStore(audio.size in 46..960_044, "INVALID_QUESTION_AUDIO")
         for (offset in audio.indices step CaptureChunkBytes) {
@@ -2185,6 +2193,10 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 val audio = checkNotNull(initialAudio)
                 requireStore(draft.getInt("bytes") == audio.size && draft.getString("sha256") == hash(audio), "INVALID_QUESTION_AUDIO")
                 db.delete("records", "kind='question_audio_draft' AND id=?", arrayOf(runId))
+            }
+            if (question && expected == 0L && questionConsentRevision != null) {
+                requireCurrentQuestionConsent()
+                put("question_cloud_consent", runId, runId, 1L, canonical(obj("revision" to questionConsentRevision)).encodeToByteArray())
             }
             write("journal",runId,revision,result)
             if (question && expected == 0L && draft == null) put("question_pointer", ownerId, ownerId, 1,

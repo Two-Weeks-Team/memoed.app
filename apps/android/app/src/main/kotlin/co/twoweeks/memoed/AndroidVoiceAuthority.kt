@@ -1,5 +1,6 @@
 package co.twoweeks.memoed
 
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,9 +25,14 @@ internal class AndroidVoiceAuthority(
     private val consent: suspend () -> Unit,
     private val tokens: suspend () -> Credentials,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
     private val send: suspend (path: String, body: String, credentials: Credentials, proof: String?) -> String,
 ) {
     data class Credentials(val idToken: String, val appCheck: String)
+
+    private data class ServerClockBound(val latestAtReceiptMs: Long, val receivedElapsedMs: Long)
+
+    @Volatile private var serverClock: ServerClockBound? = null
 
     private val keyId = sha(JSONObject.quote(encode(publicKey.encoded)))
 
@@ -47,14 +53,19 @@ internal class AndroidVoiceAuthority(
         requireCurrent(operation)
         val request = JSONObject().put("operation", "issue_device_challenge")
             .put("workspaceId", workspace).put("sessionId", session).put("role", ROLE)
+        val startedElapsed = elapsedClock()
         val challenge = JSONObject(send(CONTROL_PATH, request.toString(), credentials, null)).getJSONObject("result")
+        val receivedElapsed = elapsedClock()
         val issued = challenge.getLong("issuedAtMs")
         val expires = challenge.getLong("expiresAtMs")
         val generation = challenge.getLong("generation")
         val nonce = challenge.getString("nonce")
         val now = clock()
-        check(issued in (now - 30_000)..now && expires in (now + 1)..(issued + 30_000) &&
+        check(observedServerTimeIsFresh(issued, now) && expires in (issued + 1)..(issued + 30_000) &&
             generation > 0 && nonce.matches(Regex("[A-Za-z0-9_-]{43}")) && challenge.getString("keyId") == keyId)
+        // Charging the full challenge round trip gives an upper bound on server time after receipt.
+        serverClock = ServerClockBound(issued + (receivedElapsed - startedElapsed).coerceAtLeast(0L), receivedElapsed)
+        check(beforeExpiry(expires))
 
         val signed = JSONArray().put("memoed-pair-proof@1")
         val proof = JSONObject()
@@ -73,8 +84,15 @@ internal class AndroidVoiceAuthority(
         }
         proof.put("signature", encode(signature))
         requireCurrent(operation)
-        check(clock() in issued until expires)
+        check(beforeExpiry(expires))
         return send(path, body, credentials, encode(proof.toString().encodeToByteArray()))
+    }
+
+    fun beforeExpiry(expiresAtMs: Long): Boolean {
+        val latestServer = serverClock?.let { sample ->
+            sample.latestAtReceiptMs + (elapsedClock() - sample.receivedElapsedMs).coerceAtLeast(0L)
+        } ?: 0L
+        return maxOf(clock(), latestServer) < expiresAtMs
     }
 
     private suspend fun requireCurrent(operation: String) {
@@ -111,10 +129,14 @@ internal class AndroidVoiceAuthority(
         const val CONTROL_PATH = "/v0/authority"
         const val VERIFICATION_PATH = "/v0/android-question-verification"
         private const val ROLE = "android_requester"
+        private const val MAX_SERVER_AHEAD_MS = 5_000L
         private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready")
-        private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "register_ptt_query",
+        private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "completed_question_snapshot", "register_ptt_query",
             "claim_measurement", "reserve", "claim_dispatch", "release")
         private val VERIFY_OPERATIONS = setOf("question_scope_ready", "question_verify_measurement", "question_verify_invocation")
+
+        fun observedServerTimeIsFresh(observedAtMs: Long, now: Long): Boolean =
+            observedAtMs in (now - 30_000)..(now + MAX_SERVER_AHEAD_MS)
 
         fun isHttpsOrigin(origin: URI): Boolean =
             origin.scheme == "https" && origin.host != null && origin.rawUserInfo == null &&

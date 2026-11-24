@@ -1270,7 +1270,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(keyId, signed.getString("keyId"))
                 assertEquals("android_requester", signed.getString("role"))
                 val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "android_requester",
-                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body), now - 1, now + 2_000,
+                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body),
+                    challengeFields.getLong("issuedAtMs"), challengeFields.getLong("expiresAtMs"),
                     JSONObject(body).getString("operation") == "register_scope"))
                 val signature = decoder.decode(signed.getString("signature"))
                 assertEquals(64, signature.size)
@@ -1302,6 +1303,14 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
         assertEquals(5, requests)
         assertEquals(3, tokenLoads)
+
+        registered = true
+        challengeFields.put("issuedAtMs", now + 1_000).put("expiresAtMs", now + 2_000)
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        assertFalse(connection.beforeExpiry(now + 500))
+        challengeFields.put("issuedAtMs", now + 5_001).put("expiresAtMs", now + 10_000)
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(8, requests)
     }
 
     fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
@@ -1602,7 +1611,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val audio = recordingWavHeader(pcm.size) + pcm
                 val calls = mutableListOf<String>()
                 val transcript = "Find my saved beach references."
-                app.configureVoiceQuestions(AndroidVoiceProvisioning.connection(context, { true }) { binding ->
+                val configured = AndroidVoiceProvisioning.connection(context, { true }) { binding ->
                     check(binding.requesterId == enrollment.getString("requesterId"))
                     AndroidVoiceProvisioning.Session({ credentials }) { raw, resolveMedia, authorize ->
                         authorize()
@@ -1646,7 +1655,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }
                         event.toString()
                     }
-                })
+                }
+                app.configureVoiceQuestions(configured)
                 try {
                     val local = app.submitRecordedVoice(audio, "en")
                     assertEquals("deferred", local.status)
@@ -1660,6 +1670,26 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val artifact = JSONObject(checkNotNull(result.artifact))
                     assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
                     assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
+                    app.useStore { close() }
+                    val reopened = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                    reopened.configureVoiceQuestions(configured)
+                    try {
+                        val restored = checkNotNull(reopened.useStore { questions.restore() })
+                        assertEquals("Completed question must restore using its read-only authority", "completed", restored.status)
+                        assertEquals(result.id, restored.id)
+                        assertEquals(artifact.toString(), restored.artifact)
+                        assertTrue(audio.contentEquals(reopened.useStore { questions.openVoiceAudio(restored) }))
+                        assertEquals(6, calls.size)
+                        reopened.useStore {
+                            setPurposeConsent("cloudAi", false)
+                            assertNull(questions.restore()?.artifact)
+                            setPurposeConsent("cloudAi", true)
+                            assertNull(questions.restore()?.artifact)
+                        }
+                        assertEquals(6, calls.size)
+                    } finally {
+                        reopened.useStore { close() }
+                    }
                 } finally {
                     app.useStore { close() }
                 }

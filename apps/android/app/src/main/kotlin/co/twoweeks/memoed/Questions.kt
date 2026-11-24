@@ -27,6 +27,7 @@ internal class Questions(
     private val localText: suspend () -> TextDevice? = { null },
     private val lookupForRestore: (String, Long, List<String>) -> List<AppServices.Evidence> = { _, _, _ -> emptyList() },
     private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
+    private val completedSnapshot: suspend (RestoreRequest) -> String? = { null },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
     data class RouteRequest(
@@ -37,6 +38,13 @@ internal class Questions(
         val requireCurrentConsent: suspend () -> Unit,
     )
 
+    data class RestoreRequest(
+        val runId: String,
+        val ownerId: String,
+        val scopeDigest: String,
+        val requireCurrentConsent: suspend () -> Unit,
+    )
+
     // The server binds the original run deadline. The SDK effect can expire earlier with the lease.
     data class CloudAdmission(val effect: String, val runDeadlineMs: Long)
 
@@ -44,6 +52,7 @@ internal class Questions(
         val online: () -> Boolean = { false },
         val localText: suspend () -> TextDevice? = { null },
         val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
+        val completedSnapshot: suspend (RestoreRequest) -> String? = { null },
         val routeFor: suspend (RouteRequest) -> Route? = { null },
     )
 
@@ -216,15 +225,42 @@ internal class Questions(
                 durationMs = pending.durationMs, generation = generation)
         }
         val journal = store.questionJournal(id, generation)
-        val spec = JSONObject(checkNotNull(journal.load())).getJSONObject("state").getJSONObject("spec")
+        val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+        val spec = state.getJSONObject("spec")
         val scope = spec.getJSONObject("scope")
-        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, ""),
-            journal.adapter(), this)
-        runtime.restore(id)
+        val voiceCache = spec.getString("kind") == "ptt_goal" && scope.getBoolean("cloudAi") &&
+            (state.optString("status") in setOf("completed", "partial") ||
+                state.optString("reason") == "artifact_authority_changed")
+        val consentRevision = if (voiceCache) store.questionCloudConsentRevision(id, generation) else null
+        suspend fun readCompletedSnapshot(): String? {
+            val revision = consentRevision ?: return null
+            if (!cloudAllowed(generation, revision)) return null
+            val request = RestoreRequest(id, spec.getString("ownerId"), scope.getString("digest")) {
+                currentCoroutineContext().ensureActive()
+                check(cloudAllowed(generation, revision)) { "QUESTION_SCOPE_DENIED" }
+            }
+            return available {
+                completedSnapshot(request).also { request.requireCurrentConsent() }
+            }
+        }
+        suspend fun restoreView(allowCloud: Boolean): String {
+            val readOnlyAuthority = if (allowCloud) ::readCompletedSnapshot else null
+            val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, "",
+                restoreAuthority = readOnlyAuthority), journal.adapter(consentRevision = consentRevision.takeIf { allowCloud }),
+                this)
+            runtime.restore(id)
+            return checkNotNull(runtime.view())
+        }
+        val view = try {
+            restoreView(allowCloud = consentRevision != null)
+        } catch (failure: StoreException) {
+            if (failure.code != "QUESTION_SCOPE_DENIED") throw failure
+            restoreView(allowCloud = false)
+        }
         val inputText = spec.optString("inputText").takeIf(String::isNotBlank)
         val createdAtMs = spec.optLong("nowMs", 0L)
         val durationMs = spec.optJSONObject("media")?.optLong("acquisitionEndMs")?.takeIf { it > 0L }
-        val result = result(spec.getString("kind"), checkNotNull(runtime.view()))
+        val result = result(spec.getString("kind"), view)
         val versions = scope.getJSONArray("sourceVersions")
         val pinned = (0 until versions.length()).map { versions.getJSONObject(it) }
             .associateBy { it.getString("sourceId") }
@@ -317,7 +353,8 @@ internal class Questions(
 
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
         revision: Long, route: Route?, audio: ByteArray?, hash: String,
-        scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
+        scoped: List<ScopedOriginal> = emptyList(),
+        restoreAuthority: (suspend () -> String?)? = null): MemoedPorts = object : MemoedPorts {
         private val versions = scope.getJSONArray("sourceVersions")
         private val serverSequence = AtomicLong(scope.getLong("serverSequence"))
         private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
@@ -338,6 +375,7 @@ internal class Questions(
         }
 
         override suspend fun authority(): String {
+            restoreAuthority?.invoke()?.let { return it }
             cloudSnapshot()?.let { return it.toString() }
             return localScope(scope.getString("digest"), scope.getLong("epoch")).apply {
                 remove("digest")

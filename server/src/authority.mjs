@@ -750,7 +750,9 @@ async function requireAndroidQuestion(tx, key, actor, command, catalog, clock) {
   requireAuthority(grant?.requesterId === actor.requesterId && grant.requesterSessionId === actor.requesterSessionId
     && grant.generation === actor.generation, 'authority_denied');
   if (command.operation !== 'release') {
-    requireAuthority(readTime(clock) < grant.deadlineMs, 'expired');
+    if (command.operation !== 'completed_question_snapshot') {
+      requireAuthority(readTime(clock) < grant.deadlineMs, 'expired');
+    }
     requireAuthority(grant.policyIds.every((id, index) => {
       const policy = catalog.get(id);
       return policy?.androidQuestion === true && policy.digest === grant.policyDigests[index];
@@ -1136,8 +1138,13 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
         requireAuthority(workspace && counter(workspace.sequence), 'authority_denied');
 
         switch (command.operation) {
+          case 'completed_question_snapshot':
           case 'snapshot': {
+            const completed = command.operation === 'completed_question_snapshot';
+            if (completed) requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
+              && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
+            if (completed) requireAuthority(run?.workflow === 'ptt_goal' && run.complete === true, 'authority_denied');
             const records = await scopeSources(tx, key, scope);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
               records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions) || run?.pttQuery?.retired === true);

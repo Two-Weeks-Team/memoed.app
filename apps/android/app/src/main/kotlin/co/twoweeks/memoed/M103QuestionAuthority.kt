@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class M103QuestionAuthority(
+    private val beforeExpiry: (Long) -> Boolean = { System.currentTimeMillis() < it },
     private val post: suspend (path: String, body: String) -> String,
 ) {
     data class VoiceRun(val scope: JSONObject, val lease: ProtectedStore.QuestionAuthority)
@@ -44,7 +45,7 @@ internal class M103QuestionAuthority(
         val current = submit(command("snapshot", workspaceId, runId, runId))
         requireCurrentConsent()
         requireVoiceScope(current, ownerId, question, lease.leaseGeneration)
-        check(System.currentTimeMillis() < lease.leaseExpiresAtMs &&
+        check(hasTimeBefore(lease.leaseExpiresAtMs) &&
             current.getLong("epoch") == registered.getLong("epoch") &&
             current.getLong("serverSequence") >= registered.getLong("serverSequence"))
         return VoiceRun(JSONObject().put("digest", question.scopeDigest)
@@ -57,6 +58,10 @@ internal class M103QuestionAuthority(
 
     suspend fun snapshot(workspaceId: String, scopeId: String, question: Questions.RouteRequest): String =
         submit(command("snapshot", workspaceId, scopeId, question.runId)).toString()
+
+    suspend fun completedSnapshot(workspaceId: String, question: Questions.RestoreRequest): String =
+        submit(command("completed_question_snapshot", workspaceId, question.runId, question.runId)
+            .put("scopeDigest", question.scopeDigest)).toString()
 
     suspend fun registerPttQuery(workspaceId: String, scopeId: String, question: Questions.RouteRequest, change: String): String {
         val registration = JSONObject(change)
@@ -84,9 +89,19 @@ internal class M103QuestionAuthority(
         .put("scopeId", scopeId)
         .put("runId", runId)
 
+    fun hasTimeBefore(expiresAtMs: Long): Boolean = beforeExpiry(expiresAtMs)
+
     suspend fun submit(body: JSONObject): JSONObject {
         val envelope = JSONObject(post("/v0/authority", body.toString()))
         if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
-        return envelope.getJSONObject("result")
+        return envelope.getJSONObject("result").apply {
+            if (body.getString("operation") in setOf("register_scope", "snapshot", "completed_question_snapshot")) {
+                val now = System.currentTimeMillis()
+                val observed = getLong("observedAtMs")
+                check(AndroidVoiceAuthority.observedServerTimeIsFresh(observed, now)) { "QUESTION_SCOPE_DENIED" }
+                // Core's freshness check uses the device clock. A response already received cannot be in its future.
+                if (observed > now) put("observedAtMs", now)
+            }
+        }
     }
 }

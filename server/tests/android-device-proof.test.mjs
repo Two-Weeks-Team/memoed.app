@@ -190,4 +190,20 @@ test('Android voice authority binds a current device, policy, original audio and
   store.records.set(devicePath, device);
   now = opening.deadlineMs;
   await assert.rejects(authority.execute(actor, snapshot), { code: 'expired' });
+
+  const read = { ...snapshot, operation: 'completed_question_snapshot', scopeDigest: opening.scopeDigest };
+  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+  const runPath = workspacePaths(ownerId, workspaceId)('runs', runId);
+  store.records.set(runPath, { ...store.records.get(runPath), complete: true });
+  const restored = await authority.execute(actor, read);
+  assert.equal(restored.cloudAi, true);
+  assert.equal(restored.observedAtMs, now);
+  assert.equal(restored.leaseGeneration, currentLease.generation);
+  await assert.rejects(authority.execute(actor, claim), { code: 'expired' });
+  await assert.rejects(authority.execute(actor, { ...read, scopeDigest: '2'.repeat(64) }), { code: 'authority_denied' });
+  store.records.set(devicePath, { ...device, revoked: true });
+  await assert.rejects(authority.execute(actor, read), { code: 'authority_denied' });
+  store.records.set(devicePath, device);
+  now = 1_000 + 86_400_000;
+  assert.equal((await authority.execute(actor, read)).deleted, true);
 });

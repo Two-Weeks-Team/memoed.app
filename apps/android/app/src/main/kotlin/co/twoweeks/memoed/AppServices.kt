@@ -124,6 +124,7 @@ open class MemoedApplication internal constructor(
                         online = { voiceQuestions.get()?.online?.invoke() ?: validatedNetwork() },
                         localText = ::firebaseTextDevice,
                         routeFor = { request -> (voiceQuestions.get() ?: provisionedVoiceQuestions).route(request) },
+                        completedSnapshot = { request -> (voiceQuestions.get() ?: provisionedVoiceQuestions).completedSnapshot(request) },
                     )).also { opened ->
                     try {
                         opened.recoverCaptures()
@@ -147,7 +148,8 @@ open class MemoedApplication internal constructor(
 
 internal class AppServices private constructor(private val store: ProtectedStore, questionHost: Questions.Host) : Closeable {
     val questions = Questions(store, questionHost.online, questionHost.localText,
-        lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal, routeFor = questionHost.routeFor)
+        lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal,
+        routeFor = questionHost.routeFor, completedSnapshot = questionHost.completedSnapshot)
     val excerptShare = ExcerptShare(store)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)

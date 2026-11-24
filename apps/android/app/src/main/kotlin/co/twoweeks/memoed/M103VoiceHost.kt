@@ -35,7 +35,7 @@ internal class M103VoiceHost(
         check(admission.effect == effect)
         val result = transport(effect, resolveMedia) {
             authorize()
-            check(System.currentTimeMillis() < admission.expiresAtMs) { "QUESTION_PERMIT_EXPIRED" }
+            check(authority.hasTimeBefore(admission.expiresAtMs)) { "QUESTION_PERMIT_EXPIRED" }
         }
         val outcome = JSONObject(result)
         val measuring = admission.operation == "claim_measurement"
@@ -81,7 +81,7 @@ internal class M103VoiceHost(
         val accepted = authority.submit(command)
         check(accepted.getBoolean("dispatch") && accepted.getString("status") == "claimed") { "QUESTION_DISPATCH_DENIED" }
         val expiry = accepted.getLong("expiresAtMs")
-        check(System.currentTimeMillis() < expiry && expiry <= run.lease.leaseExpiresAtMs) { "QUESTION_PERMIT_EXPIRED" }
+        check(authority.hasTimeBefore(expiry) && expiry <= run.lease.leaseExpiresAtMs) { "QUESTION_PERMIT_EXPIRED" }
         admitted = Admission(operation, admission.effect, expiry)
     }
 
@@ -103,7 +103,8 @@ internal class M103VoiceHost(
                     .put("permitExpiresAtMs", expiry))
                 check(permit.getString("ownerId") == run.lease.ownerId && permit.getString("reservationId") == id &&
                     firebaseWireDigest(permit.getJSONObject("binding")) == firebaseWireDigest(binding) &&
-                    permit.getLong("expiresAtMs") in (System.currentTimeMillis() + 1)..minOf(expiry, run.lease.leaseExpiresAtMs))
+                    authority.hasTimeBefore(permit.getLong("expiresAtMs")) &&
+                    permit.getLong("expiresAtMs") <= minOf(expiry, run.lease.leaseExpiresAtMs))
                 return event.put("type", "reservation_committed").put("receiptId", permit.getString("receiptId")).toString()
             }
             "release_reservation" -> authority.submit(command("release", id).put("reservationId", input.getString("reservationId"))

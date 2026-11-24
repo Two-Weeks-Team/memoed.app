@@ -4,6 +4,7 @@ import org.json.JSONObject
 
 internal class AndroidVoiceQuestions(
     val online: () -> Boolean,
+    val completedSnapshot: suspend (Questions.RestoreRequest) -> String? = { null },
     private val registration: suspend (Questions.RouteRequest) -> Registration?,
 ) {
     class Registration(

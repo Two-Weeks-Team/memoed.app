@@ -14,7 +14,7 @@ const path = '/v0/authority';
 const maxBodyBytes = 65_536;
 const operations = new Set([
   'register_scope', 'snapshot', 'acquire_lease', 'register_ptt_query', 'claim_measurement',
-  'reserve', 'claim_dispatch', 'release', 'revoke',
+  'reserve', 'claim_dispatch', 'release', 'revoke', 'completed_question_snapshot',
 ]);
 const publicErrors = new Map([
   ['provisioning_denied', 403], ['invalid_proof_scope', 403],
