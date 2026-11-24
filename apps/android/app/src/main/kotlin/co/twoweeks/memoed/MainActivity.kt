@@ -134,6 +134,8 @@ class MainActivity : Activity() {
     private var cameraOutput: CameraOutput? = null
     private var activeRecording: RecordingSession? = null
     private var voiceCapture: VoiceQuestionSession? = null
+    // Counts Cloud AI revocations on the main thread. A question started before one shows its Cloud AI result withdrawn.
+    private var cloudAiWithdrawals = 0L
     private var foreground = false
     private var startOnResume = false
     private var voiceOnResume = false
@@ -928,10 +930,16 @@ class MainActivity : Activity() {
     private fun submitTextQuestion(input: String) {
         perform(R.string.question_failed) {
             val locale = resources.configuration.locales[0].language
+            val withdrawals = cloudAiWithdrawals
             val result = memoed.askText(input, locale)
-            captureTab.showSavedQuestion(result, clearInput = true)
+            captureTab.showSavedQuestion(result.withdrawnSince(withdrawals), clearInput = true)
         }
     }
+
+    private fun Questions.Result.withdrawnSince(withdrawals: Long): Questions.Result =
+        if (cloudAi && (artifact != null || localOriginals.isNotEmpty()) && withdrawals != cloudAiWithdrawals) {
+            copy(status = "invalidated", artifact = null, localOriginals = emptyList())
+        } else this
 
     private fun toggleVoiceQuestion() {
         val current = voiceCapture
@@ -962,6 +970,7 @@ class MainActivity : Activity() {
         voiceCapture = capture
         captureTab.setVoiceQuestionRecording(true, hold)
         setAllBusy(true)
+        val withdrawals = cloudAiWithdrawals
         val write = memoed.askVoice(resources.configuration.locales[0].language, capture)
         screenScope.launch {
             try {
@@ -969,7 +978,7 @@ class MainActivity : Activity() {
                 val msg = voiceEndMessage(capture)
                 when {
                     msg != null -> captureTab.showStatus(msg)
-                    result != null -> captureTab.showSavedQuestion(result)
+                    result != null -> captureTab.showSavedQuestion(result.withdrawnSince(withdrawals))
                     else -> captureTab.showStatus(R.string.recording_empty)
                 }
             } catch (cancelled: CancellationException) {
@@ -1472,6 +1481,7 @@ class MainActivity : Activity() {
             },
             onUpdatePurpose = { purpose, allowed ->
                 if (purpose == "cloudAi" && !allowed) {
+                    cloudAiWithdrawals++
                     cancelVoiceQuestion()
                     captureTab.withdrawCloudQuestion()
                 }

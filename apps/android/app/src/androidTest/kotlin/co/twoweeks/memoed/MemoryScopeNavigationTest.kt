@@ -288,7 +288,7 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
 
     private fun windows(): Sequence<View> = WindowInspector.getGlobalWindowViews().asReversed().asSequence()
 
-    private fun changeCloudAi(allowed: Boolean) {
+    private fun changeCloudAi(allowed: Boolean, awaitSaved: Boolean = true) {
         click(R.id.settings_button)
         await("settings sheet shows data permissions") {
             windows().mapNotNull { it.findViewById<View>(R.id.question_purposes) }.any { it.isShown }
@@ -316,10 +316,71 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
                 } == true
             }
         }
+        if (awaitSaved) awaitCloudAi(allowed)
+    }
+
+    private fun awaitCloudAi(allowed: Boolean) {
         val end = SystemClock.uptimeMillis() + 10_000
         while (runBlocking { application.useStore { purposeConsent().cloudAi } } != allowed) {
             if (SystemClock.uptimeMillis() > end) fail("Cloud AI consent was not saved as $allowed")
             SystemClock.sleep(25)
+        }
+    }
+
+    fun testLateCloudTextAnswerAfterRevocationTapIsWithdrawn() {
+        val token = "lateanswer" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val body = "Synthetic late memo $token kept beside the green lamp"
+        val cloud = SyntheticTextCloud(token)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        // The provider holds the first model call so the revocation tap lands while the answer is still on its way.
+        cloud.beforeDispatch = { effect ->
+            if (effect.getString("kind") == "invoke_sdk" && entered.complete(Unit)) resume.await()
+        }
+        application.configureVoiceQuestions(cloud.connection())
+        val previous = runBlocking {
+            application.useStore {
+                saveNote(body)
+                purposeConsent().also { setPurposeConsent("cloudAi", true) }
+            }
+        }
+        try {
+            launch()
+            fun questionText() = (view(R.id.question_status) as? TextView)?.text?.toString().orEmpty()
+            enterQuery(token)
+            click(R.id.question_submit)
+            runBlocking { withTimeout(20_000) { entered.await() } }
+            // The revocation tap reaches the screen first; its Store commit waits, as a slow commit would.
+            withStoreHeld {
+                changeCloudAi(allowed = false, awaitSaved = false)
+                resume.complete(Unit)
+                await("the answer that was in flight reaches the screen", timeoutMs = 20_000) {
+                    view(R.id.saved_question_card)?.isShown == true && view(R.id.question_status)?.isShown == true &&
+                        (view(R.id.memory_query) as? TextView)?.text.isNullOrEmpty()
+                }
+                // Read on the main thread, assert on the test thread so a failure reports instead of crashing the app.
+                var shown = ""
+                var citations = true
+                var excerpt = true
+                onMain {
+                    shown = questionText()
+                    citations = view(R.id.question_local_results) != null
+                    // The memo itself still shows in Latest; only the question card must not carry it.
+                    excerpt = descendants(view(R.id.saved_question_card)).filterIsInstance<TextView>()
+                        .any { it.isShown && it.text.contains("green lamp") }
+                }
+                assertEquals("A Cloud AI answer that arrives after the revocation tap is withdrawn",
+                    screen.getString(R.string.question_text_saved), shown)
+                assertFalse("Its citation is withheld too", citations)
+                assertFalse("No part of the withdrawn answer stays visible", excerpt)
+            }
+            awaitCloudAi(allowed = false)
+            assertEquals("The answer was a Cloud AI answer saved before the commit",
+                listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+            assertNull("A restore after revocation keeps it withheld", runBlocking { application.useStore { questions.restore()?.artifact } })
+        } finally {
+            resume.complete(Unit)
+            runBlocking { application.useStore { setPurposeConsent("cloudAi", previous.cloudAi) } }
         }
     }
 
