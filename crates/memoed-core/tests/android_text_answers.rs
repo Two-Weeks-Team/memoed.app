@@ -1,0 +1,218 @@
+//! Android text questions answer the same way on the device and through Cloud AI (synthetic data only).
+//! A read original becomes the cited conclusion on every Android TextGoal route, and a Cloud AI explanation
+//! that has no read original to judge is not sent to a model. Windows and Chrome keep their behaviour.
+use memoed_core::{content::sha256, process_json};
+use serde_json::{Value, json};
+
+fn call(request: Value) -> Value {
+    serde_json::from_slice(&process_json(&serde_json::to_vec(&request).unwrap())).unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Host {
+    Android,
+    Windows,
+    Chrome,
+}
+
+fn policy(host: Host, task: &str) -> Value {
+    let (platform, surface, sdk, transport) = match host {
+        Host::Android => (
+            "android",
+            "firebase_android",
+            "18.2.0+ondevice16.0.0-beta08",
+            "android-text-firebase-v1",
+        ),
+        Host::Windows => (
+            "windows",
+            "firebase_web",
+            "13.3.0",
+            "chrome-document-companion-v1",
+        ),
+        Host::Chrome => ("chrome", "firebase_web", "13.3.0", "web-fetch-single"),
+    };
+    let mut p = json!({"host":{"platform":platform,"surface":surface,"sdkVersion":sdk,"localApi":false,"localReady":false,
+            "secureContext":true,"userActivation":false,"noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
+        "mode":"only_in_cloud","cloudAllowed":true,"localAllowed":false,"task":task,"features":[],"transportId":transport,
+        "modelProfile":{"id":"synthetic-text-profile","cloudModel":"gemini-3.5-flash-lite","localModel":null,
+            "configDigest":"config-1","evidenceId":"synthetic-model-contract","inputTokenLimit":4096,"outputTokenLimit":1024,
+            "modalities":["text"],"features":[],"languages":["ko","en"]},
+        "input":{"inputTokenUpperBound":2048,"outputTokens":256,"imageCount":0,"audioMs":0,"videoMs":0,"documentCount":0,
+            "serializedBytes":65536},
+        "dispatchBound":{"maximum":1,"cloudMaximum":1,"evidenceId":"synthetic-bound","binding":{"platform":platform,
+            "surface":surface,"sdkVersion":sdk,"mode":"only_in_cloud","task":task,"features":[],
+            "transportId":transport,"modelProfileId":"synthetic-text-profile","modelConfigDigest":"config-1"}},
+        "remainingGoalAttempts":2,"remainingStageAttempts":1});
+    // A Windows question reaches the cloud model through its paired Chrome companion (QuestionHost.cs).
+    if host == Host::Windows {
+        p["host"]["companionApi"] = json!(true);
+    }
+    p
+}
+
+const BODY: &str = "합성 영수증은 파란 서랍에 두었다.";
+
+fn spec(host: Host, locale: &str) -> Value {
+    let content = json!({"purpose":"own_record","schemaVersion":1,"contentRevision":1,"originalSha256":sha256(BODY.as_bytes()),
+        "body":BODY,"method":"original_text","methodVersion":"utf8-v1",
+        "anchor":{"kind":"text","startByte":0,"endByte":BODY.len()}});
+    let manifest = call(
+        json!({"schemaVersion":1,"operation":"content_manifest","sourceKind":"note","content":content}),
+    );
+    assert_eq!(manifest["ok"], true, "{manifest}");
+    json!({"runId":"run-1","ownerId":"owner-1","kind":"text_goal","lease":{"generation":1,"expiresAtMs":600000},
+        "scope":{"digest":"digest-1","epoch":1,"sourceRevision":1,"cloudAi":true,"sync":false,"share":false,
+            "serverSequence":1,"sourceVersions":[{"sourceId":"src-0","contentRevision":1,"rowRevision":1,
+                "contentDigest":manifest["result"]["contentDigest"],"tombstoneGeneration":0}],
+            "sources":[{"originalId":"src-0","revision":1}]},
+        "nowMs":1000,"deadlineMs":500000,"stopAtMs":500000,"policies":[policy(host, "plan"),policy(host, "explain")],
+        "inputRef":"query-1","inputText":"합성 영수증","locale":locale,
+        "records":[{"original":{"id":"src-0","kind":"note","capturedAt":"2026-11-01"},"revision":1,"deleted":false,
+            "interpretation":null,"correction":null,"visit":null,"content":content}]})
+}
+
+struct Flow {
+    now: u64,
+    r: Value,
+    calls: Vec<String>,
+}
+
+impl Flow {
+    fn start(spec: Value) -> Self {
+        let r = call(json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+        assert_eq!(r["ok"], true, "{r}");
+        Self {
+            now: 1000,
+            r,
+            calls: vec![],
+        }
+    }
+    fn state(&self) -> Value {
+        self.r["result"]["state"].clone()
+    }
+    fn effect(&self) -> Value {
+        self.r["result"]["effect"].clone()
+    }
+    fn advance(&mut self, event: Value) {
+        self.now += 10;
+        let state = self.state();
+        let scope = &state["spec"]["scope"];
+        let authority = json!({"ownerId":"owner-1","scopeDigest":scope["digest"],"epoch":scope["epoch"],
+            "sourceRevision":scope["sourceRevision"],"cloudAi":true,"sync":false,"share":false,"deleted":false,
+            "observedAtMs":self.now,"leaseGeneration":1,"serverSequence":1,"sourceVersions":scope["sourceVersions"]});
+        self.r = call(
+            json!({"schemaVersion":1,"operation":"runtime_advance","state":state,
+            "expectedRevision":state["revision"],"nowMs":self.now,"authority":authority,"event":event}),
+        );
+        assert_eq!(self.r["ok"], true, "{}", self.r);
+    }
+    /// Runs every host effect until the run commits its artifact. `plan` is the model's plan output.
+    fn run(mut self, plan: Value, records: &Value) -> Self {
+        for _ in 0..24 {
+            let e = self.effect();
+            let at = self.now;
+            match e["kind"].as_str() {
+                Some("refresh_authority") => self.advance(json!({"type":"authority_refreshed","effectId":e["id"]})),
+                Some("reserve_attempts") => self.advance(
+                    json!({"type":"reservation_committed","effectId":e["id"],"receiptId":format!("receipt-{at}")}),
+                ),
+                Some("measure_input") => {
+                    let req = &e["request"];
+                    self.advance(json!({"type":"input_measured","effectId":e["id"],"measurements":[{
+                        "method":"firebase_cloud_count_tokens","payloadSha256":req["payload"]["sha256"],"mediaSha256":null,
+                        "sdkVersion":req["sdkVersion"],"modelId":req["modelProfile"]["cloudModel"],
+                        "modelConfigDigest":req["modelProfile"]["configDigest"],"totalTokens":50,"startedAtMs":at,
+                        "finishedAtMs":at,"completeEnvelope":true,"responseSha256":"c".repeat(64)}]}));
+                }
+                Some("invoke_sdk") => {
+                    let req = e["request"].clone();
+                    let task = req["task"].as_str().unwrap().to_owned();
+                    self.calls.push(task.clone());
+                    let output = if task == "plan" {
+                        plan.clone()
+                    } else {
+                        json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}})
+                    };
+                    self.advance(json!({"type":"sdk_completed","effectId":e["id"],"request":req,"provenance":"in_cloud",
+                        "observedLocal":0,"observedCloud":1,"verifiedUnused":0,"finishReason":"stop",
+                        "output":output.to_string(),"observation":{"sdkVersion":e["request"]["sdkVersion"],
+                            "modelId":"gemini-3.5-flash-lite","startedAtMs":at,"finishedAtMs":at,"usage":null,
+                            "traceId":format!("t-{at}")}}));
+                }
+                Some("read_tool") => self.advance(json!({"type":"host_completed","effectId":e["id"],"success":true,
+                    "receiptId":format!("read-{at}"),"records":records})),
+                Some("commit_artifact") => return self,
+                other => panic!("unexpected effect {other:?}: {}", self.r),
+            }
+        }
+        panic!("the run did not commit: {}", self.r)
+    }
+}
+
+fn answer_after(host: Host, plan: Value) -> (Value, Vec<String>) {
+    let spec = spec(host, "ko");
+    let records = spec["records"].clone();
+    let flow = Flow::start(spec).run(plan, &records);
+    (flow.state()["artifact"]["answer"].clone(), flow.calls)
+}
+
+fn read_plan() -> Value {
+    json!({"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"src-0","revision":1}]}]})
+}
+
+#[test]
+fn an_android_cloud_text_answer_concludes_with_the_original_it_read() {
+    let (answer, calls) = answer_after(Host::Android, read_plan());
+    assert_eq!(
+        calls,
+        ["plan"],
+        "the explanation is rendered from the read original"
+    );
+    assert_eq!(answer["status"], "grounded_evidence", "{answer}");
+    assert_eq!(
+        answer["sources"],
+        json!([{"originalId":"src-0","revision":1}])
+    );
+    assert!(
+        answer["message"].as_str().unwrap().contains("파란 서랍"),
+        "{answer}"
+    );
+    assert!(answer["reason"].is_null(), "{answer}");
+}
+
+#[test]
+fn windows_and_chrome_keep_the_unresolved_place_answer_for_the_same_read() {
+    for host in [Host::Windows, Host::Chrome] {
+        let (answer, calls) = answer_after(host, read_plan());
+        assert_eq!(calls, ["plan"]);
+        assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+        assert_eq!(answer["reason"], "no_resolved_place", "{answer}");
+        assert_eq!(
+            answer["sources"],
+            json!([{"originalId":"src-0","revision":1}])
+        );
+    }
+}
+
+#[test]
+fn an_android_cloud_explanation_without_a_read_original_is_not_sent() {
+    let (answer, calls) = answer_after(Host::Android, json!({"type":"plan","steps":[]}));
+    assert_eq!(
+        calls,
+        ["plan"],
+        "a model cannot ground an explanation that read nothing"
+    );
+    assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+    assert_eq!(answer["reason"], "no_read_sources", "{answer}");
+    assert_eq!(answer["sources"], json!([]));
+}
+
+#[test]
+fn windows_and_chrome_still_send_an_explanation_without_a_read_original() {
+    for host in [Host::Windows, Host::Chrome] {
+        let (answer, calls) = answer_after(host, json!({"type":"plan","steps":[]}));
+        assert_eq!(calls, ["plan", "explain"]);
+        assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+        assert_eq!(answer["reason"], "no_read_sources", "{answer}");
+    }
+}

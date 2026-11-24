@@ -19,6 +19,7 @@ import dev.memoed.core.MemoedFirebaseSdkPort
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanInput
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanResult
 import dev.memoed.core.inferenceReceipt
+import dev.memoed.core.firebaseWireDigest
 import example.memoed.MemoedCore
 import example.memoed.MemoedEngine
 import example.memoed.MemoedExecutionContext
@@ -31,17 +32,29 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
 
 @Suppress("DEPRECATION")
 class FirstValueJourneyTest : InstrumentationTestCase() {
@@ -629,6 +642,10 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
     fun testQuestionPortRequiresCloudPurposeAndCurrentAuthority() = runBlocking {
         withStoreFixture { context ->
+            // A text question opens a Cloud AI route only with a consented original to bind.
+            AppServices.open(context).use { it.saveNote("Synthetic consent offline authoritative permitted denial revocation route") }
+            suspend fun lookup(input: String, generation: Long) =
+                AppServices.open(context).use { it.questionOriginals(input, generation) }
             ProtectedStore(context, AppServices.OWNER).use { store ->
                 store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
                 var online = true
@@ -638,8 +655,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 val questions = Questions(store, { online }) { request ->
                     val scopeDigest = request.scopeDigest
                     routes++
-                    val scope = JSONObject("""{"digest":"$scopeDigest","epoch":1,"sourceRevision":1,"serverSequence":1,
-                        "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                    val scope = boundQuestionScope(request)
                     val config = syntheticQuestionConfiguration()
                     val host = object : MemoedPorts {
                         override suspend fun authority() = JSONObject(scope.toString()).apply {
@@ -667,20 +683,20 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 }
                 store.setPurposeConsent("sync", true)
                 store.setPurposeConsent("share", true)
-                questions.text("Synthetic consent denial", "en")
+                questions.text("Synthetic consent denial", "en") { lookup("Synthetic consent denial", it) }
                 assertEquals(0, routes)
                 assertEquals(0, measured)
                 store.setPurposeConsent("cloudAi", true)
                 online = false
-                questions.text("Synthetic offline denial", "en")
+                questions.text("Synthetic offline denial", "en") { lookup("Synthetic offline denial", it) }
                 assertEquals(0, routes)
                 online = true
                 revoked = true
-                questions.text("Synthetic authoritative revocation", "en")
+                questions.text("Synthetic authoritative revocation", "en") { lookup("Synthetic authoritative revocation", it) }
                 assertEquals(1, routes)
                 assertEquals(0, measured)
                 revoked = false
-                questions.text("Synthetic permitted route", "en")
+                questions.text("Synthetic permitted route", "en") { lookup("Synthetic permitted route", it) }
                 assertEquals(2, routes)
                 assertEquals(1, measured)
                 questions.restore()
@@ -862,8 +878,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val dispatched = mutableListOf<String>()
                     val questions = Questions(store, { true }) { request ->
                         val digest = request.scopeDigest
-                        val scope = JSONObject("""{"digest":"$digest","epoch":${consent.revision},"sourceRevision":1,
-                            "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                        val scope = boundQuestionScope(request, epoch = consent.revision)
                         val host = object : MemoedPorts {
                             override suspend fun authority() = JSONObject(scope.toString()).apply {
                                 remove("digest")
@@ -902,8 +917,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 resume.await()
                             }
                             val request = command.getJSONObject("request")
-                            assertEquals(0, request.getJSONArray("sourceVersions").length())
-                            assertFalse(request.toString().contains(localSourceId))
+                            val bound = request.getJSONArray("sourceVersions")
+                            assertEquals("Only the matching original is bound", listOf(localSourceId),
+                                (0 until bound.length()).map { bound.getJSONObject(it).getString("sourceId") })
                             assertFalse(request.getJSONObject("payload").toString().contains(privateText))
                             val event = JSONObject().put("effectId", command.getString("id"))
                             if (effectKind == "measure_input") {
@@ -1020,8 +1036,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 routes++
                 val config = syntheticQuestionConfiguration()
                 config.getJSONObject("host").put("appCheckReady", configured)
-                val scope = JSONObject("""{"digest":"$digest","epoch":1,"sourceRevision":1,"serverSequence":1,
-                    "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                val scope = boundQuestionScope(question)
                 val authority = M103QuestionAuthority { path, body ->
                     assertEquals("/v0/authority", path)
                     val request = JSONObject(body)
@@ -1072,8 +1087,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         .put("error", "unknown").toString()
                 }
             }
+            val gateToken = "gatequestion" + UUID.randomUUID().toString().replace("-", "").take(10)
+            lateinit var bound: Questions.Result
+            app.useStore { saveNote("Synthetic consented original $gateToken") }
             suspend fun askAndCheckSaved(label: String): Questions.Result {
-                val saved = app.askText("Synthetic question: $label", "en")
+                val saved = app.askText(gateToken, "en")
                 assertNull(label, saved.artifact)
                 assertEquals(label, saved.id, app.useStore { questions.restore()?.id })
                 return saved
@@ -1131,22 +1149,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 authorityOwner = leaseOwner
                 issuedGeneration = 7
                 leaseGeneration = issuedGeneration
-                val bound = askAndCheckSaved("server lease differs from local Store")
+                bound = askAndCheckSaved("server lease differs from local Store")
                 assertEquals("Bound Firebase owner and server lease can dispatch", 2, dispatched)
                 assertEquals(1L, bound.generation)
-                ProtectedStore(context, AppServices.OWNER).use { store ->
-                    val journal = store.questionJournal(bound.id, bound.generation)
-                    val saved = JSONObject(checkNotNull(journal.load()))
-                    val state = saved.getJSONObject("state")
-                    val spec = state.getJSONObject("spec")
-                    assertEquals(leaseOwner, spec.getString("ownerId"))
-                    assertEquals(issuedGeneration, spec.getJSONObject("lease").getLong("generation"))
-                    val revision = state.getLong("revision")
-                    spec.put("ownerId", "unrelated-firebase-user")
-                    state.put("revision", revision + 1)
-                    val failure = runCatching { journal.commit(revision, saved.toString()) }.exceptionOrNull()
-                    assertEquals("INVALID_JOURNAL_STATE", (failure as? StoreException)?.code)
-                }
 
                 bindingConfigured = false
                 askAndCheckSaved("missing bound server lease")
@@ -1172,13 +1177,151 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             } finally {
                 app.useStore { close() }
             }
+            // A second Store instance resets the open app's search, so the journal check runs after the app closes.
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val journal = store.questionJournal(bound.id, bound.generation)
+                val saved = JSONObject(checkNotNull(journal.load()))
+                val state = saved.getJSONObject("state")
+                val spec = state.getJSONObject("spec")
+                assertEquals(leaseOwner, spec.getString("ownerId"))
+                assertEquals(issuedGeneration, spec.getJSONObject("lease").getLong("generation"))
+                val revision = state.getLong("revision")
+                spec.put("ownerId", "unrelated-firebase-user")
+                state.put("revision", revision + 1)
+                val failure = runCatching { journal.commit(revision, saved.toString()) }.exceptionOrNull()
+                assertEquals("INVALID_JOURNAL_STATE", (failure as? StoreException)?.code)
+            }
         }
+    }
+
+    fun testDefaultVoiceReadsBoundRegistrationWithoutCreatingAnAccount() = runBlocking {
+        withStoreFixture { context ->
+            val raw = """{
+              "schemaVersion":1,"authorityOrigin":"https://fixture.invalid",
+              "firebaseAppId":"1:123456:android:deadbeef",
+              "ownerId":"fixture-owner","workspaceId":"fixture-workspace",
+              "requesterId":"fixture-requester","sessionId":"fixture-session",
+              "policies":{
+                "ptt_asr":{"id":"asr-policy","digest":"${"1".repeat(64)}"},
+                "plan":{"id":"plan-policy","digest":"${"2".repeat(64)}"},
+                "explain":{"id":"explain-policy","digest":"${"3".repeat(64)}"}
+              }
+            }""".trimIndent()
+            val file = java.io.File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            checkNotNull(file.parentFile).mkdirs()
+            file.writeText(raw.replace("https://fixture.invalid", "http://fixture.invalid"))
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            file.writeText(raw.replace("\"schemaVersion\":1", "\"schemaVersion\":1,\"idToken\":\"synthetic\""))
+            assertNull(AndroidVoiceProvisioning.readRegistration(context))
+            file.writeText(raw)
+            val read = checkNotNull(AndroidVoiceProvisioning.readRegistration(context))
+            assertEquals("fixture-owner", read.ownerId)
+            assertEquals("memoed.voice.requester.fixture-session", read.keyAlias)
+            assertEquals(setOf("ptt_asr", "plan", "explain"), read.policies.keys)
+            assertNull(FirebaseVoiceSession.open(read.firebaseAppId, read.ownerId))
+
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val wav = recordingWavHeader(3_200) + ByteArray(3_200)
+                val protected = app.submitRecordedVoice(wav, "en")
+                assertEquals("deferred", protected.status)
+                assertNull(protected.artifact)
+                assertTrue(wav.contentEquals(app.useStore { questions.openVoiceAudio(protected) }))
+            } finally {
+                app.useStore { close() }
+            }
+        }
+    }
+
+    fun testSignedVoiceTransportBindsTheCurrentChallengeAndExactBody() = runBlocking {
+        val key = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val decoder = java.util.Base64.getUrlDecoder()
+        fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).toHexString()
+        val keyId = sha(JSONObject.quote(encoder.encodeToString(key.public.encoded)))
+        val now = System.currentTimeMillis()
+        var body = """{"operation":"register_scope","workspaceId":"workspace-fixture","scopeId":"run-fixture","opaque":"한글"}"""
+        val challengeFields = JSONObject().put("generation", 1L).put("keyId", keyId)
+            .put("nonce", encoder.encodeToString(ByteArray(32) { it.toByte() }))
+            .put("issuedAtMs", now - 1).put("expiresAtMs", now + 2_000)
+        var expired = false
+        var requests = 0
+        var tokenLoads = 0
+        var registered = true
+        var consented = true
+        val credentials = AndroidVoiceAuthority.Credentials("id.fixture", "check.fixture")
+        val connection = AndroidVoiceAuthority("owner-fixture", "workspace-fixture", "session-fixture",
+            key.public, key.private, requireRegistration = { check(registered) }, consent = { check(consented) },
+            tokens = { tokenLoads++; credentials }, clock = { now }) { path, payload, used, proof ->
+            assertEquals("/v0/authority", path)
+            assertEquals(credentials, used)
+            requests++
+            if (proof == null) {
+                val command = JSONObject(payload)
+                assertEquals("issue_device_challenge", command.getString("operation"))
+                assertEquals("android_requester", command.getString("role"))
+                assertEquals("session-fixture", command.getString("sessionId"))
+                assertEquals("workspace-fixture", command.getString("workspaceId"))
+                val result = JSONObject(challengeFields.toString())
+                if (expired) result.put("expiresAtMs", now)
+                JSONObject().put("result", result).toString()
+            } else {
+                assertEquals(body, payload)
+                val signed = JSONObject(decoder.decode(proof).decodeToString())
+                assertEquals(sha(body), signed.getString("bodySha256"))
+                assertEquals(keyId, signed.getString("keyId"))
+                assertEquals("android_requester", signed.getString("role"))
+                val wire = JSONArray(listOf("memoed-pair-proof@1", "owner-fixture", "workspace-fixture", "android_requester",
+                    "session-fixture", 1L, keyId, challengeFields.getString("nonce"), sha(body),
+                    challengeFields.getLong("issuedAtMs"), challengeFields.getLong("expiresAtMs"),
+                    JSONObject(body).getString("operation") == "register_scope"))
+                val signature = decoder.decode(signed.getString("signature"))
+                assertEquals(64, signature.size)
+                val der = java.io.ByteArrayOutputStream()
+                for (offset in listOf(0, 32)) {
+                    val integer = java.math.BigInteger(1, signature.copyOfRange(offset, offset + 32)).toByteArray()
+                    der.write(2)
+                    der.write(integer.size)
+                    der.write(integer)
+                }
+                val verifier = java.security.Signature.getInstance("SHA256withECDSA").apply {
+                    initVerify(key.public)
+                    update(wire.toString().encodeToByteArray())
+                }
+                assertTrue(verifier.verify(byteArrayOf(0x30, der.size().toByte()) + der.toByteArray()))
+                """{"result":{"accepted":true}}"""
+            }
+        }
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        assertEquals(2, requests)
+        expired = true
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(3, requests)
+        expired = false
+        consented = false
+        body = """{"operation":"release","workspaceId":"workspace-fixture","scopeId":"run-fixture"}"""
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        registered = false
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(5, requests)
+        assertEquals(3, tokenLoads)
+
+        registered = true
+        challengeFields.put("issuedAtMs", now + 1_000).put("expiresAtMs", now + 2_000)
+        assertTrue(JSONObject(connection.post("/v0/authority", body)).getJSONObject("result").getBoolean("accepted"))
+        assertFalse(connection.beforeExpiry(now + 500))
+        challengeFields.put("issuedAtMs", now + 5_001).put("expiresAtMs", now + 10_000)
+        assertTrue(runCatching { connection.post("/v0/authority", body) }.isFailure)
+        assertEquals(8, requests)
     }
 
     fun testProductVoiceRegistersTranscriptBeforePlan() = runBlocking {
         withStoreFixture { context ->
-            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
-                as SyntheticQuestionsApplication
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
             fun canonical(input: Any?): String = when (input) {
                 is JSONObject -> input.keys().asSequence().sorted().joinToString(",", "{", "}") {
                     JSONObject.quote(it) + ":" + canonical(input.get(it))
@@ -1191,43 +1334,92 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             fun sha(input: String) = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray()).toHexString()
             val transcript = "Find my saved beach references."
             val owner = "synthetic-ptt-owner"
+            val pcm = ByteArray(3_200)
+            val audio = recordingWavHeader(pcm.size) + pcm
+            val expectedAudioDigest = MessageDigest.getInstance("SHA-256").digest(audio).toHexString()
             val calls = mutableListOf<String>()
             var registered = false
             var serverSequence = 1L
-            var reason: String? = null
-            app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
-                object : MemoedJournal by journal {
-                    override suspend fun commit(expectedRevision: Long, result: String): Boolean {
-                        val committed = journal.commit(expectedRevision, result)
-                        if (committed) reason = JSONObject(result).getJSONObject("state").optString("reason")
-                        return committed
-                    }
-                }
-            }) { request ->
+            var openedSteps = 0
+            app.configureVoiceQuestions(AndroidVoiceQuestions(online = { true }) { request ->
+                val manifest = JSONObject(checkNotNull(request.pttAudio))
+                assertEquals(request.runId, manifest.getString("contextRef"))
+                assertEquals(100L, manifest.getLong("acquisitionEndMs"))
+                assertEquals(0, manifest.getJSONArray("frames").length())
+                val segment = manifest.getJSONArray("audioSegments").getJSONObject(0)
+                assertEquals(expectedAudioDigest, segment.getString("sha256"))
+                assertEquals(audio.size, segment.getInt("serializedBytes"))
+                assertEquals("audio/wav", segment.getString("mimeType"))
                 val scope = JSONObject("""{"digest":"${request.scopeDigest}","epoch":1,"sourceRevision":1,
                     "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
                 val workspace = "ptt-workspace-fixture"
-                val scopeId = "ptt-scope-fixture"
+                val scopeId = request.runId
+                val policies = mapOf("ptt_asr" to "android-asr", "plan" to "android-plan", "explain" to "android-explain")
+                    .mapValues { (_, id) -> M103VoiceHost.Policy(id, sha(id)) }
+                val policyIds = policies.values.map { it.id }
+                val claimed = mutableSetOf<String>()
+                val settled = mutableSetOf<String>()
+                val permits = mutableMapOf<String, String>()
+                fun snapshot(leaseGeneration: Int) = JSONObject(scope.toString()).apply {
+                    remove("sources")
+                    put("scopeDigest", remove("digest"))
+                    put("ownerId", owner).put("leaseGeneration", leaseGeneration).put("deleted", false)
+                    put("observedAtMs", System.currentTimeMillis()).put("serverSequence", serverSequence)
+                }
                 val authority = M103QuestionAuthority { path, body ->
                     check(path == "/v0/authority")
                     val command = JSONObject(body)
-                    check(command.getString("runId") == request.runId &&
-                        command.getString("workspaceId") == workspace && command.getString("scopeId") == scopeId)
+                    val commandScope = command.optString("scopeId").ifEmpty {
+                        command.getJSONObject("binding").getString("scopeId")
+                    }
+                    check(command.getString("workspaceId") == workspace &&
+                        commandScope == scopeId)
                     val commandKeys = setOf("operation", "workspaceId", "scopeId", "runId")
+                    fun checkBinding(binding: JSONObject) {
+                        check(binding.getString("runId") == request.runId && binding.getString("requestKey") == request.runId &&
+                            binding.getLong("deadlineMs") == request.deadlineMs && binding.getLong("leaseGeneration") == 3L &&
+                            binding.getString("scopeDigest") == request.scopeDigest && binding.getLong("serverSequence") == serverSequence &&
+                            binding.getString("requesterId") == "ptt-registered-device")
+                        val asr = binding.getInt("stepIndex") == 0
+                        if (asr) {
+                            check(command.getString("mediaSha256") == sha(canonical(manifest)) && !binding.has("queryDigest"))
+                        } else {
+                            check(!command.has("mediaSha256") && binding.getString("queryDigest") == sha(transcript))
+                        }
+                    }
                     val result = when (command.getString("operation")) {
+                        "register_scope" -> {
+                            check(++openedSteps == 1)
+                            check(command.keys().asSequence().toSet() == (commandKeys - "runId") + setOf(
+                                "scopeDigest", "sourceRevision", "sourceVersions", "cloudAi", "sync", "share", "pttAudio", "policyIds"))
+                            check(command.getString("scopeDigest") == request.scopeDigest &&
+                                command.getLong("sourceRevision") == 1L && command.getJSONArray("sourceVersions").length() == 0 &&
+                                command.getBoolean("cloudAi") && !command.getBoolean("sync") && !command.getBoolean("share") &&
+                                canonical(command.getJSONObject("pttAudio")) == canonical(manifest) &&
+                                command.getJSONArray("policyIds").toString() == JSONArray(policyIds).toString())
+                            snapshot(0)
+                        }
+                        "acquire_lease" -> {
+                            check(++openedSteps == 2)
+                            check(command.keys().asSequence().toSet() == commandKeys + setOf(
+                                "requestKey", "goalId", "workflow", "deadlineMs"))
+                            check(command.getString("runId") == request.runId &&
+                                command.getString("requestKey") == request.runId && command.getString("goalId") == request.runId &&
+                                command.getString("workflow") == "ptt_goal" && command.getLong("deadlineMs") == request.deadlineMs)
+                            JSONObject().put("runId", request.runId).put("generation", 3)
+                                .put("deadlineMs", request.deadlineMs).put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
                         "snapshot" -> {
-                            check(command.keys().asSequence().toSet() == commandKeys)
-                            JSONObject(scope.toString()).apply {
-                                remove("sources")
-                                put("scopeDigest", remove("digest"))
-                                put("ownerId", owner).put("leaseGeneration", 3).put("deleted", false)
-                                put("observedAtMs", System.currentTimeMillis()).put("serverSequence", serverSequence)
+                            check(command.keys().asSequence().toSet() == commandKeys && command.getString("runId") == request.runId)
+                            if (openedSteps == 2) {
+                                openedSteps++
                             }
+                            snapshot(3)
                         }
                         "register_ptt_query" -> {
                             check(command.keys().asSequence().toSet() == commandKeys + setOf(
                                 "leaseGeneration", "serverSequence", "priorQueryDigest", "queryDigest"))
-                            check(command.getLong("leaseGeneration") == 3L &&
+                            check(command.getString("runId") == request.runId && command.getLong("leaseGeneration") == 3L &&
                                 command.getLong("serverSequence") == serverSequence && command.isNull("priorQueryDigest"))
                             check(command.getString("queryDigest") == sha(transcript))
                             if (serverSequence == 1L) {
@@ -1241,43 +1433,56 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                             JSONObject().put("queryDigest", sha(transcript)).put("queryGeneration", 1)
                                 .put("serverSequence", serverSequence)
                         }
+                        "claim_measurement" -> {
+                            val binding = command.getJSONObject("binding")
+                            checkBinding(binding)
+                            check(claimed.add(binding.getString("effectId")))
+                            JSONObject().put("dispatch", true).put("status", "claimed")
+                                .put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
+                        "reserve" -> {
+                            val binding = command.getJSONObject("binding")
+                            checkBinding(binding)
+                            check(settled.size % 2 == 1)
+                            val id = command.getString("coreReservationId")
+                            check(binding.getString("effectId") == id)
+                            val receipt = "ptt-fixture-$id"
+                            permits[id] = receipt
+                            JSONObject().put("ownerId", owner).put("binding", binding).put("reservationId", id)
+                                .put("receiptId", receipt).put("issuedAtMs", System.currentTimeMillis())
+                                .put("expiresAtMs", minOf(request.deadlineMs - 1_000, command.getLong("permitExpiresAtMs")))
+                        }
+                        "claim_dispatch" -> {
+                            check(command.getString("receiptId") == permits[command.getString("reservationId")])
+                            check(claimed.add(command.getString("effectId")))
+                            JSONObject().put("dispatch", true).put("status", "claimed")
+                                .put("expiresAtMs", request.deadlineMs - 1_000)
+                        }
+                        "release" -> JSONObject().put("status", "unknown_consumption").put("refunded", 0)
                         else -> error("UNEXPECTED_AUTHORITY_OPERATION")
                     }
                     JSONObject().put("result", result).toString()
                 }
-                val host = object : MemoedPorts {
-                    override suspend fun authority() = authority.snapshot(workspace, scopeId, request)
-
-                    override suspend fun registerPttQuery(change: String) =
-                        authority.registerPttQuery(workspace, scopeId, request, change)
-
-                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
-                        val command = JSONObject(effect)
-                        val event = JSONObject().put("effectId", command.getString("id"))
-                        return when (command.getString("kind")) {
-                            "reserve_attempts" -> event.put("type", "reservation_committed")
-                                .put("receiptId", "ptt-fixture-${command.getString("id")}")
-                            "release_reservation", "cancel_operation" -> event.put("type", "cleanup_finished").put("success", true)
-                            else -> error("UNEXPECTED_PTT_GOAL_EFFECT")
-                        }.toString()
-                    }
-                }
-                val lease = ProtectedStore.QuestionAuthority(owner, 3, request.deadlineMs - 1_000,
-                    request.deadlineMs, request.scopeDigest)
-                Questions.Route(scope, syntheticQuestionConfiguration(), host,
-                    admitCloud = {}, cloudAuthority = lease) { effect, resolveMedia, authorize ->
+                AndroidVoiceQuestions.Registration(authority, owner, workspace, "ptt-registered-device", policies,
+                    syntheticQuestionConfiguration(), verify = { operation, effect, _ ->
+                    val id = JSONObject(effect).getString("id")
+                    check(operation in setOf("claim_measurement", "claim_dispatch") && id in claimed)
+                    check(settled.add(id))
+                }) { effect, resolveMedia, authorize ->
                     authorize()
                     val command = JSONObject(effect)
                     val req = command.getJSONObject("request")
                     val event = JSONObject().put("effectId", command.getString("id"))
+                    check(command.getString("id") in claimed && command.getString("id") !in settled)
                     val task = req.getString("task")
                     val profile = req.getJSONObject("modelProfile")
-                    val manifest = req.optJSONObject("media")
+                    val sdkManifest = req.optJSONObject("media")
                     val now = System.currentTimeMillis()
-                    if (manifest != null) {
+                    if (sdkManifest != null) {
                         check(task == "ptt_asr")
-                        val handle = manifest.getJSONArray("audioSegments").getJSONObject(0)
-                        check(resolveMedia(handle.toString()).size > 44)
+                        check(canonical(sdkManifest) == canonical(manifest))
+                        val handle = sdkManifest.getJSONArray("audioSegments").getJSONObject(0)
+                        check(resolveMedia(handle.toString()).contentEquals(audio))
                     }
                     if (task != "ptt_asr") check(registered)
                     val kind = command.getString("kind")
@@ -1285,7 +1490,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     if (kind == "measure_input") {
                         val measurement = JSONObject().put("method", "firebase_cloud_count_tokens")
                             .put("payloadSha256", req.getJSONObject("payload").getString("sha256"))
-                            .put("mediaSha256", manifest?.let { sha(canonical(it)) } ?: JSONObject.NULL)
+                            .put("mediaSha256", sdkManifest?.let { sha(canonical(it)) } ?: JSONObject.NULL)
                             .put("sdkVersion", req.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
                             .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 20)
                             .put("startedAtMs", now).put("finishedAtMs", now).put("completeEnvelope", true)
@@ -1308,24 +1513,265 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 .put("usage", JSONObject.NULL)).toString()
                     }
                 }
-            }
+            })
             try {
-                val pcm = ByteArray(3_200)
-                val audio = recordingWavHeader(pcm.size) + pcm
-                val result = app.useStore {
-                    setPurposeConsent("cloudAi", true)
-                    questions.voice(audio, "en")
-                }
-                assertEquals("The product PTT route must register after ASR and before Plan (reason=$reason)",
+                val localOnly = app.submitRecordedVoice(audio, "en")
+                assertEquals("deferred", localOnly.status)
+                assertNull(localOnly.artifact)
+                assertFalse("A locally saved voice question is outside Cloud AI", localOnly.cloudAi)
+                assertEquals(0, openedSteps)
+                assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(localOnly) }))
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val result = app.submitRecordedVoice(audio, "en")
+                assertEquals(3, openedSteps)
+                assertEquals("The product PTT route must register after ASR and before Plan",
                     listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "stale_sequence", "register", "measure_input:plan", "invoke_sdk:plan",
                         "measure_input:explain", "invoke_sdk:explain"), calls)
                 assertEquals("completed", result.status)
+                assertTrue("The transcript and answer depend on Cloud AI consent", result.cloudAi)
                 val artifact = JSONObject(checkNotNull(result.artifact))
                 assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
                 assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
             } finally {
                 app.useStore { close() }
             }
+        }
+    }
+
+    fun testVoiceOriginalReopensWhenAuthorityStartupIsInterrupted() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            val waiting = CompletableDeferred<String>()
+            app.configureVoiceQuestions(AndroidVoiceQuestions(online = { true }) { request ->
+                waiting.complete(request.runId)
+                awaitCancellation()
+            })
+            val audio = recordingWavHeader(3_200) + ByteArray(3_200) { 87 }
+            app.useStore { setPurposeConsent("cloudAi", true) }
+            val submission = async { app.submitRecordedVoice(audio, "en") }
+            try {
+                val runId = withTimeout(10_000) { waiting.await() }
+                submission.cancelAndJoin()
+                app.useStore { close() }
+                AppServices.open(context).use { reopened ->
+                    val restored = reopened.questions.restore()
+                    assertNotNull("The original must be recoverable after interruption during authority startup", restored)
+                    checkNotNull(restored)
+                    assertEquals(runId, restored.id)
+                    assertEquals("deferred", restored.status)
+                    assertNull(restored.artifact)
+                    assertEquals(100L, restored.durationMs)
+                    assertTrue(audio.contentEquals(reopened.questions.openVoiceAudio(restored)))
+                }
+            } finally {
+                submission.cancelAndJoin()
+                app.useStore { close() }
+            }
+        }
+    }
+
+    fun testRegisteredProductVoiceUsesAuthorityOverHttps() = runBlocking {
+        val encoded = (instrumentation as NavigationTestRunner).voiceIntegration ?: return@runBlocking
+        val fixture = JSONObject(Base64.getUrlDecoder().decode(encoded).decodeToString())
+        val origin = URI(fixture.getString("origin"))
+        check(origin.host in setOf("10.0.2.2", "127.0.0.1") && AndroidVoiceAuthority.isHttpsOrigin(origin))
+        val sessionId = fixture.getString("sessionId")
+        check(sessionId.matches(Regex("voice-integration-[A-Za-z0-9-]+")))
+        val restartPhase = fixture.optString("restartPhase")
+        check(restartPhase in setOf("", "save", "restore"))
+        val alias = "memoed.voice.requester.$sessionId"
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        check(keyStore.containsAlias(alias) == (restartPhase == "restore"))
+        val credentials = AndroidVoiceAuthority.Credentials(fixture.getString("idToken"), fixture.getString("appCheck"))
+        val certificate = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(
+            Base64.getDecoder().decode(fixture.getString("certificate"))))
+        val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null)
+            setCertificateEntry("synthetic-authority", certificate)
+        }
+        val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+        val originalSockets = HttpsURLConnection.getDefaultSSLSocketFactory()
+        HttpsURLConnection.setDefaultSSLSocketFactory(SSLContext.getInstance("TLS").apply {
+            init(null, managers.trustManagers, null)
+        }.socketFactory)
+        try {
+            if (restartPhase == "restore") {
+                verifyVoiceAfterProcessRestart(sessionId, credentials)
+                return@runBlocking
+            }
+            withStoreFixture(sessionId.takeIf { restartPhase == "save" }) { context ->
+                val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                    initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256).build())
+                }.generateKeyPair()
+                val selection = JSONObject().put("workspaceId", fixture.getString("workspaceId"))
+                    .put("sessionId", sessionId).put("firebaseAppId", fixture.getString("firebaseAppId"))
+                    .put("enrollmentProof", fixture.getString("enrollmentProof"))
+                    .put("publicKey", Base64.getUrlEncoder().withoutPadding().encodeToString(pair.public.encoded))
+                val response = JSONObject(AndroidVoiceAuthority.https(origin)(AndroidVoiceAuthority.CONTROL_PATH,
+                    JSONObject().put("operation", "register_android_device").put("selection", selection).toString(), credentials, null))
+                check(response.has("result")) { response.optString("error", "TEST_ENROLLMENT_FAILED") }
+                val enrollment = response.getJSONObject("result")
+                context.noBackupFilesDir.mkdirs()
+                val registrationFile = File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+                val registration = JSONObject().put("schemaVersion", 1).put("authorityOrigin", origin.toString())
+                        .put("firebaseAppId", enrollment.getString("firebaseAppId")).put("ownerId", fixture.getString("ownerId"))
+                        .put("workspaceId", enrollment.getString("workspaceId")).put("sessionId", enrollment.getString("sessionId"))
+                        .put("requesterId", enrollment.getString("requesterId")).put("policies", fixture.getJSONObject("policies"))
+                registrationFile.writeText(registration.toString())
+                val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                val pcm = ByteArray(3_200)
+                val audio = recordingWavHeader(pcm.size) + pcm
+                val calls = mutableListOf<String>()
+                var credentialReads = 0
+                var removeKeyBeforeCredentialRead = false
+                val transcript = "Find my saved beach references."
+                val configured = AndroidVoiceProvisioning.connection(context, { true }) { binding ->
+                    check(binding.requesterId == enrollment.getString("requesterId"))
+                    if (removeKeyBeforeCredentialRead) keyStore.deleteEntry(alias)
+                    AndroidVoiceProvisioning.Session({ credentialReads++; credentials }) { raw, resolveMedia, authorize ->
+                        authorize()
+                        val effect = JSONObject(raw)
+                        val request = effect.getJSONObject("request")
+                        val task = request.getString("task")
+                        val kind = effect.getString("kind")
+                        val media = request.optJSONObject("media")
+                        if (media != null) {
+                            check(task == "ptt_asr")
+                            check(resolveMedia(media.getJSONArray("audioSegments").getJSONObject(0).toString()).contentEquals(audio))
+                        }
+                        calls.add("$kind:$task")
+                        val effectId = effect.getString("id")
+                        val event = JSONObject().put("effectId", effectId)
+                        val now = System.currentTimeMillis()
+                        val profile = request.getJSONObject("modelProfile")
+                        if (kind == "measure_input") {
+                            val measurement = JSONObject().put("method", "firebase_cloud_count_tokens")
+                                .put("payloadSha256", request.getJSONObject("payload").getString("sha256"))
+                                .put("mediaSha256", media?.let(::firebaseWireDigest) ?: JSONObject.NULL)
+                                .put("sdkVersion", request.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", 20)
+                                .put("startedAtMs", now).put("finishedAtMs", now).put("completeEnvelope", true)
+                                .put("responseSha256", "a".repeat(64))
+                            event.put("type", "input_measured").put("measurements", JSONArray().put(measurement))
+                        } else {
+                            check(kind == "invoke_sdk")
+                            val output = when (task) {
+                                "ptt_asr" -> JSONObject().put("type", "transcript").put("inputRef", request.getString("runId"))
+                                    .put("text", transcript).put("uncertainty", "low").put("method", "speech_transcription").toString()
+                                "plan" -> """{"type":"plan","steps":[]}"""
+                                "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                                else -> error("UNEXPECTED_PTT_TASK")
+                            }
+                            event.put("type", "sdk_returned").put("request", request).put("provenance", "in_cloud")
+                                .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                                .put("finishReason", "stop").put("rawOutput", output).put("observation", JSONObject()
+                                    .put("sdkVersion", request.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                                    .put("startedAtMs", now).put("finishedAtMs", now).put("traceId", effectId).put("usage", JSONObject.NULL))
+                        }
+                        event.toString()
+                    }
+                }
+                app.configureVoiceQuestions(configured)
+                try {
+                    val local = app.submitRecordedVoice(audio, "en")
+                    assertEquals("deferred", local.status)
+                    assertTrue(calls.isEmpty())
+                    assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(local) }))
+                    app.useStore { setPurposeConsent("cloudAi", true) }
+                    val result = app.submitRecordedVoice(audio, "en")
+                    assertEquals("Provisioned HTTPS question ($calls)", "completed", result.status)
+                    assertEquals(listOf("measure_input:ptt_asr", "invoke_sdk:ptt_asr", "measure_input:plan", "invoke_sdk:plan",
+                        "measure_input:explain", "invoke_sdk:explain"), calls)
+                    val artifact = JSONObject(checkNotNull(result.artifact))
+                    assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
+                    assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
+                    if (restartPhase == "save") {
+                        File(context.filesDir, "voice-restart-receipt.json").writeText(JSONObject()
+                            .put("pid", android.os.Process.myPid()).put("runId", result.id)
+                            .put("artifactSha256", firebaseWireDigest(artifact))
+                            .put("audioSha256", MessageDigest.getInstance("SHA-256").digest(audio).toHexString())
+                            .toString())
+                        // The host stops this process with its Store and SQLite connection still open.
+                        withTimeout(90_000) { awaitCancellation() }
+                    }
+                    app.useStore { close() }
+                    val reopened = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                    reopened.configureVoiceQuestions(configured)
+                    try {
+                        val restored = checkNotNull(reopened.useStore { questions.restore() })
+                        assertEquals("Completed question must restore using its read-only authority", "completed", restored.status)
+                        assertEquals(result.id, restored.id)
+                        assertEquals(artifact.toString(), restored.artifact)
+                        assertTrue(audio.contentEquals(reopened.useStore { questions.openVoiceAudio(restored) }))
+                        assertEquals(6, calls.size)
+                        reopened.useStore {
+                            setPurposeConsent("share", true)
+                            setPurposeConsent("sync", true)
+                            assertEquals("Changing other purposes preserves the approved Cloud AI result", artifact.toString(), questions.restore()?.artifact)
+                        }
+                        val credentialsBeforeChange = credentialReads
+                        registrationFile.writeText(JSONObject(registration.toString()).put("workspaceId", "unrelated-workspace-fixture").toString())
+                        assertNull(reopened.useStore { questions.restore()?.artifact })
+                        assertEquals("A replacement registration must not receive a previous question's scope", credentialsBeforeChange, credentialReads)
+                        registrationFile.writeText(registration.toString())
+                        assertEquals(artifact.toString(), reopened.useStore { questions.restore()?.artifact })
+                        reopened.useStore {
+                            setPurposeConsent("cloudAi", false)
+                            assertNull(questions.restore()?.artifact)
+                            setPurposeConsent("cloudAi", true)
+                            assertNull(questions.restore()?.artifact)
+                        }
+                        assertEquals(6, calls.size)
+                        val second = reopened.submitRecordedVoice(audio, "en")
+                        assertEquals("completed", second.status)
+                        val credentialsBeforeKeyRemoval = credentialReads
+                        removeKeyBeforeCredentialRead = true
+                        assertNull(reopened.useStore { questions.restore()?.artifact })
+                        assertEquals("The registered key must still exist before reading credentials",
+                            credentialsBeforeKeyRemoval, credentialReads)
+                    } finally {
+                        reopened.useStore { close() }
+                    }
+                } finally {
+                    app.useStore { close() }
+                }
+            }
+        } finally {
+            HttpsURLConnection.setDefaultSSLSocketFactory(originalSockets)
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        }
+    }
+
+    private suspend fun verifyVoiceAfterProcessRestart(
+        sessionId: String,
+        credentials: AndroidVoiceAuthority.Credentials,
+    ) = withStoreFixture(sessionId) { context ->
+        val receipt = JSONObject(File(context.filesDir, "voice-restart-receipt.json").readText())
+        assertTrue("Restore must run in a new app process", receipt.getInt("pid") != android.os.Process.myPid())
+        var credentialReads = 0
+        val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+        val connection = AndroidVoiceProvisioning.connection(context, { true }) {
+            AndroidVoiceProvisioning.Session({ credentialReads++; credentials }) { _, _, _ ->
+                error("RESTORE_MUST_NOT_INVOKE_MODEL")
+            }
+        }
+        app.configureVoiceQuestions(connection)
+        try {
+            val result = checkNotNull(app.useStore { questions.restore() })
+            assertEquals("completed", result.status)
+            assertEquals(receipt.getString("runId"), result.id)
+            assertEquals(receipt.getString("artifactSha256"), firebaseWireDigest(JSONObject(checkNotNull(result.artifact))))
+            val audio = checkNotNull(app.useStore { questions.openVoiceAudio(result) })
+            try {
+                assertEquals(receipt.getString("audioSha256"), MessageDigest.getInstance("SHA-256").digest(audio).toHexString())
+            } finally {
+                audio.fill(0)
+            }
+            assertEquals("Only the read-only completed authority request may read credentials", 1, credentialReads)
+        } finally {
+            app.useStore { close() }
         }
     }
 
@@ -1401,8 +1847,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         .put("thinkingLevel", JSONObject.NULL).put("modalities", JSONArray(listOf("text")))
                     getJSONArray("bounds").getJSONObject(0).put("mode", "prefer_on_device").put("maximum", 2)
                 }
-                val scope = JSONObject("""{"digest":"${request.scopeDigest}","epoch":1,"sourceRevision":1,
-                    "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
+                val scope = boundQuestionScope(request)
                 val host = object : MemoedPorts {
                     override suspend fun authority() = JSONObject(scope.toString()).apply {
                         remove("sources")
@@ -1448,13 +1893,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
             try {
                 val source = app.saveNote("Synthetic local note $token", false, UUID.randomUUID())
-                suspend fun ask(label: String, cloud: Int, provenance: String?, complete: Boolean = provenance != null) {
+                suspend fun ask(label: String, cloud: Int, provenance: String?, complete: Boolean = provenance != null,
+                    traces: Int = if (complete) 2 else 1) {
                     localMeasures = 0
                     cloudMeasures = 0
                     cloudInvokes = 0
                     val saved = app.askText(token, "en")
                     assertEquals("$label cloud measure", cloud, cloudMeasures)
                     assertEquals("$label cloud invoke", cloud, cloudInvokes)
+                    // These synthetic answers cite nothing, so every result keeps listing the local match.
                     assertEquals(label, listOf(source), saved.localOriginals.map { it.evidence.sourceId })
                     if (complete) {
                         assertEquals(label, "completed", saved.status)
@@ -1467,9 +1914,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertNull(label, saved.artifact)
                     }
                     if (provenance != null) {
-                        val count = if (complete) 2 else 1
-                        assertEquals(label, if (localUnavailable) 0 else count, localMeasures)
-                        expectedTraces += Triple(saved, count, provenance)
+                        assertEquals(label, if (localUnavailable) 0 else traces, localMeasures)
+                        expectedTraces += Triple(saved, traces, provenance)
                     }
                 }
                 ask("no consent", 0, "on_device")
@@ -1486,16 +1932,17 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 budget = false
                 ask("no budget", 0, null)
                 budget = true
-                // The pinned SDK's two-attempt hybrid bound consumes the text goal budget on plan.
-                ask("SDK cloud fallback", 1, "in_cloud", complete = false)
+                // The pinned SDK's two-attempt hybrid bound consumes the text goal budget on plan. The plan read
+                // nothing, so Core renders the explanation without a model step on either Cloud AI route.
+                ask("SDK cloud fallback", 1, "in_cloud", traces = 1)
                 localUnavailable = true
-                ask("Core-selected cloud preflight route", 2, "in_cloud")
+                ask("Core-selected cloud preflight route", 1, "in_cloud", traces = 1)
                 val savedCloud = expectedTraces.last().first
                 val restored = app.useStore { questions.restore() }
                 assertEquals(savedCloud.id, restored?.id)
                 assertEquals("invalidated", restored?.status)
                 assertNull(restored?.artifact)
-                assertEquals(2, cloudInvokes)
+                assertEquals(1, cloudInvokes)
                 localUnavailable = false
                 revokeAtAdmission = true
                 ask("revoked", 0, null)
@@ -1512,6 +1959,495 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertEquals(provenance, traces.getJSONObject(index).getString("provenance"))
                     }
                 }
+            }
+        }
+    }
+
+    /** A synthetic server-bound Cloud AI text route and its read-only completed snapshot. */
+    private class SyntheticCloudText(private val registrationDigest: String? = null) {
+        val owner = "synthetic-text-cloud-owner"
+        private val leaseGeneration = 7L
+        var dispatches = 0
+        var snapshotReads = 0
+        private val bound = mutableMapOf<String, JSONArray>()
+
+        private fun snapshot(scopeDigest: String) = JSONObject().put("ownerId", owner).put("scopeDigest", scopeDigest)
+            .put("epoch", 1).put("sourceRevision", 1).put("serverSequence", 1).put("cloudAi", true)
+            .put("sync", false).put("share", false).put("deleted", false).put("leaseGeneration", leaseGeneration)
+            .put("observedAtMs", System.currentTimeMillis()).put("sourceVersions", bound[scopeDigest] ?: JSONArray())
+
+        fun completed(request: Questions.RestoreRequest): String? {
+            snapshotReads++
+            if (request.ownerId != owner || request.registrationDigest != registrationDigest) return null
+            return snapshot(request.scopeDigest).toString()
+        }
+
+        fun route(request: Questions.RouteRequest, configuration: JSONObject): Questions.Route {
+            val scope = boundQuestionScope(request)
+            bound[request.scopeDigest] = scope.getJSONArray("sourceVersions")
+            val host = object : MemoedPorts {
+                override suspend fun authority() = snapshot(request.scopeDigest).toString()
+
+                override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                    val command = JSONObject(effect)
+                    val result = JSONObject().put("effectId", command.getString("id"))
+                    return when (command.getString("kind")) {
+                        "reserve_attempts" -> result.put("type", "reservation_committed")
+                            .put("receiptId", "text-cloud-${command.getString("id")}")
+                        "release_reservation", "cancel_operation" -> result.put("type", "cleanup_finished").put("success", true)
+                        else -> error("UNEXPECTED_QUESTION_EFFECT")
+                    }.toString()
+                }
+            }
+            val lease = ProtectedStore.QuestionAuthority(owner, leaseGeneration, request.deadlineMs - 1_000,
+                request.deadlineMs, request.scopeDigest)
+            return Questions.Route(scope, configuration, host, admitCloud = {}, cloudAuthority = lease,
+                registrationDigest = registrationDigest) { raw, _, authorize ->
+                authorize()
+                dispatches++
+                val effect = JSONObject(raw)
+                val sdk = effect.getJSONObject("request")
+                check(sdk.getString("mode") == "only_in_cloud" && sdk.isNull("media"))
+                val profile = sdk.getJSONObject("modelProfile")
+                val now = System.currentTimeMillis()
+                val event = JSONObject().put("effectId", effect.getString("id"))
+                if (effect.getString("kind") == "measure_input") {
+                    event.put("type", "input_measured").put("measurements", JSONArray().put(JSONObject()
+                        .put("method", "firebase_cloud_count_tokens").put("sdkVersion", sdk.getString("sdkVersion"))
+                        .put("modelId", profile.getString("cloudModel")).put("modelConfigDigest", profile.getString("configDigest"))
+                        .put("payloadSha256", sdk.getJSONObject("payload").getString("sha256"))
+                        .put("mediaSha256", JSONObject.NULL).put("totalTokens", 40).put("startedAtMs", now)
+                        .put("finishedAtMs", now).put("completeEnvelope", true).put("responseSha256", "d".repeat(64))))
+                } else {
+                    val output = when (sdk.getString("task")) {
+                        "plan" -> """{"type":"plan","steps":[]}"""
+                        "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                        else -> error("UNEXPECTED_QUESTION_TASK")
+                    }
+                    event.put("type", "sdk_returned").put("request", sdk).put("provenance", "in_cloud")
+                        .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                        .put("finishReason", "stop").put("rawOutput", output).put("observation", JSONObject()
+                            .put("sdkVersion", sdk.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                            .put("startedAtMs", now).put("finishedAtMs", now).put("traceId", effect.getString("id"))
+                            .put("usage", JSONObject.NULL))
+                }
+                event.toString()
+            }
+        }
+    }
+
+    fun testLateCloudTextResultAfterRevocationIsWithdrawn() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            val cloud = SyntheticCloudText()
+            var revokeAfterFinalSave = false
+            var finalSaves = 0
+            app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
+                object : MemoedJournal by journal {
+                    override suspend fun commit(expectedRevision: Long, result: String): Boolean {
+                        val saved = journal.commit(expectedRevision, result)
+                        if (saved && JSONObject(result).getJSONObject("view").optJSONObject("artifact") != null) {
+                            finalSaves++
+                            // Revocation lands after the answer is durably saved and before the run returns.
+                            if (revokeAfterFinalSave) app.useStore { setPurposeConsent("cloudAi", false) }
+                        }
+                        return saved
+                    }
+                }
+            }) { request -> cloud.route(request, syntheticQuestionConfiguration()) }
+            val late = try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                app.useStore { saveNote("Synthetic late Cloud AI question original") }
+                val shown = app.askText("Synthetic late Cloud AI question", "en")
+                assertEquals("completed", shown.status)
+                assertNotNull(shown.artifact)
+                assertTrue(shown.cloudAi)
+                revokeAfterFinalSave = true
+                app.askText("Synthetic late Cloud AI question", "en").also { late ->
+                    assertEquals("Both answers were saved while Cloud AI was allowed", 2, finalSaves)
+                    assertTrue(late.cloudAi)
+                    assertEquals("A Cloud AI result returned after revocation needs revalidation", "invalidated", late.status)
+                    assertNull(late.artifact)
+                    assertTrue(late.localOriginals.isEmpty())
+                    assertFalse(app.useStore { purposeConsent().cloudAi })
+                }
+            } finally {
+                app.useStore { close() }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val durable = JSONObject(checkNotNull(store.questionJournal(late.id, late.generation).load()))
+                assertEquals("The late answer reached the journal before it was withheld", "completed",
+                    durable.getJSONObject("state").getString("status"))
+                assertNotNull(durable.getJSONObject("view").optJSONObject("artifact"))
+            }
+            assertEquals("Each plan read nothing, so no explanation was sent", 4, cloud.dispatches)
+        }
+    }
+
+    fun testCloudTextAnswerRestoresOnlyUnderItsConsentRevision() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticCloudText(registrationDigest = "c".repeat(64))
+            fun open() = (Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication).apply {
+                host = Questions.Host(online = { true }, completedSnapshot = cloud::completed) { request ->
+                    cloud.route(request, syntheticQuestionConfiguration())
+                }
+            }
+            suspend fun <T> restarted(action: suspend AppServices.() -> T): T {
+                val app = open()
+                try {
+                    return app.useStore(action)
+                } finally {
+                    app.useStore { close() }
+                }
+            }
+            val first = open()
+            val saved = try {
+                first.useStore { setPurposeConsent("cloudAi", true) }
+                first.useStore { saveNote("Synthetic restored Cloud AI question original") }
+                first.askText("Synthetic restored Cloud AI question", "en")
+            } finally {
+                first.useStore { close() }
+            }
+            assertEquals("completed", saved.status)
+            val artifact = checkNotNull(saved.artifact)
+            val restored = checkNotNull(restarted { questions.restore() })
+            assertEquals(saved.id, restored.id)
+            assertEquals("A Cloud AI text answer restores under its unchanged consent", "completed", restored.status)
+            assertEquals(artifact, restored.artifact)
+            assertTrue(restored.cloudAi)
+            assertEquals(1, cloud.snapshotReads)
+
+            restarted { setPurposeConsent("cloudAi", false) }
+            val revoked = checkNotNull(restarted { questions.restore() })
+            assertEquals(saved.id, revoked.id)
+            assertNull("Revocation withholds the restored text answer", revoked.artifact)
+            assertEquals("invalidated", revoked.status)
+            restarted { setPurposeConsent("cloudAi", true) }
+            val reallowed = checkNotNull(restarted { questions.restore() })
+            assertNull("Allowing Cloud AI again does not restore the withdrawn answer", reallowed.artifact)
+            assertEquals("invalidated", reallowed.status)
+            assertEquals("A withdrawn answer reads no completed authority", 1, cloud.snapshotReads)
+            assertEquals("The plan read nothing, so no explanation was sent", 2, cloud.dispatches)
+        }
+    }
+
+    fun testDefaultTextQuestionRoutesByDeviceReadinessAtStart() = runBlocking {
+        withStoreFixture { context ->
+            val token = "beachnote" + UUID.randomUUID().toString().replace("-", "").take(12)
+            // Search needs every word of the question in a note, so the question is the unique token.
+            val question = token
+            val cloud = SyntheticTextCloud(question)
+            var deviceReady = false
+            var revokeAtRegistration = false
+            val device = mutableListOf<String>()
+            lateinit var app: MemoedApplication
+            val connection = cloud.connection(textDevice = {
+                if (!deviceReady) null else Questions.TextDevice("synthetic-device-model") { raw, authorize ->
+                    authorize()
+                    val effect = JSONObject(raw)
+                    val request = effect.getJSONObject("request")
+                    assertEquals("only_on_device", request.getString("mode"))
+                    device.add("${effect.getString("kind")}:${request.getString("task")}")
+                    cloud.event(effect, local = true)
+                }
+            }) { request ->
+                assertFalse("A ready device model never asks for a server route", request.deviceTextReady)
+                if (revokeAtRegistration) app.useStore { setPurposeConsent("cloudAi", false) }
+            }
+            app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            app.configureVoiceQuestions(connection)
+            val local = listOf("measure_input:plan", "invoke_sdk:plan", "measure_input:explain", "invoke_sdk:explain")
+            val ids = mutableMapOf<String, Questions.Result>()
+            try {
+                suspend fun ask(label: String, ready: Boolean): Questions.Result {
+                    deviceReady = ready
+                    cloud.clear()
+                    device.clear()
+                    return app.askText(question, "en").also { ids[label] = it }
+                }
+                val refused = ask("no consent", ready = false)
+                assertEquals("Without Cloud AI consent an unready device saves the question locally", "deferred", refused.status)
+                assertNull(refused.artifact)
+                assertFalse(refused.cloudAi)
+                assertEquals(emptyList<String>(), cloud.operations() + cloud.sdk + device)
+
+                val offline = ask("no consent device", ready = true)
+                assertEquals("completed", offline.status)
+                assertFalse(offline.cloudAi)
+                assertEquals(local, device)
+                assertEquals("A device answer needs no authority or cloud call", emptyList<String>(), cloud.operations() + cloud.sdk)
+
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val preferred = ask("consented device", ready = true)
+                assertEquals("completed", preferred.status)
+                assertFalse("A model ready when the question starts answers without Cloud AI", preferred.cloudAi)
+                assertEquals(local, device)
+                assertEquals(emptyList<String>(), cloud.operations() + cloud.sdk)
+
+                val ungrounded = ask("consented without original", ready = false)
+                assertEquals("A question with no consented original opens no Cloud AI scope", "deferred", ungrounded.status)
+                assertNull(ungrounded.artifact)
+                assertFalse(ungrounded.cloudAi)
+                assertEquals("No paid call can only report missing evidence", emptyList<String>(),
+                    cloud.operations() + cloud.sdk + device)
+
+                app.useStore { saveNote("Synthetic $token saved under the blue umbrella") }
+                revokeAtRegistration = true
+                val withdrawn = ask("revoked before grant", ready = false)
+                revokeAtRegistration = false
+                assertEquals("deferred", withdrawn.status)
+                assertNull(withdrawn.artifact)
+                assertEquals("Revocation before the server grant opens no scope", emptyList<String>(),
+                    cloud.operations() + cloud.sdk + device)
+                assertFalse(app.useStore { purposeConsent().cloudAi })
+
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val cloudSubset = ask("cloud subset", ready = false)
+                assertEquals("An unready model at start selects the consented cloud subset", "completed", cloudSubset.status)
+                assertTrue(cloudSubset.cloudAi)
+                assertNotNull(cloudSubset.artifact)
+                assertEquals("The plan reads the bound original, so the explanation needs no model step",
+                    listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+                assertEquals(emptyList<String>(), device)
+                assertEquals(listOf("register_scope", "acquire_lease", "snapshot"), cloud.operations().take(3))
+            } finally {
+                app.useStore { close() }
+            }
+
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                for ((label, saved) in ids) {
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                        .getJSONObject("state")
+                    val spec = state.getJSONObject("spec")
+                    val policies = spec.getJSONArray("policies")
+                    val traces = state.optJSONArray("traces") ?: JSONArray()
+                    val modes = (0 until traces.length()).map { traces.getJSONObject(it).getJSONObject("request").getString("mode") }
+                    val provenance = (0 until traces.length()).map { traces.getJSONObject(it).getString("provenance") }
+                    when (label) {
+                        "cloud subset" -> {
+                            assertTrue(spec.getJSONObject("scope").getBoolean("cloudAi"))
+                            for (index in 0 until policies.length()) {
+                                val policy = policies.getJSONObject(index)
+                                assertEquals("The route is configured as PREFER_ON_DEVICE", "prefer_on_device", policy.getString("mode"))
+                                assertTrue(policy.getBoolean("localAllowed"))
+                                assertFalse(policy.getJSONObject("host").getBoolean("localReady"))
+                                assertEquals(AndroidVoiceQuestions.TEXT_TRANSPORT, policy.getString("transportId"))
+                            }
+                            assertEquals("Core dispatched its ONLY_IN_CLOUD subset, not an SDK fallback", listOf("only_in_cloud"), modes)
+                            assertEquals(listOf("in_cloud"), provenance)
+                        }
+                        "no consent device", "consented device" -> {
+                            assertFalse(spec.getJSONObject("scope").getBoolean("cloudAi"))
+                            assertEquals(listOf("only_on_device", "only_on_device"), modes)
+                            assertEquals(listOf("on_device", "on_device"), provenance)
+                        }
+                        else -> {
+                            assertFalse(spec.getJSONObject("scope").getBoolean("cloudAi"))
+                            assertEquals(0, traces.length())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun testDefaultCloudTextAnswerCitesOnlyBoundConsentedOriginals() = runBlocking {
+        withStoreFixture { context ->
+            val token = "harborledger" + UUID.randomUUID().toString().replace("-", "").take(12)
+            val question = token
+            val boundBody = "The synthetic $token stays in the blue drawer."
+            val withdrawnBody = "An older synthetic $token went to the attic."
+            val unrelatedBody = "Synthetic unrelated memo about a mountain cabin."
+            val (boundId, withdrawnId, unrelatedId) = AppServices.open(context).use { services ->
+                Triple(services.saveNote(boundBody), services.saveNote(withdrawnBody), services.saveNote(unrelatedBody))
+            }
+            withdrawPublishedOriginal(context, withdrawnId)
+            val cloud = SyntheticTextCloud(question)
+            val connection = cloud.connection()
+            fun open() = (Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication)
+                .also { it.configureVoiceQuestions(connection) }
+            val first = open()
+            val saved = try {
+                val refused = first.askText(question, "en")
+                assertEquals("Without Cloud AI consent no original leaves the device", "deferred", refused.status)
+                assertNull(refused.artifact)
+                assertFalse(refused.cloudAi)
+                assertEquals(emptyList<String>(), cloud.operations() + cloud.sdk)
+
+                first.useStore { setPurposeConsent("cloudAi", true) }
+                first.askText(question, "en")
+            } finally {
+                first.useStore { close() }
+            }
+            val sha = SyntheticTextCloud.sha(question)
+            val registration = cloud.commands.single { it.getString("operation") == "register_scope" }
+            val versions = registration.getJSONArray("sourceVersions")
+            assertEquals("The scope binds only the active matching original", listOf(boundId),
+                (0 until versions.length()).map { versions.getJSONObject(it).getString("sourceId") })
+            assertEquals("completed", saved.status)
+            assertTrue(saved.cloudAi)
+            assertEquals(listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+            for (request in cloud.requests) {
+                val input = cloud.promptInput(request)
+                val allowed = input.getJSONArray("allowedSources")
+                val records = input.getJSONArray("userCorrectionsAndRecords")
+                assertEquals(listOf(boundId), (0 until allowed.length()).map { allowed.getJSONObject(it).getString("originalId") })
+                assertEquals(listOf(boundId), (0 until records.length()).map {
+                    records.getJSONObject(it).getJSONObject("original").getString("id")
+                })
+                val wire = request.toString()
+                assertFalse("A withdrawn original is never sent", wire.contains(withdrawnId))
+                assertFalse("An original outside the question is never sent", wire.contains(unrelatedId))
+                assertFalse("Cloud AI receives references, not the original body", wire.contains("blue drawer"))
+            }
+            // The grant's input digest repeats on every claim, as voice repeats its audio digest.
+            val claims = cloud.commands.filter { it.getString("operation") in setOf("claim_measurement", "reserve", "claim_dispatch") }
+            assertEquals(3, claims.size)
+            for (claim in claims) assertEquals(claim.getString("operation"), sha, claim.getString("textInputSha256"))
+
+            val artifact = JSONObject(checkNotNull(saved.artifact))
+            val answer = artifact.getJSONObject("answer")
+            val refs = answer.getJSONArray("sources")
+            assertEquals("The answer cites the read original", 1, refs.length())
+            assertEquals(boundId, refs.getJSONObject(0).getString("originalId"))
+            assertEquals("deterministic_template", answer.getString("origin"))
+            assertEquals("The read original concludes the answer, as on the device", "grounded_evidence", answer.getString("status"))
+            assertTrue(answer.getString("message").contains("blue drawer"))
+            assertTrue(answer.isNull("reason") || !answer.has("reason"))
+            assertEquals("The saved answer needs no explanation step, so the device settles the run",
+                1, cloud.operations().count { it == "settle_question" })
+            assertEquals(boundId, artifact.getJSONArray("readResults").getJSONObject(0).getJSONArray("records")
+                .getJSONObject(0).getJSONObject("original").getString("id"))
+            val explanations = artifact.getJSONArray("explanations")
+            assertTrue("The explanation quotes the cited original", (0 until explanations.length()).any {
+                explanations.getJSONObject(it).toString().contains("blue drawer")
+            })
+            val cited = saved.localOriginals.single().evidence
+            assertEquals(boundId, cited.sourceId)
+            assertEquals(cited.version.getLong("rowRevision"), refs.getJSONObject(0).getLong("revision"))
+
+            val reopened = open()
+            try {
+                val quote = reopened.useStore { openOriginalText(cited) }
+                assertTrue(quote.isNotBlank() && boundBody.contains(quote))
+                val restored = checkNotNull(reopened.useStore { questions.restore() })
+                assertEquals(saved.id, restored.id)
+                assertEquals("The grounded Cloud AI answer restores through the completed authority", "completed", restored.status)
+                assertEquals(saved.artifact, restored.artifact)
+                assertEquals(listOf(boundId), restored.localOriginals.map { it.evidence.sourceId })
+                assertEquals(1, cloud.snapshotReads)
+                reopened.useStore { setPurposeConsent("cloudAi", false) }
+                assertNull("Revocation withholds the restored answer", reopened.useStore { questions.restore()?.artifact })
+            } finally {
+                reopened.useStore { close() }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                assertTrue("The cited original reopens byte for byte", store.openLocalTextOriginal(cited.sourceId,
+                    saved.generation, cited.version).contentEquals(boundBody.encodeToByteArray()))
+            }
+            Log.i("MemoedCloudText", "bound=1 withdrawn=0 unrelated=0 cloudCalls=1 cited=1 originalBytesMatch=true " +
+                "answer=${answer.getString("status")}/${answer.optString("reason")}")
+        }
+    }
+
+    fun testCloudTextAnswerThatReadsNothingKeepsLocalMatchesAndOneCall() = runBlocking {
+        withStoreFixture { context ->
+            val token = "unreadledger" + UUID.randomUUID().toString().replace("-", "").take(12)
+            val body = "The synthetic $token waits on the kitchen shelf."
+            val sourceId = AppServices.open(context).use { it.saveNote(body) }
+            val cloud = SyntheticTextCloud(token).apply { planReads = false }
+            val app = (Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication)
+                .also { it.configureVoiceQuestions(cloud.connection()) }
+            val saved = try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                app.askText(token, "en")
+            } finally {
+                app.useStore { close() }
+            }
+            assertEquals("completed", saved.status)
+            assertTrue(saved.cloudAi)
+            assertEquals("An explanation with no read original is not sent to the model",
+                listOf("measure_input:plan:only_in_cloud", "invoke_sdk:plan:only_in_cloud"), cloud.sdk)
+            val answer = JSONObject(checkNotNull(saved.artifact)).getJSONObject("answer")
+            assertEquals("insufficient_evidence", answer.getString("status"))
+            assertEquals("no_read_sources", answer.getString("reason"))
+            assertEquals(0, answer.getJSONArray("sources").length())
+            assertEquals("An answer that cites nothing still lists the local match", listOf(sourceId),
+                saved.localOriginals.map { it.evidence.sourceId })
+            assertEquals(1, cloud.operations().count { it == "settle_question" })
+        }
+    }
+
+    fun testDefaultTextReadsRegisteredTextPoliciesWithoutCreatingAnAccount() = runBlocking {
+        withStoreFixture { context ->
+            val raw = """{
+              "schemaVersion":2,"authorityOrigin":"https://fixture.invalid",
+              "firebaseAppId":"1:123456:android:deadbeef",
+              "ownerId":"fixture-owner","workspaceId":"fixture-workspace",
+              "requesterId":"fixture-requester","sessionId":"fixture-session",
+              "policies":{
+                "ptt_asr":{"id":"asr-policy","digest":"${"1".repeat(64)}"},
+                "plan":{"id":"plan-policy","digest":"${"2".repeat(64)}"},
+                "explain":{"id":"explain-policy","digest":"${"3".repeat(64)}"}
+              },
+              "textPolicies":{
+                "plan":{"id":"text-plan-policy","digest":"${"4".repeat(64)}"},
+                "explain":{"id":"text-explain-policy","digest":"${"5".repeat(64)}"}
+              }
+            }""".trimIndent()
+            val file = java.io.File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+            checkNotNull(file.parentFile).mkdirs()
+            for (invalid in listOf(
+                raw.replace("\"schemaVersion\":2", "\"schemaVersion\":1"),
+                raw.replace("\"schemaVersion\":2", "\"schemaVersion\":3"),
+                raw.replace("\"text-plan-policy\"", "\"plan-policy\""),
+                raw.replace("\"plan\":{\"id\":\"text-plan-policy\"", "\"ptt_asr\":{\"id\":\"text-plan-policy\""),
+            )) {
+                file.writeText(invalid)
+                assertNull(invalid, AndroidVoiceProvisioning.readRegistration(context))
+            }
+            file.writeText(JSONObject(raw).apply { remove("textPolicies") }.toString())
+            assertNull("Version 2 requires its text policies", AndroidVoiceProvisioning.readRegistration(context))
+            file.writeText(JSONObject(raw).apply { remove("textPolicies"); put("schemaVersion", 1) }.toString())
+            assertEquals("A version 1 registration stays voice-only", emptyMap<String, M103VoiceHost.Policy>(),
+                checkNotNull(AndroidVoiceProvisioning.readRegistration(context)).textPolicies)
+            file.writeText(raw)
+            val read = checkNotNull(AndroidVoiceProvisioning.readRegistration(context))
+            assertEquals(setOf("ptt_asr", "plan", "explain"), read.policies.keys)
+            assertEquals(mapOf("plan" to "text-plan-policy", "explain" to "text-explain-policy"),
+                read.textPolicies.mapValues { it.value.id })
+
+            // The default text device is the real on-device model: absent on an emulator, present on a ready phone.
+            val modelReady = firebaseTextDevice() != null
+            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+            try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val saved = app.askText("Synthetic registered text question", "en")
+                // With no saved original the Cloud AI route stays closed even with consent and a v2 registration:
+                // no account is created and nothing reaches the cloud.
+                assertFalse("A question without an original opens no Cloud AI scope", saved.cloudAi)
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                        .getJSONObject("state")
+                    assertFalse(state.getJSONObject("spec").getJSONObject("scope").getBoolean("cloudAi"))
+                    assertEquals("No cloud call", 0, state.getJSONObject("ledger").getInt("observedCloud"))
+                    if (modelReady) {
+                        assertEquals("A ready on-device model answers locally", "completed", saved.status)
+                        val policies = state.getJSONObject("spec").getJSONArray("policies")
+                        assertTrue((0 until policies.length()).all { policies.getJSONObject(it).getString("mode") == "only_on_device" })
+                        assertEquals("deterministic_template",
+                            JSONObject(checkNotNull(saved.artifact)).getJSONObject("answer").getString("origin"))
+                    } else {
+                        assertEquals("Without an on-device model the question is saved for later analysis", "deferred", saved.status)
+                        assertNull(saved.artifact)
+                    }
+                    Log.i("MemoedTextRoute", "modelReady=$modelReady status=${saved.status} cloudAi=${saved.cloudAi} " +
+                        "observedCloud=${state.getJSONObject("ledger").getInt("observedCloud")}")
+                }
+            } finally {
+                app.useStore { close() }
             }
         }
     }
@@ -1575,48 +2511,59 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
     fun testOptInOfflineRealTypedDevicePlan() = runBlocking {
         if (!(instrumentation as NavigationTestRunner).fold8TypedPlanReal) return@runBlocking
-        withStoreFixture { context ->
-            assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
-                context.packageManager.checkPermission(android.Manifest.permission.INTERNET, context.packageName))
-            assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
-            val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
-            try {
-                val input = "저장한 바닷가 기록이 있나요?"
-                val id = UUID.randomUUID()
-                assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
-                val saved = app.askText(input, "ko")
-                val reopened = if (saved.status == "completed") reopenGroundedCitation(app, saved, id, input) else null
-                ProtectedStore(context, AppServices.OWNER).use { store ->
-                    val journal = store.questionJournal(saved.id, saved.generation)
-                    val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
-                    probeTypedPlan(journal, state)
-                    val ledger = state.getJSONObject("ledger")
-                    val measurements = state.getJSONArray("inputMeasurements")
-                    val traces = state.getJSONArray("traces")
-                    val trace = traces.optJSONObject(0)
-                    val receipt = trace?.optJSONObject("typedPlanReceiptV1")
-                    Log.i("MemoedTypedPlan", "status=${saved.status} artifact=${saved.artifact != null} " +
-                        "invoke=${ledger.getInt("logicalCalls")} cloudInvoke=${ledger.getInt("observedCloud")} " +
-                        "cloudMeasure=${(0 until measurements.length()).count { measurements.getJSONObject(it).getString("method") == "firebase_cloud_count_tokens" }} " +
-                        "provenance=${trace?.optString("provenance")} sdkFinish=${receipt?.opt("sdkFinish")}")
-                    assertEquals("completed", saved.status)
-                    assertNotNull(saved.artifact)
-                    assertEquals(1, ledger.getInt("logicalCalls"))
-                    assertEquals(0, ledger.getInt("observedCloud"))
-                    assertEquals(1, measurements.length())
-                    assertEquals("ml_kit_android_typed_plan_count_tokens_v1", measurements.getJSONObject(0).getString("method"))
-                    assertEquals(1, traces.length())
-                    assertEquals("on_device", checkNotNull(trace).getString("provenance"))
-                    assertEquals(1, trace.getInt("observedLocal"))
-                    assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
-                    assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
-                    assertEquals(1, receipt.getInt("candidateCount"))
-                    assertEquals(64, receipt.getString("typedObjectSha256").length)
-                    checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), input)
+        // AICore refuses background use ([ErrorCode 30] Background usage is blocked), so the app stays in the foreground.
+        val activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        instrumentation.waitForIdleSync()
+        try {
+            withStoreFixture { context ->
+                assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                    context.packageManager.checkPermission(android.Manifest.permission.INTERNET, context.packageName))
+                assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
+                val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                try {
+                    val input = "저장한 바닷가 기록이 있나요?"
+                    val id = UUID.randomUUID()
+                    assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
+                    val saved = app.askText(input, "ko")
+                    val reopened = if (saved.status == "completed") reopenGroundedCitation(app, saved, id, input) else null
+                    ProtectedStore(context, AppServices.OWNER).use { store ->
+                        val journal = store.questionJournal(saved.id, saved.generation)
+                        val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+                        Log.i("MemoedTypedPlan", "journal status=${state.optString("status")} reason=${state.opt("reason")} " +
+                            "inferenceError=${state.opt("inferenceError")}")
+                        probeTypedPlan(journal, state)
+                        val ledger = state.getJSONObject("ledger")
+                        val measurements = state.getJSONArray("inputMeasurements")
+                        val traces = state.getJSONArray("traces")
+                        val trace = traces.optJSONObject(0)
+                        val receipt = trace?.optJSONObject("typedPlanReceiptV1")
+                        Log.i("MemoedTypedPlan", "status=${saved.status} artifact=${saved.artifact != null} " +
+                            "invoke=${ledger.getInt("logicalCalls")} cloudInvoke=${ledger.getInt("observedCloud")} " +
+                            "cloudMeasure=${(0 until measurements.length()).count { measurements.getJSONObject(it).getString("method") == "firebase_cloud_count_tokens" }} " +
+                            "provenance=${trace?.optString("provenance")} sdkFinish=${receipt?.opt("sdkFinish")}")
+                        assertEquals("completed", saved.status)
+                        assertNotNull(saved.artifact)
+                        assertEquals(1, ledger.getInt("logicalCalls"))
+                        assertEquals(0, ledger.getInt("observedCloud"))
+                        assertEquals(1, measurements.length())
+                        assertEquals("ml_kit_android_typed_plan_count_tokens_v1", measurements.getJSONObject(0).getString("method"))
+                        assertEquals(1, traces.length())
+                        assertEquals("on_device", checkNotNull(trace).getString("provenance"))
+                        assertEquals(1, trace.getInt("observedLocal"))
+                        assertTrue(trace.getJSONObject("observation").isNull("rawSha256"))
+                        assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
+                        assertEquals(1, receipt.getInt("candidateCount"))
+                        assertEquals(64, receipt.getString("typedObjectSha256").length)
+                        checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), input)
+                    }
+                } finally {
+                    app.useStore { close() }
                 }
-            } finally {
-                app.useStore { close() }
             }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
     }
 
@@ -2138,9 +3085,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
-    private suspend fun withStoreFixture(test: suspend (Context) -> Unit) {
+    private suspend fun withStoreFixture(restartSession: String? = null, test: suspend (Context) -> Unit) {
         val app = instrumentation.targetContext
-        val path = File(app.filesDir, "test-store-" + UUID.randomUUID())
+        val path = File(app.filesDir, "test-store-" + (restartSession ?: UUID.randomUUID().toString()))
         val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = File(path, "files")
@@ -2315,4 +3262,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             instrumentation.runOnMainSync { activity.finish() }
         }
     }
+}
+
+/** The scope a question authority returns for a route: it names exactly the originals the request bound. */
+private fun boundQuestionScope(request: Questions.RouteRequest, epoch: Long = 1): JSONObject {
+    val versions = request.sourceVersions.map(::JSONObject)
+    return JSONObject().put("digest", request.scopeDigest).put("epoch", epoch).put("sourceRevision", 1)
+        .put("serverSequence", 1).put("cloudAi", true).put("sync", false).put("share", false)
+        .put("sources", JSONArray(versions.map {
+            JSONObject().put("originalId", it.getString("sourceId")).put("revision", it.getLong("rowRevision"))
+        }))
+        .put("sourceVersions", JSONArray(versions))
 }

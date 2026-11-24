@@ -8,7 +8,7 @@ const fields = [
 const maxAgeMs = 30_000;
 const keepMs = 24 * 60 * 60_000;
 const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
-const roles = new Set(['requester', 'companion']);
+const roles = new Set(['requester', 'companion', 'android_requester']);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id = (value) => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9._:-]/u.test(value);
 const digest = (value) => typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/u.test(value);
@@ -29,6 +29,13 @@ export function proofBytes(values) {
 }
 
 async function loadSession(tx, paths, role, sessionId) {
+  if (role === 'android_requester') {
+    const device = await tx.get(paths('androidDeviceSessions', sessionId));
+    if (device?.revoked !== false || !id(device.requesterId) || !time(device.generation)
+      || device.generation === 0 || !decode(device.publicKey, 160)) return null;
+    return { keySpki: device.publicKey, keyId: hash(device.publicKey), generation: device.generation,
+      requesterId: device.requesterId, firebaseAppId: device.firebaseAppId };
+  }
   const companion = role === 'companion' ? await tx.get(paths('companionSessions', sessionId)) : null;
   if (role === 'companion' && !companion) return null;
   const pair = await tx.get(paths('relayPairs', companion?.requesterSessionId ?? sessionId));
@@ -78,7 +85,7 @@ export function createPairProofStore({ store, clock = Date.now }) {
           || !fields.every((field) => Object.hasOwn(proof, field)) || proof.ownerId !== ownerId
           || !digest(bodySha256) || proof.bodySha256 !== bodySha256 || !id(proof.sessionId) || !roles.has(proof.role)
           || !digest(proof.keyId) || !time(proof.generation) || proof.generation === 0
-          || (proof.role === 'requester' ? typeof proof.explicitRequest !== 'boolean' : proof.explicitRequest !== false)
+          || typeof proof.explicitRequest !== 'boolean' || (proof.role === 'companion' && proof.explicitRequest)
           || decode(proof.nonce, 43)?.length !== 32 || !current(proof, clock())) return null;
         const { workspaceId, role, sessionId } = proof;
         const paths = workspacePaths(ownerId, workspaceId);
@@ -93,6 +100,7 @@ export function createPairProofStore({ store, clock = Date.now }) {
           const challenge = await tx.get(path);
           const now = clock();
           if (!sessionMatches(latest, proof) || latest.keySpki !== session.keySpki
+            || latest.requesterId !== session.requesterId || latest.firebaseAppId !== session.firebaseAppId
             || !challenge || challenge.usedAtMs !== null || challenge.generation !== proof.generation
             || challenge.keyId !== proof.keyId || challenge.issuedAtMs !== proof.issuedAtMs
             || challenge.expiresAtMs !== proof.expiresAtMs || !current(proof, now)) return false;
@@ -103,7 +111,8 @@ export function createPairProofStore({ store, clock = Date.now }) {
         return {
           role, workspaceId, ownerId, requesterId: session.requesterId, generation: proof.generation,
           explicitRequest: proof.explicitRequest,
-          ...(role === 'requester' ? { requesterSessionId: sessionId } : { companionSessionId: sessionId }),
+          ...(role === 'android_requester' ? { firebaseAppId: session.firebaseAppId } : {}),
+          ...(role === 'companion' ? { companionSessionId: sessionId } : { requesterSessionId: sessionId }),
         };
       } catch {
         return null;

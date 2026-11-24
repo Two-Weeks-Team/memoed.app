@@ -3,6 +3,7 @@ import { validPttAudioManifest, validSignedFields } from '../authority/capabilit
 
 const DAY_MS = 86_400_000;
 const WINDOWS_QUESTION_MAX_MS = 95_000; // 90-second app window plus requester clock tolerance.
+const ANDROID_QUESTION_MAX_MS = 50_000; // 45-second app window plus requester clock tolerance.
 const PERMIT_MS = 30_000;
 const CAPTURE_MS = 300_000;
 const captureLimits = { capture_asr: 12, vision: 1, memo: 1 };
@@ -103,6 +104,7 @@ async function currentSources(tx, key, versions) {
 
 async function scopeSources(tx, key, scope) {
   const canonicalSources = await currentSources(tx, key, scope.sourceVersions);
+  if (scope.textInputSha256 !== undefined) return androidQuestionSources(tx, key, scope, canonicalSources);
   if (!scope.windowsQuestion) return canonicalSources;
   const requester = { ...scope.windowsQuestion, role: 'requester', requesterId: scope.requesterId };
   return Promise.all(scope.sourceVersions.map(async (version, index) => {
@@ -111,6 +113,19 @@ async function scopeSources(tx, key, scope) {
     const local = await tx.get(key('windowsQuestionSources', version.sourceId));
     return local && windowsQuestionActor(local, requester) ? local : null;
   }));
+}
+
+// An Android typed question reads originals kept only on the device. Its approved grant records the exact
+// versions the requester bound, and the server treats them as current unless a shared record for the same
+// source says otherwise. Unlike a Windows question's local source head, this is not independent evidence of
+// freshness: the server trusts the requester's grant, and the device rechecks each original before every
+// dispatch and before it shows or restores an answer.
+async function androidQuestionSources(tx, key, scope, shared) {
+  if (scope.sourceVersions.length === 0) return shared;
+  const grant = await tx.get(key('androidQuestionScopes', scope.scopeId));
+  const bound = grant?.requesterId === scope.requesterId && grant.textInputSha256 === scope.textInputSha256
+    && canonical(grant.sourceVersions ?? null) === canonical(scope.sourceVersions);
+  return scope.sourceVersions.map((version, index) => shared[index] ?? (bound ? { version, deleted: false } : null));
 }
 
 function versionsCurrent(records, expected) {
@@ -152,11 +167,15 @@ async function recordSource(tx, key, input) {
 }
 
 async function registerScope(tx, key, actor, command, workspace, now, policies) {
-  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio } = command;
+  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio, textInputSha256 } = command;
   requireAuthority(validId(scopeId) && digest(scopeDigest) && counter(sourceRevision) && sourceRevision > 0);
   requireAuthority([cloudAi, sync, share].every((value) => typeof value === 'boolean'));
   requireAuthority(Array.isArray(policyIds) && policyIds.length <= 8 && policyIds.every((id) => policies.has(id)));
   if (pttAudio !== undefined) requireAuthority(validPttAudioManifest(pttAudio));
+  // Only an approved Android text question carries its input digest into the scope.
+  if (textInputSha256 !== undefined) {
+    requireAuthority(actor.role === 'android_requester' && pttAudio === undefined && digest(textInputSha256), 'authority_denied');
+  }
   const question = await tx.get(key('windowsQuestionScopes', scopeId));
   const questionLane = question || policyIds.some((id) => policies.get(id).windowsQuestion === true);
   const registration = {
@@ -164,6 +183,7 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
     ...(pttAudio === undefined ? {} : { pttAudio: {
       mediaSha256: hash(pttAudio), audioMs: pttAudio.audioSegments[0].endMs - pttAudio.audioSegments[0].startMs,
     } }),
+    ...(textInputSha256 === undefined ? {} : { textInputSha256 }),
     scopeId, ownerId: actor.ownerId, requesterId: actor.requesterId, scopeDigest, sourceRevision,
     sourceVersions: sourceVersions(command.sourceVersions), cloudAi, sync, share,
     policyIds: [...new Set(policyIds)].sort(),
@@ -264,6 +284,8 @@ function captureManifestMembers(manifest, contextSetId) {
 }
 
 async function checkCaptureInput(tx, key, scope, run, command, now) {
+  // An Android typed question repeats its granted input digest on every model step, as voice repeats its audio.
+  requireAuthority(command.textInputSha256 === scope.textInputSha256, 'capture_binding_mismatch');
   if (run.workflow !== 'capture') {
     requireAuthority(command.capture === undefined);
     if (run.workflow === 'ptt_goal' && command.binding.stepIndex === 0) {
@@ -312,11 +334,34 @@ async function runHasUnsettledEffects(tx, key, run) {
   return steps.some(Boolean);
 }
 
+// Every model step an Android typed run measured or reserved has a reconciled reservation, and at least
+// one did. Before the run's deadline this alone does not say whether the run is finished: a run that stopped
+// before measuring its explanation looks the same, so only the device's settle_question, sent after Core saved
+// an answer that needs no further model step, completes it. From the deadline no step can open, so the
+// read-only completed snapshot also accepts such a run.
+async function settledTypedQuestion(tx, key, scope, run) {
+  if (run.workflow !== 'text_goal' || scope.textInputSha256 === undefined || scope.sourceVersions.length === 0) return false;
+  let reconciled = 0;
+  for (const index of run.steps.keys()) {
+    const step = await tx.get(key('steps', [run.runId, index]));
+    const measurement = await tx.get(key('measurements', [run.runId, index]));
+    if (!step) {
+      if (measurement) return false;
+      continue;
+    }
+    const reservation = await tx.get(key('reservations', [run.runId, step.reservationId]));
+    if (reservation?.status !== 'reconciled') return false;
+    reconciled += 1;
+  }
+  return reconciled > 0;
+}
+
 async function acquireLease(tx, key, scope, command, clock, explicitRequest) {
   const { goalId, runId, requestKey, scopeId, deadlineMs, workflow, grantId } = command;
   requireAuthority([goalId, runId, requestKey].every((value) => validId(value)) && counter(deadlineMs));
   const steps = stepsFor(command);
   if (workflow === 'ptt_goal') requireAuthority(scope.pttAudio, 'authority_denied');
+  if (scope.textInputSha256 !== undefined) requireAuthority(workflow === 'text_goal', 'authority_denied');
   const goal = await tx.get(key('goals', goalId));
   const activeRun = goal ? await tx.get(key('runs', goal.runId)) : null;
   const priorRun = await tx.get(key('runs', runId));
@@ -470,7 +515,8 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
   requireAuthority(policy.countTokens === true && Boolean(policy.relay) === relay, 'policy_denied');
   const versions = sourceVersions(command.sourceVersions);
-  const identity = hash({ binding, versions, policyId, effectSha256, capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }) });
+  const identity = hash({ binding, versions, policyId, effectSha256, capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }),
+    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }) });
   const mutationKey = key('mutations', ['measure', scope.requesterId, idempotencyKey]);
   const mutation = await tx.get(mutationKey);
   const measurementKey = key('measurements', [binding.runId, binding.stepIndex]);
@@ -482,6 +528,7 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   }
   requirePttQuery(binding, run);
   requireAuthority(!measurement, 'idempotency_conflict');
+  requireAuthority(run.complete !== true, 'claim_closed');
   const records = await scopeSources(tx, key, scope);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -528,7 +575,8 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   requireRunBinding(binding, scope, run, command.workspaceId);
   const versions = sourceVersions(command.sourceVersions);
   const identity = hash({ binding, coreReservationId, attempts, cloudAttempts, permitExpiresAtMs, policyId, versions,
-    capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }) });
+    capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }),
+    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }) });
   const requestKey = key('mutations', ['reserve', scope.requesterId, idempotencyKey]);
   const previous = await tx.get(requestKey);
   const stepKey = key('steps', [binding.runId, binding.stepIndex]);
@@ -541,6 +589,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   }
 
   requirePttQuery(binding, run);
+  requireAuthority(run.complete !== true, 'claim_closed');
   const records = await scopeSources(tx, key, scope);
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
@@ -570,6 +619,7 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   tx.set(stepKey, { reservationId: coreReservationId });
   tx.set(reservationKey, {
     permit, policyId, relay: Boolean(policy.relay), attempts, cloudAttempts, task: policy.task, mediaSha256: command.capture?.mediaSha256 ?? command.mediaSha256 ?? null, status: 'reserved',
+    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }),
   });
   tx.set(key('runs', binding.runId), {
     ...run, charged: run.charged + attempts, cloudCharged: run.cloudCharged + cloudAttempts,
@@ -619,14 +669,14 @@ async function claimDispatch(tx, key, scope, workspace, command, policies, clock
   requireAuthority(command.capture === undefined);
   const usesRelay = Boolean(reservationPolicy(policies, reservation, run).relay);
   requireAuthority(usesRelay === relay && (reservation.relay === undefined || reservation.relay === usesRelay), 'policy_denied');
-  const { effectId, effectSha256, payloadSha256, policyDigest, mediaSha256 = null } = command;
+  const { effectId, effectSha256, payloadSha256, policyDigest, mediaSha256 = null, textInputSha256 = null } = command;
   const saveMutation = await rememberMutation(tx, key, scope, command, [
     scope.scopeId, command.runId, command.reservationId, command.receiptId, effectId,
-    effectSha256, payloadSha256, policyDigest, mediaSha256,
+    effectSha256, payloadSha256, policyDigest, mediaSha256, ...(textInputSha256 === null ? [] : [textInputSha256]),
   ]);
   requireAuthority(validId(effectId, 149) && digest(effectSha256) && effectId !== permit.binding.effectId
     && payloadSha256 === permit.binding.payloadSha256 && policyDigest === permit.binding.policyDigest
-    && mediaSha256 === reservation.mediaSha256, 'binding_mismatch');
+    && mediaSha256 === reservation.mediaSha256 && textInputSha256 === (reservation.textInputSha256 ?? null), 'binding_mismatch');
   if (reservation.effect) {
     requireAuthority(reservation.effect.id === effectId && reservation.effect.sha256 === effectSha256, 'binding_mismatch');
     saveMutation();
@@ -718,6 +768,110 @@ async function relayPair(tx, key, actor) {
   requireAuthority(pair && !pair.revoked && pair.requesterId === actor.requesterId
     && pair.generation === actor.generation, 'authority_denied');
   return pair;
+}
+
+async function requireAndroidDevice(tx, key, actor) {
+  requireAuthority(actor.role === 'android_requester' && validId(actor.requesterSessionId), 'authority_denied');
+  const record = await tx.get(key('androidDeviceSessions', actor.requesterSessionId));
+  requireAuthority(record?.revoked === false && record.requesterId === actor.requesterId && record.generation === actor.generation,
+    'authority_denied');
+}
+
+// A voice question binds its original recording and three ptt_goal policies. A text question binds
+// the digest of its typed input, the consented originals it may read and the two text_goal policies;
+// it never carries original audio. A text question without an original has nothing to ground.
+function androidQuestionBinding(actor, command, catalog) {
+  const { runId, scopeId, scopeDigest, pttAudioSha256, textInputSha256, deadlineMs, policyIds } = command;
+  const text = textInputSha256 !== undefined;
+  const workflow = text ? 'text_goal' : 'ptt_goal';
+  const tasks = text ? 2 : 3;
+  const versions = text ? sourceVersions(command.sourceVersions) : [];
+  requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest)
+    && (text ? pttAudioSha256 === undefined && digest(textInputSha256) && versions.length > 0
+      : digest(pttAudioSha256) && command.sourceVersions === undefined)
+    && counter(deadlineMs) && Array.isArray(policyIds) && policyIds.length === tasks && policyIds.every((id) => validId(id)));
+  const orderedIds = [...policyIds].sort();
+  const policies = orderedIds.map((id) => catalog.get(id));
+  requireAuthority(policies.every((policy) => policy?.androidQuestion === true && policy.workflow === workflow)
+    && new Set(policies.map((policy) => policy.task)).size === tasks
+    && new Set(policies.map((policy) => policy.digest)).size === tasks, 'policy_denied');
+  return { ownerId: actor.ownerId, workspaceId: actor.workspaceId, requesterId: actor.requesterId,
+    requesterSessionId: actor.requesterSessionId, generation: actor.generation, runId, scopeDigest,
+    ...(text ? { workflow, textInputSha256, sourceVersions: versions } : { pttAudioSha256 }),
+    deadlineMs, policyIds: orderedIds, policyDigests: policies.map((policy) => policy.digest) };
+}
+
+async function requireAndroidQuestion(tx, key, actor, command, catalog, clock) {
+  await requireAndroidDevice(tx, key, actor);
+  const scopeId = command.scopeId ?? command.binding?.scopeId;
+  requireAuthority(validId(scopeId), 'authority_denied');
+  const grant = await tx.get(key('androidQuestionScopes', scopeId));
+  requireAuthority(grant?.requesterId === actor.requesterId && grant.requesterSessionId === actor.requesterSessionId
+    && grant.generation === actor.generation, 'authority_denied');
+  if (command.operation !== 'release') {
+    if (command.operation !== 'completed_question_snapshot') {
+      requireAuthority(readTime(clock) < grant.deadlineMs, 'expired');
+    }
+    requireAuthority(grant.policyIds.every((id, index) => {
+      const policy = catalog.get(id);
+      return policy?.androidQuestion === true && policy.digest === grant.policyDigests[index];
+    }), 'policy_denied');
+  }
+  const text = grant.textInputSha256 !== undefined;
+  if (command.operation === 'register_scope') {
+    // A text scope names exactly the originals its grant bound; a voice scope names none.
+    const input = text
+      ? command.pttAudio === undefined && command.textInputSha256 === grant.textInputSha256
+        && canonical(sourceVersions(command.sourceVersions)) === canonical(grant.sourceVersions ?? null)
+      : command.textInputSha256 === undefined && validPttAudioManifest(command.pttAudio)
+        && hash(command.pttAudio) === grant.pttAudioSha256
+        && Array.isArray(command.sourceVersions) && command.sourceVersions.length === 0;
+    requireAuthority(actor.explicitRequest && command.scopeDigest === grant.scopeDigest && command.cloudAi === true
+      && command.sync === false && command.share === false && command.sourceRevision === 1
+      && Array.isArray(command.policyIds) && canonical([...command.policyIds].sort()) === canonical(grant.policyIds)
+      && input, 'authority_denied');
+  } else if (command.operation === 'acquire_lease') {
+    requireAuthority(command.runId === scopeId && command.goalId === scopeId && command.requestKey === scopeId
+      && command.workflow === (text ? 'text_goal' : 'ptt_goal') && command.deadlineMs === grant.deadlineMs, 'authority_denied');
+  }
+  return grant;
+}
+
+async function recordAndroidClaim(tx, key, command, kind, decision, clock) {
+  if (!decision.dispatch) return;
+  const measuring = kind === 'measure_input';
+  const { runId, effectId } = measuring ? command.binding : command;
+  const effectPath = key('androidQuestionEffects', [runId, effectId]);
+  requireAuthority(!await tx.get(effectPath), 'idempotency_conflict');
+  const admittedAtMs = readTime(clock);
+  requireAuthority(admittedAtMs < decision.expiresAtMs, 'expired');
+  tx.set(effectPath, { kind, effectId, effectSha256: command.effectSha256,
+    ...(measuring ? { measurement: command.binding } : { reservationId: command.reservationId, receiptId: command.receiptId }),
+    admittedAtMs, expiresAtMs: decision.expiresAtMs, deleteAfterMs: admittedAtMs + DAY_MS });
+}
+
+async function inspectAndroidQuestionOutcome(tx, key, actor, command, catalog, clock) {
+  const grant = await requireAndroidQuestion(tx, key, actor, command, catalog, clock);
+  const { runId, scopeId, scopeDigest, effectId, effectSha256, receiptSha256 } = command;
+  requireAuthority(runId === scopeId && scopeDigest === grant.scopeDigest && validId(effectId, 149)
+    && digest(effectSha256) && digest(receiptSha256), 'binding_mismatch');
+  const effectPath = key('androidQuestionEffects', [runId, effectId]);
+  const effect = await tx.get(effectPath);
+  const measuring = command.operation === 'question_verify_measurement';
+  requireAuthority(effect?.kind === (measuring ? 'measure_input' : 'invoke_sdk') && effect.effectSha256 === effectSha256, 'binding_mismatch');
+  const scope = await loadScope(tx, key, actor, scopeId);
+  const run = await loadRun(tx, key, scope, runId);
+  await requireCurrentRun(tx, key, run);
+  const now = readTime(clock);
+  liveScope(scope, now);
+  const deadlineMs = Math.min(effect.expiresAtMs, grant.deadlineMs, run.expiresAtMs);
+  requireAuthority(now >= effect.admittedAtMs && now < deadlineMs, 'expired');
+  const binding = { kind: effect.kind, ownerId: actor.ownerId, requesterId: actor.requesterId,
+    requesterSessionId: actor.requesterSessionId, generation: actor.generation, workspaceId: command.workspaceId,
+    runId, scopeDigest, effectId, effectSha256, receiptSha256, admittedAtMs: effect.admittedAtMs, deadlineMs };
+  const bindingSha256 = hash(binding);
+  if (effect.confirmed) requireAuthority(effect.confirmed === bindingSha256, 'outcome_conflict');
+  return { binding: { ...binding, bindingSha256 }, effect, effectPath, scope, now };
 }
 
 function windowsQuestionActor(record, actor) {
@@ -1019,6 +1173,9 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     if (policy.windowsQuestion === true) requireAuthority(workflow === 'text_goal' && ['plan', 'explain'].includes(task)
       && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && policy.relay?.requestedMode === 'only_in_cloud'
       && policy.relay?.transportId === 'chrome-document-companion-v1', 'policy_denied');
+    if (policy.androidQuestion === true) requireAuthority(((workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task))
+      || (workflow === 'text_goal' && ['plan', 'explain'].includes(task)))
+      && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
     return [id, structuredClone(policy)];
   }));
   requireAuthority(catalog.size === policies.length);
@@ -1033,7 +1190,12 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
       requireAuthority(!Object.hasOwn(command, 'ownerId'));
       const receiptId = command.operation === 'reserve' ? newId() : undefined;
       return store.runTransaction(async (tx) => {
-        requireAuthority(actor.role === undefined || actor.role === 'requester', 'authority_denied');
+        requireAuthority(actor.role === undefined || actor.role === 'requester' || actor.role === 'android_requester', 'authority_denied');
+        if (actor.role === 'android_requester') {
+          await requireAndroidQuestion(tx, key, actor, command, catalog, clock);
+        } else if (command.operation === 'register_scope' && Array.isArray(command.policyIds)) {
+          requireAuthority(!command.policyIds.some((id) => catalog.get(id)?.androidQuestion === true), 'authority_denied');
+        }
         const pair = actor.role === 'requester' ? await relayPair(tx, key, actor) : null;
         if (command.operation === 'revoke' && command.windowsQuestion === true)
           return revokeWindowsQuestion(tx, key, actor, pair, command, clock);
@@ -1043,8 +1205,16 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
         requireAuthority(workspace && counter(workspace.sequence), 'authority_denied');
 
         switch (command.operation) {
+          case 'completed_question_snapshot':
           case 'snapshot': {
+            const completed = command.operation === 'completed_question_snapshot';
+            if (completed) requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
+              && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
             const run = command.runId === undefined ? null : await loadRun(tx, key, scope, command.runId);
+            // A run is finished once complete, or for an Android typed run once its deadline has passed (no step
+            // can open any more) with every step it opened reconciled; this also covers a settle that never arrived.
+            if (completed) requireAuthority(['ptt_goal', 'text_goal'].includes(run?.workflow) && (run.complete === true
+              || (readTime(clock) >= run.deadlineMs && await settledTypedQuestion(tx, key, scope, run))), 'authority_denied');
             const records = await scopeSources(tx, key, scope);
             return snapshot(scope, workspace, run?.generation ?? 0, readTime(clock),
               records.filter(Boolean).map((source) => source.version), !versionsCurrent(records, scope.sourceVersions) || run?.pttQuery?.retired === true);
@@ -1058,15 +1228,36 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           }
           case 'register_ptt_query':
             return registerPttQuery(tx, key, scope, workspace, command, clock);
-          case 'claim_measurement':
+          case 'settle_question': {
+            // Core rendered an Android typed answer without the remaining model step, from the originals it
+            // read or because it read none. The device says so after saving the answer; the run then opens no
+            // further step and its read-only completed snapshot becomes available.
+            requireAuthority(actor.role === 'android_requester' && command.runId === scope.scopeId
+              && command.scopeDigest === scope.scopeDigest && Object.keys(command).length === 5, 'authority_denied');
+            const run = await loadRun(tx, key, scope, command.runId);
+            requireAuthority(run.workflow === 'text_goal', 'authority_denied');
+            await requireCurrentRun(tx, key, run);
+            liveScope(scope, readTime(clock));
+            if (run.complete === true) return { complete: true };
+            requireAuthority(await settledTypedQuestion(tx, key, scope, run), 'step_not_ready');
+            tx.set(key('runs', run.runId), { ...run, complete: true });
+            return { complete: true };
+          }
+          case 'claim_measurement': {
             await requireQuestionGrant(tx, key, actor, scope, catalog, clock);
-            return claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
+            const decision = await claimMeasurement(tx, key, scope, workspace, command, catalog, clock);
+            if (actor.role === 'android_requester') await recordAndroidClaim(tx, key, command, 'measure_input', decision, clock);
+            return decision;
+          }
           case 'reserve':
             await requireQuestionGrant(tx, key, actor, scope, catalog, clock);
             return reserve(tx, key, scope, workspace, command, receiptId, catalog, clock);
-          case 'claim_dispatch':
+          case 'claim_dispatch': {
             await requireQuestionGrant(tx, key, actor, scope, catalog, clock);
-            return claimDispatch(tx, key, scope, workspace, command, catalog, clock);
+            const decision = await claimDispatch(tx, key, scope, workspace, command, catalog, clock);
+            if (actor.role === 'android_requester') await recordAndroidClaim(tx, key, command, 'invoke_sdk', decision, clock);
+            return decision;
+          }
           case 'release':
             return release(tx, key, scope, command);
           case 'revoke': {
@@ -1132,6 +1323,66 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     },
     readMailboxAuthority(tx, key, actor, capability) {
       return readRelayAuthority(tx, key, actor, capability, catalog);
+    },
+    async approveAndroidQuestionScope(actor, command, approveScope) {
+      requireAuthority(actor.explicitRequest === true, 'explicit_request_required');
+      const key = workspaceKey(actor, command.workspaceId);
+      const binding = androidQuestionBinding(actor, command, catalog);
+      const fingerprint = hash(binding);
+      const grantPath = key('androidQuestionScopes', binding.runId);
+      async function check(tx) {
+        await requireAndroidDevice(tx, key, actor);
+        const prior = await tx.get(grantPath);
+        const existing = await tx.get(key('scopes', binding.runId));
+        const now = readTime(clock);
+        requireAuthority(binding.deadlineMs > now && binding.deadlineMs - now <= ANDROID_QUESTION_MAX_MS, 'expired');
+        requireAuthority(prior ? prior.fingerprint === fingerprint : !existing, 'authority_denied');
+        return prior;
+      }
+      await store.runTransaction(check);
+      requireAuthority(await approveScope(structuredClone(binding)) === true, 'authority_denied');
+      return store.runTransaction(async (tx) => {
+        const prior = await check(tx);
+        if (!prior) tx.set(grantPath, { ...binding, fingerprint, deleteAfterMs: binding.deadlineMs + DAY_MS });
+        return questionResult(command);
+      });
+    },
+    async verifyAndroidQuestionOutcome(actor, command, readObservation) {
+      const key = workspaceKey(actor, command.workspaceId);
+      const inspect = (tx) => inspectAndroidQuestionOutcome(tx, key, actor, command, catalog, clock);
+      const first = await store.runTransaction(inspect);
+      if (first.effect.confirmed) return questionResult(command);
+      const observation = structuredClone(await readObservation(structuredClone(first.binding)));
+      requireAuthority(observation && validId(observation.evidenceId) && counter(observation.observedAtMs)
+        && observation.kind === first.binding.kind && observation.bindingSha256 === first.binding.bindingSha256,
+      'question_observation_unverified');
+
+      return store.runTransaction(async (tx) => {
+        const { binding, effect, effectPath, scope, now } = await inspect(tx);
+        requireAuthority(observation.bindingSha256 === binding.bindingSha256 && observation.observedAtMs >= binding.admittedAtMs
+          && observation.observedAtMs <= now && observation.observedAtMs < binding.deadlineMs, 'question_observation_unverified');
+        if (effect.confirmed) return questionResult(command);
+        const evidencePath = 'androidQuestionEvidence/' + hash(observation.evidenceId);
+        requireAuthority(!await tx.get(evidencePath), 'question_observation_unverified');
+        const freshClock = () => {
+          const current = readTime(clock);
+          requireAuthority(current < binding.deadlineMs, 'expired');
+          return current;
+        };
+        if (effect.kind === 'measure_input') {
+          await confirmMeasurement(tx, key, scope, { workspaceId: command.workspaceId, binding: effect.measurement,
+            effectSha256: effect.effectSha256, observedAtMs: observation.observedAtMs }, freshClock);
+        } else {
+          requireAuthority(observation.observedCloud === 1, 'question_observation_unverified');
+          await reconcile(tx, key, scope, { workspaceId: command.workspaceId, scopeId: command.scopeId, runId: command.runId,
+            reservationId: effect.reservationId, receiptId: effect.receiptId, effectId: effect.effectId,
+            effectSha256: effect.effectSha256, observedLocal: 0, observedCloud: 1, verifiedUnused: 0 });
+        }
+        tx.set(evidencePath, { bindingSha256: binding.bindingSha256, observedAtMs: observation.observedAtMs,
+          deleteAfterMs: freshClock() + DAY_MS });
+        tx.set(effectPath, { ...effect, confirmed: binding.bindingSha256 });
+        return questionResult(command);
+      });
     },
     async checkWindowsQuestionScope(actor, command) {
       const key = workspaceKey(actor, command.workspaceId);

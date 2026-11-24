@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import { createDemoFirebasePorts } from './auth.mjs';
+import { androidQuestionOperations, androidQuestionPath, createAndroidQuestionVerification } from './android-question.mjs';
 import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
-import { createProvisioning } from './provisioning.mjs';
+import { createAndroidDeviceEnrollment, createProvisioning } from './provisioning.mjs';
 import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
 import { createWindowsQuestionVerification, windowsQuestionOperations, windowsQuestionPath } from './windows-question.mjs';
 
@@ -13,7 +14,7 @@ const path = '/v0/authority';
 const maxBodyBytes = 65_536;
 const operations = new Set([
   'register_scope', 'snapshot', 'acquire_lease', 'register_ptt_query', 'claim_measurement',
-  'reserve', 'claim_dispatch', 'release', 'revoke',
+  'reserve', 'claim_dispatch', 'release', 'revoke', 'completed_question_snapshot', 'settle_question',
 ]);
 const publicErrors = new Map([
   ['provisioning_denied', 403], ['invalid_proof_scope', 403],
@@ -70,23 +71,29 @@ async function parseCommand(request, admittedOperations) {
   return { command, bodySha256: createHash('sha256').update(body).digest('hex') };
 }
 
-export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(), questionVerification }) {
+export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(),
+  questionVerification, androidQuestionVerification }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function') {
     throw new TypeError('invalid_authority_service');
   }
   const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
   const verifyQuestion = createWindowsQuestionVerification({ authority, verification: questionVerification });
+  const verifyAndroidQuestion = createAndroidQuestionVerification({ authority, verification: androidQuestionVerification });
+  const verificationRoutes = new Map([
+    [windowsQuestionPath, { operations: windowsQuestionOperations, execute: verifyQuestion }],
+    [androidQuestionPath, { operations: androidQuestionOperations, execute: verifyAndroidQuestion }],
+  ]);
   // These timeouts limit HTTP header and body receipt.
   const server = createServer({
     requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
   },
     async (request, response) => {
       try {
-        const question = request.url === windowsQuestionPath;
+        const question = verificationRoutes.get(request.url);
         if (!question && request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
-        const { command, bodySha256 } = await parseCommand(request, question ? windowsQuestionOperations : admittedOperations);
-        const route = question ? { execute: verifyQuestion } : relayRoutes.get(command.operation);
+        const { command, bodySha256 } = await parseCommand(request, question?.operations ?? admittedOperations);
+        const route = question ?? relayRoutes.get(command.operation);
         const check = route?.ownerOnly ? authenticateOwner : authenticate;
         const actor = await check({
           authorization: request.headers.authorization,
@@ -130,7 +137,7 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
   };
 }
 
-async function relayOperations({ config, authority, store, proofStore, clock }) {
+async function relayOperations({ config, authority, store, clock }) {
   const { signer, keys, verifyConfirmation } = config;
   await checkSigner(signer, keys);
   const provisioning = createProvisioning({ store, verifyConfirmation, clock });
@@ -146,9 +153,6 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
       const binding = await provisioning.confirm(actor, command.proof);
       return { ...binding, verificationKeys };
     } }],
-    ['issue_device_challenge', { ownerOnly: true, execute: (actor, command) => proofStore.challenge({
-      ownerId: actor.ownerId, workspaceId: command.workspaceId, sessionId: command.sessionId, role: command.role,
-    }) }],
     ['revoke_pair', { async execute(actor, command) {
       if (actor.workspaceId !== command.workspaceId) throw rejected('authority_denied');
       return authority.revokeRelayPair(actor);
@@ -166,19 +170,29 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
   ]);
 }
 
-export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification, ...firebase }) {
+export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification,
+  androidEnrollment, androidQuestionVerification, ...firebase }) {
   let proofStore;
   const ports = await createDemoFirebasePorts({
     ...firebase, clock,
-    ...(relay ? { createDeviceVerifier(store) {
+    ...(relay || androidEnrollment ? { createDeviceVerifier(store) {
       proofStore = createPairProofStore({ store, clock });
       return proofStore.verify;
     } } : {}),
   });
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
-    const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, proofStore, clock }) : new Map();
-    const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification,
+    const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, clock }) : new Map();
+    if (proofStore) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: (actor, command) => {
+      if ((command.role === 'android_requester' ? !androidEnrollment : !relay)) throw rejected('invalid_proof_scope');
+      return proofStore.challenge({ ownerId: actor.ownerId, workspaceId: command.workspaceId,
+        sessionId: command.sessionId, role: command.role });
+    } });
+    if (androidEnrollment) {
+      const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
+      relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
+    }
+    const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;
     // Expiry is enforced by the access transaction even while the service is

@@ -27,9 +27,34 @@ internal class Questions(
     private val localText: suspend () -> TextDevice? = { null },
     private val lookupForRestore: (String, Long, List<String>) -> List<AppServices.Evidence> = { _, _, _ -> emptyList() },
     private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
+    private val completedSnapshot: suspend (RestoreRequest) -> String? = { null },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
-    data class RouteRequest(val scopeDigest: String, val runId: String, val deadlineMs: Long)
+    data class RouteRequest(
+        val scopeDigest: String,
+        val runId: String,
+        val deadlineMs: Long,
+        val pttAudio: String?,
+        /** SHA-256 of a text question's UTF-8 input; null for voice. */
+        val textInputSha256: String? = null,
+        /** The on-device text model was ready when this question started. */
+        val deviceTextReady: Boolean = false,
+        /**
+         * Canonical source versions of the local originals a text question binds into its Cloud AI scope: only
+         * originals verified when the question started, in the current memory window and allowed for Cloud AI.
+         * A voice question binds none.
+         */
+        val sourceVersions: List<String> = emptyList(),
+        val requireCurrentConsent: suspend () -> Unit,
+    )
+
+    data class RestoreRequest(
+        val runId: String,
+        val ownerId: String,
+        val scopeDigest: String,
+        val registrationDigest: String,
+        val requireCurrentConsent: suspend () -> Unit,
+    )
 
     // The server binds the original run deadline. The SDK effect can expire earlier with the lease.
     data class CloudAdmission(val effect: String, val runDeadlineMs: Long)
@@ -38,6 +63,7 @@ internal class Questions(
         val online: () -> Boolean = { false },
         val localText: suspend () -> TextDevice? = { null },
         val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
+        val completedSnapshot: suspend (RestoreRequest) -> String? = { null },
         val routeFor: suspend (RouteRequest) -> Route? = { null },
     )
 
@@ -53,13 +79,16 @@ internal class Questions(
         val host: MemoedPorts,
         val admitCloud: (suspend (CloudAdmission) -> Unit)? = null,
         val cloudAuthority: ProtectedStore.QuestionAuthority? = null,
+        val registrationDigest: String? = null,
+        /** Tells the authority that a saved typed answer needs no further model step. */
+        val settle: (suspend () -> Unit)? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
             sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort,
             admitCloud: suspend (CloudAdmission) -> Unit,
             cloudAuthority: ProtectedStore.QuestionAuthority) :
-            this(scope, configuration, host, admitCloud, cloudAuthority, { effect, media, authorize ->
+            this(scope, configuration, host, admitCloud, cloudAuthority, transport = { effect, media, authorize ->
                 sdk(media).let { port ->
                     if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
                     else port.invoke(effect, authorizeDispatch = authorize)
@@ -91,6 +120,15 @@ internal class Questions(
         val durationMs: Long? = null,
         val generation: Long = 0L,
         val sourceRevisions: Map<String, Long> = emptyMap(),
+        // The run's scope allowed Cloud AI, so its displayed output depends on that consent.
+        val cloudAi: Boolean = false,
+        /**
+         * Only a hint that a later resume may recheck this withheld Cloud AI answer again: when it was rechecked the
+         * device was offline while its Cloud AI consent and originals looked unchanged. It never makes the answer
+         * displayable; every recheck decides that again through the full restore checks, and a hint left on a copy
+         * after a later revocation or server denial only costs that recheck.
+         */
+        val awaitingRecheck: Boolean = false,
     )
 
     fun openVoiceAudio(result: Result): ByteArray? =
@@ -118,17 +156,40 @@ internal class Questions(
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
-        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000)
-        val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
+        val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
+        val pttAudio = durationMs?.let { duration ->
+            json("contextRef" to id, "clockDomain" to "android-question-samples",
+                "acquisitionStartMs" to 0, "acquisitionEndMs" to duration, "frames" to JSONArray(),
+                "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
+                    "startMs" to 0, "endMs" to duration, "serializedBytes" to size))).toString()
+        }
+        // A text question learns whether its on-device model is ready before any cloud route is requested.
+        val device = if (text != null) available { localText() } else null
+        val createdAt = System.currentTimeMillis()
+        if (audio != null) store.stageQuestionAudio(id, generation, audio, createdAt)
+        var verified: List<ScopedOriginal>? = null
+        suspend fun verifiedOriginals() = verified ?: localOriginals.mapNotNull { local ->
+            available { verifiedOriginal(local) }?.let { ScopedOriginal(local, it) }
+        }.also { verified = it }
+        // Cloud AI reads only the originals verified now. A text question without one has nothing to ground,
+        // so it opens no Cloud AI scope and stays on the device route or is saved for later analysis.
+        val cloud = cloudAllowed(generation, consent.revision)
+        val bound = if (text != null && cloud) verifiedOriginals() else emptyList()
+        val request = RouteRequest(scopeDigest, id, createdAt + 45_000, pttAudio,
+            textInputSha256 = hash.takeIf { text != null }, deviceTextReady = device != null,
+            sourceVersions = bound.map { it.snapshot.sourceVersion }) {
+            currentCoroutineContext().ensureActive()
+            check(cloudAllowed(generation, consent.revision)) { "QUESTION_SCOPE_DENIED" }
+        }
+        val cloudRoute = if (cloud && (text == null || bound.isNotEmpty())) available { routeFor(request) }?.takeIf {
             cloudAllowed(generation, consent.revision) && routeMatches(it, request, text != null)
         } else null
-        val device = if (text != null && cloudRoute == null) available { localText() } else null
         val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
-        val scoped = if (route?.configuration?.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
-            localOriginals.mapNotNull { local ->
-                available { verifiedOriginal(local) }?.let { ScopedOriginal(local, it) }
-            }
-        } else null
+        val scoped = when {
+            cloudRoute != null && text != null -> bound
+            route?.configuration?.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT -> verifiedOriginals()
+            else -> null
+        }
         val now = System.currentTimeMillis()
         val scope = route?.scope ?: localScope(scopeDigest, consent.revision)
         if (scoped != null) {
@@ -143,17 +204,10 @@ internal class Questions(
             "deadlineMs" to (cloudAuthority?.deadlineMs ?: now + 45_000),
             "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray(scoped.orEmpty().map { it.metadata }))
         if (text != null) spec.put("inputText", text)
-        val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
-        if (audio != null) {
-            val duration = checkNotNull(durationMs)
-            spec.put("media", json("contextRef" to id, "clockDomain" to "android-question-samples",
-                "acquisitionStartMs" to 0, "acquisitionEndMs" to duration, "frames" to JSONArray(),
-                "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
-                    "startMs" to 0, "endMs" to duration, "serializedBytes" to size))))
-        }
+        if (pttAudio != null) spec.put("media", JSONObject(pttAudio))
         val journal = store.questionJournal(id, generation, cloudAuthority)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
-            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
+            wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null }, cloudRoute?.registrationDigest)), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
         val view = try {
             runtime.run()
@@ -162,6 +216,9 @@ internal class Questions(
             runtime.refresh()
         }
         val result = result(kind, checkNotNull(view)).also { check(it.id == id) }
+        // Core may render the explanation without its model step. Settling lets the saved answer restore later;
+        // a failed settle only keeps the restore closed.
+        if (result.artifact != null) cloudRoute?.settle?.let { settle -> available { settle() } }
         val sourceRevisions = scoped.orEmpty().associate {
             it.local.evidence.sourceId to it.ref.getLong("revision")
         }
@@ -170,13 +227,33 @@ internal class Questions(
             result.copy(status = "invalidated", artifact = null)
         } else result
         current.copy(
-            localOriginals = if (scoped == null) localOriginals else citedOriginals(current.artifact, scoped),
+            localOriginals = when {
+                scoped == null -> localOriginals
+                // A Cloud AI text run without an answer, or whose answer cites none of them, still lists its
+                // local matches, as it did before binding them.
+                cloudRoute != null && (answerSources(current.artifact)?.length() ?: 0) == 0 ->
+                    localOriginals
+                else -> citedOriginals(current.artifact, scoped)
+            },
             inputText = text,
-            createdAtMs = now,
+            createdAtMs = createdAt,
             durationMs = durationMs,
             generation = generation,
             sourceRevisions = sourceRevisions,
-        )
+            cloudAi = scope.optBoolean("cloudAi"),
+        ).withdrawnUnless(consent.cloudAiRevision)
+    }
+
+    /**
+     * Output from a Cloud AI scope is returned only while the Cloud AI consent it was created under is
+     * still current. A result that finishes after revocation takes the same invalidated state as a
+     * displayed answer withdrawn by revocation; the saved question remains for revalidation.
+     */
+    private fun Result.withdrawnUnless(cloudAiRevision: Long?): Result {
+        if (!cloudAi || artifact == null) return this
+        val current = store.purposeConsent()
+        if (cloudAiRevision != null && current.cloudAi && current.cloudAiRevision == cloudAiRevision) return this
+        return copy(status = "invalidated", artifact = null, localOriginals = emptyList())
     }
 
     private fun citedOriginals(artifact: String?, scoped: List<ScopedOriginal>): List<LocalOriginal> {
@@ -200,16 +277,52 @@ internal class Questions(
     suspend fun restore(): Result? = coroutineScope {
         val generation = store.generation()
         val id = store.latestQuestion(generation) ?: return@coroutineScope null
+        store.pendingQuestionAudio(id, generation)?.let { pending ->
+            return@coroutineScope Result("ptt_goal", id, "deferred", null, createdAtMs = pending.createdAtMs,
+                durationMs = pending.durationMs, generation = generation)
+        }
         val journal = store.questionJournal(id, generation)
-        val spec = JSONObject(checkNotNull(journal.load())).getJSONObject("state").getJSONObject("spec")
+        val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+        val spec = state.getJSONObject("spec")
         val scope = spec.getJSONObject("scope")
-        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, ""),
-            journal.adapter(), this)
-        runtime.restore(id)
+        // Voice and text Cloud AI answers restore only with the consent revision and registration they were saved under.
+        val cloudCache = scope.getBoolean("cloudAi") &&
+            (state.optString("status") in setOf("completed", "partial") ||
+                state.optString("reason") == "artifact_authority_changed")
+        val binding = if (cloudCache) store.questionRestoreBinding(id, generation) else null
+        val consentRevision = binding?.let { saved ->
+            store.purposeConsent().takeIf { it.cloudAi && it.cloudAiRevision == saved.cloudAiRevision }?.revision
+        }
+        suspend fun readCompletedSnapshot(): String? {
+            val revision = consentRevision ?: return null
+            if (!cloudAllowed(generation, revision)) return null
+            val request = RestoreRequest(id, spec.getString("ownerId"), scope.getString("digest"),
+                checkNotNull(binding).registrationDigest) {
+                currentCoroutineContext().ensureActive()
+                check(cloudAllowed(generation, revision)) { "QUESTION_SCOPE_DENIED" }
+            }
+            return available {
+                completedSnapshot(request).also { request.requireCurrentConsent() }
+            }
+        }
+        suspend fun restoreView(allowCloud: Boolean): String {
+            val readOnlyAuthority = if (allowCloud) ::readCompletedSnapshot else null
+            val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, "",
+                restoreAuthority = readOnlyAuthority), journal.adapter(consentRevision = consentRevision.takeIf { allowCloud }),
+                this)
+            runtime.restore(id)
+            return checkNotNull(runtime.view())
+        }
+        val view = try {
+            restoreView(allowCloud = consentRevision != null)
+        } catch (failure: StoreException) {
+            if (failure.code != "QUESTION_SCOPE_DENIED") throw failure
+            restoreView(allowCloud = false)
+        }
         val inputText = spec.optString("inputText").takeIf(String::isNotBlank)
         val createdAtMs = spec.optLong("nowMs", 0L)
         val durationMs = spec.optJSONObject("media")?.optLong("acquisitionEndMs")?.takeIf { it > 0L }
-        val result = result(spec.getString("kind"), checkNotNull(runtime.view()))
+        val result = result(spec.getString("kind"), view)
         val versions = scope.getJSONArray("sourceVersions")
         val pinned = (0 until versions.length()).map { versions.getJSONObject(it) }
             .associateBy { it.getString("sourceId") }
@@ -225,17 +338,23 @@ internal class Questions(
             }
         } else emptyList()
         val restoredOriginals = citedOriginals(result.artifact, scoped)
-        val canDisplay = pinned.isEmpty() || result.artifact == null ||
-            (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))
+        val canDisplay = result.artifact == null ||
+            ((!cloudCache || consentRevision?.let { cloudAllowed(generation, it) } == true) &&
+                (pinned.isEmpty() ||
+                    (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))))
         val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
+        val awaitingRecheck = restored.artifact == null && cloudCache && consentRevision != null && !online() &&
+            store.generation() == generation && store.questionSourcesCurrent(generation, versions)
         restored.copy(
+            awaitingRecheck = awaitingRecheck,
             localOriginals = if (canDisplay) restoredOriginals else emptyList(),
             inputText = inputText,
             createdAtMs = createdAtMs,
             durationMs = durationMs,
             generation = generation,
             sourceRevisions = pinned.mapValues { (_, version) -> version.getLong("rowRevision") },
-        )
+            cloudAi = scope.getBoolean("cloudAi"),
+        ).withdrawnUnless(binding?.cloudAiRevision)
     }
 
     private fun cloudAllowed(generation: Long, revision: Long): Boolean =
@@ -250,8 +369,9 @@ internal class Questions(
         val localAllowed = route.configuration.optBoolean("localAllowed")
         val modeAllowed = when (route.configuration.optString("mode")) {
             "only_in_cloud" -> !localAllowed
-            "prefer_on_device" -> text && localAllowed &&
-                host.optBoolean("localApi") && host.optBoolean("localReady") && host.optBoolean("noCloudGuardVerified")
+            // A ready local model keeps the guarded hybrid. An unready one leaves Core only its cloud subset.
+            "prefer_on_device" -> text && localAllowed && host.optBoolean("localApi") &&
+                host.optBoolean("localReady") == host.optBoolean("noCloudGuardVerified")
             else -> false
         }
         return host.optString("platform") == "android" && host.optString("surface") == "firebase_android" &&
@@ -259,7 +379,19 @@ internal class Questions(
             modeAllowed &&
             route.scope.optString("digest") == request.scopeDigest && route.scope.optBoolean("cloudAi") &&
             !route.scope.optBoolean("sync") && !route.scope.optBoolean("share") &&
-            route.scope.optJSONArray("sources")?.length() == 0 && route.scope.optJSONArray("sourceVersions")?.length() == 0
+            namesExactly(route.scope, request.sourceVersions)
+    }
+
+    /** The scope names exactly the requested originals: their references and versions, in order. */
+    private fun namesExactly(scope: JSONObject, versions: List<String>): Boolean {
+        val refs = scope.optJSONArray("sources") ?: return false
+        if (refs.length() != versions.size || !sameSourceVersions(scope.optJSONArray("sourceVersions"), versions)) return false
+        return versions.indices.all { index ->
+            val version = JSONObject(versions[index])
+            val ref = refs.optJSONObject(index) ?: return@all false
+            ref.length() == 2 && ref.optString("originalId") == version.getString("sourceId") &&
+                ref.optLong("revision", -1) == version.getLong("rowRevision")
+        }
     }
 
     private fun deviceRoute(device: TextDevice, digest: String, revision: Long): Route? {
@@ -302,8 +434,10 @@ internal class Questions(
 
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
         revision: Long, route: Route?, audio: ByteArray?, hash: String,
-        scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
+        scoped: List<ScopedOriginal> = emptyList(),
+        restoreAuthority: (suspend () -> String?)? = null): MemoedPorts = object : MemoedPorts {
         private val versions = scope.getJSONArray("sourceVersions")
+        private val boundVersions = (0 until versions.length()).map { versions.getJSONObject(it).toString() }
         private val serverSequence = AtomicLong(scope.getLong("serverSequence"))
         private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
 
@@ -323,6 +457,7 @@ internal class Questions(
         }
 
         override suspend fun authority(): String {
+            restoreAuthority?.invoke()?.let { return it }
             cloudSnapshot()?.let { return it.toString() }
             return localScope(scope.getString("digest"), scope.getLong("epoch")).apply {
                 remove("digest")
@@ -347,7 +482,7 @@ internal class Questions(
                 value.optLong("observedAtMs") in (now - 30_000)..now &&
                 value.optLong("epoch") == scope.getLong("epoch") &&
                 value.optLong("sourceRevision") == scope.getLong("sourceRevision") &&
-                value.optJSONArray("sourceVersions")?.length() == 0
+                sameSourceVersions(value.optJSONArray("sourceVersions"), boundVersions)
         }
 
         private suspend fun authorize() {
@@ -439,9 +574,10 @@ internal class Questions(
         }
     }
 
-    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null, consentRevision: Long? = null) = object : MemoedJournal {
+    private fun ProtectedStore.QuestionJournal.adapter(audio: ByteArray? = null, consentRevision: Long? = null,
+        registrationDigest: String? = null) = object : MemoedJournal {
         override suspend fun commit(expectedRevision: Long, result: String) =
-            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L }, consentRevision)
+            this@adapter.commit(expectedRevision, result, audio.takeIf { expectedRevision == 0L }, consentRevision, registrationDigest)
         override suspend fun load(runId: String) = this@adapter.load()
         override suspend fun claim(effectId: String, expectedRevision: Long) = this@adapter.claim(effectId, expectedRevision)
         override suspend fun recordOutcome(effect: String, event: String) = this@adapter.recordOutcome(effect, event, consentRevision)
@@ -480,4 +616,15 @@ internal class Questions(
     private fun core(request: String) = MemoedCore.process(request.encodeToByteArray()).decodeToString()
 
     private companion object { const val SDK = "18.2.0+ondevice16.0.0-beta08" }
+}
+
+/** Whether [actual] holds exactly the source versions [expected] (canonical JSON objects), field for field and in order. */
+internal fun sameSourceVersions(actual: JSONArray?, expected: List<String>): Boolean {
+    if (actual == null || actual.length() != expected.size) return false
+    return expected.indices.all { index ->
+        val found = actual.optJSONObject(index) ?: return@all false
+        val wanted = JSONObject(expected[index])
+        val keys = wanted.keys().asSequence().toSet()
+        found.keys().asSequence().toSet() == keys && keys.all { found.get(it).toString() == wanted.get(it).toString() }
+    }
 }
