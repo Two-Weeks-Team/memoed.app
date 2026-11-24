@@ -1568,10 +1568,13 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         val origin = URI(fixture.getString("origin"))
         check(origin.host in setOf("10.0.2.2", "127.0.0.1") && AndroidVoiceAuthority.isHttpsOrigin(origin))
         val sessionId = fixture.getString("sessionId")
-        check(sessionId.startsWith("voice-integration-"))
+        check(sessionId.matches(Regex("voice-integration-[A-Za-z0-9-]+")))
+        val restartPhase = fixture.optString("restartPhase")
+        check(restartPhase in setOf("", "save", "restore"))
         val alias = "memoed.voice.requester.$sessionId"
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        check(!keyStore.containsAlias(alias))
+        check(keyStore.containsAlias(alias) == (restartPhase == "restore"))
+        val credentials = AndroidVoiceAuthority.Credentials(fixture.getString("idToken"), fixture.getString("appCheck"))
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(
             Base64.getDecoder().decode(fixture.getString("certificate"))))
         val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
@@ -1584,13 +1587,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             init(null, managers.trustManagers, null)
         }.socketFactory)
         try {
-            withStoreFixture { context ->
+            if (restartPhase == "restore") {
+                verifyVoiceAfterProcessRestart(sessionId, credentials)
+                return@runBlocking
+            }
+            withStoreFixture(sessionId.takeIf { restartPhase == "save" }) { context ->
                 val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                     initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                         .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                         .setDigests(KeyProperties.DIGEST_SHA256).build())
                 }.generateKeyPair()
-                val credentials = AndroidVoiceAuthority.Credentials(fixture.getString("idToken"), fixture.getString("appCheck"))
                 val selection = JSONObject().put("workspaceId", fixture.getString("workspaceId"))
                     .put("sessionId", sessionId).put("firebaseAppId", fixture.getString("firebaseAppId"))
                     .put("enrollmentProof", fixture.getString("enrollmentProof"))
@@ -1673,6 +1679,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val artifact = JSONObject(checkNotNull(result.artifact))
                     assertEquals(transcript, artifact.getJSONArray("transcripts").getJSONObject(0).getString("text"))
                     assertTrue(audio.contentEquals(app.useStore { questions.openVoiceAudio(result) }))
+                    if (restartPhase == "save") {
+                        File(context.filesDir, "voice-restart-receipt.json").writeText(JSONObject()
+                            .put("pid", android.os.Process.myPid()).put("runId", result.id)
+                            .put("artifactSha256", firebaseWireDigest(artifact))
+                            .put("audioSha256", MessageDigest.getInstance("SHA-256").digest(audio).toHexString())
+                            .toString())
+                        // The host stops this process with its Store and SQLite connection still open.
+                        withTimeout(90_000) { awaitCancellation() }
+                    }
                     app.useStore { close() }
                     val reopened = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
                     reopened.configureVoiceQuestions(configured)
@@ -1718,6 +1733,37 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(originalSockets)
             if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        }
+    }
+
+    private suspend fun verifyVoiceAfterProcessRestart(
+        sessionId: String,
+        credentials: AndroidVoiceAuthority.Credentials,
+    ) = withStoreFixture(sessionId) { context ->
+        val receipt = JSONObject(File(context.filesDir, "voice-restart-receipt.json").readText())
+        assertTrue("Restore must run in a new app process", receipt.getInt("pid") != android.os.Process.myPid())
+        var credentialReads = 0
+        val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+        val connection = AndroidVoiceProvisioning.connection(context, { true }) {
+            AndroidVoiceProvisioning.Session({ credentialReads++; credentials }) { _, _, _ ->
+                error("RESTORE_MUST_NOT_INVOKE_MODEL")
+            }
+        }
+        app.configureVoiceQuestions(connection)
+        try {
+            val result = checkNotNull(app.useStore { questions.restore() })
+            assertEquals("completed", result.status)
+            assertEquals(receipt.getString("runId"), result.id)
+            assertEquals(receipt.getString("artifactSha256"), firebaseWireDigest(JSONObject(checkNotNull(result.artifact))))
+            val audio = checkNotNull(app.useStore { questions.openVoiceAudio(result) })
+            try {
+                assertEquals(receipt.getString("audioSha256"), MessageDigest.getInstance("SHA-256").digest(audio).toHexString())
+            } finally {
+                audio.fill(0)
+            }
+            assertEquals("Only the read-only completed authority request may read credentials", 1, credentialReads)
+        } finally {
+            app.useStore { close() }
         }
     }
 
@@ -2530,9 +2576,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
-    private suspend fun withStoreFixture(test: suspend (Context) -> Unit) {
+    private suspend fun withStoreFixture(restartSession: String? = null, test: suspend (Context) -> Unit) {
         val app = instrumentation.targetContext
-        val path = File(app.filesDir, "test-store-" + UUID.randomUUID())
+        val path = File(app.filesDir, "test-store-" + (restartSession ?: UUID.randomUUID().toString()))
         val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = File(path, "files")
