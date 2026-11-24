@@ -25,6 +25,15 @@ function failure(code) {
   return Object.assign(new Error(code), { code });
 }
 
+function matchesSelection(actor, command, selection) {
+  if (command.sourceVersions.length === 0) return selection === null;
+  return exact(selection, ['ownerId', 'workspaceId', 'requesterId', 'requesterSessionId', 'generation', 'kind', 'status', 'version'])
+    && selection.ownerId === actor.ownerId && selection.workspaceId === command.workspaceId
+    && selection.requesterId === actor.requesterId && selection.requesterSessionId === actor.requesterSessionId
+    && selection.generation === actor.generation && ['note', 'web'].includes(selection.kind)
+    && selection.status === 'active' && version(selection.version);
+}
+
 function validateOutcome(actor, command, measuring) {
   const claim = command.claim;
   if (!exact(command, [...common, 'effectId', 'effectSha256', 'receiptSha256', 'claim'])
@@ -54,7 +63,9 @@ export function createWindowsQuestionVerification({ authority, verification }) {
     if (!id(command.workspaceId) || !id(command.runId) || !digest(command.scopeDigest)) throw failure('invalid_request');
     const opening = command.operation === 'question_scope_ready';
     if (opening) {
-      if (!exact(command, [...common, 'deadlineMs', 'sourceVersions']) || !count(command.deadlineMs) || !windowsSources(command.sourceVersions))
+      if (!exact(command, [...common, 'deadlineMs', 'sourceVersions', 'policyIds']) || !count(command.deadlineMs)
+        || !windowsSources(command.sourceVersions) || !Array.isArray(command.policyIds) || command.policyIds.length !== 2
+        || !command.policyIds.every((value) => id(value)) || command.policyIds[0] === command.policyIds[1])
         throw failure('invalid_request');
     } else if (!validateOutcome(actor, command, command.operation === 'question_verify_measurement')) throw failure('invalid_request');
     if (typeof verification?.approveScope !== 'function' || typeof verification?.readObservation !== 'function')
@@ -63,14 +74,16 @@ export function createWindowsQuestionVerification({ authority, verification }) {
     if (opening) {
       // This is a server-owned workspace policy hook. The requester supplies
       // only its selected version references and intent, never source authority.
-      await authority.checkWindowsQuestionScope(actor, command);
-      const approved = await verification.approveScope(structuredClone({
+      const preflight = await authority.checkWindowsQuestionScope(actor, command);
+      const approval = await verification.approveScope(structuredClone({
         ownerId: actor.ownerId, requesterId: actor.requesterId, requesterSessionId: actor.requesterSessionId,
         generation: actor.generation, workspaceId: command.workspaceId, runId: command.runId, scopeDigest: command.scopeDigest,
-        sourceVersions: command.sourceVersions, deadlineMs: command.deadlineMs,
+        sourceVersions: command.sourceVersions, deadlineMs: command.deadlineMs, policyIds: preflight.policyIds, policyDigests: preflight.policyDigests,
       }));
-      if (approved !== true) throw failure('authority_denied');
-      return authority.approveWindowsQuestionScope(actor, command);
+      if (!exact(approval, ['approved', 'selection']) || approval.approved !== true) throw failure('authority_denied');
+      const selection = structuredClone(approval.selection);
+      if (!matchesSelection(actor, command, selection)) throw failure('authority_denied');
+      return authority.approveWindowsQuestionScope(actor, command, preflight, selection);
     }
     const inspection = await authority.inspectWindowsQuestionOutcome(actor, command);
     if (inspection.result) return inspection.result;

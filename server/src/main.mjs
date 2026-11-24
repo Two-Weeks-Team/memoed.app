@@ -138,7 +138,7 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
   const relay = createCapabilityRelay({ authority, signer, keys, clock });
 
   return new Map([
-    ...createMailboxRoutes({ store, keys, clock }),
+    ...createMailboxRoutes({ store, keys, clock, readAuthority: authority.readMailboxAuthority }),
     ['begin_provisioning', { ownerOnly: true, execute: (actor, command) => provisioning.begin(actor, command.selection) }],
     ['confirm_provisioning', { ownerOnly: true, async execute(actor, command) {
       const activeIds = await authority.activeRelaySigners([...keys.keys()]);

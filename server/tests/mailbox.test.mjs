@@ -35,7 +35,7 @@ async function harness() {
   const authority = createAuthority({ store, policies: [policy], clock });
   await authority.allowRelaySigner('server');
   const relay = createCapabilityRelay({ authority, signer: { keyId: 'server', privateKey: signer.privateKey }, keys, clock });
-  const routes = createMailboxRoutes({ store, keys, clock });
+  const routes = createMailboxRoutes({ store, keys, clock, readAuthority: authority.readMailboxAuthority });
   const provisioning = createProvisioning({ store, clock, verifyConfirmation: ({ confirmation, fingerprint }) => confirmation === fingerprint });
   const bind = async (command, actor) => {
     const authenticated = { ownerId, explicitRequest: true, ...actor, key: undefined };

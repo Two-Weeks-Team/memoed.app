@@ -14,7 +14,7 @@ test('the real entrypoint recognizes the question verifier route and fails close
   try {
     const origin = await service.listen();
     const data = { operation: 'question_scope_ready', workspaceId: 'workspace', runId: 'run',
-      scopeDigest: 'a'.repeat(64), sourceVersions: [], deadlineMs: 2000 };
+      scopeDigest: 'a'.repeat(64), sourceVersions: [], deadlineMs: 2000, policyIds: ['plan', 'explain'] };
     async function post(path) {
       return fetch(origin + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
     }

@@ -8,7 +8,7 @@ internal static class QuestionJourneyChecks
     private const string Input = "Find the saved harbor note.";
     private const string Quote = "The harbor opens at sunrise.";
 
-    internal static async Task RunAsync()
+    internal static async Task<JsonObject> RunAsync()
     {
         CheckMicrophoneStartGate();
         using var context = new Scenario();
@@ -129,6 +129,7 @@ internal static class QuestionJourneyChecks
         Console.WriteLine("13 Windows question and review scenario groups passed");
         Console.WriteLine("Scoped Core host calls: " + context.Gateway.Calls);
         Console.WriteLine("Unscoped Core host calls: " + ungrounded.Gateway.Calls);
+        return context.Gateway.ScopeApproval ?? throw new InvalidOperationException("Expected product question approval body");
     }
 
     private static void CheckMicrophoneStartGate()
@@ -292,6 +293,7 @@ internal static class QuestionJourneyChecks
         internal Action<string>? OnVerify;
         internal TaskCompletionSource? Block;
         internal int Relayed, Reserved;
+        internal JsonObject? ScopeApproval;
         private string scope = "";
         private JsonNode versions = new JsonArray();
         private readonly List<string> calls = [];
@@ -325,6 +327,13 @@ internal static class QuestionJourneyChecks
         public Task<JsonObject> Verify(JsonObject command, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if ((string?)command["operation"] == "question_scope_ready")
+            {
+                Ensure(command.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal).SetEquals(
+                    ["operation", "runId", "scopeDigest", "deadlineMs", "sourceVersions", "policyIds"]), "approval sends bounded control metadata");
+                Ensure(command["policyIds"]?.ToJsonString() == "[\"plan-policy\",\"explain-policy\"]", "approval carries the registered policies");
+                ScopeApproval = command.DeepClone().AsObject();
+            }
             OnVerify?.Invoke((string)command["operation"]!);
             return Task.FromResult(new JsonObject { ["verified"] = true, ["runId"] = command["runId"]!.DeepClone(),
                 ["scopeDigest"] = command["scopeDigest"]!.DeepClone(), ["effectId"] = command["effectId"]?.DeepClone() });

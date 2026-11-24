@@ -1,5 +1,5 @@
 import { verifyServerCapability } from '../authority/capability-wire.mjs';
-import { readRelayAuthority, readRelayDispatch, workspacePaths } from './authority.mjs';
+import { readRelayDispatch, workspacePaths } from './authority.mjs';
 
 const lifetimeMs = 5 * 60_000;
 const batchSize = 32;
@@ -41,7 +41,7 @@ function slot(key, companionSessionId) {
   return key('relayMailbox', companionSessionId);
 }
 
-export function createMailboxRoutes({ store, keys, clock = Date.now }) {
+export function createMailboxRoutes({ store, keys, clock = Date.now, readAuthority }) {
   async function post(actor, key, command) {
     const { capability, envelope } = command;
     requireMailbox(capability?.context === 'windows_runtime' && capability.requestedMode !== 'only_on_device'
@@ -50,14 +50,14 @@ export function createMailboxRoutes({ store, keys, clock = Date.now }) {
     const path = slot(key, capability.companionSessionId);
     return store.runTransaction(async (tx) => {
       const prior = await tx.get(path);
-      const binding = await readRelayAuthority(tx, key, actor, capability);
+      const binding = await readAuthority(tx, key, actor, capability);
       if (!binding || binding.record.mailboxPosted === true || binding.record.mailboxCancelled === true) return closed;
       const now = await readRelayDispatch(tx, key, capability, binding, clock);
       if (now === null) return closed;
       if (prior && now < prior.expiresAtMs) return { state: 'busy' };
       const expiresAtMs = Math.min(now + lifetimeMs, binding.liveUntilMs, capability.deadlineMs);
       tx.set(path, { state: 'queued', expiresAtMs, capability, envelope });
-      tx.set(binding.nonceKey, { ...binding.record, mailboxPosted: true });
+      tx.set(binding.nonceKey, { ...binding.record, mailboxPosted: true, mailboxExpiresAtMs: expiresAtMs });
       return { state: 'queued', expiresAtMs };
     });
   }
@@ -83,7 +83,7 @@ export function createMailboxRoutes({ store, keys, clock = Date.now }) {
       }
       const denied = operation === 'mailbox_admit' ? noDispatch : closed;
       if (!packet || (operation !== 'mailbox_peek' && packet.capability.nonce !== nonce)) return denied;
-      const binding = await readRelayAuthority(tx, key, actor, packet.capability);
+      const binding = await readAuthority(tx, key, actor, packet.capability);
       const now = clock();
       if (!binding || !Number.isSafeInteger(now) || now < packet.capability.issuedAtMs
         || now >= Math.min(packet.expiresAtMs, binding.liveUntilMs)

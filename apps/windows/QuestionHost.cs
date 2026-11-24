@@ -38,7 +38,7 @@ internal sealed class QuestionHost(string owner, string workspace, string reques
         }
         BeforeDeadline();
         var verification = await gateway.Verify(new JsonObject { ["operation"] = "question_scope_ready", ["runId"] = run, ["scopeDigest"] = scopeDigest,
-            ["sourceVersions"] = versions.DeepClone(), ["deadlineMs"] = deadline }, token);
+            ["sourceVersions"] = versions.DeepClone(), ["deadlineMs"] = deadline, ["policyIds"] = new JsonArray(plan.Id, explain.Id) }, token);
         RequireVerified(verification, run, scopeDigest, null);
         BeforeDeadline();
         var registered = await gateway.Control(new JsonObject { ["operation"] = "register_scope", ["scopeId"] = run,

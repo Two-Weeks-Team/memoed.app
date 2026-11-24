@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
@@ -14,24 +15,34 @@ assert.match(projectId ?? '', /^demo-[a-z0-9-]+$/u);
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^127\.0\.0\.1:\d+$/u);
 assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^127\.0\.0\.1:\d+$/u);
 const verifierPath = '/v0/windows-question-verification';
-const explainPolicy = { ...policy, id: 'windows-relay-explain', digest: digest('windows explain'), task: 'explain' };
+const planPolicy = { ...policy, id: 'plan-policy', windowsQuestion: true };
+const explainPolicy = { ...planPolicy, id: 'explain-policy', digest: digest('windows explain'), task: 'explain' };
+const policyIds = [planPolicy.id, explainPolicy.id];
+const appApproval = process.env.MEMOED_WINDOWS_QUESTION_WIRE
+  ? JSON.parse(readFileSync(process.env.MEMOED_WINDOWS_QUESTION_WIRE, 'utf8')) : undefined;
 
 const canonical = (object) => Object.fromEntries(Object.keys(object).sort().map((key) => [key, object[key]]));
 const deny = (response) => assert.deepEqual({ status: response.status, error: response.error }, { status: 403, error: 'authority_denied' });
 
-async function withQuestionService(work, { trusted = true } = {}) {
+async function withQuestionService(work, { trusted = true, legacy = false } = {}) {
   const start = Date.now();
-  let now = start, observerCalls = 0, onObservation;
+  let now = start, observerCalls = 0, onObservation, onApproval;
   const trustLedger = new Map();
   const allowedScopes = new Set();
+  const localSelections = new Map();
   const signer = await crypto.subtle.generateKey(p256, false, ['sign', 'verify']);
   const keyId = randomUUID();
   const options = {
-    projectId, policies: [policy, explainPolicy], clock: () => now, verifyAppCheck: (value) => value === 'synthetic-app-check',
+    projectId, policies: [planPolicy, explainPolicy], clock: () => now, verifyAppCheck: (value) => value === 'synthetic-app-check',
     relay: { signer: { keyId, privateKey: signer.privateKey }, keys: new Map([[keyId, signer.publicKey]]),
       verifyConfirmation: ({ confirmation, fingerprint }) => confirmation === fingerprint },
     ...(trusted ? { questionVerification: {
-      approveScope: (entry) => allowedScopes.has(entry.scopeDigest),
+      async approveScope(entry) {
+        if (!allowedScopes.has(entry.scopeDigest)) return null;
+        const selection = entry.sourceVersions.length ? localSelections.get(entry.sourceVersions[0].sourceId) : null;
+        await onApproval?.(entry);
+        return { approved: true, selection };
+      },
       async readObservation({ effectSha256 }) {
         observerCalls++;
         await onObservation?.();
@@ -44,6 +55,8 @@ async function withQuestionService(work, { trusted = true } = {}) {
   let metadataPorts;
   try {
     for (let index = 0; index < 2; index++) services.push(await createDemoAuthorityService(options));
+    if (legacy) services.push(await createDemoAuthorityService({ ...options,
+      questionVerification: undefined, policies: options.policies.map((value) => ({ ...value, windowsQuestion: false })) }));
     const origins = await Promise.all(services.map((service) => service.listen()));
     const auth = getAuth(app);
     connectAuthEmulator(auth, 'http://' + process.env.FIREBASE_AUTH_EMULATOR_HOST, { disableWarnings: true });
@@ -68,9 +81,9 @@ async function withQuestionService(work, { trusted = true } = {}) {
       const signature = base64(await crypto.subtle.sign(signatureAlgorithm, actor.key, proofBytes(claim)));
       return { body, proof: base64(JSON.stringify({ ...claim, signature })) };
     }
-    async function call(command, actor) {
-      const { body, proof } = await sign(command, actor);
-      const result = await post('/v0/authority', body, proof);
+    async function call(command, actor, server = 0) {
+      const { body, proof } = await sign(command, actor, server);
+      const result = await post('/v0/authority', body, proof, server);
       if (result.status !== 200) throw Object.assign(new Error(result.error), { status: result.status });
       return result.result;
     }
@@ -82,6 +95,23 @@ async function withQuestionService(work, { trusted = true } = {}) {
     async function metadataStore() {
       metadataPorts ??= await createDemoFirebasePorts({ projectId, verifyDevice: () => null, verifyAppCheck: () => false });
       return metadataPorts.store;
+    }
+    function localSelection(version, kind, pair = primary, overrides = {}) {
+      const { requesterId, workspaceId, sessionId } = pair.request;
+      localSelections.set(version.sourceId, { ownerId: user.uid, workspaceId, requesterId, requesterSessionId: sessionId,
+        generation: 1, version, kind, status: 'active', ...overrides });
+    }
+    function readMetadata(collection, id) {
+      return metadataStore().then((store) => store.runTransaction((tx) => tx.get(workspacePaths(user.uid, primary.request.workspaceId)(collection, id))));
+    }
+    async function readEvidence(id) {
+      return (await metadataStore()).runTransaction((tx) => tx.get('windowsQuestionEvidence/' + digest(JSON.stringify(id))));
+    }
+    async function confirmLegacyMeasurement({ claim }) {
+      const workspaceId = primary.request.workspaceId;
+      const authority = createAuthority({ store: await metadataStore(), policies: options.policies, clock: () => now });
+      return authority.confirmMeasurement({ ownerId: user.uid, requesterId: primary.request.requesterId, workspaceId },
+        { ...claim, workspaceId, observedAtMs: now });
     }
     async function recordSource(source, deleted = false) {
       const authority = createAuthority({ store: await metadataStore(), policies: options.policies });
@@ -96,16 +126,18 @@ async function withQuestionService(work, { trusted = true } = {}) {
     function ready(pair = primary) {
       const runId = randomUUID();
       return { operation: 'question_scope_ready', workspaceId: pair.request.workspaceId, runId, scopeDigest: digest(runId),
-        sourceVersions: [], deadlineMs: now + 90_000 };
+        sourceVersions: [], deadlineMs: now + 90_000, policyIds };
     }
-    async function open(pair = primary, sourceVersions = []) {
-      const command = { ...ready(pair), sourceVersions };
-      allowedScopes.add(command.scopeDigest);
-      assert.deepEqual(await verify(command, pair.request), { status: 200, result: { verified: true, runId: command.runId, scopeDigest: command.scopeDigest } });
+    async function open(pair = primary, sourceVersions = [], { server = 0, command = { ...ready(pair), sourceVersions } } = {}) {
       const { runId, scopeDigest, deadlineMs } = command;
-      const scope = await pair.invoke({ operation: 'register_scope', scopeId: runId, scopeDigest, sourceRevision: 1, sourceVersions,
-        cloudAi: true, sync: false, share: false, policyIds: [policy.id, explainPolicy.id] });
-      const lease = await pair.invoke({ operation: 'acquire_lease', scopeId: runId, runId, requestKey: runId, goalId: runId,
+      if (server !== 2) {
+        allowedScopes.add(scopeDigest);
+        assert.deepEqual(await verify(command, pair.request, server), { status: 200, result: { verified: true, runId, scopeDigest } });
+      }
+      const invoke = (data, actor = pair.request, origin = server) => call({ workspaceId: pair.request.workspaceId, ...data }, actor, origin);
+      const scope = await invoke({ operation: 'register_scope', scopeId: runId, scopeDigest, sourceRevision: 1, sourceVersions,
+        cloudAi: true, sync: false, share: false, policyIds });
+      const lease = await invoke({ operation: 'acquire_lease', scopeId: runId, runId, requestKey: runId, goalId: runId,
         deadlineMs, workflow: 'text_goal' });
       const binding = (effectId, stepIndex = 0) => ({
         workspaceId: pair.request.workspaceId, scopeId: runId, requestKey: runId, requesterId: pair.request.requesterId, runId, effectId, stepIndex,
@@ -114,30 +146,32 @@ async function withQuestionService(work, { trusted = true } = {}) {
       });
       async function issueMeasurement(stepIndex = 0) {
         const effectId = runId + ':' + (2 + stepIndex * 6);
-        const claim = { operation: 'claim_measurement', policyId: stepIndex === 0 ? policy.id : explainPolicy.id,
+        const claim = { operation: 'claim_measurement', policyId: stepIndex === 0 ? planPolicy.id : explainPolicy.id,
           idempotencyKey: effectId, effectSha256: digest(effectId), binding: binding(effectId, stepIndex), sourceVersions };
-        return { claim, ...(await pair.invoke({ operation: 'issue_capability', claim })) };
+        return { claim, ...(await invoke({ operation: 'issue_capability', claim })) };
       }
-      async function reserve(stepIndex = 0) {
+      async function reserve(stepIndex = 0, serverIndex = server) {
         const id = runId + ':' + (3 + stepIndex * 6);
-        return pair.invoke({ operation: 'reserve', idempotencyKey: id, coreReservationId: id, attempts: 1, cloudAttempts: 1,
-          permitExpiresAtMs: now + 30_000, policyId: stepIndex === 0 ? policy.id : explainPolicy.id,
-          sourceVersions, binding: binding(id, stepIndex) });
+        return invoke({ operation: 'reserve', idempotencyKey: id, coreReservationId: id, attempts: 1, cloudAttempts: 1,
+          permitExpiresAtMs: now + 30_000, policyId: stepIndex === 0 ? planPolicy.id : explainPolicy.id,
+          sourceVersions, binding: binding(id, stepIndex) }, pair.request, serverIndex);
       }
       async function issueInvocation(permit, stepIndex = 0) {
         const effectId = runId + ':' + (4 + stepIndex * 6);
         const claim = { operation: 'claim_dispatch', idempotencyKey: effectId, scopeId: runId, runId, effectId,
           reservationId: permit.reservationId, receiptId: permit.receiptId, effectSha256: digest(effectId),
           payloadSha256: permit.binding.payloadSha256, policyDigest: permit.binding.policyDigest };
-        return { claim, ...(await pair.invoke({ operation: 'issue_capability', claim })) };
+        return { claim, ...(await invoke({ operation: 'issue_capability', claim })) };
       }
-      async function transfer({ capability }) {
+      async function transfer({ capability }, onAdmitted) {
         const nonce = capability.nonce;
         const { envelope } = await encryptedSample('synthetic-only');
-        assert.equal((await pair.invoke({ operation: 'mailbox_post', capability, envelope })).state, 'queued');
+        const queued = await invoke({ operation: 'mailbox_post', capability, envelope });
+        assert.equal(queued.state, 'queued');
         const admitted = await pair.invoke({ operation: 'mailbox_admit', nonce }, pair.companion);
         assert.equal(admitted.dispatch, true);
         assert.deepEqual(await pair.invoke({ operation: 'mailbox_admit', nonce }, pair.companion), { dispatch: false });
+        await onAdmitted?.(queued, admitted);
         assert.equal((await pair.invoke({ operation: 'mailbox_return', nonce, envelope }, pair.companion)).state, 'ready');
         assert.equal((await pair.invoke({ operation: 'mailbox_accept', nonce })).state, 'accepted');
         return admitted.observedAtMs;
@@ -152,14 +186,16 @@ async function withQuestionService(work, { trusted = true } = {}) {
           reservationId, authorizationId } = capability;
         const material = { kind, ownerId, workspaceId, requesterId, requesterSessionId, generation: 1, companionSessionId,
           runId, scopeDigest, effectId, effectSha256, receiptSha256: request.receiptSha256, nonce, reservationId, authorizationId,
-          admittedAtMs, acceptedAtMs: now, deadlineMs: capability.expiresAtMs };
+          admittedAtMs, acceptedAtMs: now, deadlineMs: kind === 'measure_input' ? capability.expiresAtMs : deadlineMs };
         trustLedger.set(effectSha256, { evidenceId, bindingSha256: digest(JSON.stringify(canonical(material))), observedAtMs: now, kind,
           ...(kind === 'invoke_sdk' ? { observedCloud: 1 } : {}) });
+        return evidenceId;
       }
-      return { command, issueMeasurement, reserve, issueInvocation, transfer, outcome, observed, invoke: pair.invoke };
+      return { command, issueMeasurement, reserve, issueInvocation, transfer, outcome, observed, invoke };
     }
-    await work({ primary, open, ready, verify, post, sign, call, recordSource, settledReservation, allowedScopes,
-      observerCalls: () => observerCalls, time: (value) => { now = value; }, onRead: (hook) => { onObservation = hook; } });
+    await work({ primary, open, ready, verify, post, sign, call, recordSource, localSelection, readMetadata, readEvidence,
+      confirmLegacyMeasurement, settledReservation, allowedScopes, observerCalls: () => observerCalls,
+      time: (value) => { now = value; }, onRead: (hook) => { onObservation = hook; }, onApprove: (hook) => { onApproval = hook; } });
   } finally {
     await Promise.all(services.map((service) => service.close()));
     await metadataPorts?.close();
@@ -254,21 +290,175 @@ test('verification after the exclusive deadline and pre-deadline observation can
   });
 });
 
-test('only a current trusted source version opens a scoped question and retirement stops verification', async () => {
-  await withQuestionService(async ({ open, ready, verify, primary, recordSource, allowedScopes }) => {
+test('a first owned note or web selection completes on the product wire without a canonical source or Sync', async () => {
+  await withQuestionService(async ({ open, ready, verify, primary, localSelection, readMetadata, recordSource, allowedScopes }) => {
+    for (const kind of ['note', 'web']) {
+      const source = { sourceId: randomUUID(), rowRevision: 1, contentRevision: 1, contentDigest: digest('synthetic ' + kind),
+        tombstoneGeneration: 0, accessEpoch: 1 };
+      const version = kind === 'note' && appApproval ? appApproval.sourceVersions[0] : source;
+      const wire = ready();
+      const command = appApproval
+        ? { ...appApproval, workspaceId: wire.workspaceId, runId: wire.runId, scopeDigest: wire.scopeDigest,
+          deadlineMs: wire.deadlineMs, sourceVersions: [version] }
+        : { ...wire, sourceVersions: [version] };
+      allowedScopes.add(command.scopeDigest);
+      deny(await verify(command, primary.request)); // a signed selection is not evidence of its origin
+      localSelection(version, kind, primary, { ownerId: 'other-owner' });
+      deny(await verify(command, primary.request));
+      localSelection(version, kind, primary, { status: 'deleted' });
+      deny(await verify(command, primary.request));
+      localSelection({ ...version, rowRevision: 2 }, kind);
+      assert.deepEqual(await verify(command, primary.request), { status: 409, error: 'stale_authority' });
+      localSelection(version, kind);
+      assert.equal(await readMetadata('sources', version.sourceId), null);
+      assert.equal(await readMetadata('windowsQuestionSources', version.sourceId), null);
+      const scope = await open(primary, [version], { command });
+      assert.deepEqual((await readMetadata('windowsQuestionSources', version.sourceId)).version, version);
+      assert.equal(await readMetadata('sources', version.sourceId), null);
+      const stage = await scope.issueMeasurement();
+      const outcome = scope.outcome(stage);
+      scope.observed(stage, outcome, await scope.transfer(stage));
+      assert.equal((await verify(outcome, primary.request)).status, 200);
+      const invocation = await scope.issueInvocation(await scope.reserve());
+      const returned = scope.outcome(invocation);
+      scope.observed(invocation, returned, await scope.transfer(invocation));
+      assert.equal((await verify(returned, primary.request)).status, 200);
+      await recordSource({ ...version, tombstoneGeneration: 1, accessEpoch: 2 }, true);
+      deny(await verify(returned, primary.request));
+      assert.equal((await scope.invoke({ operation: 'snapshot', scopeId: command.runId, runId: command.runId })).deleted, true);
+    }
+  });
+});
+
+test('a newer independently selected version wins a concurrent approval and fences the older run', async () => {
+  await withQuestionService(async ({ open, ready, verify, primary, localSelection, readMetadata, allowedScopes, onApprove }) => {
     const version = { sourceId: randomUUID(), rowRevision: 1, contentRevision: 1, contentDigest: digest('synthetic excerpt'),
       tombstoneGeneration: 0, accessEpoch: 1 };
-    const command = { ...ready(), sourceVersions: [version] };
-    allowedScopes.add(command.scopeDigest);
-    assert.deepEqual(await verify(command, primary.request), { status: 409, error: 'stale_authority' });
-    await recordSource(version);
-    const scope = await open(primary, [version]);
-    const stage = await scope.issueMeasurement();
-    const outcome = scope.outcome(stage);
-    scope.observed(stage, outcome, await scope.transfer(stage));
-    await recordSource({ ...version, rowRevision: 2, tombstoneGeneration: 1, accessEpoch: 2 }, true);
-    deny(await verify(outcome, primary.request));
-    assert.equal((await scope.invoke({ operation: 'snapshot', scopeId: scope.command.runId, runId: scope.command.runId })).deleted, true);
+    const middle = { ...version, rowRevision: 2, contentRevision: 2, contentDigest: digest('edited') };
+    const latest = { ...middle, rowRevision: 3, contentRevision: 3, contentDigest: digest('latest edit') };
+    localSelection(version, 'note');
+    const old = await open(primary, [version]);
+    localSelection(middle, 'note');
+    const losing = { ...ready(), sourceVersions: [middle] };
+    const winning = { ...ready(), sourceVersions: [latest] };
+    allowedScopes.add(losing.scopeDigest);
+    allowedScopes.add(winning.scopeDigest);
+    onApprove(async (entry) => {
+      if (entry.runId !== losing.runId) return;
+      localSelection(latest, 'note');
+      assert.equal((await verify(winning, primary.request, 1)).status, 200);
+    });
+    assert.deepEqual(await verify(losing, primary.request), { status: 409, error: 'stale_authority' });
+    assert.equal(await readMetadata('windowsQuestionScopes', losing.runId), null);
+    const { runId } = old.command;
+    assert.equal((await old.invoke({ operation: 'snapshot', scopeId: runId, runId })).deleted, true);
+    await assert.rejects(old.issueMeasurement(), { message: 'stale_authority' });
+  });
+});
+
+test('the protected plan and explain policies deny missing or refused grants before budget or forwarding', async () => {
+  await withQuestionService(async ({ open, ready, verify, primary, readMetadata, confirmLegacyMeasurement, observerCalls }) => {
+    const command = ready();
+    const { runId, scopeDigest, deadlineMs } = command;
+    const scope = { operation: 'register_scope', scopeId: runId, scopeDigest, sourceRevision: 1, sourceVersions: [],
+      cloudAi: true, sync: false, share: false, policyIds };
+    for (const attemptedApproval of [false, true]) {
+      if (attemptedApproval) deny(await verify(command, primary.request));
+      await assert.rejects(primary.invoke(scope), { message: 'authority_denied' });
+      assert.equal(await readMetadata('scopes', runId), null);
+      assert.equal(await readMetadata('runs', runId), null);
+    }
+
+    const old = await open(primary, [], { server: 2, command });
+    await assert.rejects(primary.invoke({ operation: 'acquire_lease', scopeId: runId, runId, requestKey: runId,
+      goalId: runId, deadlineMs, workflow: 'text_goal' }), { message: 'authority_denied' });
+    const measurement = await old.issueMeasurement();
+    const { envelope } = await encryptedSample('synthetic legacy sealed request');
+    await assert.rejects(primary.invoke({ operation: 'issue_capability', claim: measurement.claim }), { message: 'authority_denied' });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_post', capability: measurement.capability, envelope }), { state: 'closed' });
+    assert.equal((await old.invoke({ operation: 'mailbox_post', capability: measurement.capability, envelope })).state, 'queued');
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_peek' }, primary.companion), { state: 'closed' });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_admit', nonce: measurement.capability.nonce }, primary.companion), { dispatch: false });
+    await confirmLegacyMeasurement(measurement);
+    await assert.rejects(old.reserve(0, 0), { message: 'authority_denied' });
+    assert.equal((await readMetadata('runs', runId)).charged, 0);
+    assert.equal((await readMetadata('runs', runId)).cloudCharged, 0);
+    const permit = await old.reserve(); // state left by the older generic server
+    const invocation = await old.issueInvocation(permit);
+    await assert.rejects(primary.invoke({ operation: 'issue_capability', claim: invocation.claim }), { message: 'authority_denied' });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_post', capability: invocation.capability, envelope }), { state: 'closed' });
+    assert.deepEqual(await primary.invoke({ operation: 'consume_capability', capability: invocation.capability }, primary.companion), { dispatch: false });
+    assert.equal((await readMetadata('runs', runId)).charged, 1);
+    assert.equal((await readMetadata('runs', runId)).cloudCharged, 1);
+    assert.equal((await readMetadata('relayNonces', invocation.capability.nonce)).usedAtMs, null);
+    assert.equal(observerCalls(), 0);
+  }, { legacy: true });
+});
+
+test('an admitted invocation settles once after dispatch expiry and before the mailbox result expiry', async () => {
+  await withQuestionService(async ({ open, verify, primary, time, call, readMetadata, readEvidence, observerCalls }) => {
+    const scope = await open();
+    const measurement = await scope.issueMeasurement();
+    const measured = scope.outcome(measurement);
+    scope.observed(measurement, measured, await scope.transfer(measurement));
+    assert.equal((await verify(measured, primary.request)).status, 200);
+    const invocation = await scope.issueInvocation(await scope.reserve());
+    const { capability } = invocation;
+    assert.deepEqual(await primary.invoke({ operation: 'consume_capability', capability }, primary.companion), { dispatch: false });
+    const returned = scope.outcome(invocation);
+    const admittedAt = await scope.transfer(invocation, (queued) => {
+      assert.ok(queued.expiresAtMs > capability.expiresAtMs);
+      time(capability.expiresAtMs + 1);
+    });
+    const evidenceId = scope.observed(invocation, returned, admittedAt);
+    const foreign = await enrollMailbox(call, { workspaceId: primary.request.workspaceId, suffix: '-late' });
+    deny(await verify(returned, foreign.request));
+    const checked = await verify(returned, primary.request);
+    assert.equal(checked.status, 200);
+    assert.deepEqual(await verify(returned, primary.request, 1), checked);
+    assert.equal(observerCalls(), 2); // one measurement and one invocation
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_accept', nonce: capability.nonce }), { state: 'closed' });
+    assert.equal((await verify({ ...returned, receiptSha256: digest('replayed with another result') }, primary.request)).status, 409);
+    const { runId, effectId } = capability;
+    const run = await readMetadata('runs', runId);
+    assert.equal(run.charged, 1);
+    assert.equal(run.cloudCharged, 1);
+    const effect = await readMetadata('windowsQuestionEffects', [runId, effectId]);
+    assert.equal(effect.deleteAfterMs, capability.issuedAtMs + 86_400_000);
+    assert.equal((await readEvidence(evidenceId)).deleteAfterMs, capability.expiresAtMs + 1 + 86_400_000);
+    time(scope.command.deadlineMs);
+    assert.deepEqual(await verify(returned, primary.request), { status: 409, error: 'expired' });
+    assert.equal(observerCalls(), 2);
+  });
+});
+
+test('an unadmitted invocation cannot dispatch at permit expiry and an unreturned invocation closes at result expiry', async () => {
+  await withQuestionService(async ({ open, verify, primary, time, settledReservation }) => {
+    for (const admitted of [false, true]) {
+      const scope = await open();
+      const stage = await scope.issueMeasurement();
+      const control = scope.outcome(stage);
+      scope.observed(stage, control, await scope.transfer(stage));
+      assert.equal((await verify(control, primary.request)).status, 200);
+      const invocation = await scope.issueInvocation(await scope.reserve());
+      const { capability } = invocation;
+      const { nonce } = capability;
+      const { envelope } = await encryptedSample('synthetic');
+      const queued = await primary.invoke({ operation: 'mailbox_post', capability, envelope });
+      assert.equal(queued.state, 'queued');
+      const admit = () => primary.invoke({ operation: 'mailbox_admit', nonce }, primary.companion);
+      if (admitted) {
+        assert.equal((await admit()).dispatch, true);
+        time(queued.expiresAtMs);
+        assert.deepEqual(await primary.invoke({ operation: 'mailbox_return', nonce, envelope }, primary.companion), { state: 'closed' });
+      } else {
+        time(capability.expiresAtMs);
+        assert.deepEqual(await admit(), { dispatch: false });
+      }
+      assert.deepEqual(await primary.invoke({ operation: 'mailbox_accept', nonce }), { state: 'closed' });
+      deny(await verify(scope.outcome(invocation), primary.request));
+      assert.equal((await settledReservation(capability)).status, 'claimed');
+    }
   });
 });
 
