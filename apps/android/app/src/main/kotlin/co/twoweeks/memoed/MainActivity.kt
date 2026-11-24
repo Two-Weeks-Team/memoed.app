@@ -646,14 +646,19 @@ class MainActivity : Activity() {
 
     private suspend fun refuseOriginal(sourceId: String, revision: Long, epoch: Long, failure: Exception): Long? {
         if (failure is CancellationException) throw failure
-        if (!feedRequests.isCurrent(epoch)) return null
+        val requestIsCurrent = feedRequests.isCurrent(epoch)
         val code = (failure as? StoreException)?.code
         val throughRevision = when (code) {
             "STALE_ORIGINAL", "ORIGINAL_INTEGRITY_FAILED" -> revision
             "ORIGINAL_UNAVAILABLE", "STALE_WORK_GENERATION" -> null
-            else -> return epoch
+            else -> return epoch.takeIf { requestIsCurrent }
         }
-        val refreshedEpoch = feedRequests.invalidateIfCurrent(epoch) ?: return null
+        // An older detail request cannot open, but a confirmed removal still applies to the current scope.
+        if (!requestIsCurrent && (code != "ORIGINAL_UNAVAILABLE" ||
+            memoed.useStore { currentRecord(sourceId) != null })) return null
+
+        val refusalEpoch = if (requestIsCurrent) epoch else feedRequests.current
+        val refreshedEpoch = feedRequests.invalidateIfCurrent(refusalEpoch) ?: return null
         FeedMediaCache.invalidateAll()
         cachedFeedRecords = cachedFeedRecords.filterNot { it.id == sourceId }
         memoryFeed.removeSource(sourceId)
@@ -667,7 +672,7 @@ class MainActivity : Activity() {
             pendingFeedReload = refreshedEpoch
         }
         if (foreground) refreshPreparations()
-        return refreshedEpoch
+        return refreshedEpoch.takeIf { requestIsCurrent }
     }
 
     private fun loadOlderFeedPage() {

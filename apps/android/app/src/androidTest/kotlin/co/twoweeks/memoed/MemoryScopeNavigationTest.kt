@@ -443,6 +443,8 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
 
     fun testLateCorrectedVersionKeepsNewFeedRow() = originalRefusal(correct = true, checkOldSearch = false)
 
+    fun testLateRevokedSourceClearsCurrentPreviews() = originalRefusal(correct = false, checkOldSearch = true)
+
     private fun originalRefusal(correct: Boolean, checkOldSearch: Boolean) {
         val token = "orig" + UUID.randomUUID().toString().take(8)
         val body = "$token previous material"
