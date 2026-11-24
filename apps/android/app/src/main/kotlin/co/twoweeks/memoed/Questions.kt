@@ -201,7 +201,19 @@ internal class Questions(
             generation = generation,
             sourceRevisions = sourceRevisions,
             cloudAi = scope.optBoolean("cloudAi"),
-        )
+        ).withdrawnUnless(consent.cloudAiRevision)
+    }
+
+    /**
+     * Output from a Cloud AI scope is returned only while the Cloud AI consent it was created under is
+     * still current. A result that finishes after revocation takes the same invalidated state as a
+     * displayed answer withdrawn by revocation; the saved question remains for revalidation.
+     */
+    private fun Result.withdrawnUnless(cloudAiRevision: Long?): Result {
+        if (!cloudAi || artifact == null) return this
+        val current = store.purposeConsent()
+        if (cloudAiRevision != null && current.cloudAi && current.cloudAiRevision == cloudAiRevision) return this
+        return copy(status = "invalidated", artifact = null, localOriginals = emptyList())
     }
 
     private fun citedOriginals(artifact: String?, scoped: List<ScopedOriginal>): List<LocalOriginal> {
@@ -233,10 +245,11 @@ internal class Questions(
         val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
         val spec = state.getJSONObject("spec")
         val scope = spec.getJSONObject("scope")
-        val voiceCache = spec.getString("kind") == "ptt_goal" && scope.getBoolean("cloudAi") &&
+        // Voice and text Cloud AI answers restore only with the consent revision and registration they were saved under.
+        val cloudCache = scope.getBoolean("cloudAi") &&
             (state.optString("status") in setOf("completed", "partial") ||
                 state.optString("reason") == "artifact_authority_changed")
-        val binding = if (voiceCache) store.questionRestoreBinding(id, generation) else null
+        val binding = if (cloudCache) store.questionRestoreBinding(id, generation) else null
         val consentRevision = binding?.let { saved ->
             store.purposeConsent().takeIf { it.cloudAi && it.cloudAiRevision == saved.cloudAiRevision }?.revision
         }
@@ -286,7 +299,7 @@ internal class Questions(
         } else emptyList()
         val restoredOriginals = citedOriginals(result.artifact, scoped)
         val canDisplay = result.artifact == null ||
-            ((!voiceCache || consentRevision?.let { cloudAllowed(generation, it) } == true) &&
+            ((!cloudCache || consentRevision?.let { cloudAllowed(generation, it) } == true) &&
                 (pinned.isEmpty() ||
                     (restoredOriginals.size == cited.size && store.questionSourcesCurrent(generation, versions))))
         val restored = if (canDisplay) result else result.copy(status = "invalidated", artifact = null)
@@ -298,7 +311,7 @@ internal class Questions(
             generation = generation,
             sourceRevisions = pinned.mapValues { (_, version) -> version.getLong("rowRevision") },
             cloudAi = scope.getBoolean("cloudAi"),
-        )
+        ).withdrawnUnless(binding?.cloudAiRevision)
     }
 
     private fun cloudAllowed(generation: Long, revision: Long): Boolean =

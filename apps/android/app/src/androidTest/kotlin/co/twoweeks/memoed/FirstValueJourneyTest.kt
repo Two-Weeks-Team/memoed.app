@@ -1956,6 +1956,174 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    /** A synthetic server-bound Cloud AI text route and its read-only completed snapshot. */
+    private class SyntheticCloudText(private val registrationDigest: String? = null) {
+        val owner = "synthetic-text-cloud-owner"
+        private val leaseGeneration = 7L
+        var dispatches = 0
+        var snapshotReads = 0
+
+        private fun snapshot(scopeDigest: String) = JSONObject().put("ownerId", owner).put("scopeDigest", scopeDigest)
+            .put("epoch", 1).put("sourceRevision", 1).put("serverSequence", 1).put("cloudAi", true)
+            .put("sync", false).put("share", false).put("deleted", false).put("leaseGeneration", leaseGeneration)
+            .put("observedAtMs", System.currentTimeMillis()).put("sourceVersions", JSONArray())
+
+        fun completed(request: Questions.RestoreRequest): String? {
+            snapshotReads++
+            if (request.ownerId != owner || request.registrationDigest != registrationDigest) return null
+            return snapshot(request.scopeDigest).toString()
+        }
+
+        fun route(request: Questions.RouteRequest, configuration: JSONObject): Questions.Route {
+            val scope = JSONObject().put("digest", request.scopeDigest).put("epoch", 1).put("sourceRevision", 1)
+                .put("serverSequence", 1).put("cloudAi", true).put("sync", false).put("share", false)
+                .put("sources", JSONArray()).put("sourceVersions", JSONArray())
+            val host = object : MemoedPorts {
+                override suspend fun authority() = snapshot(request.scopeDigest).toString()
+
+                override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                    val command = JSONObject(effect)
+                    val result = JSONObject().put("effectId", command.getString("id"))
+                    return when (command.getString("kind")) {
+                        "reserve_attempts" -> result.put("type", "reservation_committed")
+                            .put("receiptId", "text-cloud-${command.getString("id")}")
+                        "release_reservation", "cancel_operation" -> result.put("type", "cleanup_finished").put("success", true)
+                        else -> error("UNEXPECTED_QUESTION_EFFECT")
+                    }.toString()
+                }
+            }
+            val lease = ProtectedStore.QuestionAuthority(owner, leaseGeneration, request.deadlineMs - 1_000,
+                request.deadlineMs, request.scopeDigest)
+            return Questions.Route(scope, configuration, host, admitCloud = {}, cloudAuthority = lease,
+                registrationDigest = registrationDigest) { raw, _, authorize ->
+                authorize()
+                dispatches++
+                val effect = JSONObject(raw)
+                val sdk = effect.getJSONObject("request")
+                check(sdk.getString("mode") == "only_in_cloud" && sdk.isNull("media"))
+                val profile = sdk.getJSONObject("modelProfile")
+                val now = System.currentTimeMillis()
+                val event = JSONObject().put("effectId", effect.getString("id"))
+                if (effect.getString("kind") == "measure_input") {
+                    event.put("type", "input_measured").put("measurements", JSONArray().put(JSONObject()
+                        .put("method", "firebase_cloud_count_tokens").put("sdkVersion", sdk.getString("sdkVersion"))
+                        .put("modelId", profile.getString("cloudModel")).put("modelConfigDigest", profile.getString("configDigest"))
+                        .put("payloadSha256", sdk.getJSONObject("payload").getString("sha256"))
+                        .put("mediaSha256", JSONObject.NULL).put("totalTokens", 40).put("startedAtMs", now)
+                        .put("finishedAtMs", now).put("completeEnvelope", true).put("responseSha256", "d".repeat(64))))
+                } else {
+                    val output = when (sdk.getString("task")) {
+                        "plan" -> """{"type":"plan","steps":[]}"""
+                        "explain" -> """{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"""
+                        else -> error("UNEXPECTED_QUESTION_TASK")
+                    }
+                    event.put("type", "sdk_returned").put("request", sdk).put("provenance", "in_cloud")
+                        .put("observedLocal", 0).put("observedCloud", 1).put("verifiedUnused", 0)
+                        .put("finishReason", "stop").put("rawOutput", output).put("observation", JSONObject()
+                            .put("sdkVersion", sdk.getString("sdkVersion")).put("modelId", profile.getString("cloudModel"))
+                            .put("startedAtMs", now).put("finishedAtMs", now).put("traceId", effect.getString("id"))
+                            .put("usage", JSONObject.NULL))
+                }
+                event.toString()
+            }
+        }
+    }
+
+    fun testLateCloudTextResultAfterRevocationIsWithdrawn() = runBlocking {
+        withStoreFixture { context ->
+            val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication
+            val cloud = SyntheticCloudText()
+            var revokeAfterFinalSave = false
+            var finalSaves = 0
+            app.host = Questions.Host(online = { true }, wrapJournal = { journal ->
+                object : MemoedJournal by journal {
+                    override suspend fun commit(expectedRevision: Long, result: String): Boolean {
+                        val saved = journal.commit(expectedRevision, result)
+                        if (saved && JSONObject(result).getJSONObject("view").optJSONObject("artifact") != null) {
+                            finalSaves++
+                            // Revocation lands after the answer is durably saved and before the run returns.
+                            if (revokeAfterFinalSave) app.useStore { setPurposeConsent("cloudAi", false) }
+                        }
+                        return saved
+                    }
+                }
+            }) { request -> cloud.route(request, syntheticQuestionConfiguration()) }
+            val late = try {
+                app.useStore { setPurposeConsent("cloudAi", true) }
+                val shown = app.askText("Synthetic late Cloud AI question", "en")
+                assertEquals("completed", shown.status)
+                assertNotNull(shown.artifact)
+                assertTrue(shown.cloudAi)
+                revokeAfterFinalSave = true
+                app.askText("Synthetic late Cloud AI question", "en").also { late ->
+                    assertEquals("Both answers were saved while Cloud AI was allowed", 2, finalSaves)
+                    assertTrue(late.cloudAi)
+                    assertEquals("A Cloud AI result returned after revocation needs revalidation", "invalidated", late.status)
+                    assertNull(late.artifact)
+                    assertTrue(late.localOriginals.isEmpty())
+                    assertFalse(app.useStore { purposeConsent().cloudAi })
+                }
+            } finally {
+                app.useStore { close() }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val durable = JSONObject(checkNotNull(store.questionJournal(late.id, late.generation).load()))
+                assertEquals("The late answer reached the journal before it was withheld", "completed",
+                    durable.getJSONObject("state").getString("status"))
+                assertNotNull(durable.getJSONObject("view").optJSONObject("artifact"))
+            }
+            assertEquals(8, cloud.dispatches)
+        }
+    }
+
+    fun testCloudTextAnswerRestoresOnlyUnderItsConsentRevision() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticCloudText(registrationDigest = "c".repeat(64))
+            fun open() = (Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication).apply {
+                host = Questions.Host(online = { true }, completedSnapshot = cloud::completed) { request ->
+                    cloud.route(request, syntheticQuestionConfiguration())
+                }
+            }
+            suspend fun <T> restarted(action: suspend AppServices.() -> T): T {
+                val app = open()
+                try {
+                    return app.useStore(action)
+                } finally {
+                    app.useStore { close() }
+                }
+            }
+            val first = open()
+            val saved = try {
+                first.useStore { setPurposeConsent("cloudAi", true) }
+                first.askText("Synthetic restored Cloud AI question", "en")
+            } finally {
+                first.useStore { close() }
+            }
+            assertEquals("completed", saved.status)
+            val artifact = checkNotNull(saved.artifact)
+            val restored = checkNotNull(restarted { questions.restore() })
+            assertEquals(saved.id, restored.id)
+            assertEquals("A Cloud AI text answer restores under its unchanged consent", "completed", restored.status)
+            assertEquals(artifact, restored.artifact)
+            assertTrue(restored.cloudAi)
+            assertEquals(1, cloud.snapshotReads)
+
+            restarted { setPurposeConsent("cloudAi", false) }
+            val revoked = checkNotNull(restarted { questions.restore() })
+            assertEquals(saved.id, revoked.id)
+            assertNull("Revocation withholds the restored text answer", revoked.artifact)
+            assertEquals("invalidated", revoked.status)
+            restarted { setPurposeConsent("cloudAi", true) }
+            val reallowed = checkNotNull(restarted { questions.restore() })
+            assertNull("Allowing Cloud AI again does not restore the withdrawn answer", reallowed.artifact)
+            assertEquals("invalidated", reallowed.status)
+            assertEquals("A withdrawn answer reads no completed authority", 1, cloud.snapshotReads)
+            assertEquals(4, cloud.dispatches)
+        }
+    }
+
     fun testTypedDevicePlanValidPublishes() = typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed",
         expectVerdict = "none/none")
 
