@@ -1,0 +1,25 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "capability": {
+    "ownerId": "demo-owner",
+    "workspaceId": "demo-workspace",
+    "requesterId": "demo-requester",
+    "requesterSessionId": "demo-windows",
+    "origin": "https://windows.memoed.test",
+    "companionOrigin": "https://chrome.memoed.test",
+    "companionSessionId": "demo-chrome",
+    "runId": "run-1",
+    "effectId": "effect-1",
+    "effectSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "payloadSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  "message": {
+    "text": "합성 메시지 — synthetic relay"
+  },
+  "envelope": {
+    "version": 1,
+    "iv": "QEFCQ0RFRkdISUpL",
+    "ciphertext": "mZvaRl5IpTnvKYKfd-Cie5JvxrA8qeOE92esZQMznqL2fJvJqtC8dFORZw7oL6KdMe7XqEzwoDfnHyOUkwUv"
+  }
+}
