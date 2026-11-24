@@ -1165,11 +1165,20 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         expectVerdict = "none/none")
 
     fun testTypedDevicePlanWithSavedOriginalPublishesAndRetainsLocalMatch() =
-        typedDevicePlan("""{"type":"plan","steps":[]}""", 0, 1, "completed", expectVerdict = "none/none", saveOriginal = true)
+        typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "search_sources")
 
-    fun testTypedDevicePlanSavedLocalMatchDoesNotAuthorizeReference() =
-        typedDevicePlan(null, 0, 1, "failed", expectVerdict = "source_scope/grounding_violation",
-            saveOriginal = true, referenceOriginal = true)
+    fun testTypedDevicePlanReadSavedSource() =
+        typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source")
+
+    fun testTypedDevicePlanWithoutSourceIsInsufficientEvidence() =
+        typedDevicePlan("""{"type":"plan","steps":[{"tool":"search_sources","sources":[{"originalId":"unknown-source","revision":1}]}]}""",
+            0, 1, "completed", expectVerdict = "none/none", noSource = true)
+
+    fun testTypedDevicePlanRejectsCorrectionBeforeRead() =
+        typedDevicePlan(null, 0, 1, "invalidated", tool = "search_sources", mutation = "correct")
+
+    fun testTypedDevicePlanRejectsWithdrawalBeforeRead() =
+        typedDevicePlan(null, 0, 1, "invalidated", tool = "read_saved_source", mutation = "withdraw")
 
     fun testTypedDevicePlanWrongShapeFails() = typedDevicePlan("""{"type":"plan","steps":{}}""", 0, 1, "failed",
         expectVerdict = "shape/schema_violation")
@@ -1202,7 +1211,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             assertTrue(MemoedFirebaseSdkPort.hasDefaultApp())
             val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
             try {
-                val saved = app.askText("저장한 바닷가 기록이 있나요?", "ko")
+                val input = "저장한 바닷가 기록이 있나요?"
+                val id = UUID.randomUUID()
+                assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
+                val saved = app.askText(input, "ko")
+                val reopened = if (saved.status == "completed") reopenGroundedCitation(app, saved, id, input) else null
                 ProtectedStore(context, AppServices.OWNER).use { store ->
                     val journal = store.questionJournal(saved.id, saved.generation)
                     val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
@@ -1229,6 +1242,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     assertEquals(0, checkNotNull(receipt).getInt("sdkFinish"))
                     assertEquals(1, receipt.getInt("candidateCount"))
                     assertEquals(64, receipt.getString("typedObjectSha256").length)
+                    checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), input)
                 }
             } finally {
                 app.useStore { close() }
@@ -1237,15 +1251,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
     }
 
     private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false,
-        expectVerdict: String? = null, saveOriginal: Boolean = false, referenceOriginal: Boolean = false) = runBlocking {
+        expectVerdict: String? = null, noSource: Boolean = false, tool: String? = null, mutation: String? = null) = runBlocking {
         withStoreFixture { context ->
             val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
                 as SyntheticQuestionsApplication
             val question = "합성 질문 기록이 있나요?"
             val originalId = UUID.randomUUID()
             val originalBody = question
-            val typedObject = if (referenceOriginal) {
-                JSONObject("""{"type":"plan","steps":[{"tool":"read_saved_source","sources":[{"originalId":"$originalId","revision":1}]}]}""")
+            val typedObject = if (tool != null) {
+                JSONObject("""{"type":"plan","steps":[{"tool":"$tool","sources":[{"originalId":"$originalId","revision":1}]}]}""")
             } else body?.let(::JSONObject)
             var measured: TypedPlanInput? = null
             var plannedCount = 120
@@ -1279,6 +1293,14 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     assertEquals(measuredRequest.outputClass, invokedRequest.outputClass)
                     assertTrue(measuredRequest.includeSchemaInPrompt && invokedRequest.includeSchemaInPrompt)
                     invokes++
+                    when (mutation) {
+                        "correct" -> app.useStore { correct(search(question).cards.single(), "합성 정정") }
+                        "withdraw" -> ProtectedStore(context, AppServices.OWNER).use { store ->
+                            store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":1,
+                                "confirmed":true,"tombstones":[{"sourceId":"$originalId","sourceEpoch":2,"rowRevision":2}]}""")
+                            assertNotNull(store.tombstone(originalId.toString()))
+                        }
+                    }
                     return TypedPlanResult(candidateCount, finish, typedObject)
                 }
             }
@@ -1312,29 +1334,56 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 error("UNEXPECTED_CLOUD_AUTHORITY")
             }
             try {
-                if (saveOriginal) assertEquals(originalId.toString(), app.useStore { saveNote(originalBody, id = originalId) })
+                if (!noSource) assertEquals(originalId.toString(), app.useStore { saveNote(originalBody, id = originalId) })
                 val saved = app.askText(question, "ko")
-                if (saveOriginal) {
-                    assertEquals(1, saved.localOriginals.size)
-                    val original = saved.localOriginals.single().evidence
-                    assertTrue(original.sourceId == originalId.toString())
-                    val quote = app.useStore { openOriginalText(original) }
-                    assertTrue(quote.isNotBlank() && originalBody.contains(quote))
-                } else assertTrue(saved.localOriginals.isEmpty())
                 assertEquals(status, saved.status)
                 assertEquals(status == "completed", saved.artifact != null)
-                assertNotNull(measurementPayload)
+                if (!noSource) assertNotNull(measurementPayload)
                 assertEquals(0, cloudRoute)
                 assertEquals(0, cloudMeasure)
                 assertEquals(0, cloudInvoke)
+                val reopened = if (status == "completed" && tool != null)
+                    reopenGroundedCitation(app, saved, originalId, originalBody) else null
                 ProtectedStore(context, AppServices.OWNER).use { store ->
                     val journal = store.questionJournal(saved.id, saved.generation)
                     val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
                     val verdict = probeTypedPlan(journal, state)
                     if (expectVerdict != null) assertEquals(expectVerdict, verdict)
-                    if (saveOriginal) {
-                        assertTrue(store.original(originalId.toString()).decodeToString() == originalBody)
-                        assertEquals(0, state.getJSONObject("spec").getJSONObject("scope").getJSONArray("sources").length())
+                    val scope = state.getJSONObject("spec").getJSONObject("scope")
+                    assertEquals(if (noSource) 0 else 1, scope.getJSONArray("sources").length())
+                    val ledger = state.getJSONObject("ledger")
+                    assertEquals(0, ledger.getInt("observedCloud"))
+                    val measurements = state.getJSONArray("inputMeasurements")
+                    assertEquals(if (noSource) 0 else 1, measurements.length())
+                    if (!noSource) assertEquals("ml_kit_android_typed_plan_count_tokens_v1",
+                        measurements.getJSONObject(0).getString("method"))
+                    if (status == "completed" && tool != null) {
+                        checkGroundedOriginalBytes(store, saved, checkNotNull(reopened), originalBody)
+                        assertEquals(tool, JSONObject(saved.artifact!!).getJSONArray("readResults")
+                            .getJSONObject(0).getJSONObject("command").getString("tool"))
+                    } else {
+                        assertTrue(saved.localOriginals.isEmpty())
+                    }
+                    if (status == "completed" && tool == null) {
+                        val answer = JSONObject(saved.artifact!!).getJSONObject("answer")
+                        assertEquals("insufficient_evidence", answer.getString("status"))
+                        assertEquals(0, answer.getJSONArray("sources").length())
+                        assertEquals("deterministic_template", answer.getString("origin"))
+                    }
+                    if (noSource) {
+                        assertEquals(0, invokes)
+                        assertEquals(0, state.getJSONArray("traces").length())
+                        assertEquals(0, ledger.getInt("logicalCalls"))
+                        assertNull(measurementPayload)
+                        assertNull(invocationPayload)
+                        Log.i("MemoedTypedPlan", "status=completed answer=insufficient_evidence invoke=0 cloudMeasure=0 cloudInvoke=0")
+                        return@use
+                    }
+                    if (mutation != null) {
+                        assertEquals(1, invokes)
+                        assertEquals(1, ledger.getInt("logicalCalls"))
+                        assertEquals("stale_revision", state.getJSONObject("inferenceError").getString("class"))
+                        assertEquals(0, state.getJSONObject("artifact").getJSONArray("readResults").length())
                     }
                     val traces = state.getJSONArray("traces")
                     if (overLimit) {
@@ -1369,11 +1418,36 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         assertEquals(receipt.get(key), exported.get(key))
                     }
                 }
-                if (!overLimit) Log.i("MemoedTypedPlan", "status=$status artifact=${saved.artifact != null} invoke=$invokes cloudMeasure=$cloudMeasure cloudInvoke=$cloudInvoke sdkFinish=$finish")
+                if (!overLimit && !noSource) Log.i("MemoedTypedPlan", "status=$status artifact=${saved.artifact != null} invoke=$invokes cloudMeasure=$cloudMeasure cloudInvoke=$cloudInvoke sdkFinish=$finish")
             } finally {
                 app.useStore { close() }
             }
         }
+    }
+
+    private suspend fun reopenGroundedCitation(app: MemoedApplication, saved: Questions.Result, originalId: UUID,
+        body: String): AppServices.Evidence {
+        val answer = JSONObject(saved.artifact!!).getJSONObject("answer")
+        assertEquals("grounded_evidence", answer.getString("status"))
+        assertEquals("deterministic_template", answer.getString("origin"))
+        assertFalse(answer.getBoolean("visited"))
+        val refs = answer.getJSONArray("sources")
+        assertEquals(1, refs.length())
+        assertEquals(1, saved.localOriginals.size)
+        val original = saved.localOriginals.single().evidence
+        val version = JSONObject(original.card).getJSONObject("version")
+        assertTrue(original.sourceId == originalId.toString() && original.sourceId == refs.getJSONObject(0).getString("originalId"))
+        assertEquals(version.getLong("rowRevision"), refs.getJSONObject(0).getLong("revision"))
+        val quote = app.useStore { openOriginalText(original) }
+        assertTrue(quote.isNotBlank() && body.contains(quote))
+        return original
+    }
+
+    private fun checkGroundedOriginalBytes(store: ProtectedStore, saved: Questions.Result,
+        original: AppServices.Evidence, body: String) {
+        val version = JSONObject(original.card).getJSONObject("version")
+        assertTrue(store.openLocalTextOriginal(original.sourceId, saved.generation, version).contentEquals(body.encodeToByteArray()))
+        Log.i("MemoedTypedPlan", "answer=grounded_evidence originalReopened=true originalBytesMatch=true")
     }
 
     private fun probeTypedPlan(journal: ProtectedStore.QuestionJournal, state: JSONObject): String {

@@ -460,6 +460,7 @@ pub struct AnswerClaim {
 pub enum AnswerStatus {
     ConfirmedVisit,
     InsufficientEvidence,
+    GroundedEvidence,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

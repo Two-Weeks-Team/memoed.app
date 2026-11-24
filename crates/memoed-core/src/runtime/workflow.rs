@@ -2445,6 +2445,29 @@ pub fn advance_run(
                 s.next_effect();
                 return Ok(s.finish());
             };
+            let typed_local_question = s.spec.kind == WorkflowKind::TextGoal
+                && s.spec.policies.iter().any(|policy| {
+                    policy.task == Task::Plan
+                        && policy.host.platform == super::Platform::Android
+                        && policy.host.surface == super::Surface::FirebaseAndroid
+                        && policy.mode == InferenceMode::OnlyOnDevice
+                        && policy.transport_id == super::request::TYPED_PLAN_TRANSPORT
+                });
+            if typed_local_question
+                && task == Task::Plan
+                && s.spec.scope.sources.is_empty()
+                && s.input_request.is_none()
+                && s.ledger.logical_calls == 0
+            {
+                s.artifact.answer = Some(super::answers::template_answer(
+                    &s.spec.records,
+                    &[],
+                    "no_scoped_sources",
+                )?);
+                s.step_index += 2;
+                s.next_effect();
+                return Ok(s.finish());
+            }
             if matches!(task, Task::Explain | Task::Prepare) {
                 s.artifact.explain_packet =
                     super::build_explain_packet(s.query_spec().as_ref(), &s.artifact)?;
@@ -2462,14 +2485,35 @@ pub fn advance_run(
             {
                 // The answer is judged over every actually read source, not only
                 // the ≤8 display cards: an omitted card can hold the confirmation.
-                s.artifact.answer = Some(super::answers::template_answer(
+                let mut answer = super::answers::template_answer(
                     &s.spec.records,
                     &s.artifact.sources,
                     "literal_projection",
-                )?);
+                )?;
                 if let Some(packet) = &s.artifact.explain_packet {
                     s.artifact.explanations = super::template_lines(packet);
+                    if typed_local_question
+                        && answer.status == crate::AnswerStatus::InsufficientEvidence
+                    {
+                        let focused = packet
+                            .cards
+                            .iter()
+                            .filter(|card| card.focus)
+                            .collect::<Vec<_>>();
+                        if !focused.is_empty() {
+                            answer.status = crate::AnswerStatus::GroundedEvidence;
+                            answer.sources =
+                                focused.iter().map(|card| card.source.clone()).collect();
+                            answer.message = focused
+                                .iter()
+                                .map(|card| card.allowed_body.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            answer.reason = None;
+                        }
+                    }
                 }
+                s.artifact.answer = Some(answer);
                 s.step_index += 1;
                 s.next_effect();
                 return Ok(s.finish());

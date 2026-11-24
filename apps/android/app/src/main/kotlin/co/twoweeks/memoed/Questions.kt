@@ -1,6 +1,7 @@
 package co.twoweeks.memoed
 
 import co.twoweeks.memoed.store.ProtectedStore
+import co.twoweeks.memoed.store.StoreException
 import dev.memoed.core.ANDROID_TYPED_PLAN_TRANSPORT
 import dev.memoed.core.MemoedFirebaseSdkPort
 import example.memoed.MemoedCore
@@ -57,6 +58,17 @@ internal class Questions(
 
     data class LocalOriginal(val runId: String, val evidence: AppServices.Evidence)
 
+    private inner class ScopedOriginal(val local: LocalOriginal, val snapshot: ProtectedStore.QuestionTextSource) {
+        val version = JSONObject(snapshot.sourceVersion)
+        val ref = json("originalId" to version.getString("sourceId"), "revision" to version.getLong("rowRevision"))
+        val metadata = JSONObject(snapshot.record).apply { remove("content") }
+    }
+
+    private fun verifiedOriginal(original: LocalOriginal): ProtectedStore.QuestionTextSource? =
+        store.questionTextSource(original.evidence.access, original.evidence.card, ::core) { request, bytes ->
+            MemoedCore.processOriginal(request.encodeToByteArray(), bytes).decodeToString()
+        }
+
     data class Result(
         val kind: String,
         val id: String,
@@ -100,12 +112,21 @@ internal class Questions(
         } else null
         val device = if (text != null && cloudRoute == null) available { localText() } else null
         val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
+        val scoped = if (route?.configuration?.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
+            localOriginals.mapNotNull { local ->
+                available { verifiedOriginal(local) }?.let { ScopedOriginal(local, it) }
+            }
+        } else null
         val now = System.currentTimeMillis()
         val scope = route?.scope ?: localScope(scopeDigest, consent.revision)
+        if (scoped != null) {
+            scope.put("sources", JSONArray(scoped.map { it.ref }))
+            scope.put("sourceVersions", JSONArray(scoped.map { it.version }))
+        }
         val spec = json("runId" to id, "requestKey" to id, "ownerId" to AppServices.OWNER, "kind" to kind,
             "scope" to scope, "lease" to json("generation" to generation, "expiresAtMs" to now + 90_000),
             "locale" to if (locale == "ko") "ko" else "en", "nowMs" to now, "deadlineMs" to now + 45_000,
-            "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray())
+            "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray(scoped.orEmpty().map { it.metadata }))
         if (text != null) spec.put("inputText", text)
         val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
         if (audio != null) {
@@ -116,16 +137,32 @@ internal class Questions(
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))))
         }
         val journal = store.questionJournal(id, generation)
-        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash),
+        val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
             journal.adapter(audio, consent.revision.takeIf { cloudRoute != null }), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
-        result(kind, checkNotNull(runtime.run())).also { check(it.id == id) }.copy(
-            localOriginals = localOriginals,
+        val view = try {
+            runtime.run()
+        } catch (failure: StoreException) {
+            if (failure.code != "STALE_QUESTION_SOURCES") throw failure
+            runtime.refresh()
+        }
+        val result = result(kind, checkNotNull(view)).also { check(it.id == id) }
+        result.copy(
+            localOriginals = if (scoped == null) localOriginals else citedOriginals(result.artifact, scoped),
             inputText = text,
             createdAtMs = now,
             durationMs = durationMs,
             generation = generation,
         )
+    }
+
+    private fun citedOriginals(artifact: String?, scoped: List<ScopedOriginal>): List<LocalOriginal> {
+        val sources = artifact?.let(::JSONObject)?.optJSONObject("answer")?.optJSONArray("sources") ?: return emptyList()
+        return (0 until sources.length()).mapNotNull { index ->
+            val ref = sources.getJSONObject(index)
+            scoped.singleOrNull { it.ref.getString("originalId") == ref.getString("originalId") &&
+                it.ref.getLong("revision") == ref.getLong("revision") }?.local
+        }
     }
 
     suspend fun restore(): Result? = coroutineScope {
@@ -208,7 +245,11 @@ internal class Questions(
     }
 
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
-        revision: Long, route: Route?, audio: ByteArray?, hash: String): MemoedPorts = object : MemoedPorts {
+        revision: Long, route: Route?, audio: ByteArray?, hash: String,
+        scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
+        private val versions = scope.getJSONArray("sourceVersions")
+        private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
+
         override suspend fun authority(): String {
             if (route != null && scope.getBoolean("cloudAi") && cloudAllowed(generation, revision)) {
                 val value = available { JSONObject(route.host.authority()) }
@@ -220,7 +261,9 @@ internal class Questions(
                 put("scopeDigest", scope.getString("digest"))
                 put("ownerId", AppServices.OWNER)
                 put("leaseGeneration", generation)
-                put("deleted", store.generation() != generation)
+                val current = sourcesCurrent()
+                put("deleted", !current)
+                if (current) put("sourceVersions", versions)
                 put("observedAtMs", System.currentTimeMillis())
             }.toString()
         }
@@ -265,13 +308,39 @@ internal class Questions(
                         check(audio != null && handle.getString("id") == id && handle.getString("sha256") == hash &&
                             handle.getString("mimeType") == "audio/wav") { "FOREIGN_QUESTION_INPUT" }
                         audio
-                    }, ::authorize).also { authorize() }
+                    }, {
+                        authorize()
+                        if (scoped.isNotEmpty()) check(sourcesCurrent()) { "QUESTION_SCOPE_DENIED" }
+                    }).also { authorize() }
                 }
                 "reserve_attempts" -> {
                     authorize()
                     checkNotNull(route).host.execute(effect, context)
                 }
                 "release_reservation", "cancel_operation" -> checkNotNull(route).host.execute(effect, context)
+                "read_tool" -> {
+                    authorize()
+                    check(scoped.isNotEmpty() && journal.matchesPending(effect)) { "FOREIGN_QUESTION_READ" }
+                    val read = command.getJSONObject("command")
+                    check(read.getString("tool") in setOf("search_sources", "get_evidence", "get_related", "read_saved_source")) {
+                        "UNSUPPORTED_QUESTION_READ"
+                    }
+                    val refs = read.getJSONArray("sources")
+                    val records = (0 until refs.length()).mapNotNull { index ->
+                        val ref = refs.getJSONObject(index)
+                        val source = scoped.singleOrNull {
+                            it.ref.getString("originalId") == ref.getString("originalId") &&
+                                it.ref.getLong("revision") == ref.getLong("revision")
+                        } ?: return@mapNotNull null
+                        available { verifiedOriginal(source.local) }
+                            ?.takeIf { it.sourceVersion == source.snapshot.sourceVersion }
+                            ?.let { JSONObject(it.record) }
+                    }
+                    val success = records.size == refs.length() && sourcesCurrent()
+                    event("host_completed").put("success", success)
+                        .put("receiptId", "android-question-read-${digest(effect.encodeToByteArray())}")
+                        .put("records", JSONArray(if (success) records else emptyList<JSONObject>())).toString()
+                }
                 "commit_artifact" -> {
                     authorize()
                     check(journal.matchesPending(effect)) { "FOREIGN_QUESTION_ARTIFACT" }

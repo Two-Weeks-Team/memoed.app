@@ -75,12 +75,16 @@ class PlanCheckpointCompatibilityTest {
         override suspend fun loadOutcome(effectId: String, kind: String): String? = outcomes[effectId to kind]
     }
 
-    private fun authority() = obj("ownerId" to "synthetic-owner", "scopeDigest" to "synthetic-scope-1",
+    private fun typedSourceVersions() = JSONArray().put(obj("sourceId" to "synthetic-note",
+        "rowRevision" to 1, "contentRevision" to 1, "accessEpoch" to 1,
+        "tombstoneGeneration" to 0, "contentDigest" to sha("synthetic-note".encodeToByteArray())))
+
+    private fun authority(typed: Boolean) = obj("ownerId" to "synthetic-owner", "scopeDigest" to "synthetic-scope-1",
         "epoch" to 1, "sourceRevision" to 1, "cloudAi" to false, "sync" to false, "share" to false,
         "deleted" to false, "observedAtMs" to now, "leaseGeneration" to 1, "serverSequence" to 1,
-        "sourceVersions" to JSONArray())
+        "sourceVersions" to if (typed) typedSourceVersions() else JSONArray())
 
-    private inner class Ports : MemoedPorts {
+    private inner class Ports(val typed: Boolean = false) : MemoedPorts {
         var measured: Payload? = null
         var countBoundary = 0
         var invokeBoundary = 0
@@ -106,7 +110,7 @@ class PlanCheckpointCompatibilityTest {
                     MemoedFirebaseSdkPort.TypedPlanResult = error("UNEXPECTED_DISPATCH")
             },
         )
-        override suspend fun authority() = this@PlanCheckpointCompatibilityTest.authority().toString()
+        override suspend fun authority() = this@PlanCheckpointCompatibilityTest.authority(typed).toString()
         override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
             val e = JSONObject(effect)
             val event = obj("effectId" to e.getString("id"))
@@ -160,6 +164,12 @@ class PlanCheckpointCompatibilityTest {
         val fixture = JSONObject(File(env("MEMOED_PLAN_FIXTURE")).readText())
         val spec = fixture.getJSONObject("spec").put("locale", "ko").put("inputText", "저장한 바닷가 기록이 있나요?")
         spec.getJSONObject("scope").put("cloudAi", false)
+        if (typed) {
+            spec.getJSONObject("scope").put("sources", JSONArray().put(obj("originalId" to "synthetic-note", "revision" to 1)))
+                .put("sourceVersions", typedSourceVersions())
+            spec.put("records", JSONArray().put(obj("original" to obj("id" to "synthetic-note",
+                "kind" to "note", "capturedAt" to "2026-11-23T00:00:00Z"), "revision" to 1, "deleted" to false)))
+        }
         val config = fixture.getJSONObject("configuration").put("mode", "only_on_device")
             .put("localAllowed", true).put("transportId", if (typed) ANDROID_TYPED_PLAN_TRANSPORT else profile)
         config.put("host", obj("platform" to "android", "surface" to "firebase_android", "sdkVersion" to sdk,
@@ -181,7 +191,7 @@ class PlanCheckpointCompatibilityTest {
         val state = state(saved)
         val checked = JSONObject(core(obj("schemaVersion" to 1, "operation" to "runtime_prepare_effect",
             "state" to state, "expectedRevision" to state.getLong("revision"), "nowMs" to now,
-            "authority" to authority()).toString()))
+            "authority" to authority(ports.typed)).toString()))
         check(checked.getBoolean("ok"))
         val effect = checked.getJSONObject("result").getJSONObject("effect")
         check(effect.getString("kind") == "invoke_sdk" && effect.getBoolean("inputVerified"))
@@ -251,7 +261,7 @@ class PlanCheckpointCompatibilityTest {
                 verifyPrepared(if (checkpoint == pending) "RESTORED_RESERVE" else "RESTORED_IN_FLIGHT",
                     checkNotNull(runtime.snapshot()), expected, ports, 0)
             }
-            val ports = Ports()
+            val ports = Ports(typed = true)
             val journal = Journal()
             val runtime = runtime(ports, journal, this)
             measureAndReserve(runtime, journal, typed = true)
