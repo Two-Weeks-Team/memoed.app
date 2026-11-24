@@ -11,20 +11,16 @@ Write a note or capture a region, search the recent library by its text, and ope
 From the repository root, use the existing Swift packages and pinned Rust toolchain. The Xcode project and SwiftPM lock are checked in. The optional project generator is XcodeGen 2.44.1.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target/m2-04/rust"
-export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
-rustup run 1.100.0 cargo build --locked -p memoed-native
-xcodebuild -project apps/macos/Memoed.xcodeproj -scheme Memoed \
-  -configuration Debug -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath target/m2-04/DerivedData -onlyUsePackageVersionsFromResolvedFile \
-  -skipPackageUpdates ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+bash apps/macos/build.sh Debug
+bash apps/macos/build.sh Release
 ```
 
-The production library uses the shared Swift Store’s Keychain provider. An applicable signing identity and permission acceptance are part of installation testing. The SDK package is linked by the project, with Firebase initialization and remote routes left inactive in this local configuration.
+Debug links Cargo’s dev archive, and Release links Cargo’s optimized release archive. The build script emits link maps in DerivedData. The production library uses the shared Swift Store’s Keychain provider. An applicable signing identity and permission acceptance are part of installation testing. The project links the Firebase SDK package, with initialization and remote routes left inactive in this local configuration.
 
 ```sh
 bash apps/macos/test.sh
 bash apps/macos/smoke.sh
+bash apps/macos/test.sh --vision-probe
 ```
 
-The first command runs the product lifecycle against the native Rust library and a temporary encrypted Store using synthetic sensor inputs. The second launches the Debug app bundle, checks the window, menu bar and pin panel with synthetic data, then closes it. [Acceptance matrix](Acceptance.md) · [M2-04 execution report](../../docs/execution/v5.5/reports/M2-04.md)
+The lifecycle suite uses the native Rust library, a temporary encrypted Store, synthetic sensors and a deterministic screen-text recognizer. The Debug smoke opens the app window, menu bar and pin panel with synthetic data, then closes the app. The Vision probe separately reports language support and runs recognition on a fixed synthetic PNG. [Acceptance matrix](Acceptance.md) · [M2-04 execution report](../../docs/execution/v5.5/reports/M2-04.md)

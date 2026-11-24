@@ -15,6 +15,7 @@ swiftc -swift-version 6 -target arm64-apple-macos26.0 -I "$sqlite" -parse-as-lib
 
 swiftc -swift-version 6 -target arm64-apple-macos26.0 -I "$sqlite" -I "$out/tests" -I adapters/swift \
   adapters/swift/{MemoedNative,MemoedRuntime,StoreRuntime}.swift \
-  apps/macos/Memoed/{CaptureSession,LocalLibrary,Microphone,ScreenCapture}.swift apps/macos/Tests/Journey.swift \
+  apps/macos/Memoed/{CaptureCoordinator,CaptureSession,InputMonitor,LocalLibrary,MacModel,Microphone,ScreenCapture,ScreenTextRecognition,TrayController}.swift \
+  apps/macos/Tests/Journey.swift \
   "$out/tests/libMemoedStore.a" "$out/rust/debug/libmemoed_native.a" -lsqlite3 -o "$out/tests/journey"
-"$out/tests/journey"
+"$out/tests/journey" "$@"

@@ -16,12 +16,14 @@
 		875B4C8A68BFA9926E17FB89 /* CaptureSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0921EF42377628205F83A57D /* CaptureSession.swift */; };
 		898686B30DD59CB6183FD08D /* MemoedFirebase in Frameworks */ = {isa = PBXBuildFile; productRef = 7AFFBB2095C24734286A31D7 /* MemoedFirebase */; };
 		8BA39BADED97F4F0F5614FC1 /* Microphone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A06A27B8C8F5092A8697BAC /* Microphone.swift */; };
+		92EAC03D67BD0AEA769B0B68 /* MacModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACDEEDED26CC39784A758B42 /* MacModel.swift */; };
 		C2FDAD52ED9CDC5A2CF3103A /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */; };
 		C7966E31174E1C230A31B2C5 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = E93711DBB884EAF1439E6BF1 /* Localizable.strings */; };
 		CB8C3B31D7D903DFBC461F87 /* PreparationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */; };
 		D696A75A688C070F7965298E /* MemoedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */; };
 		D9CB1D1DE498DA7AF9C735F4 /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02902081FBA06F1CFC2FC59E /* MemoryView.swift */; };
 		E44D614948CC2E051FA15FE5 /* TrayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211C1B6681079DB1F79C7C83 /* TrayController.swift */; };
+		E5B9E0FEF1EC7C7BF5260722 /* ScreenTextRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = D396DCF8FDCDFC83A6445372 /* ScreenTextRecognition.swift */; };
 		E5E179EF17E0AEBD4C18D1C7 /* InputMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54C092584DD6DBE0011427EA /* InputMonitor.swift */; };
 		F08141EBF39AC4B6DCF1F173 /* MemoedStore in Frameworks */ = {isa = PBXBuildFile; productRef = BC21ABC6916A98627B47509A /* MemoedStore */; };
 /* End PBXBuildFile section */
@@ -40,6 +42,8 @@
 		827873BE63DFBE42591D1E99 /* MemoedRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoedRuntime.swift; sourceTree = "<group>"; };
 		9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreparationView.swift; sourceTree = "<group>"; };
 		A1362D33780F34A5DE81AA8C /* ScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCapture.swift; sourceTree = "<group>"; };
+		ACDEEDED26CC39784A758B42 /* MacModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacModel.swift; sourceTree = "<group>"; };
+		D396DCF8FDCDFC83A6445372 /* ScreenTextRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenTextRecognition.swift; sourceTree = "<group>"; };
 		D5FBDC345A80390DDB30CC33 /* StoreRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreRuntime.swift; sourceTree = "<group>"; };
 		D7779F9141796A55AB314B6B /* CaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureCoordinator.swift; sourceTree = "<group>"; };
 		E082B1863CEBB8B0AF507D72 /* Memoed.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Memoed.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -79,11 +83,13 @@
 				54C092584DD6DBE0011427EA /* InputMonitor.swift */,
 				E93711DBB884EAF1439E6BF1 /* Localizable.strings */,
 				35DD3B08A49986516E8B40D0 /* LocalLibrary.swift */,
+				ACDEEDED26CC39784A758B42 /* MacModel.swift */,
 				EF52301D06F5CCCA6C9C918F /* MemoedApp.swift */,
 				02902081FBA06F1CFC2FC59E /* MemoryView.swift */,
 				3A06A27B8C8F5092A8697BAC /* Microphone.swift */,
 				9039C9D819DBCBEF0FD48DAF /* PreparationView.swift */,
 				A1362D33780F34A5DE81AA8C /* ScreenCapture.swift */,
+				D396DCF8FDCDFC83A6445372 /* ScreenTextRecognition.swift */,
 				211C1B6681079DB1F79C7C83 /* TrayController.swift */,
 			);
 			path = Memoed;
@@ -195,6 +201,7 @@
 				875B4C8A68BFA9926E17FB89 /* CaptureSession.swift in Sources */,
 				E5E179EF17E0AEBD4C18D1C7 /* InputMonitor.swift in Sources */,
 				245E73D75FF99C4B902E93A3 /* LocalLibrary.swift in Sources */,
+				92EAC03D67BD0AEA769B0B68 /* MacModel.swift in Sources */,
 				D696A75A688C070F7965298E /* MemoedApp.swift in Sources */,
 				1226E44F40AFCC51996E78E7 /* MemoedNative.swift in Sources */,
 				7E275BF45DAB9E014AA08511 /* MemoedRuntime.swift in Sources */,
@@ -202,6 +209,7 @@
 				8BA39BADED97F4F0F5614FC1 /* Microphone.swift in Sources */,
 				CB8C3B31D7D903DFBC461F87 /* PreparationView.swift in Sources */,
 				4738DEBAA0324A37B4C6EBC2 /* ScreenCapture.swift in Sources */,
+				E5B9E0FEF1EC7C7BF5260722 /* ScreenTextRecognition.swift in Sources */,
 				2CFF4EF9064C7AB12DB1BF9F /* StoreRuntime.swift in Sources */,
 				E44D614948CC2E051FA15FE5 /* TrayController.swift in Sources */,
 			);
@@ -286,7 +294,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-04/rust/debug/libmemoed_native.a\"";
+				MEMOED_RUST_PROFILE = release;
+				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-04/rust/$(MEMOED_RUST_PROFILE)/libmemoed_native.a\"";
 				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.mac;
 				SDKROOT = macosx;
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";
@@ -307,7 +316,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-04/rust/debug/libmemoed_native.a\"";
+				MEMOED_RUST_PROFILE = debug;
+				OTHER_LDFLAGS = "$(inherited) \"$(SRCROOT)/../../target/m2-04/rust/$(MEMOED_RUST_PROFILE)/libmemoed_native.a\"";
 				PRODUCT_BUNDLE_IDENTIFIER = co.2weeks.memoedagent.mac;
 				SDKROOT = macosx;
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../adapters/swift";

@@ -19,6 +19,7 @@ final class CaptureCoordinator {
     private var session: CaptureSession?
     private var timer: Task<Void, Never>?
     private var didNotifySave = false
+    private var interruptionEpoch: UInt64 = 0
     private(set) var canRecover = false
 
     var recording: Bool { view?.collecting == true }
@@ -66,8 +67,16 @@ final class CaptureCoordinator {
         }
         guard canStart, let library else { return }
         starting = true
+        let startEpoch = interruptionEpoch
         let target = selected, mic = wantsMic
-        if mic, !(await devices.requestMic()) {
+        let micReady = mic ? await devices.requestMic() : false
+        guard startEpoch == interruptionEpoch else {
+            starting = false
+            status = String(localized: "Recording cancelled")
+            onUpdate?()
+            return
+        }
+        if mic, !micReady {
             status = String(localized: "Microphone access is off.")
         }
         do {
@@ -77,6 +86,10 @@ final class CaptureCoordinator {
             session = next
             try await next.start()
             starting = false
+            if startEpoch != interruptionEpoch {
+                await perform { try await next.finish(.sleep) }
+                return
+            }
             update()
             schedule()
         } catch CaptureError.permissionDenied {
@@ -89,6 +102,18 @@ final class CaptureCoordinator {
     func finish(_ end: CaptureSession.End) async {
         guard canEnd, let session else { return }
         await perform { try await session.finish(end) }
+    }
+
+    func interrupt() {
+        interruptionEpoch &+= 1
+        guard let session else { return }
+        let active = session.view?.phase == "arming" || session.view?.collecting == true
+        guard starting || active else { return }
+        // Close the host gate in the notification callback. A frame may
+        // return before the Core abort reaches its actor.
+        session.emergencyStop()
+        guard active else { return }
+        Task { [weak self] in await self?.perform { try await session.finish(.sleep) } }
     }
 
     func frame() async {

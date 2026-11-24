@@ -72,7 +72,7 @@
 "The record could not be deleted." = "기록을 삭제하지 못했습니다.";
 "The record could not be saved." = "기록을 저장하지 못했습니다.";
 "The window list is unavailable." = "창 목록을 불러올 수 없습니다.";
-"This removes the original and invalidates preparations that use it." = "원본을 지우면 해당 원본을 사용한 준비도 다시 확인해야 합니다.";
+"Delete “%@” (%@) and invalidate preparations that use it." = "‘%1$@’ (%2$@) 원본을 지우면 해당 원본을 사용한 준비도 다시 확인해야 합니다.";
 "Use in preparation" = "준비에 쓰기";
 "Window" = "창";
 "Your correction" = "내 정정";

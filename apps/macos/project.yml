@@ -30,7 +30,12 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: co.2weeks.memoedagent.mac
         SWIFT_VERSION: "6.0"
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/../../adapters/swift"
-        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/../../target/m2-04/rust/debug/libmemoed_native.a"'
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/../../target/m2-04/rust/$(MEMOED_RUST_PROFILE)/libmemoed_native.a"'
+      configs:
+        Debug:
+          MEMOED_RUST_PROFILE: debug
+        Release:
+          MEMOED_RUST_PROFILE: release
 schemes:
   Memoed:
     build:

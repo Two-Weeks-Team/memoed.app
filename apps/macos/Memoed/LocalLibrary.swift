@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import MemoedStore
-import Vision
 
 typealias WireObject = [String: Any]
 
@@ -51,6 +50,8 @@ final class LocalLibrary: Sendable {
     let store: ProtectedStore
     let clock: CaptureClock
     private let marker: URL
+    private let recognizer: ScreenTextRecognizer
+    private let onRecognitionFailure: @Sendable (ScreenTextFailure) -> Void
 
     struct Pending: Codable, Equatable {
         let id: UUID
@@ -58,8 +59,12 @@ final class LocalLibrary: Sendable {
         let recordedAtMs: Int64
     }
 
-    init(root: URL, keys: (any StoreKeyProvider)? = nil, clock: CaptureClock = .live) throws {
+    init(root: URL, keys: (any StoreKeyProvider)? = nil, clock: CaptureClock = .live,
+         recognizer: ScreenTextRecognizer = .vision,
+         onRecognitionFailure: @escaping @Sendable (ScreenTextFailure) -> Void = ScreenTextFailure.diagnose) throws {
         self.clock = clock
+        self.recognizer = recognizer
+        self.onRecognitionFailure = onRecognitionFailure
         marker = root.appendingPathComponent("PendingCapture.json")
         let store = try ProtectedStore(root: root, ownerID: Self.owner, keys: keys)
         try store.recover(authority: encode([
@@ -309,29 +314,27 @@ final class LocalLibrary: Sendable {
             guard image["selection"] is WireObject,
                   let asset = image["asset"] as? WireObject, let timing = asset["timing"] as? WireObject,
                   let acquired = timing["lowerMs"] as? UInt64, acquired >= active,
-                  let handle = asset["handle"] as? String, let shaImage = asset["sha256"] as? String,
-                  let png = try? store.stagedOriginal(handle: handle), digest(png) == shaImage else { continue }
-            let text = await Task.detached(priority: .utility) { Self.screenText(png) }.value
-            if let text {
-                return Self.content(text, sha: sha, method: "ocr", version: "vision-text-rev3",
+                  let handle = asset["handle"] as? String, let shaImage = asset["sha256"] as? String else { continue }
+            guard let png = try? store.stagedOriginal(handle: handle), digest(png) == shaImage else {
+                onRecognitionFailure(.originalUnavailable)
+                continue
+            }
+            do {
+                guard let text = try await recognizer.read(png) else { continue }
+                guard (try? Self.validate(text)) != nil else { throw ScreenTextFailure.invalidText }
+                return Self.content(text, sha: sha, method: "ocr", version: recognizer.methodVersion,
                                     anchor: ["kind": "frame", "atMs": acquired - active, "frameSha256": shaImage])
+            } catch {
+                let failure = error as? ScreenTextFailure ?? .recognitionFailed
+                onRecognitionFailure(failure)
+                switch failure {
+                case .unsupportedRevision, .unsupportedLanguages, .capabilityQueryFailed, .deadlineExceeded,
+                     .recognitionBusy: return nil
+                default: continue
+                }
             }
         }
         return nil
-    }
-
-    private static func screenText(_ png: Data) -> String? {
-        let request = VNRecognizeTextRequest()
-        request.revision = VNRecognizeTextRequestRevision3
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US", "ko-KR"]
-        do {
-            try VNImageRequestHandler(data: png, options: [:]).perform([request])
-            let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
-            let text = lines.joined(separator: "\n")
-            try validate(text)
-            return text
-        } catch { return nil }
     }
 
     private static func source(_ id: String, kind: String, original: WireObject, content: WireObject?,

@@ -5,22 +5,9 @@ import SwiftUI
 struct MemoryView: View {
     @Bindable var model: MacModel
     @Environment(\.openWindow) private var openWindow
-    @State private var editor: Editor?
+    @State private var editor: MacModel.Editor?
     @State private var draft = ""
-    @State private var confirmDelete = false
-
-    private enum Editor: String, Identifiable {
-        case note, correction, plan
-        var id: String { rawValue }
-
-        var title: LocalizedStringKey {
-            switch self {
-            case .note: "New note"
-            case .correction: "Correct memory"
-            case .plan: "New preparation"
-            }
-        }
-    }
+    @State private var deleting: MemoryEntry?
 
     var body: some View {
         NavigationSplitView {
@@ -74,11 +61,17 @@ struct MemoryView: View {
             }
         }
         .sheet(item: $editor) { mode in edit(mode) }
-        .confirmationDialog("Delete this local record?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        .confirmationDialog("Delete this local record?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible, presenting: deleting) { entry in
             Button("Delete", role: .destructive) {
-                if let entry = model.selected { Task { await model.delete(entry) } }
+                Task { await model.confirmDelete(entry) }
             }
-        } message: { Text("This removes the original and invalidates preparations that use it.") }
+        } message: { entry in
+            let title = String(entry.title.prefix(120))
+            let date = entry.recordedAt.formatted(date: .abbreviated, time: .shortened)
+            Text("Delete “\(title)” (\(date)) and invalidate preparations that use it.")
+        }
     }
 
     private var memories: some View {
@@ -146,7 +139,7 @@ struct MemoryView: View {
                 HStack {
                     Button("Use in preparation") {
                         draft = ""
-                        editor = .plan
+                        editor = .plan(entry)
                     }
                     .buttonStyle(.borderedProminent)
                     if !model.plans.isEmpty {
@@ -161,10 +154,10 @@ struct MemoryView: View {
                         if let text = entry.text {
                             Button("Correct memory") {
                                 draft = text
-                                editor = .correction
+                                editor = .correction(entry)
                             }
                         }
-                        Button("Delete", role: .destructive) { confirmDelete = true }
+                        Button("Delete", role: .destructive) { deleting = entry }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Memory actions")
                 }
@@ -189,10 +182,13 @@ struct MemoryView: View {
         }
     }
 
-    private func edit(_ mode: Editor) -> some View {
+    private func edit(_ mode: MacModel.Editor) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(mode.title).font(.title2)
-            if mode == .plan {
+            if let target = mode.target {
+                Text(target.title).lineLimit(2).foregroundStyle(.secondary)
+            }
+            if case .plan = mode {
                 TextField("Preparation title", text: $draft)
             } else {
                 TextEditor(text: $draft)
@@ -203,16 +199,8 @@ struct MemoryView: View {
                 Spacer()
                 Button("Cancel") { editor = nil }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    Task {
-                        switch mode {
-                        case .note:
-                            if await model.saveNote(draft) { editor = nil }
-                        case .correction:
-                            if let entry = model.selected, await model.correct(entry, body: draft) { editor = nil }
-                        case .plan:
-                            if let entry = model.selected, model.prepare(entry, title: draft) { editor = nil }
-                        }
-                    }
+                    let text = draft
+                    Task { if await model.commitEdit(mode, draft: text) { editor = nil } }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.writing)
@@ -220,6 +208,23 @@ struct MemoryView: View {
         }
         .padding(22)
         .frame(width: 425)
+    }
+}
+
+private extension MacModel.Editor {
+    var title: LocalizedStringKey {
+        switch self {
+        case .note: "New note"
+        case .correction: "Correct memory"
+        case .plan: "New preparation"
+        }
+    }
+
+    var target: MemoryEntry? {
+        switch self {
+        case .note: nil
+        case .correction(let entry), .plan(let entry): entry
+        }
     }
 }
 

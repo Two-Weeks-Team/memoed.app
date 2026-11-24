@@ -302,7 +302,7 @@ final class CaptureSession {
             ports.closeGate(at: deadline)
             try await flushAudio(before: deadline, flush: true)
         } else {
-            try await flushAudio(before: now, flush: false)
+            try await flushAudio(before: min(now, ports.cutoff ?? now), flush: false)
         }
         _ = try await runtime.send(event: encode(["type": "tick"]))
         try await pump()
@@ -312,8 +312,9 @@ final class CaptureSession {
         guard !settled, !ending else { return }
         ending = true
         defer { ending = false }
-        let cutoff = library.clock.now()
-        ports.closeGate(at: cutoff)
+        let now = library.clock.now()
+        ports.closeGate(at: now)
+        let cutoff = min(now, ports.cutoff ?? now)
         _ = try await runtime.send(event: encode(end.event))
         try await flushAudio(before: min(cutoff, ports.deadline ?? cutoff), flush: true)
         try await pump()
@@ -334,7 +335,7 @@ final class CaptureSession {
     }
 
     func requestFrame() async throws {
-        guard let target, view?.collecting == true, !frameInFlight, !ending else { return }
+        guard let target, view?.collecting == true, !frameInFlight, !ending, ports.cutoff == nil else { return }
         frameInFlight = true
         defer { frameInFlight = false }
         _ = try await runtime.send(event: encode(["type": "request_frame", "targetId": target.id]))
@@ -342,7 +343,7 @@ final class CaptureSession {
     }
 
     func regionInput(action: String, gesture: UUID, x: Int, y: Int, ticks: UInt64) async throws {
-        guard let target, view?.collecting == true, !ending else { return }
+        guard let target, view?.collecting == true, !ending, ports.cutoff == nil else { return }
         if action == "down" {
             guard !frameInFlight else { throw CaptureError.unavailable }
             frameInFlight = true
@@ -354,6 +355,7 @@ final class CaptureSession {
         if upper > library.clock.now() {
             try await Task.sleep(for: .milliseconds(1))
         }
+        guard ports.cutoff == nil else { return }
         let timing: WireObject = ["rawClockDomain": "mac-mach-absolute", "rawTicks": String(ticks), "rawUnit": "ticks",
                                   "mappingId": "mac-mach-ms-v1", "mappedClockDomain": library.clock.domain,
                                   "verified": true, "lowerMs": UInt64(ms.rounded(.down)),

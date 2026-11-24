@@ -1,14 +1,45 @@
 import AppKit
 import AVFoundation
+import CoreText
 import CryptoKit
 import Foundation
+import ImageIO
 import MemoedStore
 import Synchronization
+import UniformTypeIdentifiers
 
 private struct TestFailure: Error { let message: String }
 
 private func check(_ condition: Bool, _ message: String) throws {
     if !condition { throw TestFailure(message: message) }
+}
+
+private func fixturePNG() throws -> Data {
+    guard let bitmap = CGContext(data: nil, width: 640, height: 160, bitsPerComponent: 8,
+                                 bytesPerRow: 640 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw TestFailure(message: "could not create 1× fixture raster")
+    }
+    bitmap.setFillColor(.white)
+    bitmap.fill(CGRect(x: 0, y: 0, width: 640, height: 160))
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Weekend ferry", attributes: [
+        NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica-Bold" as CFString, 64, nil),
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor.black,
+    ]))
+    bitmap.textPosition = CGPoint(x: 24, y: 54)
+    CTLineDraw(line, bitmap)
+    let bytes = NSMutableData()
+    guard let image = bitmap.makeImage(),
+          let output = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil) else {
+        throw TestFailure(message: "could not create fixture PNG encoder")
+    }
+    CGImageDestinationAddImage(output, image, nil)
+    guard CGImageDestinationFinalize(output) else { throw TestFailure(message: "could not encode fixture PNG") }
+    return bytes as Data
+}
+
+private final class RecognitionFailures: Sendable {
+    let values = Mutex<[ScreenTextFailure]>([])
 }
 
 private struct TestKeys: StoreKeyProvider {
@@ -51,6 +82,15 @@ private final class SyntheticDevices: CaptureDevices {
         guard let frame else { throw CaptureError.unavailable }
         return frame
     }
+
+    func waitForFrameRequest() async throws -> CheckedContinuation<Void, Never> {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if let frameRequest { return frameRequest }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw TestFailure(message: "synthetic frame request did not enter its callback")
+    }
 }
 
 @MainActor
@@ -64,13 +104,15 @@ private final class Fixture {
     let library: LocalLibrary
     let target = CaptureTarget(windowID: 741, pid: 742, label: "Synthetic window")
 
-    init() throws {
+    init(recognizer: ScreenTextRecognizer = .init(methodVersion: "fixture-ocr-v1", read: { _ in "Weekend ferry" }),
+         onRecognitionFailure: @escaping @Sendable (ScreenTextFailure) -> Void = { _ in }) throws {
         let time = self.time
         let clock = CaptureClock(domain: "test-clock", now: { time.value.withLock { $0 } })
         root = URL.temporaryDirectory.appendingPathComponent("memoed-test-" + UUID().uuidString)
         self.clock = clock
         devices = SyntheticDevices(clock: clock)
-        library = try LocalLibrary(root: root, keys: keys, clock: clock)
+        library = try LocalLibrary(root: root, keys: keys, clock: clock, recognizer: recognizer,
+                                   onRecognitionFailure: onRecognitionFailure)
     }
 
     func at(_ ms: UInt64) { time.value.withLock { $0 = ms } }
@@ -79,19 +121,7 @@ private final class Fixture {
         try CaptureSession(library: library, devices: devices, target: screen ? target : nil, wantsMic: voice)
     }
     func png(at ms: UInt64) throws -> CaptureSample {
-        let image = NSImage(size: NSSize(width: 640, height: 160), flipped: false) { rect in
-            NSColor.white.setFill()
-            rect.fill()
-            ("Weekend ferry" as NSString).draw(at: NSPoint(x: 24, y: 52), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 52), .foregroundColor: NSColor.black,
-            ])
-            return true
-        }
-        guard let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-            throw TestFailure(message: "could not generate fixture PNG")
-        }
-        return CaptureSample(bytes: png, mime: "image/png", rawTicks: ms, lowerMs: ms, upperMs: ms,
+        return CaptureSample(bytes: try fixturePNG(), mime: "image/png", rawTicks: ms, lowerMs: ms, upperMs: ms,
                              mapping: "fixture-ms", rawClockDomain: clock.domain, rawUnit: "ms")
     }
 }
@@ -100,6 +130,7 @@ private final class Fixture {
 struct Journey {
     @MainActor
     static func main() async {
+        if CommandLine.arguments.dropFirst().first == "--vision-probe" { exit(await visionProbe()) }
         let cases: [(String, @MainActor () async throws -> Void)] = [
             ("arming cancellation", armingCancel), ("partial screen, recall and correction", partialScreenJourney),
             ("late frame after sleep", lateFrame), ("restart with admitted audio", restartWithAudio),
@@ -108,14 +139,185 @@ struct Journey {
             ("full window browses without a region text anchor", browseFullWindow),
             ("region enters the Core with point-to-raster coordinates", regionCapture),
             ("PCM cutoff and WAV", { try audioConversion() }),
+            ("open correction keeps its original target after latest is revealed", correctionTarget),
+            ("open preparation keeps its original target after a pin is revealed", preparationTarget),
+            ("delete confirmation keeps its original target after a pin is revealed", deletionTarget),
+            ("stale modal revision cannot change either original target", staleModalRevision),
+            ("notification cutoff gates display sleep and screen lock at delivery", notificationCutoffs),
+            ("OCR error reports a safe reason and retains the protected original", recognitionFailureKeepsOriginal),
         ]
+        let filter = CommandLine.arguments.dropFirst().first
+        let selected = cases.filter { name, _ in filter.map { name.contains($0) } ?? true }
+        guard !selected.isEmpty else { print("No matching synthetic journeys"); exit(2) }
         var passed = 0
-        for (name, test) in cases {
+        for (name, test) in selected {
             do { try await test(); print("PASS \(name)"); passed += 1 }
             catch { print("FAIL \(name): \(error)") }
         }
-        print("M2-04 synthetic journeys: \(passed)/\(cases.count)")
-        if passed != cases.count { exit(1) }
+        print("M2-04 synthetic journeys: \(passed)/\(selected.count)")
+        if passed != selected.count { exit(1) }
+    }
+
+    private static func visionProbe() async -> Int32 {
+        do {
+            let supported = try VisionScreenText.supportedLanguages()
+            let en = supported.contains("en-US"), ko = supported.contains("ko-KR")
+            print("Vision revision 3 accurate language support: en-US=\(en), ko-KR=\(ko)")
+            guard en else {
+                print("Vision English fixture execution: NOT_RUN (en-US unavailable)")
+                return 0
+            }
+        } catch {
+            print("Vision capability query: \(error); execution: NOT_RUN")
+            return 0
+        }
+        do {
+            let text = try await VisionScreenText.read(fixturePNG())
+            guard text?.lowercased().contains("weekend ferry") == true else {
+                print("Vision English fixture execution: FAIL, synthetic text=\(text ?? "<none>")")
+                return 1
+            }
+            print("Vision English fixture execution: PASS (640×160 PNG)")
+            return 0
+        } catch {
+            print("Vision English fixture execution: FAIL (\(error))")
+            return 1
+        }
+    }
+
+    @MainActor
+    private static func recognitionFailureKeepsOriginal() async throws {
+        let failures = RecognitionFailures()
+        let recognizer = ScreenTextRecognizer(methodVersion: "fixture-error-v1") { _ in
+            throw TestFailure(message: "synthetic payload must not be logged")
+        }
+        let f = try Fixture(recognizer: recognizer) { failure in failures.values.withLock { $0.append(failure) } }
+        defer { f.clean() }
+        let session = try f.session(voice: false)
+        try await session.start()
+        f.at(11_000)
+        try await session.tick()
+        let gesture = UUID(), sample = try f.png(at: 11_155)
+        f.at(11_055)
+        try await session.regionInput(action: "down", gesture: gesture, x: 0, y: 0,
+                                      ticks: AVAudioTime.hostTime(forSeconds: 11.050))
+        f.devices.frame = sample
+        f.at(11_155)
+        try await session.regionInput(action: "up", gesture: gesture, x: 640, y: 160,
+                                      ticks: AVAudioTime.hostTime(forSeconds: 11.150))
+        f.at(11_300)
+        try await session.finish(.release)
+        try check(session.published, "OCR failure blocked capture publication")
+        let id = try f.library.entries().first.unwrap("capture missing after OCR failure").id
+        try f.library.store.close()
+        let reopened = try LocalLibrary(root: f.root, keys: f.keys, clock: f.clock)
+        defer { try? reopened.store.close() }
+        let entry = try reopened.entry(id: id).unwrap("capture missing after reopening")
+        try check(entry.text == nil, "OCR failure produced searchable text")
+        try check(try reopened.open(entry).first?.bytes == sample.bytes, "original changed after OCR error")
+        try check(failures.values.withLock { $0 } == [.recognitionFailed], "OCR failure lacked a sanitized diagnostic")
+    }
+
+    @MainActor
+    private static func twoNotes(_ library: LocalLibrary) async throws -> (MacModel, MemoryEntry, MemoryEntry) {
+        let model = MacModel(library: library)
+        try check(await model.saveNote("Memory A"), "A did not save")
+        let a = try model.selected.unwrap("A did not open")
+        try check(await model.saveNote("Memory B"), "B did not save")
+        let b = try model.selected.unwrap("B did not open")
+        model.reveal(a)
+        return (model, a, b)
+    }
+
+    @MainActor
+    private static func correctionTarget() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        let (model, a, b) = try await twoNotes(f.library)
+        let correction = MacModel.Editor.correction(a)
+        model.openLatest()
+        try check(model.selected?.id == b.id, "latest tray action did not reveal B")
+        try check(await model.commitEdit(correction, draft: "Corrected A"), "correction did not save")
+        try check(try f.library.entry(id: b.id)?.version == b.version, "correction retargeted to B")
+        try check(try f.library.entry(id: a.id)?.text == "Corrected A", "A did not receive its correction")
+    }
+
+    @MainActor
+    private static func preparationTarget() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        let (model, a, b) = try await twoNotes(f.library)
+        let editor = MacModel.Editor.plan(a)
+        model.openFromTray(b.id)
+        try check(model.selected?.id == b.id, "pin action did not reveal B")
+        try check(await model.commitEdit(editor, draft: "Plan for A"), "preparation did not save")
+        try check(try f.library.plans().first?.sourceIDs == [a.id], "preparation retargeted to B")
+    }
+
+    @MainActor
+    private static func deletionTarget() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        let (model, a, b) = try await twoNotes(f.library)
+        let confirmedEntry = a
+        model.openFromTray(b.id)
+        try check(model.selected?.id == b.id, "pin action did not reveal B")
+        await model.confirmDelete(confirmedEntry)
+        try check(try f.library.entry(id: b.id)?.version == b.version, "deletion retargeted to B")
+        try check(try f.library.entry(id: a.id) == nil, "A was not deleted")
+    }
+
+    @MainActor
+    private static func staleModalRevision() async throws {
+        let f = try Fixture()
+        defer { f.clean() }
+        let (model, a, b) = try await twoNotes(f.library)
+        let editor = MacModel.Editor.correction(a)
+        let preparation = MacModel.Editor.plan(a)
+        try await f.library.correct(a, body: "A changed while the modal was open")
+        let updated = try f.library.entry(id: a.id).unwrap("updated A missing")
+        model.openFromTray(b.id)
+        try check(!(await model.commitEdit(editor, draft: "stale correction")), "stale correction succeeded")
+        try check(!(await model.commitEdit(preparation, draft: "stale preparation")), "stale preparation succeeded")
+        await model.confirmDelete(a)
+        try check(try f.library.entry(id: a.id)?.version == updated.version, "stale action changed A")
+        try check(try f.library.entry(id: b.id)?.version == b.version, "stale action changed B")
+        try check(try f.library.plans().isEmpty, "stale preparation was stored")
+    }
+
+    @MainActor
+    private static func notificationCutoffs() async throws {
+        for (notification, isLock) in [(NSWorkspace.screensDidSleepNotification, false), (InputMonitor.screenLocked, true)] {
+            for (frameTime, allowed) in [(UInt64(11_080), 1), (UInt64(11_150), 0)] {
+                let f = try Fixture()
+                defer { f.clean() }
+                let session = try f.session()
+                try await session.start()
+                f.at(11_000)
+                try await session.tick()
+                try check(f.devices.micRunning, "synthetic microphone did not start")
+                let workspace = NotificationCenter(), lockCenter = NotificationCenter()
+                let monitor = InputMonitor(workspace: workspace, lockCenter: lockCenter) { session.emergencyStop() }
+                defer { withExtendedLifetime(monitor) {} }
+                f.devices.waitForFrame = true
+                f.devices.frame = try f.png(at: frameTime)
+                f.at(11_050)
+                let frame = Task { try await session.requestFrame() }
+                let callback = try await f.devices.waitForFrameRequest()
+                f.at(11_100)
+                (isLock ? lockCenter : workspace).post(name: notification, object: nil)
+                let stoppedAtDelivery = !f.devices.micRunning
+                // Deliver the result before the asynchronous Core abort to
+                // exercise the synchronous host gate rather than Core alone.
+                f.at(11_200)
+                callback.resume()
+                try await frame.value
+                try await session.finish(.sleep)
+                try check(stoppedAtDelivery, "\(notification.rawValue) did not stop the microphone at delivery")
+                try check(session.view?.saved == true && session.view?.imageCount == allowed,
+                          "\(notification.rawValue) admitted a frame acquired after cutoff or dropped a timely one")
+            }
+        }
     }
 
     @MainActor
@@ -198,11 +400,11 @@ struct Journey {
             f.devices.frame = try f.png(at: 11_080)
             f.at(11_050)
             let frame = Task { try await session.requestFrame() }
-            while f.devices.frameRequest == nil { await Task.yield() }
+            let callback = try await f.devices.waitForFrameRequest()
             f.at(11_100)
             try await session.finish(.release)
             f.at(11_200)
-            f.devices.frameRequest?.resume()
+            callback.resume()
             try await frame.value
             let expected = beforeDispatch ? 0 : 1
             try check(session.view?.saved == true && session.view?.imageCount == expected &&
@@ -222,11 +424,11 @@ struct Journey {
         f.devices.frame = try f.png(at: 11_200)
         f.at(11_050)
         let frame = Task { try await session.requestFrame() }
-        while f.devices.frameRequest == nil { await Task.yield() }
+        let callback = try await f.devices.waitForFrameRequest()
         f.at(11_100)
         try await session.finish(.sleep)
         f.at(11_200)
-        f.devices.frameRequest?.resume()
+        callback.resume()
         try await frame.value
         try check(session.view?.saved == true && session.view?.imageCount == 0, "sleep admitted a late frame")
         try check(try f.library.entries().isEmpty, "empty collection produced an openable source")
