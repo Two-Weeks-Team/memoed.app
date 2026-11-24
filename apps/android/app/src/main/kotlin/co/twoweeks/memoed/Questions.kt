@@ -4,6 +4,7 @@ import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.StoreException
 import dev.memoed.core.ANDROID_TYPED_PLAN_TRANSPORT
 import dev.memoed.core.MemoedFirebaseSdkPort
+import example.memoed.MemoedAuthorityException
 import example.memoed.MemoedCore
 import example.memoed.MemoedExecutionContext
 import example.memoed.MemoedJournal
@@ -18,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 internal class Questions(
     private val store: ProtectedStore,
@@ -302,13 +304,26 @@ internal class Questions(
         revision: Long, route: Route?, audio: ByteArray?, hash: String,
         scoped: List<ScopedOriginal> = emptyList()): MemoedPorts = object : MemoedPorts {
         private val versions = scope.getJSONArray("sourceVersions")
+        private val serverSequence = AtomicLong(scope.getLong("serverSequence"))
         private fun sourcesCurrent() = store.questionSourcesCurrent(generation, versions)
 
-        override suspend fun authority(): String {
-            if (route != null && scope.getBoolean("cloudAi") && cloudAllowed(generation, revision)) {
-                val value = available { JSONObject(route.host.authority()) }
-                if (value != null && cloudAllowed(generation, revision) && authorised(value)) return value.toString()
+        private suspend fun cloudSnapshot(): JSONObject? {
+            if (route == null || !scope.getBoolean("cloudAi") || !cloudAllowed(generation, revision)) return null
+            // Text keeps its established fallback. Voice registration must distinguish a lost
+            // authority read from a real denial, so it can replay the digest without replaying ASR.
+            val value = if (audio == null) available { JSONObject(route.host.authority()) }
+                else JSONObject(route.host.authority())
+            if (value == null || !cloudAllowed(generation, revision) || !authorised(value)) return null
+            val sequence = value.optLong("serverSequence", -1)
+            if (audio == null) return value.takeIf { sequence == serverSequence.get() }
+            if (sequence < serverSequence.getAndUpdate { maxOf(it, sequence) }) {
+                throw MemoedAuthorityException("stale_sequence")
             }
+            return value
+        }
+
+        override suspend fun authority(): String {
+            cloudSnapshot()?.let { return it.toString() }
             return localScope(scope.getString("digest"), scope.getLong("epoch")).apply {
                 remove("digest")
                 remove("sources")
@@ -332,17 +347,32 @@ internal class Questions(
                 value.optLong("observedAtMs") in (now - 30_000)..now &&
                 value.optLong("epoch") == scope.getLong("epoch") &&
                 value.optLong("sourceRevision") == scope.getLong("sourceRevision") &&
-                value.optLong("serverSequence") == scope.getLong("serverSequence") &&
                 value.optJSONArray("sourceVersions")?.length() == 0
         }
 
         private suspend fun authorize() {
             currentCoroutineContext().ensureActive()
             val allowed = if (scope.getBoolean("cloudAi")) {
-                cloudAllowed(generation, revision) && authorised(JSONObject(authority()))
+                cloudSnapshot() != null
             } else route != null && store.generation() == generation
             check(allowed) { "QUESTION_SCOPE_DENIED" }
             currentCoroutineContext().ensureActive()
+        }
+
+        override suspend fun registerPttQuery(change: String): String {
+            currentCoroutineContext().ensureActive()
+            val selected = checkNotNull(route)
+            val lease = checkNotNull(selected.cloudAuthority)
+            val request = JSONObject(change)
+            check(audio != null && request.getString("runId") == id &&
+                request.getLong("leaseGeneration") == lease.leaseGeneration && request.isNull("priorQueryDigest")) {
+                "FOREIGN_PTT_QUERY_REGISTRATION"
+            }
+            val current = cloudSnapshot() ?: throw MemoedAuthorityException("authority_denied")
+            if (request.getLong("serverSequence") != current.getLong("serverSequence")) {
+                throw MemoedAuthorityException("stale_sequence")
+            }
+            return selected.host.registerPttQuery(change)
         }
 
         override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
