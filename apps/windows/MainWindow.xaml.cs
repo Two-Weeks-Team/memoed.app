@@ -41,9 +41,13 @@ public partial class MainWindow : Window
         tray = new Tray.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Memoed", ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (_, _) => Dispatcher.Invoke(Reveal);
         recordingLimit.Tick += async (_, _) => await RefreshRecordingIndicatorAsync();
-        SystemEvents.PowerModeChanged += PowerChanged;
-        SystemEvents.SessionSwitch += SessionChanged;
-        Loaded += (_, _) => RefreshLibrary();
+        // SystemEvents retains the subscribing synchronization context.
+        // Stop the physical input even if WPF is busy with layout or a dialog.
+        Task.Run(() => {
+            SystemEvents.PowerModeChanged += PowerChanged;
+            SystemEvents.SessionSwitch += SessionChanged;
+        }).GetAwaiter().GetResult();
+        Loaded += (_, _) => { RefreshLibrary(); LoadQuestionInput(); };
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -142,7 +146,7 @@ public partial class MainWindow : Window
     {
         if (microphone is null) return;
         var elapsed = Stopwatch.GetElapsedTime(microphoneStartedAt);
-        if (elapsed >= TimeSpan.FromMinutes(2)) { await StopMicrophoneAsync(); return; }
+        if (microphone.Finished || elapsed >= TimeSpan.FromMinutes(2)) { await StopMicrophoneAsync(); return; }
         MicrophoneButton.Content = $"Stop _microphone · {elapsed:mm\\:ss}";
         tray.Text = $"Memoed · Microphone {elapsed:mm\\:ss}";
     }
@@ -174,20 +178,26 @@ public partial class MainWindow : Window
 
     private void PowerChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Suspend) Dispatcher.BeginInvoke(StopForSessionEnd);
+        if (e.Mode == PowerModes.Suspend) RequestSessionStop();
     }
 
     private void SessionChanged(object sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff)
-            Dispatcher.BeginInvoke(StopForSessionEnd);
+            RequestSessionStop();
+    }
+
+    private void RequestSessionStop()
+    {
+        Volatile.Read(ref microphone)?.RequestStop();
+        Dispatcher.BeginInvoke(StopForSessionEnd);
     }
 
     private async void StopForSessionEnd()
     {
         screenCapture?.Cancel();
         // A lock or suspend can arrive while the microphone permission UI is open.
-        if (microphoneBusy) { microphone?.Dispose(); }
+        if (microphoneBusy) { microphone?.RequestStop(); }
         else await StopMicrophoneAsync();
         ClearOriginal();
     }
@@ -300,6 +310,7 @@ public partial class MainWindow : Window
         try
         {
             await memory.CorrectAsync(entry, Correction.Text);
+            ClearQuestionAnswer();
             RefreshLibrary();
             Report("Correction saved. The original is available separately.");
         }
@@ -335,6 +346,7 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             ClearOriginal();
+            _ = CancelActiveQuestion();
             Hide();
         }
         base.OnClosing(e);
@@ -345,6 +357,10 @@ public partial class MainWindow : Window
         if (exiting) return;
         exiting = true;
         lifetime.Cancel();
+        microphone?.RequestStop();
+        await CancelActiveQuestion();
+        try { if (questionTask is { } question) await question; } catch (Exception) { }
+        questionConnection?.Dispose();
         while (screenCapture is not null || microphoneBusy || savingNote || correcting) await Task.Delay(50);
         await StopMicrophoneAsync();
         ClearOriginal();

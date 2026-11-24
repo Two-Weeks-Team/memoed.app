@@ -16,11 +16,13 @@ let store;
 let session;
 let busy = false;
 let connected;
+let activeHandoff;
 
 async function connectWorkspace(keys) {
   connect.disabled = true;
   submit.disabled = true;
   connected = undefined;
+  activeHandoff = undefined;
   const passwordInput = document.querySelector('#password');
   const password = passwordInput.value;
   passwordInput.value = '';
@@ -103,10 +105,14 @@ async function setup() {
     let stopWatching;
     try {
       const { relay, subject, verifier } = connected;
-      const key = await mailboxKey(code);
+      if (code) activeHandoff = { key: await mailboxKey(code), runId: null, expiresAtMs: Date.now() + 90_000 };
+      if (!activeHandoff) throw new Error('handoff');
+      if (Date.now() >= activeHandoff.expiresAtMs) { activeHandoff = undefined; throw new Error('handoff expired'); }
+      const { key } = activeHandoff;
       const packet = await relay.execute({ operation: 'mailbox_peek' });
       if (packet.state !== 'queued') throw new Error('no request');
       const { capability, envelope } = packet;
+      if (activeHandoff.runId !== null && activeHandoff.runId !== capability.runId) throw new Error('handoff run');
       const effect = await open(key, capability, 'request', envelope);
       if (effect.request?.media || capability.requestedMode === 'only_on_device') throw new Error('unsupported effect');
       store = await openCompanionStore({ ownerId: subject.ownerId });
@@ -121,9 +127,11 @@ async function setup() {
       });
       const result = await session.execute({ capability, effect }, { origin: subject.origin, context: subject.context });
       if (result.status !== 'executed' && result.status !== 'withheld') throw new Error('no outcome');
+      activeHandoff.runId = capability.runId;
+      activeHandoff.expiresAtMs = Math.min(activeHandoff.expiresAtMs, capability.deadlineMs);
       const sealed = await seal(key, capability, 'result', result);
       const returned = await relay.execute({ operation: 'mailbox_return', nonce: capability.nonce, envelope: sealed });
-      message.textContent = returned.state === 'ready' ? 'Encrypted outcome is ready in Memoed. Return to the Windows app.' : 'The handoff closed before its outcome returned.';
+      message.textContent = returned.state === 'ready' ? 'Stage sent to Memoed. Use Execute to run the next ready stage, or view the answer in Windows.' : 'The handoff closed before its outcome returned.';
     } catch {
       message.textContent = 'The paired request could not be completed. Check the Windows app for its state.';
     } finally {

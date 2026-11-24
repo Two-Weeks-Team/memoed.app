@@ -38,10 +38,8 @@ public sealed partial class ProtectedStore
                 && Same(Version(source), Version(expected)), "STALE_ORIGINAL");
             var original = source!["original"]!.AsObject();
             Require((string?)original["availability"] == "local", "ORIGINAL_UNAVAILABLE");
-            var handle = (string)original["handle"]!;
-            var descriptor = Stored("media", handle);
-            Require(descriptor?.Source == sourceId, "FOREIGN_ORIGINAL");
-            return ReadBoundedOriginal(descriptor!, original, 16 * 1024 * 1024);
+            var descriptor = RequireOriginalDescriptor(sourceId, original, generation);
+            return OriginalIntegrity.Verify(ReadBoundedOriginal(descriptor, original, 16 * 1024 * 1024), (string)original["sha256"]!);
         });
     }
 }

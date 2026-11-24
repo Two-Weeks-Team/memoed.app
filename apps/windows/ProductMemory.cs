@@ -79,6 +79,22 @@ internal sealed class ProductMemory : IDisposable
 
     internal byte[] Original(MemoryEntry entry) => store.LocalOriginal(entry.Id, entry.Generation, entry.Source);
 
+    internal long Generation => store.Generation;
+    internal string? LatestQuestion(long generation) => store.LatestQuestion(generation);
+    internal IQuestionJournalRow QuestionRow(string run, long generation) => new Row(store, run, generation);
+
+    internal QuestionEvidence? ResolveQuestion(string access, string card)
+    {
+        if (store.ReadQuestionEvidence(access, card, MemoedCore.ProcessText, MemoedCore.ProcessOriginal) is not { } verified) return null;
+        return new QuestionEvidence(access, card, Parse(verified.Version), Parse(verified.Record), verified.Quote);
+    }
+
+    private sealed class Row(ProtectedStore store, string run, long generation) : IQuestionJournalRow
+    {
+        public string? Read() => store.ReadQuestionRow(run, generation);
+        public bool CompareExchange(string? expected, string next) => store.SaveQuestionRow(run, generation, expected, next);
+    }
+
     internal string OriginalText(MemoryEntry entry)
     {
         if (entry.Card is { } card && entry.OriginalAccess is { } access)

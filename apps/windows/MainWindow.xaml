@@ -26,7 +26,7 @@
                         <ComboBoxItem Content="Ctrl+Alt+F9" />
                         <ComboBoxItem Content="Shortcut off" />
                     </ComboBox>
-                    <Button Content="_Chrome handoff" Margin="8,0,0,8" Click="OpenHandoff" />
+                    <Button Content="Pair _Windows requester" Margin="8,0,0,8" Click="OpenHandoff" />
                 </WrapPanel>
                 <Label Content="New _note" Target="{Binding ElementName=Note}" />
                 <TextBox x:Name="Note" AutomationProperties.Name="New note" MinHeight="55" MaxLength="32768" AcceptsReturn="True" TextWrapping="Wrap" />
@@ -54,6 +54,25 @@
                          MaxLength="32768" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="55" />
                 <TextBox x:Name="Draft" AutomationProperties.Name="Preparation draft" Visibility="Collapsed"
                          AcceptsReturn="True" TextWrapping="Wrap" MinHeight="55" />
+                <Separator Margin="0,9,0,9" />
+                <Label Content="Ask a _question" Target="{Binding ElementName=QuestionInput}" />
+                <TextBox x:Name="QuestionInput" AutomationProperties.Name="Question" MaxLength="1024" AcceptsReturn="True"
+                         TextWrapping="Wrap" MinHeight="55" />
+                <CheckBox x:Name="IncludeQuestionSource" Content="Allow the selected verified text original for this question"
+                          Margin="0,0,0,8" />
+                <WrapPanel>
+                    <Button x:Name="ConnectQuestionButton" Content="Connect registered _Chrome" Click="ConnectQuestion" />
+                    <Button x:Name="AskQuestionButton" Content="_Ask in Chrome" Click="AskQuestion" IsEnabled="False" />
+                    <Button x:Name="CancelQuestionButton" Content="_Cancel question" Click="CancelQuestion" IsEnabled="False" />
+                    <Button x:Name="RestoreQuestionButton" Content="Restore last question" Click="RestoreQuestion" IsEnabled="False" />
+                </WrapPanel>
+                <TextBlock x:Name="QuestionDestination" TextWrapping="Wrap" />
+                <TextBox x:Name="QuestionCode" AutomationProperties.Name="One-time Chrome handoff key" Visibility="Collapsed" IsReadOnly="True" />
+                <TextBlock x:Name="QuestionStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+                <TextBox x:Name="QuestionAnswer" AutomationProperties.Name="Answer" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" />
+                <Button x:Name="QuestionCitationButton" Visibility="Collapsed" HorizontalAlignment="Left"
+                        Content="Open cited original" Click="OpenQuestionCitation" />
+                <TextBox x:Name="QuestionQuote" AutomationProperties.Name="Cited original" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

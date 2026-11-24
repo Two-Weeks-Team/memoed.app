@@ -18,6 +18,7 @@
     <ProjectReference Include="../../adapters/windows/store/Memoed.Store.csproj" />
     <Compile Include="../../adapters/windows/MemoedCore.cs" Link="Core/MemoedCore.cs" />
     <Compile Include="../../adapters/windows/MemoedRuntime.cs" Link="Core/MemoedRuntime.cs" />
+    <Compile Include="../../adapters/windows/QuestionJournal.cs" Link="Core/QuestionJournal.cs" />
     <Compile Include="../../adapters/windows/StoreRuntime.cs" Link="Core/StoreRuntime.cs" />
     <Compile Include="../../adapters/windows/StoreSearchRuntime.cs" Link="Core/StoreSearchRuntime.cs" />
     <Using Include="System" />

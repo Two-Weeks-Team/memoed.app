@@ -348,18 +348,22 @@ public sealed partial class ProtectedStore : IDisposable
 
     /// <summary>Validates a text card and opens its original in one protected Store snapshot.</summary>
     public string ResolveTextOriginal(string accessJson, string cardJson, Func<string, string> processCore,
-        Func<string, byte[], string> processOriginal)
+        Func<string, byte[], string> processOriginal) => WithVerifiedTextOriginal(accessJson, cardJson, processCore, processOriginal,
+            response => response, (_, result) => result);
+
+    private T WithVerifiedTextOriginal<T>(string accessJson, string cardJson, Func<string, string> processCore,
+        Func<string, byte[], string> processOriginal, Func<string, T> unavailable, Func<CurrentOriginal, string, T> use)
     {
         ArgumentNullException.ThrowIfNull(processOriginal);
         var selection = ParseOriginalRequest(accessJson, cardJson);
-        return WithCurrentOriginal(selection, processCore, response => response, current =>
+        return WithCurrentOriginal(selection, processCore, unavailable, current =>
         {
             if ((string?)current.Result["status"] != "verification_required" ||
-                (string?)current.Source["content"]?["anchor"]?["kind"] != "text") return OriginalStatus("unverified_anchor");
+                (string?)current.Source["content"]?["anchor"]?["kind"] != "text") return unavailable(OriginalStatus("unverified_anchor"));
             var original = current.Source["original"]!.AsObject();
             var descriptor = RequireOriginalDescriptor(selection.Id, original, current.Generation);
             var raw = ReadBoundedOriginal(descriptor, original, MaxTextOriginalBytes);
-            try { return processOriginal(current.Request, raw); }
+            try { return use(current, processOriginal(current.Request, OriginalIntegrity.Verify(raw, (string)original["sha256"]!))); }
             finally { CryptographicOperations.ZeroMemory(raw); }
         });
     }
@@ -491,8 +495,13 @@ public sealed partial class ProtectedStore : IDisposable
         var handle = Opaque((string)original["handle"]!);
         var descriptor = Stored("media", handle);
         Require(descriptor is not null && descriptor.Source == id && descriptor.Generation == generation, "FOREIGN_ORIGINAL");
-        var metadata = Object(Encoding.UTF8.GetString(Unseal(descriptor!)));
-        Require(Same(metadata["bytes"], original["bytes"]) && Same(metadata["sha256"], original["sha256"]), "ORIGINAL_INTEGRITY_FAILED");
+        var plaintext = Unseal(descriptor!);
+        try
+        {
+            var metadata = JsonNode.Parse(plaintext)!.AsObject();
+            Require(Same(metadata["bytes"], original["bytes"]) && Same(metadata["sha256"], original["sha256"]), "ORIGINAL_INTEGRITY_FAILED");
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
         return descriptor!;
     }
 

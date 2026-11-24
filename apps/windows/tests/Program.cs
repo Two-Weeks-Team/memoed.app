@@ -17,6 +17,7 @@ if (args is ["--relay-probe"])
 }
 
 var vector = JsonNode.Parse(File.ReadAllText(args[0]))!.AsObject();
+await QuestionJourneyChecks.RunAsync();
 var capability = vector["capability"]!.AsObject();
 var envelope = vector["envelope"]!.AsObject();
 var key = RelayCipher.Decode((string)vector["key"]!, 32, 32);

@@ -38,11 +38,22 @@ internal sealed class RelayAuthorityClient : IDisposable
     }
 
     internal async Task<JsonObject> ExecuteAsync(JsonObject command, CancellationToken cancellation)
+        => await ExecuteAtAsync(endpoint, command, cancellation);
+
+    internal async Task<JsonObject> VerifyQuestionAsync(JsonObject command, CancellationToken cancellation)
+    {
+        if ((string?)command["operation"] is not ("question_scope_ready" or "question_verify_measurement" or "question_verify_invocation"))
+            throw new InvalidDataException();
+        if (endpoint.Scheme != Uri.UriSchemeHttps) throw new InvalidDataException();
+        return await ExecuteAtAsync(new Uri(endpoint, "/v0/windows-question-verification"), command, cancellation);
+    }
+
+    private async Task<JsonObject> ExecuteAtAsync(Uri destination, JsonObject command, CancellationToken cancellation)
     {
         command["workspaceId"] = workspace;
         var body = JsonSerializer.SerializeToUtf8Bytes(command, WireOptions);
         var authorization = await credentials(cancellation);
-        var challenge = await SendAsync(JsonSerializer.SerializeToUtf8Bytes(new JsonObject {
+        var challenge = await SendAsync(endpoint, JsonSerializer.SerializeToUtf8Bytes(new JsonObject {
             ["operation"] = "issue_device_challenge", ["workspaceId"] = workspace, ["sessionId"] = session, ["role"] = "requester",
         }, WireOptions), authorization, null, cancellation);
         var fields = new JsonObject {
@@ -50,18 +61,18 @@ internal sealed class RelayAuthorityClient : IDisposable
             ["generation"] = challenge["generation"]!.DeepClone(), ["keyId"] = challenge["keyId"]!.DeepClone(),
             ["nonce"] = challenge["nonce"]!.DeepClone(), ["bodySha256"] = Convert.ToHexStringLower(SHA256.HashData(body)),
             ["issuedAtMs"] = challenge["issuedAtMs"]!.DeepClone(), ["expiresAtMs"] = challenge["expiresAtMs"]!.DeepClone(),
-            ["explicitRequest"] = (string?)command["operation"] is "issue_capability" or "mailbox_post",
+            ["explicitRequest"] = (string?)command["operation"] is "acquire_lease" or "register_scope" or "issue_capability" or "mailbox_post",
         };
         var signed = new JsonArray("memoed-pair-proof@1");
         foreach (var field in fields) signed.Add(field.Value!.DeepClone());
         fields["signature"] = RelayCipher.Encode(signer.SignData(JsonSerializer.SerializeToUtf8Bytes(signed, WireOptions),
             HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-        return await SendAsync(body, authorization, RelayCipher.Encode(JsonSerializer.SerializeToUtf8Bytes(fields, WireOptions)), cancellation);
+        return await SendAsync(destination, body, authorization, RelayCipher.Encode(JsonSerializer.SerializeToUtf8Bytes(fields, WireOptions)), cancellation);
     }
 
-    private async Task<JsonObject> SendAsync(byte[] body, (string Auth, string AppCheck) credentials, string? proof, CancellationToken cancellation)
+    private async Task<JsonObject> SendAsync(Uri destination, byte[] body, (string Auth, string AppCheck) credentials, string? proof, CancellationToken cancellation)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new ByteArrayContent(body) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, destination) { Content = new ByteArrayContent(body) };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credentials.Auth);
         request.Headers.Add("x-firebase-appcheck", credentials.AppCheck);

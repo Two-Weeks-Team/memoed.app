@@ -1090,6 +1090,7 @@ internal static class ProjectionSearchChecks
 
     internal static void Run(JsonObject fixture)
     {
+        VerifyProductLibraryOriginals(fixture);
         VerifyVideoOriginalAccess(fixture);
         VerifyVideoDurationQuantization(fixture);
         VerifyPhotoOriginalAccess(fixture);
@@ -1103,6 +1104,45 @@ internal static class ProjectionSearchChecks
         VerifyLargeScope(fixture);
         VerifyMedia(fixture);
         Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 7 fixture groups PASS");
+    }
+
+    private static void VerifyProductLibraryOriginals(JsonObject fixture)
+    {
+        InStore(store =>
+        {
+            store.Recover(Authority);
+            foreach (var (kind, original) in new[] { ("note", "local synthetic original"u8.ToArray()),
+                ("photo", new byte[] { 255, 216, 255, 217 }), ("audio", "RIFFsyntheticWAVE"u8.ToArray()) })
+            {
+                string id = "product-test-" + kind, handle = id + "-original";
+                var source = SyntheticSource(fixture, id, "local synthetic original", kind, original, "local",
+                    new() { ["kind"] = "text", ["startByte"] = 0, ["endByte"] = original.Length });
+                source["original"]!["handle"] = handle;
+                if (kind != "note") source["content"] = null;
+                IngestSynthetic(store, source, original);
+                string expected = store.Source(id)!;
+                Check(store.LocalOriginal(id, store.Generation, expected).AsSpan().SequenceEqual(original), "correct product original opens");
+                Reject("STALE_WORK_GENERATION", () => store.LocalOriginal(id, store.Generation + 1, expected));
+
+                using (var database = new SQLite(Path.Combine(store.Root, "main.sqlite")))
+                {
+                    database.Exec("UPDATE records SET generation=generation+1 WHERE kind='media' AND id=?", handle);
+                    Reject("RECORD_BINDING_FAILED", () => store.LocalOriginal(id, store.Generation, expected));
+                    database.Exec("UPDATE records SET generation=generation-1 WHERE kind='media' AND id=?", handle);
+                }
+                string path = Path.Combine(store.Root, "Media", ProtectedStore.Hash(Encoding.UTF8.GetBytes(handle)) + ".blob");
+                var envelope = ProtectedStore.Object(File.ReadAllText(path));
+                var ciphertext = Convert.FromBase64String((string)envelope["Ciphertext"]!);
+                ciphertext[0] ^= 1;
+                envelope["Ciphertext"] = Convert.ToBase64String(ciphertext);
+                File.WriteAllText(path, envelope.ToJsonString());
+                bool rejected = false;
+                try { _ = store.LocalOriginal(id, store.Generation, expected); }
+                catch (System.Security.Cryptography.CryptographicException) { rejected = true; }
+                Check(rejected, "altered product original must not return plaintext");
+            }
+        });
+        Console.WriteLine("WINDOWS_PRODUCT_ORIGINALS: text/photo/audio generation, descriptor and altered original checks PASS");
     }
 
 }

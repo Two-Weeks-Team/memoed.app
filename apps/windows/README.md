@@ -16,7 +16,7 @@ Save a note, search for a word it contains, open its verified original, and prep
 
 Choose an OS screen or window with **Capture screen**. Start and stop the microphone separately. Either saved original remains available if the other input fails. Ctrl+Alt+M, Ctrl+Alt+F9, and the tray provide explicit entry points. Close the window to keep the tray available. Use **Exit** in the tray to stop acquisition and leave the app.
 
-## Paired Chrome handoff
+## Ask a question with paired Chrome
 
 Build the dedicated Windows companion from the common Chrome companion lock with Node 26.13.1. The generated `dist` folder is a candidate for an approved HTTPS origin. [Mailbox protocol](../../server/authority/mailbox.md)
 
@@ -27,15 +27,10 @@ node apps/windows/companion/build.mjs
 
 Provisioning requires a trusted workspace gateway with the M1-03 confirmation backend, Firebase Authentication and App Check, and `/v0/authority` on the Chrome page's origin. Use the Windows and Chrome public keys and the session IDs for `begin_provisioning` with context `windows_runtime`. After verifying both key fingerprints and session choices, sign the returned intent in each pairing panel. Use the two signatures and the verified user confirmation for `confirm_provisioning`.
 
-The Chrome enrollment panel takes the approved public Firebase configuration, the reCAPTCHA Enterprise site key, the full M1-03 subject, and `verificationKeys` from the pairing receipt. Connect the approved workspace account before queueing. The explicit Windows handoff panel takes an approved invocation in memory with the following fields.
+The Chrome enrollment panel takes the approved public Firebase configuration, the reCAPTCHA Enterprise site key, the full M1-03 subject, and `verificationKeys` from the pairing receipt. Connect the approved workspace account in Chrome.
 
-| Fields | Source |
-|---|---|
-| `endpoint`, `companionUrl` | The same trusted HTTPS origin, with `/v0/authority` for the API and the dedicated companion page for Chrome |
-| `ownerId`, `workspaceId`, `requesterSessionId` | The confirmed M1-03 workspace and Windows requester |
-| `auth`, `appCheck` | Short-lived credentials supplied by the approved workspace access flow |
-| `effect`, `claim` | The reviewed text Core effect and its M1-03 measurement or dispatch claim |
+The approved workspace provisioner installs `RegistrationJson` under `HKLM\SOFTWARE\Memoed\QuestionWorkspace`. It pins the full `authority` and `chrome` URLs, `ownerId`, `workspaceId`, `requesterId`, `requesterSessionId`, approved `modelProfile`, `dispatchEvidenceId`, and the `plan` and `explain` policy objects containing `id` and `digest`. The workspace sign-in provisioner supplies the short-lived credentials as a Windows Generic Credential. The credential target is `Memoed/WindowsQuestion/` followed by the SHA-256 of the UTF-8 JSON array `[authority, chrome, workspaceId, ownerId, requesterId, requesterSessionId]`. Its UTF-8 credential blob contains those six binding fields plus `auth`, `appCheck` and `expiresAtMs`. Each launch and credential read checks the installed registration again. Tokens stay out of the application UI, process arguments and URLs.
 
-Open Chrome from the handoff panel. Enter the one-time key in the paired Chrome page before queueing the effect in Windows. Use Chrome's **Execute the approved request** action promptly because the admission capability lasts at most 30 seconds. Return to Windows to view the outcome. Cancel closes the mailbox and cancels local return. Documents or processes that lose a dispatch receipt preserve an unresolved outcome. The handoff transfers one prepared text effect and keeps the returned draft out of content Sync and Share.
+Open **Connect registered Chrome** and check the displayed workspace and URLs. Enter the displayed one-time key in the paired Chrome page. In Windows, type a question and choose whether to include the verified text original selected from search. Read the exact scope before confirming. Chrome displays **Execute the approved request** for a ready stage. It holds the key for the stages of that question while the page and deadline remain current. Windows shows the verified answer or its failure state. **Open cited original** revalidates scope and opens the exact source range. **Restore last question** reads the protected run and accepts no new inference dispatch.
 
-For a CloudAI-disabled workspace, use the native local library, original view, correction, and editor. Windows-side automatic dispatch of a full question workflow and local Nano generation remain open in this candidate. [Acceptance results](../../docs/execution/v5.5/reports/M2-05.md)
+The Windows client uses the existing `/v0/authority` controls and mailbox. An approved same-origin verifier at `/v0/windows-question-verification` must establish the selected scope and independently settle the measured or generated provider outcome. The verifier port is a workspace integration dependency. Its production availability and App Check are pending M4-01. For a CloudAI-disabled workspace, the native library, original view, correction and preparation editor remain available. [Question acceptance and verifier contract](QuestionAcceptance.md)

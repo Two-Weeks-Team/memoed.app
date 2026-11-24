@@ -5,8 +5,6 @@ using global::Windows.Graphics.Capture;
 using global::Windows.Graphics.DirectX;
 using global::Windows.Graphics.DirectX.Direct3D11;
 using global::Windows.Graphics.Imaging;
-using global::Windows.Media.Capture;
-using global::Windows.Media.MediaProperties;
 using global::Windows.Storage.Streams;
 
 namespace Memoed.Windows;
@@ -133,52 +131,4 @@ internal static class NativeCapture
         uint count, uint sdkVersion, out IntPtr device, out int featureLevel, IntPtr context);
     [DllImport("d3d11.dll")]
     private static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
-}
-
-internal sealed class MicrophoneRecording : IDisposable
-{
-    private readonly MediaCapture device = new();
-    private readonly InMemoryRandomAccessStream stream = new();
-    private long startedAtMs;
-    private bool active;
-    private bool disposed;
-    private volatile bool failed;
-
-    internal async Task StartAsync()
-    {
-        device.Failed += OnFailure;
-        await device.InitializeAsync(new MediaCaptureInitializationSettings { StreamingCaptureMode = StreamingCaptureMode.Audio });
-        var profile = MediaEncodingProfile.CreateWav(AudioEncodingQuality.Low);
-        profile.Audio = AudioEncodingProperties.CreatePcm(16_000, 1, 16);
-        await device.StartRecordToStreamAsync(profile, stream);
-        startedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        active = !failed;
-        if (!active) throw new InvalidDataException();
-    }
-
-    private void OnFailure(MediaCapture _, MediaCaptureFailedEventArgs __) => failed = true;
-
-    internal async Task<CapturedOriginal> StopAsync()
-    {
-        if (!active || failed) throw new InvalidDataException();
-        active = false;
-        await device.StopRecordAsync();
-        if (failed) throw new InvalidDataException();
-        byte[] bytes = await NativeCapture.ReadAsync(stream, 4 * 1024 * 1024);
-        if (bytes.Length <= 44 || !bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) || !bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8))
-        {
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
-            throw new InvalidDataException();
-        }
-        return new("audio", bytes, startedAtMs);
-    }
-
-    public void Dispose()
-    {
-        if (disposed) return;
-        disposed = true;
-        device.Failed -= OnFailure;
-        device.Dispose();
-        stream.Dispose();
-    }
 }
