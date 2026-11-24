@@ -1,0 +1,18 @@
+# Windows question verification boundary
+
+`POST /v0/windows-question-verification` shares the authority HTTP entrypoint's Firebase Auth, App Check and exact-body device proof. The peer must be the registered requester of a current `windows_runtime` pair in the named workspace. The route accepts only the three operations below.
+
+| Operation | Admitted fields | Transaction |
+| --- | --- | --- |
+| `question_scope_ready` | `workspaceId`, `runId`, `scopeDigest`, `deadlineMs` and at most one `sourceVersions` entry | Check explicit requester intent, pair, deadline and current source metadata. After the server policy approves, check them again and record the grant. The grant binds scope registration and the text-goal lease to the same actor, run, digest, versions and deadline. |
+| `question_verify_measurement` | `workspaceId`, `runId`, `scopeDigest`, `effectId`, `effectSha256`, `receiptSha256` and the exact issued measurement claim | Check the previously signed capability, admitted and accepted mailbox dispatch, current scope, lease, requester and source versions. An independently observed measurement calls M1-03 `confirmMeasurement`. |
+| `question_verify_invocation` | The same control fields and the exact issued invocation claim | Apply the same checks. An independently observed single cloud call, with zero local use or refund, calls M1-03 `reconcile`. |
+
+The optional server configuration `questionVerification` provides both asynchronous or synchronous functions:
+
+- `approveScope(grant)` returns `true` only for a workspace policy that independently admits the grant. Version metadata must already exist through the internal M1-03 `recordSource` port. The requester cannot register source metadata through this HTTP route.
+- `readObservation(binding)` retrieves an independent trusted ledger entry for the dispatch. It returns `{ evidenceId, bindingSha256, observedAtMs, kind }` for measurement and also `observedCloud: 1` for invocation. Correlation must include the provider observation and an independently established audit receipt digest. Construct the SHA-256 from the independently resolved binding fields as compact JSON with lexically sorted object keys, omitting `bindingSha256` itself. The binding includes the registered owner, workspace, requester and peer, run, scope, effect, capability and authorization IDs, receipt hash, admission and acceptance timestamps, and the earliest live deadline.
+
+The server receives a receipt digest from the requester as a lookup hint. The trusted observer must establish the provider observation and binding from its own evidence. In particular, echoing a supplied digest or treating a companion or mailbox acknowledgement as provider evidence cannot confirm usage. An observation timestamp must fall between admission and mailbox acceptance, before the exclusive deadline. The transaction checks the binding again after the observer returns and atomically records the hash of the evidence identity and the M1-03 result. The same evidence identity cannot settle another run or effect. A live exact result replay returns the committed decision without another observer call and a different receipt fails. Successful output is `{ result: { verified: true, runId, scopeDigest, effectId? } }`.
+
+Both ports are required before the route can approve a request. The production server must supply trusted integration code for the workspace policy and provider observer. Demo tests use an independent synthetic ledger and the local Auth and Firestore emulators. No raw question, source, measurement result, SDK response, mailbox ciphertext or key is sent to the verification route. Native Windows, production Firebase and real App Check/provider observations are pending M4-01.

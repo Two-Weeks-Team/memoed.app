@@ -15,6 +15,7 @@
     <Compile Include="../QuestionHost.cs" Link="QuestionHost.cs" />
     <Compile Include="../QuestionRegistration.cs" Link="QuestionRegistration.cs" />
     <Compile Include="../PcmCapture.cs" Link="PcmCapture.cs" />
+    <Compile Include="../MicrophoneStartGate.cs" Link="MicrophoneStartGate.cs" />
     <Compile Include="../../../adapters/windows/store/OriginalIntegrity.cs" Link="OriginalIntegrity.cs" />
     <Compile Include="../../../adapters/windows/MemoedRuntime.cs" Link="MemoedRuntime.cs" />
     <Compile Include="../../../adapters/windows/QuestionJournal.cs" Link="QuestionJournal.cs" />

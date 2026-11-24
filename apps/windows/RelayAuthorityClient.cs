@@ -61,7 +61,7 @@ internal sealed class RelayAuthorityClient : IDisposable
             ["generation"] = challenge["generation"]!.DeepClone(), ["keyId"] = challenge["keyId"]!.DeepClone(),
             ["nonce"] = challenge["nonce"]!.DeepClone(), ["bodySha256"] = Convert.ToHexStringLower(SHA256.HashData(body)),
             ["issuedAtMs"] = challenge["issuedAtMs"]!.DeepClone(), ["expiresAtMs"] = challenge["expiresAtMs"]!.DeepClone(),
-            ["explicitRequest"] = (string?)command["operation"] is "acquire_lease" or "register_scope" or "issue_capability" or "mailbox_post",
+            ["explicitRequest"] = (string?)command["operation"] is "question_scope_ready" or "acquire_lease" or "register_scope" or "issue_capability" or "mailbox_post",
         };
         var signed = new JsonArray("memoed-pair-proof@1");
         foreach (var field in fields) signed.Add(field.Value!.DeepClone());

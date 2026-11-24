@@ -7,6 +7,7 @@ import { createPairProofStore } from './device-proof.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
 import { createProvisioning } from './provisioning.mjs';
 import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
+import { createWindowsQuestionVerification, windowsQuestionOperations, windowsQuestionPath } from './windows-question.mjs';
 
 const path = '/v0/authority';
 const maxBodyBytes = 65_536;
@@ -26,6 +27,7 @@ const publicErrors = new Map([
   ['budget_exhausted', 409], ['binding_mismatch', 409], ['capture_binding_mismatch', 409],
   ['claim_closed', 409], ['measurement_required', 409], ['unresolved_run', 409],
   ['explicit_request_required', 403],
+  ['question_verifier_unavailable', 503], ['question_observation_unverified', 403], ['invalid_measurement', 409],
 ]);
 
 function rejected(code) {
@@ -68,21 +70,23 @@ async function parseCommand(request, admittedOperations) {
   return { command, bodySha256: createHash('sha256').update(body).digest('hex') };
 }
 
-export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map() }) {
+export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(), questionVerification }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function') {
     throw new TypeError('invalid_authority_service');
   }
   const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
+  const verifyQuestion = createWindowsQuestionVerification({ authority, verification: questionVerification });
   // These timeouts limit HTTP header and body receipt.
   const server = createServer({
     requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
   },
     async (request, response) => {
       try {
-        if (request.url !== path) throw rejected('route_not_found');
+        const question = request.url === windowsQuestionPath;
+        if (!question && request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
-        const { command, bodySha256 } = await parseCommand(request, admittedOperations);
-        const route = relayRoutes.get(command.operation);
+        const { command, bodySha256 } = await parseCommand(request, question ? windowsQuestionOperations : admittedOperations);
+        const route = question ? { execute: verifyQuestion } : relayRoutes.get(command.operation);
         const check = route?.ownerOnly ? authenticateOwner : authenticate;
         const actor = await check({
           authorization: request.headers.authorization,
@@ -162,7 +166,7 @@ async function relayOperations({ config, authority, store, proofStore, clock }) 
   ]);
 }
 
-export async function createDemoAuthorityService({ policies, clock = Date.now, relay, ...firebase }) {
+export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification, ...firebase }) {
   let proofStore;
   const ports = await createDemoFirebasePorts({
     ...firebase, clock,
@@ -174,7 +178,7 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, r
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
     const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, proofStore, clock }) : new Map();
-    const http = createAuthorityHttpServer({ authority, relayRoutes,
+    const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;
     // Expiry is enforced by the access transaction even while the service is

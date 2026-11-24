@@ -13,10 +13,9 @@ export const policy = {
     modelProfileSha256: digest('synthetic model') },
 };
 
-export async function setupMailbox(call, now = 1000, extractableRequesterFixture = false) {
-  const workspaceId = randomUUID();
+export async function enrollMailbox(call, { workspaceId = randomUUID(), suffix = '', extractableRequesterFixture = false } = {}) {
   const selection = { workspaceId, origin: 'https://windows.memoed.test', context: 'windows_runtime',
-    requesterSessionId: 'windows', companionSessionId: 'chrome', companionOrigin: 'https://chrome.memoed.test' };
+    requesterSessionId: 'windows' + suffix, companionSessionId: 'chrome' + suffix, companionOrigin: 'https://chrome.memoed.test' };
   const [requesterKey, companionKey] = await Promise.all([extractableRequesterFixture, false]
     .map((extractable) => crypto.subtle.generateKey(p256, extractable, ['sign', 'verify'])));
   selection.requesterPublicKey = base64(await crypto.subtle.exportKey('spki', requesterKey.publicKey));
@@ -30,6 +29,12 @@ export async function setupMailbox(call, now = 1000, extractableRequesterFixture
   const request = { ...enrolled, workspaceId, role: 'requester', key: requesterKey.privateKey, sessionId: selection.requesterSessionId };
   const companion = { ...enrolled, workspaceId, role: 'companion', key: companionKey.privateKey, sessionId: selection.companionSessionId };
   const invoke = (command, who = request) => call({ workspaceId, ...command }, who);
+  return { invoke, request, companion };
+}
+
+export async function setupMailbox(call, now = 1000, extractableRequesterFixture = false) {
+  const { invoke, request, companion } = await enrollMailbox(call, { extractableRequesterFixture });
+  const { workspaceId } = request;
   const scopeId = 'scope';
   const scopeDigest = digest('user selected scope');
   const runId = 'run';

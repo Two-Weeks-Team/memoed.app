@@ -220,7 +220,12 @@ public sealed partial class ProtectedStore : IDisposable
             if(source["original"] is JsonObject original&&original["availability"]!.GetValue<string>()=="local"){var handle=original["handle"]!.GetValue<string>();var data=OriginalLocked(handle);Require(RecordSource("media",handle)==sourceId&&data is not null&&Hash(data)==original["sha256"]!.GetValue<string>()&&data.Length==original["bytes"]!.GetValue<int>(),"ORIGINAL_MISSING");}
             long revision=source["rowRevision"]!.GetValue<long>();var metadata=source.DeepClone().AsObject();metadata["content"]=null;metadata["correction"]=null;PutObject("source",sourceId,sourceId,revision,metadata);
             foreach(var (field,type) in new[]{("content","interpretation"),("correction","correction")}){if(source[field] is JsonObject value)PutObject(type,sourceId,sourceId,revision,value);else db.Exec("DELETE FROM records WHERE kind=? AND id=?",type,sourceId);}
-            Put("outbox",key,sourceId,revision,Encoding.UTF8.GetBytes(e["outboxJson"]!.GetValue<string>()));if(Removed(source))PutObject("tombstone",sourceId,sourceId,revision,new(){["sourceId"]=sourceId,["rowRevision"]=revision,["contentRevision"]=source["contentRevision"]!.DeepClone(),["sourceEpoch"]=source["sourceEpoch"]!.DeepClone(),["serverSequence"]=null});db.Exec("DELETE FROM cache.records WHERE source=?",sourceId);
+            Put("outbox",key,sourceId,revision,Encoding.UTF8.GetBytes(e["outboxJson"]!.GetValue<string>()));
+            if(Removed(source)){
+                PutObject("tombstone",sourceId,sourceId,revision,new(){["sourceId"]=sourceId,["rowRevision"]=revision,["contentRevision"]=source["contentRevision"]!.DeepClone(),["sourceEpoch"]=source["sourceEpoch"]!.DeepClone(),["serverSequence"]=null});
+                PurgeQuestionRowsLocked(sourceId);
+            }
+            db.Exec("DELETE FROM cache.records WHERE source=?",sourceId);
             receipt=new(){["kind"]="source_committed",["sourceSha256"]=e["sourceSha256"]!.DeepClone(),["outboxSha256"]=e["outboxSha256"]!.DeepClone(),["version"]=Version(source),["receiptId"]=rid};
         }else if(kind=="apply_index"){
             var source=SourceLocked(sourceId);Require(e["sourceId"]!.GetValue<string>()==sourceId&&source is not null&&Same(Version(source),e["version"]),"STALE_PROJECTION");var projection=e["projection"]!.AsObject();var exact=e["projectionJson"]!.GetValue<string>();Require(Same(JsonNode.Parse(exact),projection)&&Hash(Encoding.UTF8.GetBytes(exact))==e["projectionSha256"]!.GetValue<string>()&&projection["sourceId"]!.GetValue<string>()==sourceId&&Same(Version(source),Version(projection)),"EXACT_UTF8_HASH_MISMATCH");
@@ -234,6 +239,7 @@ public sealed partial class ProtectedStore : IDisposable
     private List<(string Kind,string Id)> RecordKeys(string where,params object[] args)=>db.Rows("SELECT kind,id FROM records WHERE "+where,args).Select(x=>((string)x[0]!, (string)x[1]!)).ToList();
     private void PurgeLocked(string sourceId)
     {
+        if(Meta("deleting")!="1")PurgeQuestionRowsLocked(sourceId);
         Require(Count("SELECT count(*) FROM records WHERE kind='notification' AND source=?",sourceId)==0,"NOTIFICATION_CANCELLATION_REQUIRED");
         var controls=RecordKeys("kind='journal' AND source=?",sourceId).Select(x=>(x.Id,Value:ReadObject(x.Kind,x.Id)!)).Where(x=>SourceJournal.TombstoneJournal(x.Value,sourceId)).ToDictionary(x=>x.Id,x=>x.Value);
         var effects=controls.Values.SelectMany(SourceJournal.Effects).GroupBy(e=>e["id"]!.GetValue<string>()).ToDictionary(g=>g.Key,g=>g.First());
@@ -573,7 +579,7 @@ public sealed partial class ProtectedStore : IDisposable
                 }
                 PurgeLocked(id);db.Exec("DELETE FROM records WHERE source=? AND kind NOT IN ('tombstone','sentinel')",id);return true;
             },true,reservationCount:1);
-            Write(()=>{foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))File.Delete(path);db.Exec("DELETE FROM cache.records");db.Exec("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')");return true;},true);
+            Write(()=>{foreach(var path in Directory.EnumerateFiles(Path.Combine(Root,"Media")))File.Delete(path);db.Exec("DELETE FROM cache.records");db.Exec("DELETE FROM records WHERE kind NOT IN ('sentinel','tombstone')");db.Exec("DELETE FROM meta WHERE k LIKE 'retiredQuestion:%'");return true;},true);
             foreach(var schema in new[]{"main","cache"}){Require(db.Rows($"PRAGMA {schema}.wal_checkpoint(TRUNCATE)")[0][0] is long busy&&busy==0,"CHECKPOINT_BUSY");db.Exec($"VACUUM {schema}");}
             db.Dispose();foreach(var file in new[]{"main.sqlite-wal","main.sqlite-shm","cache.sqlite-wal","cache.sqlite-shm","cache.sqlite-journal","cache.sqlite"}){var path=Path.Combine(Root,file);File.Delete(path);Require(!File.Exists(path),"SIDECAR_PURGE_FAILED");}
             Require(File.Exists(Path.Combine(Root,"main.sqlite")),"CANONICAL_DATABASE_MISSING");db=new SQLite(Path.Combine(Root,"main.sqlite"));db.Exec("PRAGMA journal_mode=WAL");db.Exec("PRAGMA secure_delete=ON");db.Exec("PRAGMA synchronous=FULL");db.Exec("PRAGMA temp_store=MEMORY");db.Exec("PRAGMA busy_timeout=5000");PrepareCache();

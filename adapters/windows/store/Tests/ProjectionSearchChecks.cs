@@ -1091,6 +1091,7 @@ internal static class ProjectionSearchChecks
     internal static void Run(JsonObject fixture)
     {
         VerifyProductLibraryOriginals(fixture);
+        VerifyQuestionSourcePurge(fixture);
         VerifyVideoOriginalAccess(fixture);
         VerifyVideoDurationQuantization(fixture);
         VerifyPhotoOriginalAccess(fixture);
@@ -1104,6 +1105,88 @@ internal static class ProjectionSearchChecks
         VerifyLargeScope(fixture);
         VerifyMedia(fixture);
         Console.WriteLine("WINDOWS_PROTECTED_SEARCH: 7 fixture groups PASS");
+    }
+
+    private static void VerifyQuestionSourcePurge(JsonObject fixture)
+    {
+        foreach (var deletion in new[] { "delete", "revoke", "recovery" })
+        {
+            InStore(store =>
+            {
+                store.Recover(Authority);
+                const string sourceId = "question-purge-note";
+                const string run = "question-with-source";
+                const string unrelated = "question-without-source";
+                byte[] original = "question-purge synthetic source"u8.ToArray();
+                var note = SyntheticSource(fixture, sourceId, Encoding.UTF8.GetString(original), "note", original, "local",
+                    new() { ["kind"] = "text", ["startByte"] = 0, ["endByte"] = original.Length });
+                note["original"]!["handle"] = sourceId + "-original";
+                IngestSynthetic(store, note, original);
+                long generation = store.Generation;
+                var current = ProtectedStore.Object(store.Source(sourceId)!);
+                var version = new JsonObject { ["sourceId"] = sourceId, ["rowRevision"] = current["rowRevision"]!.DeepClone(),
+                    ["contentRevision"] = current["contentRevision"]!.DeepClone(), ["accessEpoch"] = current["sourceEpoch"]!.DeepClone(),
+                    ["contentDigest"] = new string('a', 64), ["tombstoneGeneration"] = 0 };
+                JsonObject Envelope(string id, bool scoped)
+                {
+                    var versions = scoped ? new JsonArray(version.DeepClone()) : new JsonArray();
+                    var refs = scoped ? new JsonArray(new JsonObject { ["originalId"] = sourceId, ["revision"] = version["rowRevision"]!.DeepClone() }) : new JsonArray();
+                    var record = new JsonObject { ["original"] = new JsonObject { ["id"] = sourceId }, ["content"] = "synthetic sensitive excerpt" };
+                    var spec = new JsonObject { ["runId"] = id, ["kind"] = "text_goal",
+                        ["scope"] = new JsonObject { ["sourceVersions"] = versions, ["sources"] = refs },
+                        ["records"] = scoped ? new JsonArray(record.DeepClone()) : new JsonArray() };
+                    return new JsonObject { ["snapshot"] = new JsonObject { ["state"] = new JsonObject { ["spec"] = spec, ["revision"] = 1 } },
+                        ["claims"] = new JsonObject { ["pending"] = scoped ? record.DeepClone() : new JsonObject() },
+                        ["outcomes"] = new JsonObject { ["returned"] = scoped ? record.DeepClone() : new JsonObject() },
+                        ["evidence"] = scoped ? new JsonArray(new JsonObject { ["version"] = version.DeepClone() }) : new JsonArray() };
+                }
+
+                Check(store.SaveQuestionRow(unrelated, generation, null, Envelope(unrelated, false).ToJsonString()), "unrelated question seeded");
+                string candidate = Envelope(run, true).ToJsonString(); // same unversioned layout as 21c5b66
+                Check(store.SaveQuestionRow(run, generation, null, candidate), "legacy scoped question stored");
+                Check(store.LatestQuestion(generation) == run, "dependent latest pointer");
+                using var casReady = new ManualResetEventSlim();
+                using var casReleased = new ManualResetEventSlim();
+                var pendingCas = Task.Run(() =>
+                {
+                    string prior;
+                    try { prior = store.ReadQuestionRow(run, generation)!; }
+                    finally { casReady.Set(); }
+                    Check(casReleased.Wait(TimeSpan.FromSeconds(10)), "canonical deletion finished");
+                    Check(prior is not null, "CAS read completed before deletion");
+                    return store.SaveQuestionRow(run, generation, prior, candidate);
+                });
+                try
+                {
+                    Check(casReady.Wait(TimeSpan.FromSeconds(10)), "CAS worker read the row");
+                    if (deletion == "recovery")
+                    {
+                        var snapshot = ProtectedStore.Object(Authority);
+                        snapshot["sequence"] = 1;
+                        snapshot["tombstones"] = new JsonArray(new JsonObject { ["sourceId"] = sourceId,
+                            ["rowRevision"] = (long)current["rowRevision"]! + 1, ["sourceEpoch"] = (long)current["sourceEpoch"]! + 1 });
+                        store.Recover(snapshot.ToJsonString());
+                    }
+                    else ChangeMedia(store, sourceId, deletion, (long)current["recordedAtMs"]! + 50, stopBeforeIndex: true);
+                }
+                finally
+                {
+                    casReleased.Set();
+                    pendingCas.GetAwaiter().GetResult();
+                }
+
+                using var database = new SQLite(Path.Combine(store.Root, "main.sqlite"));
+                Check(database.Rows("SELECT id FROM records WHERE kind='question_workflow' AND id=?", run).Count == 0,
+                    "dependent encrypted workflow is removed by canonical deletion");
+                Check(database.Rows("SELECT id FROM records WHERE kind='question_latest' AND id='latest'").Count == 0, "latest pointer removed");
+                Check(store.ReadQuestionRow(run, generation) is null && store.LatestQuestion(generation) is null, "read side does not reopen revoked question");
+                Check(!pendingCas.Result, "in-flight CAS cannot publish after deletion");
+                Check(!store.SaveQuestionRow(run, generation, null, Envelope(run, false).ToJsonString()), "retired run cannot reappear without old bindings");
+                Check(!store.SaveQuestionRow("late-start", generation, null, Envelope("late-start", true).ToJsonString()), "deleted dependency blocks a delayed first save");
+                Check(store.ReadQuestionRow(unrelated, generation) is not null, "unrelated question preserved");
+            });
+        }
+        Console.WriteLine("WINDOWS_QUESTION_PURGE: delete/revoke/recovery and late CAS PASS");
     }
 
     private static void VerifyProductLibraryOriginals(JsonObject fixture)

@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly Tray.NotifyIcon tray;
     private InputMonitor? input;
     private MicrophoneRecording? microphone;
+    private readonly MicrophoneStartGate microphoneGate = new();
     private CancellationTokenSource? screenCapture;
     private bool microphoneBusy, savingNote, correcting, exiting, shortcutInitializing, handoffOpen, excludedFromCapture;
     private int activeShortcut;
@@ -120,10 +121,18 @@ public partial class MainWindow : Window
 
     private async Task ToggleMicrophoneAsync()
     {
-        if (microphoneBusy || exiting) return;
-        if (microphone is not null) { await StopMicrophoneAsync(); return; }
+        if (exiting) return;
+        if (microphone is not null)
+        {
+            microphone.RequestStop();
+            if (!microphoneBusy) await StopMicrophoneAsync();
+            return;
+        }
+        if (microphoneBusy) return;
+        var admission = microphoneGate.TryRegister();
+        if (admission is null) { Report("Microphone recording is unavailable while this session is locked or suspended."); return; }
         microphoneBusy = true;
-        var active = new MicrophoneRecording();
+        var active = new MicrophoneRecording(admission);
         try
         {
             microphone = active;
@@ -179,26 +188,30 @@ public partial class MainWindow : Window
     private void PowerChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend) RequestSessionStop();
+        else if (e.Mode == PowerModes.Resume) microphoneGate.SetSuspended(false);
     }
 
     private void SessionChanged(object sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff)
-            RequestSessionStop();
+        {
+            if (e.Reason == SessionSwitchReason.SessionLogoff) microphoneGate.Close();
+            else microphoneGate.SetLocked(true);
+            Dispatcher.BeginInvoke(StopForSessionEnd);
+        }
+        else if (e.Reason == SessionSwitchReason.SessionUnlock) microphoneGate.SetLocked(false);
     }
 
     private void RequestSessionStop()
     {
-        Volatile.Read(ref microphone)?.RequestStop();
+        microphoneGate.SetSuspended(true);
         Dispatcher.BeginInvoke(StopForSessionEnd);
     }
 
     private async void StopForSessionEnd()
     {
         screenCapture?.Cancel();
-        // A lock or suspend can arrive while the microphone permission UI is open.
-        if (microphoneBusy) { microphone?.RequestStop(); }
-        else await StopMicrophoneAsync();
+        if (!microphoneBusy && microphone?.StopRequested == true) await StopMicrophoneAsync();
         ClearOriginal();
     }
 
@@ -356,6 +369,7 @@ public partial class MainWindow : Window
     {
         if (exiting) return;
         exiting = true;
+        microphoneGate.Close();
         lifetime.Cancel();
         microphone?.RequestStop();
         await CancelActiveQuestion();

@@ -4,15 +4,15 @@ using System.Security.Cryptography;
 
 namespace Memoed.Windows;
 
-internal sealed class MicrophoneRecording : IDisposable
+internal sealed class MicrophoneRecording(MicrophoneStartGate.Lease admission) : IDisposable
 {
     private const int ChunkBytes = PcmCapture.SamplesPerSecond * PcmCapture.SampleBytes / 5;
     private const int Completed = 1;
-    private readonly CancellationTokenSource stop = new();
     private Task<CapturedOriginal>? recording;
     private int disposed;
     private static int deviceCleanupFailed;
     internal bool Finished => recording?.IsCompleted == true;
+    internal bool StopRequested => admission.StopRequested;
 
     internal Task StartAsync()
     {
@@ -22,11 +22,7 @@ internal sealed class MicrophoneRecording : IDisposable
         return started.Task;
     }
 
-    internal void RequestStop()
-    {
-        try { stop.Cancel(); }
-        catch (ObjectDisposedException) { }
-    }
+    internal void RequestStop() => admission.Stop();
 
     internal async Task<CapturedOriginal> StopAsync()
     {
@@ -37,7 +33,8 @@ internal sealed class MicrophoneRecording : IDisposable
     private CapturedOriginal Record(TaskCompletionSource started)
     {
         using var available = new AutoResetEvent(false);
-        var handles = new[] { available, stop.Token.WaitHandle };
+        var stop = admission.Token;
+        var handles = new[] { available, stop.WaitHandle };
         var signal = available.SafeWaitHandle;
         bool signalPinned = false;
         IntPtr device = IntPtr.Zero;
@@ -50,7 +47,7 @@ internal sealed class MicrophoneRecording : IDisposable
                 BytesPerSecond = PcmCapture.SamplesPerSecond * PcmCapture.SampleBytes,
                 BlockAlign = PcmCapture.SampleBytes, BitsPerSample = PcmCapture.SampleBytes * 8 };
             signal.DangerousAddRef(ref signalPinned);
-            Check(WaveOpen(out device, uint.MaxValue, in format, signal.DangerousGetHandle(), IntPtr.Zero, 0x50000));
+            admission.RunNative(() => Check(WaveOpen(out device, uint.MaxValue, in format, signal.DangerousGetHandle(), IntPtr.Zero, 0x50000)));
             for (int index = 0; index < 2; index++)
             {
                 var data = Marshal.AllocHGlobal(ChunkBytes);
@@ -63,12 +60,11 @@ internal sealed class MicrophoneRecording : IDisposable
                 buffers[index] = (header, data, true);
                 Check(WaveAdd(device, header, HeaderSize));
             }
-            stop.Token.ThrowIfCancellationRequested();
             long startTicks = Stopwatch.GetTimestamp();
             long startWall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             long limit = 120 * Stopwatch.Frequency;
             using var pcm = new PcmCapture(startTicks, limit);
-            Check(WaveStart(device));
+            admission.RunNative(() => Check(WaveStart(device)));
             started.TrySetResult();
             while (!stop.IsCancellationRequested && !pcm.IsFull)
             {
@@ -128,8 +124,8 @@ internal sealed class MicrophoneRecording : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         RequestStop();
-        if (recording is null) stop.Dispose();
-        else _ = recording.ContinueWith(completed => { _ = completed.Exception; stop.Dispose(); }, TaskScheduler.Default);
+        if (recording is null) admission.Dispose();
+        else _ = recording.ContinueWith(completed => { _ = completed.Exception; admission.Dispose(); }, TaskScheduler.Default);
     }
 
     private static void Check(uint result)

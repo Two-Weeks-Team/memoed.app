@@ -111,6 +111,7 @@ export function createMailboxRoutes({ store, keys, clock = Date.now }) {
           return { state: packet.state };
         case 'mailbox_accept':
           if (packet.state !== 'ready') return { state: packet.state };
+          tx.set(binding.nonceKey, { ...binding.record, mailboxAcceptedAtMs: now });
           tx.delete(path);
           return { state: 'accepted', envelope: packet.envelope };
       }

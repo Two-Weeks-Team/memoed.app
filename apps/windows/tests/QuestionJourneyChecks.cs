@@ -10,6 +10,7 @@ internal static class QuestionJourneyChecks
 
     internal static async Task RunAsync()
     {
+        CheckMicrophoneStartGate();
         using var context = new Scenario();
         var result = await context.Workflow().Ask(Input, "en", [context.Evidence]);
         var diagnostic = JsonNode.Parse(context.Row.Read() ?? "{}")!;
@@ -128,6 +129,63 @@ internal static class QuestionJourneyChecks
         Console.WriteLine("13 Windows question and review scenario groups passed");
         Console.WriteLine("Scoped Core host calls: " + context.Gateway.Calls);
         Console.WriteLine("Unscoped Core host calls: " + ungrounded.Gateway.Calls);
+    }
+
+    private static void CheckMicrophoneStartGate()
+    {
+        var gate = new MicrophoneStartGate();
+        int opened = 0, started = 0;
+        gate.SetLocked(true);
+        Ensure(gate.TryRegister() is null && opened == 0, "lock before registration blocks microphone open");
+        gate.SetSuspended(true);
+        gate.SetLocked(false);
+        Ensure(gate.TryRegister() is null, "unlock while suspended still blocks registration");
+        gate.SetSuspended(false);
+        using (var lease = gate.TryRegister() ?? throw new InvalidOperationException())
+        {
+            lease.RunNative(() => opened++);
+            var beforeStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = Task.Run(async () => {
+                beforeStart.SetResult();
+                await stopped.Task;
+                try { lease.RunNative(() => started++); }
+                catch (OperationCanceledException) { }
+            });
+            beforeStart.Task.GetAwaiter().GetResult();
+            lease.Stop();
+            stopped.SetResult();
+            worker.GetAwaiter().GetResult();
+            Ensure(opened == 1 && started == 0, "stop immediately before WaveStart wins");
+        }
+        using (var lease = gate.TryRegister() ?? throw new InvalidOperationException())
+        {
+            gate.SetLocked(true);
+            try { lease.RunNative(() => opened++); } catch (OperationCanceledException) { }
+            Ensure(opened == 1 && lease.Token.IsCancellationRequested, "registered request loses to lock before WaveOpen");
+            gate.SetLocked(false);
+        }
+        using (var lease = gate.TryRegister() ?? throw new InvalidOperationException())
+        {
+            Task? stop = null;
+            lease.RunNative(() => {
+                stop = Task.Run(lease.Stop);
+                Ensure(SpinWait.SpinUntil(() => lease.StopRequested, TimeSpan.FromSeconds(5)), "stop intent published during WaveOpen");
+            });
+            try { lease.RunNative(() => started++); } catch (OperationCanceledException) { }
+            stop!.GetAwaiter().GetResult();
+            Ensure(started == 0 && lease.Token.IsCancellationRequested, "stop waiting for native gate fences WaveStart");
+        }
+        using (var lease = gate.TryRegister() ?? throw new InvalidOperationException())
+        {
+            lease.RunNative(() => started++);
+            gate.SetSuspended(true);
+            Ensure(started == 1 && lease.Token.IsCancellationRequested, "suspend after start signals native stop");
+        }
+        gate.SetSuspended(false);
+        gate.Close();
+        Ensure(gate.TryRegister() is null, "exit closes capture admission");
+        Console.WriteLine("7 microphone admission and start ordering cases passed");
     }
 
     private static void Ensure(bool ok, string reason)
