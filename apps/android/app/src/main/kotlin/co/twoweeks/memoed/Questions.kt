@@ -27,7 +27,10 @@ internal class Questions(
     private val wrapJournal: (MemoedJournal) -> MemoedJournal = { it },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
-    data class RouteRequest(val scopeDigest: String, val runId: String)
+    data class RouteRequest(val scopeDigest: String, val runId: String, val deadlineMs: Long)
+
+    // The server binds the original run deadline. The SDK effect can expire earlier with the lease.
+    data class CloudAdmission(val effect: String, val runDeadlineMs: Long)
 
     class Host(
         val online: () -> Boolean = { false },
@@ -46,13 +49,15 @@ internal class Questions(
         val scope: JSONObject,
         val configuration: JSONObject,
         val host: MemoedPorts,
-        val admitCloud: (suspend (String) -> Unit)? = null,
+        val admitCloud: (suspend (CloudAdmission) -> Unit)? = null,
+        val cloudAuthority: ProtectedStore.QuestionAuthority? = null,
         val transport: suspend (effect: String, media: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         constructor(scope: JSONObject, configuration: JSONObject, host: MemoedPorts,
             sdk: ((String) -> ByteArray) -> MemoedFirebaseSdkPort,
-            admitCloud: suspend (String) -> Unit) :
-            this(scope, configuration, host, admitCloud, { effect, media, authorize ->
+            admitCloud: suspend (CloudAdmission) -> Unit,
+            cloudAuthority: ProtectedStore.QuestionAuthority) :
+            this(scope, configuration, host, admitCloud, cloudAuthority, { effect, media, authorize ->
                 sdk(media).let { port ->
                     if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
                     else port.invoke(effect, authorizeDispatch = authorize)
@@ -111,9 +116,9 @@ internal class Questions(
         val size = audio?.size ?: text!!.encodeToByteArray().size
         val hash = audio?.let(::digest) ?: digest(text!!.encodeToByteArray())
         val scopeDigest = digest("${AppServices.OWNER}:$generation:$id:$kind:$hash:$size".encodeToByteArray())
-        val request = RouteRequest(scopeDigest, id)
+        val request = RouteRequest(scopeDigest, id, System.currentTimeMillis() + 45_000)
         val cloudRoute = if (cloudAllowed(generation, consent.revision)) available { routeFor(request) }?.takeIf {
-            cloudAllowed(generation, consent.revision) && routeMatches(it, scopeDigest, text != null)
+            cloudAllowed(generation, consent.revision) && routeMatches(it, request, text != null)
         } else null
         val device = if (text != null && cloudRoute == null) available { localText() } else null
         val route = cloudRoute ?: device?.let { deviceRoute(it, scopeDigest, consent.revision) }
@@ -128,9 +133,12 @@ internal class Questions(
             scope.put("sources", JSONArray(scoped.map { it.ref }))
             scope.put("sourceVersions", JSONArray(scoped.map { it.version }))
         }
-        val spec = json("runId" to id, "requestKey" to id, "ownerId" to AppServices.OWNER, "kind" to kind,
-            "scope" to scope, "lease" to json("generation" to generation, "expiresAtMs" to now + 90_000),
-            "locale" to if (locale == "ko") "ko" else "en", "nowMs" to now, "deadlineMs" to now + 45_000,
+        val cloudAuthority = cloudRoute?.cloudAuthority
+        val spec = json("runId" to id, "requestKey" to id, "ownerId" to (cloudAuthority?.ownerId ?: AppServices.OWNER), "kind" to kind,
+            "scope" to scope, "lease" to json("generation" to (cloudAuthority?.leaseGeneration ?: generation),
+                "expiresAtMs" to (cloudAuthority?.leaseExpiresAtMs ?: now + 90_000)),
+            "locale" to if (locale == "ko") "ko" else "en", "nowMs" to now,
+            "deadlineMs" to (cloudAuthority?.deadlineMs ?: now + 45_000),
             "stopAtMs" to now + 90_000, "inputRef" to id, "records" to JSONArray(scoped.orEmpty().map { it.metadata }))
         if (text != null) spec.put("inputText", text)
         val durationMs = audio?.let { ((it.size - 44L) + 31L) / 32L }
@@ -141,7 +149,7 @@ internal class Questions(
                 "audioSegments" to JSONArray().put(json("id" to id, "sha256" to hash, "mimeType" to "audio/wav",
                     "startMs" to 0, "endMs" to duration, "serializedBytes" to size))))
         }
-        val journal = store.questionJournal(id, generation)
+        val journal = store.questionJournal(id, generation, cloudAuthority)
         val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, consent.revision, route, audio, hash, scoped.orEmpty()),
             wrapJournal(journal.adapter(audio, consent.revision.takeIf { cloudRoute != null })), this)
         runtime.start(spec.toString(), route?.configuration?.toString() ?: configuration())
@@ -232,8 +240,10 @@ internal class Questions(
         store.generation() == generation && online() &&
             store.purposeConsent().let { it.cloudAi && it.revision == revision }
 
-    private fun routeMatches(route: Route, digest: String, text: Boolean): Boolean {
-        if (route.admitCloud == null) return false
+    private fun routeMatches(route: Route, request: RouteRequest, text: Boolean): Boolean {
+        val authority = route.cloudAuthority ?: return false
+        if (route.admitCloud == null || authority.deadlineMs != request.deadlineMs ||
+            authority.scopeDigest != request.scopeDigest || authority.leaseExpiresAtMs <= System.currentTimeMillis()) return false
         val host = route.configuration.optJSONObject("host") ?: return false
         val localAllowed = route.configuration.optBoolean("localAllowed")
         val modeAllowed = when (route.configuration.optString("mode")) {
@@ -245,7 +255,7 @@ internal class Questions(
         return host.optString("platform") == "android" && host.optString("surface") == "firebase_android" &&
             host.optString("sdkVersion") == SDK && host.optBoolean("cloudApi") && host.optBoolean("appCheckReady") &&
             modeAllowed &&
-            route.scope.optString("digest") == digest && route.scope.optBoolean("cloudAi") &&
+            route.scope.optString("digest") == request.scopeDigest && route.scope.optBoolean("cloudAi") &&
             !route.scope.optBoolean("sync") && !route.scope.optBoolean("share") &&
             route.scope.optJSONArray("sources")?.length() == 0 && route.scope.optJSONArray("sourceVersions")?.length() == 0
     }
@@ -314,7 +324,9 @@ internal class Questions(
 
         private fun authorised(value: JSONObject): Boolean {
             val now = System.currentTimeMillis()
-            return value.optString("ownerId") == AppServices.OWNER && value.optLong("leaseGeneration") == generation &&
+            val authority = route?.cloudAuthority ?: return false
+            return now < authority.leaseExpiresAtMs && value.optString("ownerId") == authority.ownerId &&
+                value.optLong("leaseGeneration") == authority.leaseGeneration &&
                 value.optString("scopeDigest") == scope.getString("digest") && value.optBoolean("cloudAi") &&
                 !value.optBoolean("deleted", true) && !value.optBoolean("sync") && !value.optBoolean("share") &&
                 value.optLong("observedAtMs") in (now - 30_000)..now &&
@@ -344,7 +356,8 @@ internal class Questions(
                     authorize()
                     val selected = checkNotNull(route)
                     if (scope.getBoolean("cloudAi")) {
-                        checkNotNull(selected.admitCloud).invoke(effect)
+                        val runDeadline = checkNotNull(selected.cloudAuthority).deadlineMs
+                        checkNotNull(selected.admitCloud).invoke(CloudAdmission(effect, runDeadline))
                         authorize()
                     }
                     selected.transport(effect, { raw ->

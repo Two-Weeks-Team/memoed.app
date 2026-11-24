@@ -550,7 +550,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 var revoked = false
                 var routes = 0
                 var measured = 0
-                val questions = Questions(store, { online }) { (scopeDigest) ->
+                val questions = Questions(store, { online }) { request ->
+                    val scopeDigest = request.scopeDigest
                     routes++
                     val scope = JSONObject("""{"digest":"$scopeDigest","epoch":1,"sourceRevision":1,"serverSequence":1,
                         "cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
@@ -568,7 +569,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }.toString()
                         override suspend fun execute(effect: String, context: MemoedExecutionContext) = error("UNEXPECTED_HOST_EFFECT")
                     }
-                    Questions.Route(scope, config, host, admitCloud = {}) { effect, _, authorize ->
+                    val lease = ProtectedStore.QuestionAuthority(AppServices.OWNER, store.generation(),
+                        request.deadlineMs, request.deadlineMs, scopeDigest)
+                    Questions.Route(scope, config, host, admitCloud = {}, cloudAuthority = lease) { effect, _, authorize ->
                         authorize()
                         measured++
                         val command = JSONObject(effect)
@@ -736,7 +739,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     val entered = CompletableDeferred<String>()
                     val resume = CompletableDeferred<Unit>()
                     val dispatched = mutableListOf<String>()
-                    val questions = Questions(store, { true }) { (digest) ->
+                    val questions = Questions(store, { true }) { request ->
+                        val digest = request.scopeDigest
                         val scope = JSONObject("""{"digest":"$digest","epoch":${consent.revision},"sourceRevision":1,
                             "serverSequence":1,"cloudAi":true,"sync":false,"share":false,"sources":[],"sourceVersions":[]}""")
                         val host = object : MemoedPorts {
@@ -761,7 +765,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                                 }
                             }
                         }
-                        Questions.Route(scope, syntheticQuestionConfiguration(), host, admitCloud = {}) { effect, _, authorize ->
+                        val lease = ProtectedStore.QuestionAuthority(AppServices.OWNER, store.generation(),
+                            request.deadlineMs, request.deadlineMs, digest)
+                        Questions.Route(scope, syntheticQuestionConfiguration(), host, admitCloud = {}, cloudAuthority = lease) { effect, _, authorize ->
                             val command = JSONObject(effect)
                             val effectKind = command.getString("kind")
                             if (effectKind == kind && beforeDispatch) {
@@ -876,6 +882,10 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             val admissionKinds = mutableListOf<String>()
             var authorityTime: (() -> Long)? = null
             var authorityOwner = AppServices.OWNER
+            var leaseOwner = AppServices.OWNER
+            var issuedGeneration = 1L
+            var bindingConfigured = true
+            var expiredLease = false
             var leaseGeneration = 1L
             var revoked = false
             var routes = 0
@@ -923,11 +933,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     override suspend fun execute(effect: String, context: MemoedExecutionContext): String =
                         error("UNEXPECTED_HOST_EFFECT")
                 }
-                val admit: (suspend (String) -> Unit)? = if (admissionConfigured) { effect ->
-                    admissionKinds += JSONObject(effect).getString("kind")
+                val admit: (suspend (Questions.CloudAdmission) -> Unit)? = if (admissionConfigured) { admission ->
+                    admissionKinds += JSONObject(admission.effect).getString("kind")
                     check(admissionAllowed) { "SYNTHETIC_ADMISSION_DENIED" }
                 } else null
-                Questions.Route(scope, config, host, admitCloud = admit) { effect, _, authorize ->
+                val lease = if (bindingConfigured) ProtectedStore.QuestionAuthority(
+                    leaseOwner, issuedGeneration, if (expiredLease) System.currentTimeMillis() - 1 else question.deadlineMs,
+                    question.deadlineMs, digest,
+                ) else null
+                Questions.Route(scope, config, host, admitCloud = admit, cloudAuthority = lease) { effect, _, authorize ->
                     beforeDispatch()
                     authorize()
                     dispatched++
@@ -937,10 +951,11 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         .put("error", "unknown").toString()
                 }
             }
-            suspend fun askAndCheckSaved(label: String) {
+            suspend fun askAndCheckSaved(label: String): Questions.Result {
                 val saved = app.askText("Synthetic question: $label", "en")
                 assertNull(label, saved.artifact)
                 assertEquals(label, saved.id, app.useStore { questions.restore()?.id })
+                return saved
             }
             try {
                 askAndCheckSaved("no consent")
@@ -991,6 +1006,35 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(listOf("measure_input", "measure_input"), admissionKinds)
                 assertEquals(1, dispatched)
 
+                leaseOwner = "bound-firebase-question-user"
+                authorityOwner = leaseOwner
+                issuedGeneration = 7
+                leaseGeneration = issuedGeneration
+                val bound = askAndCheckSaved("server lease differs from local Store")
+                assertEquals("Bound Firebase owner and server lease can dispatch", 2, dispatched)
+                assertEquals(1L, bound.generation)
+                ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val journal = store.questionJournal(bound.id, bound.generation)
+                    val saved = JSONObject(checkNotNull(journal.load()))
+                    val state = saved.getJSONObject("state")
+                    val spec = state.getJSONObject("spec")
+                    assertEquals(leaseOwner, spec.getString("ownerId"))
+                    assertEquals(issuedGeneration, spec.getJSONObject("lease").getLong("generation"))
+                    val revision = state.getLong("revision")
+                    spec.put("ownerId", "unrelated-firebase-user")
+                    state.put("revision", revision + 1)
+                    val failure = runCatching { journal.commit(revision, saved.toString()) }.exceptionOrNull()
+                    assertEquals("INVALID_JOURNAL_STATE", (failure as? StoreException)?.code)
+                }
+
+                bindingConfigured = false
+                askAndCheckSaved("missing bound server lease")
+                bindingConfigured = true
+                expiredLease = true
+                askAndCheckSaved("expired bound server lease")
+                expiredLease = false
+                assertEquals(2, dispatched)
+
                 val entered = CompletableDeferred<Unit>()
                 val resume = CompletableDeferred<Unit>()
                 beforeDispatch = { entered.complete(Unit); resume.await() }
@@ -1003,7 +1047,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     pending.await()
                     assertEquals(readsBeforeRevoke, authorities)
                 }
-                assertEquals(1, dispatched)
+                assertEquals(2, dispatched)
             } finally {
                 app.useStore { close() }
             }
@@ -1025,6 +1069,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             var budget = true
             var revokeAtAdmission = false
             var localUnavailable = false
+            val serverOwner = "bound-hybrid-firebase-user"
+            val serverGeneration = 13L
             fun dispatch(command: JSONObject, cloud: Boolean, localMeasure: Boolean = true): String {
                 val request = command.getJSONObject("request")
                 val effectId = command.getString("id")
@@ -1086,8 +1132,8 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     override suspend fun authority() = JSONObject(scope.toString()).apply {
                         remove("sources")
                         put("scopeDigest", remove("digest"))
-                        put("ownerId", if (authority) AppServices.OWNER else "foreign-owner")
-                        put("leaseGeneration", 1).put("deleted", false).put("observedAtMs", System.currentTimeMillis())
+                        put("ownerId", if (authority) serverOwner else "foreign-owner")
+                        put("leaseGeneration", serverGeneration).put("deleted", false).put("observedAtMs", System.currentTimeMillis())
                     }.toString()
 
                     override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
@@ -1101,10 +1147,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                         }.toString()
                     }
                 }
-                Questions.Route(scope, config, host, admitCloud = {
+                val lease = ProtectedStore.QuestionAuthority(
+                    serverOwner, serverGeneration, request.deadlineMs - 1_000, request.deadlineMs, request.scopeDigest,
+                )
+                Questions.Route(scope, config, host, admitCloud = { admission ->
+                    assertEquals("Server run binding needs the original request deadline", request.deadlineMs, admission.runDeadlineMs)
+                    val sdkDeadline = JSONObject(admission.effect).getJSONObject("request").getLong("deadlineMs")
+                    assertEquals("SDK execution stops when the lease expires", lease.leaseExpiresAtMs, sdkDeadline)
                     check(budget)
                     if (revokeAtAdmission) app.useStore { setPurposeConsent("cloudAi", false) }
-                }) { effect, _, authorize ->
+                }, cloudAuthority = lease) { effect, _, authorize ->
                     authorize()
                     val command = JSONObject(effect)
                     val mode = command.getJSONObject("request").getString("mode")
@@ -1163,6 +1215,12 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 ask("SDK cloud fallback", 1, "in_cloud", complete = false)
                 localUnavailable = true
                 ask("Core-selected cloud preflight route", 2, "in_cloud")
+                val savedCloud = expectedTraces.last().first
+                val restored = app.useStore { questions.restore() }
+                assertEquals(savedCloud.id, restored?.id)
+                assertEquals("invalidated", restored?.status)
+                assertNull(restored?.artifact)
+                assertEquals(2, cloudInvokes)
                 localUnavailable = false
                 revokeAtAdmission = true
                 ask("revoked", 0, null)
