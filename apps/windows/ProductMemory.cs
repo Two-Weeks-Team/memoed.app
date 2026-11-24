@@ -109,14 +109,11 @@ internal sealed class ProductMemory : IDisposable
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    internal async Task CorrectAsync(MemoryEntry entry, string text)
+    internal Task CorrectAsync(MemoryEntry entry, string text, Action beforeSave)
     {
-        byte[] bytes = MemorySource.TextBytes(text);
-        CryptographicOperations.ZeroMemory(bytes);
-        if (entry.Kind is not ("note" or "web")) throw new InvalidOperationException();
         var source = Parse(entry.Source);
-        await MutateAsync(source, new JsonObject { ["type"] = "correct_text", ["body"] = text,
-            ["recordedAtMs"] = Math.Max((long)source["recordedAtMs"]!, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) }, entry.Generation);
+        return MemorySource.CorrectTextAsync(source, text, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), beforeSave,
+            mutation => MutateAsync(source, mutation, entry.Generation));
     }
 
     internal string Prepare(MemoryEntry entry)

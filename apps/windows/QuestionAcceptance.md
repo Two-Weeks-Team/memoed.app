@@ -1,6 +1,6 @@
 # M2-05 Windows 질문과 독립 검토 보정
 
-2026-11-24 KST. `ComBba/memoed-v55-m205-windows`의 재검토 기준 commit `7ff3e0a795f4a34d560bb5692e8f0c3fd712b766`, tree `8979c1e88f65f86c53cf06e2910993ad27047780`. 이번 보정은 일반 Windows 질문 요청, authority와 mailbox, 전용 회귀 및 계약 문서에 있다.
+2026-11-24 KST. `ComBba/memoed-v55-m205-windows`의 재검토 기준 commit `a3208fd22a24e8f4788567f9430a046e6681a410`, tree `bd231ab641f106514b69525b9d00f53d9fcadf43`. 일반 Windows 정정 경로, 질문 authority·mailbox, 서버 패키지 기본 시험을 보정했다.
 
 ## 제품 여정
 
@@ -17,6 +17,7 @@ Core snapshot, outbox claim과 적용할 outcome은 Windows 보호 Store의 암�
 - 녹음 백그라운드 worker는 WinMM 이벤트 입력, 고정 6,400바이트 버퍼 두 개, monotonic 120초 중지와 최대 1,920,000개 mono PCM 샘플 상한을 사용한다. 잠금·절전·종료는 WPF 정리 전에 worker에 직접 중지를 알린다. deadline과 중지 뒤 반환된 버퍼는 저장하지 않는다. 이 변경은 M3 결합 ContextSet을 추가하지 않는다. [WaveIn 이벤트 방식](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveinopen) · [WaveIn 리셋](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveinreset) · [버퍼 소유권 반환](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveinunprepareheader)
 - 마이크 등록, `waveInOpen`, `waveInStart`는 잠금·절전·종료 상태와 중지 요청을 공통 gate에서 확인한다. 등록 전 잠금은 다음 요청까지 적용된다. 장치를 여는 동안 도착한 중지 요청은 gate를 얻기 전에 먼저 상태를 기록해 WinMM 시작을 막는다. 기록 중 중지는 worker 취소를 계속 사용한다.
 - 원본 삭제 및 철회는 source tombstone과 같은 보호 Store 트랜잭션에서 의존 질문 행과 해당 최신 포인터를 삭제한다. 별도 포맷 번호가 없는 기존 질문 행에서도 pinned scope와 evidence로 의존을 찾는다. 제거된 행에는 generation과 run ID 해시만 남겨 오래된 CAS, 대기 중인 결과, 같은 실행의 첫 저장이 행을 되살리는 것을 막는다. 현재 원본의 revision과 access epoch도 매 읽기와 쓰기에 대조한다.
+- 정정은 로컬 저장에 앞서 같은 원본을 선택한 활성 질문만 멈춘다. bridge nonce 취소와 별도 제한시간의 scope 철회를 시작하고, 로컬 저장은 원격 확인을 기다리지 않는다. 앱은 서버가 철회를 확인한 경우와 확인이 끊긴 경우를 구분한다. 이미 admit된 호출은 실행됐을 수 있다. 늦은 결과는 저장하거나 표시하지 않고, 다른 원본과 그 scope는 유지한다.
 
 ## 승인 워크스페이스 검증 포트
 
@@ -27,6 +28,9 @@ Core snapshot, outbox claim과 적용할 outcome은 Windows 보호 Store의 암�
 | `question_scope_ready` | 신뢰 workspace 정책과 등록 사용자·기기에서 독립 확인한 소유 원본 버전을 검사한다. 선택 원본은 이 트랜잭션에서 질문 전용 제어 버전으로 처음 기록할 수 있다. actor·run·정책 ID와 digest·scope digest·기한을 scope와 lease에 결속한다. |
 | `question_verify_measurement` | 실제 발급 claim, 단발 mailbox admit/accept, 현재 scope와 독립 영수증 관측을 대조한 뒤 M1-03 측정을 확인한다. |
 | `question_verify_invocation` | 같은 결속으로 검증한 클라우드 소비 1회와 환불 0회를 M1-03에 적용한다. dispatch permit 안에 admit된 호출은 mailbox 결과 기한까지 적용할 수 있다. 관측 ID 사용은 같은 트랜잭션에 기록한다. |
+| `/v0/authority`의 `revoke`와 `windowsQuestion: true` | 서명된 requester의 동일 run을 대상으로 한다. grant가 생기기 전에도 해당 actor·run의 철회를 기록한다. 이미 존재하는 grant와 scope를 철회하고 같은 run의 slot을 한 트랜잭션에서 제거한다. admit 여부를 별도로 반환하며 workspace sequence의 변경 없이 해당 scope의 epoch만 갱신한다. |
+
+질문 승인 시 요청 기한은 서버 시각으로부터 최대 95초다. 앱은 90초를 사용한다. 선택 원본의 제어 행과 grant의 보존 마커는 승인 트랜잭션의 서버 시각에 24시간을 더해 기록한다. 동일 승인 재조회는 보존을 연장하지 않는다.
 
 승인 경로는 제어 ID·버전·digest만 받는다. 관리자가 제품 Plan·Explain을 서버 카탈로그에 보호 정책으로 등록한다. 해당 정책의 일반 authority 경로도 신뢰 grant를 요구한다. 서버에 신뢰 정책과 관측 포트를 함께 설정하지 않으면 503을 반환한다. demo에서는 별도 신뢰 원장으로 소유 원본의 메타데이터와 결과 관측을 합성했다. 실제 로컬 원본의 독립 provenance 연동, 운영 provider 관측, Firebase, 실제 App Check, 배포된 TTL 처리, Windows 실기기 및 Nano는 **NOT_RUN → M4-01**이다. [서버 승인 계약](../../server/authority/windows-question.md)
 
@@ -40,7 +44,8 @@ macOS 27.2 arm64, .NET SDK 11.0.100, 기존 Rust 1.100.0 Core DLL(호스트용 d
 | 철회·만료·재시작 | 권한 철회, 분석 중 원본 변경, 기한 경계, 취소 및 영수증 변조 이후 새 SDK 호출이 없었다. 합성 디스크 CAS 행을 새 runtime에서 다시 열어 완료된 답변과 불확실한 작업을 검사했다. SDK 호출을 반복하지 않았다. |
 | 등록·원본·오디오 | 다른 HTTPS 목적지, workspace 또는 만료된 credential의 launch 및 전송 건수 0. 원본 해시 변조와 앱 버퍼 제거, 100회 PCM 압력에서 저장 3,840,000바이트 한계와 정확한 WAV 데이터 길이, deadline 이후와 정지 신호 이후 수용 0건을 확인했다. |
 | 마이크 시작 경계 | 합성 7/7. 등록 전 잠금, 잠금과 절전 중첩, 등록 후 열기 전 잠금, 시작 직전 중지, native 열기 중 도착한 중지, 시작 후 절전, 종료를 각각 확인했다. 120초·최대 표본 수·반환 버퍼 검사는 기존 13개 시나리오에 포함돼 있다. |
-| 서버 단위와 demo HTTP | 단위 42/42. Auth/Firestore emulator 79/79에 Windows 질문 승인 11개와 실제 .NET requester device-proof mailbox를 포함했다. .NET 제품 호스트가 생성한 승인 body로 신규 메모·웹을 검사했다. demo 식별자와 기한을 넣고 exact body를 서명했으며, 첫 호출 전 canonical 및 질문 제어 기록 모두 0건이었다. 소유권 거절, 삭제, 최신 버전 경합을 검사했다. |
+| 서버 단위와 demo HTTP | `npm test` 42/42. 기본 `npm run test:emulator` 82/82로 Windows 승인 15개를 실행했다. 로컬 추가 옵션을 준 같은 명령은 83/83으로 .NET requester의 device-proof mailbox도 실행했다. 신규 메모·웹은 .NET 제품 호스트의 합성 요청 JSON에 demo 식별자·시각을 넣어 Node에서 서명하고 HTTP로 전송했다. Windows 앱·Chrome·실제 provider를 연결한 실행은 M4-01에 남는다. |
+| 정정과 보존 | .NET 합성 3/3에서 평범한 정정 시 사용하는 제품 코드와 Core 질문 흐름을 실행했다. 합성 저장은 원격 회신 전에 완료했고, 관련 질문의 늦은 반환과 journal 결과는 숨겼으며 관련 없는 원본은 유지했다. 독립 demo HTTP에서 기존 head를 바꾸지 않고 대상 slot의 신규 forwarding 0건, 이미 admit된 실행의 늦은 반환 거절, 승인 중 및 grant 확정 직후의 경합, 95초 상한과 서버 기준 24시간 마커를 확인했다. |
 | 미승인 정책과 지연 결과 | grant 부재·거절 및 기존 generic scope/lease/서명 nonce의 Plan·Explain 우회는 forwarding 0건과 추가 예산 0건이었다. 이미 admit한 호출은 dispatch permit 이후 mailbox 기한에 앞서 정확히 한 번 정산됐다. 타 actor, 변경된 receipt, 두 번째 mailbox accept와 기한 이후 검증은 거절됐고 현재 receipt 조회는 관측 호출을 반복하지 않았다. effect·evidence의 `deleteAfterMs` 값을 Firestore에서 검증했다. |
 | Windows 전용 Store | `Memoed.Store.Tests.csproj` 잠금 복원 빌드 종료 0. Windows SQLite/DPAPI 회귀에 로컬 삭제·철회·복구 3개 분기를 추가했다. 보호 DB에서 dependents와 최신 포인터가 물리적으로 삭제되고, 삭제 전에 읽은 CAS worker와 늦은 결과를 차단하는 시험이다. 이 호스트에서 해당 native 회귀는 0/3 실행, entrypoint는 Windows 플랫폼 제한으로 77을 반환했다. |
 | 교차 빌드 | .NET 11 프로젝트의 `win-x64` WPF publish 종료 0, PE32+ x86-64 GUI 확인. Rust Core ABI는 macOS용 dylib로 시험했다. Windows용 Rust DLL 패키징, Win32 장치와 Credential Manager 실행은 M4-01에 남는다. |
@@ -52,22 +57,23 @@ macOS 27.2 arm64, .NET SDK 11.0.100, 기존 Rust 1.100.0 Core DLL(호스트용 d
 scratch=/tmp/memoed-validation
 repo="$PWD"
 sdk="$scratch/dotnet/dotnet"
-(cd apps/windows && "$sdk" publish Memoed.Windows.csproj -c Release -p:RestoreLockedMode=true -o "$scratch/win-question-r4-x64")
-(cd apps/windows && DYLD_LIBRARY_PATH="$scratch/target/debug" "$sdk" run --project tests/ProtocolTests.csproj -c Release -p:RestoreLockedMode=true -- tests/mailbox-vector.json "$scratch/question-result-r4.json" "$scratch/question-wire-r4.json")
+(cd apps/windows && "$sdk" publish Memoed.Windows.csproj -c Release -p:RestoreLockedMode=true -o "$scratch/win-question-r5-x64")
+(cd apps/windows && DYLD_LIBRARY_PATH="$scratch/target/debug" "$sdk" run --project tests/ProtocolTests.csproj -c Release -p:RestoreLockedMode=true -- tests/mailbox-vector.json "$scratch/question-result-r5.json" "$scratch/question-wire-r5.json")
 "$sdk" build adapters/windows/store/Tests/Memoed.Store.Tests.csproj -c Release -p:RestoreLockedMode=true
 "$sdk" adapters/windows/store/Tests/bin/Release/net11.0/Memoed.Store.Tests.dll
-cp -R server/src server/authority server/tests "$scratch/server/"
+cp -R server/src server/authority server/tests server/package.json "$scratch/server/"
 export JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home
 export PATH="/tmp/memoed-validation"
 MEMOED_COMPANION_DEPS="$scratch/apps/companion" node apps/windows/companion/build.mjs
-MEMOED_DOTNET_BOX="$scratch/question-result-r4.json" node --test apps/windows/tests/companion.test.mjs
-export MEMOED_DOTNET_HOST="$sdk"
-export MEMOED_DOTNET_MAILBOX_TEST="$repo/apps/windows/tests/bin/Release/net11.0/ProtocolTests.dll"
-export MEMOED_WINDOWS_QUESTION_WIRE="$scratch/question-wire-r4.json"
+MEMOED_DOTNET_BOX="$scratch/question-result-r5.json" node --test apps/windows/tests/companion.test.mjs
 cd "$scratch/server"
-node --test tests/authority.test.mjs tests/mailbox.test.mjs tests/windows-question-http.test.mjs
-node_modules/.bin/firebase --non-interactive --project demo-memoed-m205 emulators:exec --only auth,firestore \
-  'node --test --test-timeout=30000 tests/authority.emulator.test.mjs tests/relay.test.mjs tests/provisioning.test.mjs tests/relay-http.test.mjs tests/core-integration.test.mjs tests/sync.emulator.test.mjs tests/mailbox.emulator.test.mjs tests/windows-question.emulator.test.mjs'
+node "$scratch/npm-11.20.0/bin/npm-cli.js" test
+env -u MEMOED_DOTNET_HOST -u MEMOED_DOTNET_MAILBOX_TEST -u MEMOED_WINDOWS_QUESTION_WIRE \
+  node "$scratch/npm-11.20.0/bin/npm-cli.js" run test:emulator
+MEMOED_DOTNET_HOST="$sdk" \
+  MEMOED_DOTNET_MAILBOX_TEST="$repo/apps/windows/tests/bin/Release/net11.0/ProtocolTests.dll" \
+  MEMOED_WINDOWS_QUESTION_WIRE="$scratch/question-wire-r5.json" \
+  node "$scratch/npm-11.20.0/bin/npm-cli.js" run test:emulator
 ```
 
-로컬 로그는 scratch의 `question-r4-unit.log`, `question-r4-emulator.log`, `question-r4-windows-synthetic.log`, `question-r4-companion.log`, `question-r4-build.log`, `question-r4-store-platform.log`다. Windows 전용 Store 플랫폼 검사는 종료 77로 기록했다. Rust 빌드와 잠금 의존성 설치, 44324–44328 전용 포트 절차는 기존 보고서를 따른다. GitHub push/PR/CI는 공유 슬롯 배정에 남는다. dispatch가 만료된 packet의 pair 슬롯이 최대 5분간 유지되는 점과 일시적 오류 후 companion 취소 관측이 멈출 수 있는 점은 이전 Minor 후속이다. [기존 mailbox 검증](../../docs/execution/v5.5/reports/M2-05.md)
+로컬 로그는 scratch의 `question-r5-unit.log`, `question-r5-emulator-default.log`, `question-r5-emulator-dotnet.log`, `question-r5-windows.log`, `question-r5-companion.log`, `question-r5-win-x64.log`, `question-r5-store-build.log`, `question-r5-store-platform.log`, `question-r5-dependencies.log`다. Windows 전용 Store 플랫폼 검사는 종료 77로 기록했다. Rust 빌드와 잠금 의존성 설치, 44324–44328 전용 포트 절차는 기존 보고서를 따른다. 운영 provider와 실제 Firebase·Spark·Billing 접근 및 배포 TTL은 M4-01에 남는다. GitHub push·PR·merge는 진행하지 않았다. dispatch가 만료된 packet의 pair 슬롯이 최대 5분간 유지되는 점과 일시적 오류 후 companion 취소 관측이 멈출 수 있는 점은 이전 Minor 후속이다. [기존 mailbox 검증](../../docs/execution/v5.5/reports/M2-05.md)

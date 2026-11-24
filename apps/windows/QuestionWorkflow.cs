@@ -11,7 +11,8 @@ internal sealed record QuestionEvidence(string Access, string Card, JsonObject V
     internal JsonObject Pointer() => new() { ["access"] = Access, ["card"] = Card, ["version"] = Version.DeepClone() };
 }
 
-internal sealed record QuestionResult(string RunId, string Input, string Status, string? Answer, IReadOnlyList<QuestionEvidence> Citations);
+internal sealed record QuestionResult(string RunId, string Input, string Status, string? Answer,
+    IReadOnlyList<QuestionEvidence> Citations, QuestionEvidence? Selection = null);
 
 internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestionJournalRow> rows,
     Func<string, string, QuestionEvidence?> resolve, Func<long> clock, string localOwnerBinding)
@@ -20,19 +21,26 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
     private QuestionHost Host => host;
     private long Now() => clock();
     private MemoedRuntime? active;
-    private CancellationTokenSource? cancel;
+    private Attempt? attempt;
+
+    private sealed record Attempt(string Run, string? SourceId, CancellationTokenSource Lifetime)
+    {
+        internal bool Corrected;
+        internal Task<QuestionRevocation>? Revocation;
+    }
 
     internal async Task<QuestionResult> Ask(string input, string locale, IReadOnlyList<QuestionEvidence> selected, CancellationToken token = default)
     {
-        if (active is not null || cancel is not null) throw new InvalidOperationException("QUESTION_BUSY");
+        if (active is not null || attempt is not null) throw new InvalidOperationException("QUESTION_BUSY");
         if (string.IsNullOrWhiteSpace(input) || Encoding.UTF8.GetByteCount(input) > 1024 || input.Contains('\0') || selected.Count > 1)
             throw new InvalidDataException("QUESTION_INPUT");
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-        cancel = lifetime;
+        string run = Guid.NewGuid().ToString("N");
+        var currentAttempt = new Attempt(run, selected.SingleOrDefault()?.Id, lifetime);
+        attempt = currentAttempt;
         var ct = lifetime.Token;
         try
         {
-            string run = Guid.NewGuid().ToString("N");
             long now = clock();
             long deadline = now + RunWindow;
             var versions = new JsonArray(selected.Select(item => item.Version.DeepClone()).ToArray());
@@ -66,23 +74,35 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
             if (ct.IsCancellationRequested)
             {
                 await runtime.CancelAsync();
-                return new(run, input, "cancelled", null, []);
+                return Stopped();
             }
             await runtime.RunAsync();
-            if (ct.IsCancellationRequested) return new(run, input, "cancelled", null, []);
+            if (ct.IsCancellationRequested) return Stopped();
             var result = await Result(spec, pointers, runtime, false);
-            return ct.IsCancellationRequested ? new(run, input, "cancelled", null, []) : result;
+            return ct.IsCancellationRequested ? Stopped() : result;
         }
+        catch (Exception) when (currentAttempt.Corrected) { return Stopped(); }
         finally
         {
             active = null;
-            cancel = null;
+            attempt = null;
         }
+
+        QuestionResult Stopped() => new(run, input, currentAttempt.Corrected ? "source_corrected" : "cancelled", null, []);
+    }
+
+    // Invoked before a local correction can commit, including during the first approval.
+    internal Task<QuestionRevocation>? FenceCorrection(string sourceId)
+    {
+        if (attempt is not { } pending || pending.SourceId != sourceId) return null;
+        pending.Corrected = true;
+        pending.Lifetime.Cancel(); // Also starts the existing nonce cancel in the bridge.
+        return pending.Revocation ??= host.RevokeAfterCorrection(pending.Run);
     }
 
     internal async Task Cancel()
     {
-        if (cancel is not { } pending || pending.IsCancellationRequested) return;
+        if (attempt?.Lifetime is not { } pending || pending.IsCancellationRequested) return;
         pending.Cancel();
         if (active is { } runtime) await runtime.CancelAsync();
     }
@@ -96,7 +116,7 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
 
     internal async Task<QuestionResult> Restore(string run)
     {
-        if (cancel is not null) throw new InvalidOperationException("QUESTION_BUSY");
+        if (attempt is not null) throw new InvalidOperationException("QUESTION_BUSY");
         var (spec, pointers) = await Read(run);
         string input = QuestionWire.Text(spec, "inputText");
         if ((string?)spec["ownerId"] != host.Owner) return new(run, "", "invalidated", null, []);
@@ -131,7 +151,7 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
             var lines = checkedLines.Where(line => cited.Any(item => JsonNode.DeepEquals(item?.Reference(), line?["source"])))
                 .Select(line => QuestionWire.Text(line!, "body"));
             return new(run, input, status, string.Join("\n\n", new[] { QuestionWire.Text(answer, "message") }.Concat(lines)),
-                cited.Select(item => item!).ToArray());
+                cited.Select(item => item!).ToArray(), current.SingleOrDefault());
         }
         catch (Exception) { return new(run, input, "invalidated", null, []); }
     }

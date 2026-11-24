@@ -13,6 +13,16 @@ internal static class MemorySource
         return Encoding.UTF8.GetBytes(text);
     }
 
+    internal static Task CorrectTextAsync(JsonObject source, string text, long now, Action beforeSave, Func<JsonObject, Task> save)
+    {
+        CryptographicOperations.ZeroMemory(TextBytes(text));
+        if ((string?)source["kind"] is not ("note" or "web")) throw new InvalidOperationException();
+        var mutation = new JsonObject { ["type"] = "correct_text", ["body"] = text,
+            ["recordedAtMs"] = Math.Max((long)source["recordedAtMs"]!, now) };
+        beforeSave();
+        return save(mutation);
+    }
+
     internal static JsonObject Describe(string owner, string id, string kind, byte[] bytes, long recordedAtMs, bool reference, string? text)
     {
         string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));

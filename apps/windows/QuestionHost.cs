@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 namespace Memoed.Windows;
 
 internal sealed record QuestionPolicy(string Id, string Digest);
+internal enum QuestionRevocation { Unconfirmed, NoAdmission, Admitted, AdmissionUnknown }
 
 internal interface IQuestionGateway
 {
@@ -55,6 +56,23 @@ internal sealed class QuestionHost(string owner, string workspace, string reques
 
     internal Task<JsonObject> Snapshot(string run, CancellationToken token) => gateway.Control(
         new JsonObject { ["operation"] = "snapshot", ["scopeId"] = run, ["runId"] = run }, token);
+
+    internal async Task<QuestionRevocation> RevokeAfterCorrection(string run)
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var result = await gateway.Control(new JsonObject { ["operation"] = "revoke", ["scopeId"] = run,
+                ["windowsQuestion"] = true, ["idempotencyKey"] = "correct:" + run }, cleanup.Token);
+            if ((bool?)result["revoked"] != true) return QuestionRevocation.Unconfirmed;
+            return (string?)result["admission"] switch {
+                "none" => QuestionRevocation.NoAdmission,
+                "admitted" => QuestionRevocation.Admitted,
+                _ => QuestionRevocation.AdmissionUnknown,
+            };
+        }
+        catch (Exception) { return QuestionRevocation.Unconfirmed; }
+    }
 
     internal async Task<JsonObject> Reserve(JsonObject spec, JsonObject effect, CancellationToken token)
     {

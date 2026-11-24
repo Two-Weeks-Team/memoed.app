@@ -10,6 +10,8 @@ public partial class MainWindow
     private QuestionWorkflow? questionWorkflow;
     private QuestionResult? lastQuestion;
     private Task? questionTask;
+    private Task<QuestionRevocation>? correctionWithdrawal;
+    private string? correctingSourceId;
     private bool questionKeyUsed;
 
     private void LoadQuestionInput()
@@ -25,7 +27,7 @@ public partial class MainWindow
 
     private void ConnectQuestion(object sender, RoutedEventArgs e)
     {
-        if (questionTask is not null) return;
+        if (questionTask is not null || correctionWithdrawal is not null) return;
         WindowsQuestionConnection? candidate = null;
         ClearQuestionAnswer();
         try
@@ -86,6 +88,11 @@ public partial class MainWindow
             if (MessageBox.Show(this, $"Workspace {registration.Workspace}\nAuthority {registration.Authority}\nChrome {registration.Chrome}\n\n" +
                 $"Question: {input}\n\n{sourceDescription}\n\nAllow cloud analysis for this question?", "Approve question scope",
                 MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+            if (evidence.Any(item => item.Id == correctingSourceId))
+            {
+                QuestionStatus.Text = "The chosen original is being corrected. Select its current version after saving.";
+                return;
+            }
             questionKeyUsed = true;
             await TrackQuestion(() => workflow.Ask(input, CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, evidence), true);
         }
@@ -132,6 +139,10 @@ public partial class MainWindow
 
     private void Render(QuestionResult result)
     {
+        if (result.Selection is { } selected && (selected.Id == correctingSourceId
+            || memory.ResolveQuestion(selected.Access, selected.Card) is not { } current
+            || !JsonNode.DeepEquals(current.Version, selected.Version)))
+            result = result with { Status = "invalidated", Answer = null, Citations = [], Selection = null };
         lastQuestion = result;
         QuestionAnswer.Text = result.Answer ?? "";
         QuestionAnswer.Visibility = result.Answer is null ? Visibility.Collapsed : Visibility.Visible;
@@ -142,6 +153,7 @@ public partial class MainWindow
             "expired" => "The question expired. The input is available.",
             "invalidated" => "The answer is unavailable because its approved scope could not be verified.",
             "cancelled" or "cancelling" => "Question canceled. An in-flight result may remain unresolved.",
+            "source_corrected" => QuestionStatus.Text,
             "interrupted" => "The earlier question was interrupted. Its execution was not repeated.",
             _ => "The question could not be completed. The input is available.",
         };
@@ -163,6 +175,31 @@ public partial class MainWindow
     }
 
     private async void CancelQuestion(object sender, RoutedEventArgs e) => await CancelActiveQuestion();
+
+    private Task<QuestionRevocation>? WithdrawQuestionForCorrection(string sourceId)
+    {
+        var withdrawal = questionWorkflow?.FenceCorrection(sourceId);
+        if (withdrawal is not null || lastQuestion?.Selection?.Id == sourceId) ClearQuestionAnswer();
+        if (withdrawal is not null)
+        {
+            correctionWithdrawal = withdrawal;
+            QuestionStatus.Text = "Question result hidden. Checking whether Chrome withdrawal reached the server.";
+        }
+        return withdrawal;
+    }
+
+    private async Task ShowCorrectionWithdrawal(Task<QuestionRevocation> withdrawal)
+    {
+        var status = await withdrawal;
+        if (correctionWithdrawal != withdrawal) return;
+        correctionWithdrawal = null;
+        QuestionStatus.Text = status switch {
+            QuestionRevocation.NoAdmission => "Question withdrawn before Chrome admission.",
+            QuestionRevocation.Admitted => "Question withdrawn. An admitted call may have run. Its result is hidden.",
+            QuestionRevocation.AdmissionUnknown => "Question withdrawn. Earlier provider admission could not be determined.",
+            _ => "Question result hidden. Remote withdrawal could not be confirmed.",
+        };
+    }
 
     private async Task CancelActiveQuestion()
     {

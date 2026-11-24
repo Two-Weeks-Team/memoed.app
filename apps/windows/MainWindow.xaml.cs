@@ -320,15 +320,22 @@ public partial class MainWindow : Window
     {
         if (correcting || Library.SelectedItem is not MemoryEntry entry) return;
         correcting = true;
+        correctingSourceId = entry.Id;
+        Task<QuestionRevocation>? withdrawal = null;
         try
         {
-            await memory.CorrectAsync(entry, Correction.Text);
-            ClearQuestionAnswer();
-            RefreshLibrary();
-            Report("Correction saved. The original is available separately.");
+            try
+            {
+                await memory.CorrectAsync(entry, Correction.Text, () => {
+                    withdrawal = WithdrawQuestionForCorrection(entry.Id);
+                });
+                RefreshLibrary();
+                Report("Correction saved. The original is available separately.");
+            }
+            catch (Exception) { Report("Correction could not be saved. Refresh and select a current memory."); }
+            if (withdrawal is not null) await ShowCorrectionWithdrawal(withdrawal);
         }
-        catch (Exception) { Report("Correction could not be saved. Refresh and select a current memory."); }
-        finally { correcting = false; }
+        finally { correcting = false; correctingSourceId = null; }
     }
 
     private void Prepare(object sender, RoutedEventArgs e)
@@ -374,8 +381,8 @@ public partial class MainWindow : Window
         microphone?.RequestStop();
         await CancelActiveQuestion();
         try { if (questionTask is { } question) await question; } catch (Exception) { }
-        questionConnection?.Dispose();
         while (screenCapture is not null || microphoneBusy || savingNote || correcting) await Task.Delay(50);
+        questionConnection?.Dispose();
         await StopMicrophoneAsync();
         ClearOriginal();
         recordingLimit.Stop();

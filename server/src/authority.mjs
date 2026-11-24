@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { validPttAudioManifest, validSignedFields } from '../authority/capability-wire.mjs';
 
 const DAY_MS = 86_400_000;
+const WINDOWS_QUESTION_MAX_MS = 95_000; // 90-second app window plus requester clock tolerance.
 const PERMIT_MS = 30_000;
 const CAPTURE_MS = 300_000;
 const captureLimits = { capture_asr: 12, vision: 1, memo: 1 };
@@ -736,7 +737,7 @@ function questionPolicyDigests(policyIds, catalog) {
 }
 
 function boundQuestionScope(grant, actor, scope, catalog) {
-  return grant && scope.windowsQuestion && windowsQuestionActor(grant, actor)
+  return grant && !grant.revoked && scope.windowsQuestion && windowsQuestionActor(grant, actor)
     && grant.scopeDigest === scope.scopeDigest && scope.cloudAi && !scope.sync && !scope.share
     && canonical(grant.policyIds) === canonical(scope.policyIds)
     && canonical(grant.policyDigests) === canonical(questionPolicyDigests(scope.policyIds, catalog))
@@ -760,6 +761,39 @@ function currentOrNewerLocal(head, version) {
         || (version.contentRevision === prior.contentRevision && version.contentDigest === prior.contentDigest))));
 }
 
+function questionRevocationPath(key, actor, runId) {
+  return key('windowsQuestionRevocations', [actor.requesterId, actor.requesterSessionId, actor.generation, runId]);
+}
+
+async function revokeWindowsQuestion(tx, key, actor, pair, command, clock) {
+  const { scopeId, idempotencyKey } = command;
+  requireAuthority(pair?.context === 'windows_runtime' && validId(scopeId) && validId(idempotencyKey), 'authority_denied');
+  requireAuthority(Object.keys(command).length === 5, 'invalid_request');
+  const revocationPath = questionRevocationPath(key, actor, scopeId);
+  const grantPath = key('windowsQuestionScopes', scopeId);
+  const scopePath = key('scopes', scopeId);
+  const slotPath = key('relayMailbox', pair.companionSessionId);
+  const [early, grant, scope, slot] = await Promise.all([revocationPath, grantPath, scopePath, slotPath].map((path) => tx.get(path)));
+  requireAuthority((!grant || windowsQuestionActor(grant, actor))
+    && (!scope || (grant && scope.requesterId === actor.requesterId && scope.windowsQuestion
+      && scope.windowsQuestion.requesterSessionId === actor.requesterSessionId && scope.windowsQuestion.generation === actor.generation)),
+  'authority_denied');
+
+  const now = readTime(clock);
+  requireAuthority(counter(now + DAY_MS), 'invalid_clock');
+  if (grant && !grant.revoked) tx.set(grantPath, { ...grant, revoked: true });
+  if (!grant && !early) tx.set(revocationPath, { deleteAfterMs: now + DAY_MS });
+  if (scope && !scope.revoked) {
+    requireAuthority(counter(scope.epoch + 1));
+    // A local edit revokes this question without changing other scopes' workspace sequence.
+    tx.set(scopePath, { ...scope, revoked: true, cloudAi: false, epoch: scope.epoch + 1 });
+  }
+  if (slot?.capability.runId === scopeId && slot.capability.requesterId === actor.requesterId
+    && slot.capability.requesterSessionId === actor.requesterSessionId) tx.delete(slotPath);
+  const admitted = !grant ? false : grant.admitted;
+  return { revoked: true, admission: admitted === true ? 'admitted' : admitted === false ? 'none' : 'unknown' };
+}
+
 async function checkQuestionScope(tx, key, actor, command, clock, catalog) {
   const pair = await relayPair(tx, key, actor);
   requireAuthority(actor.role === 'requester' && pair.context === 'windows_runtime' && actor.workspaceId === command.workspaceId,
@@ -779,11 +813,14 @@ async function checkQuestionScope(tx, key, actor, command, clock, catalog) {
   requireAuthority(currentOrNewerLocal(head, version) && (!shared || versionsCurrent([shared], [version])), 'stale_authority');
   const grantPath = key('windowsQuestionScopes', command.runId);
   const prior = await tx.get(grantPath);
+  const earlyRevocation = await tx.get(questionRevocationPath(key, actor, command.runId));
   const scope = await tx.get(key('scopes', command.runId));
   const fingerprint = hash([actor.requesterId, actor.requesterSessionId, actor.generation, command.runId,
     command.scopeDigest, command.deadlineMs, versions, policyIds, policyDigests]);
   const now = readTime(clock);
-  requireAuthority(command.deadlineMs > now && counter(command.deadlineMs + DAY_MS), 'expired');
+  requireAuthority(command.deadlineMs > now && command.deadlineMs - now <= WINDOWS_QUESTION_MAX_MS, 'expired');
+  requireAuthority(counter(now + DAY_MS), 'invalid_clock');
+  requireAuthority(!earlyRevocation && !prior?.revoked, 'authority_denied');
   requireAuthority(prior ? prior.fingerprint === fingerprint
     : actor.explicitRequest === true && !scope, 'authority_denied');
   if (scope) {
@@ -791,7 +828,7 @@ async function checkQuestionScope(tx, key, actor, command, clock, catalog) {
     requireAuthority(boundQuestionScope(prior, actor, scope, catalog), 'authority_denied');
   }
   const { deleteAfterMs: _retention, ...headState } = head ?? {};
-  return { grantPath, prior, fingerprint, versions, policyIds, policyDigests, headPath, head, sourceState: hash([headState, shared]) };
+  return { grantPath, prior, fingerprint, versions, policyIds, policyDigests, headPath, head, now, sourceState: hash([headState, shared]) };
 }
 
 function questionResult(command) {
@@ -936,13 +973,14 @@ async function readRelayAuthority(tx, key, actor, signed, catalog) {
     || scope.scopeDigest !== scopeDigest || scope.sourceRevision !== sourceRevision || scope.epoch !== epoch) return null;
   let expiresAtMs = Math.min(run.expiresAtMs, scope.expiresAtMs);
   const question = questionLane(scope, catalog);
+  let questionGrant;
   if (question) {
-    const grant = await tx.get(key('windowsQuestionScopes', scope.scopeId));
-    if (!boundQuestionScope(grant, { ...pair, role: 'requester' }, scope, catalog) || runId !== scope.scopeId
+    questionGrant = await tx.get(key('windowsQuestionScopes', scope.scopeId));
+    if (!boundQuestionScope(questionGrant, { ...pair, role: 'requester' }, scope, catalog) || runId !== scope.scopeId
       || !versionsCurrent(await scopeSources(tx, key, scope), scope.sourceVersions)) return null;
-    expiresAtMs = Math.min(expiresAtMs, grant.deadlineMs);
+    expiresAtMs = Math.min(expiresAtMs, questionGrant.deadlineMs);
   }
-  return { record, nonceKey, liveUntilMs: expiresAtMs, question };
+  return { record, nonceKey, liveUntilMs: expiresAtMs, question, questionGrant };
 }
 
 export async function readRelayDispatch(tx, key, signed, binding, clock) {
@@ -996,7 +1034,9 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
       const receiptId = command.operation === 'reserve' ? newId() : undefined;
       return store.runTransaction(async (tx) => {
         requireAuthority(actor.role === undefined || actor.role === 'requester', 'authority_denied');
-        if (actor.role === 'requester') await relayPair(tx, key, actor);
+        const pair = actor.role === 'requester' ? await relayPair(tx, key, actor) : null;
+        if (command.operation === 'revoke' && command.windowsQuestion === true)
+          return revokeWindowsQuestion(tx, key, actor, pair, command, clock);
         const workspace = await tx.get(key());
         if (command.operation === 'register_scope') return registerScope(tx, key, actor, command, workspace, readTime(clock), catalog);
         const scope = await loadScope(tx, key, actor, command.scopeId ?? command.binding?.scopeId);
@@ -1103,21 +1143,21 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     async approveWindowsQuestionScope(actor, command, preflight, selection) {
       const key = workspaceKey(actor, command.workspaceId);
       return store.runTransaction(async (tx) => {
-        const { grantPath, prior, fingerprint, versions, policyIds, policyDigests, headPath, head, sourceState } =
+        const { grantPath, prior, fingerprint, versions, policyIds, policyDigests, headPath, head, now, sourceState } =
           await checkQuestionScope(tx, key, actor, command, clock, catalog);
         requireAuthority(preflight.fingerprint === fingerprint && preflight.sourceState === sourceState, 'stale_authority');
+        const deleteAfterMs = now + DAY_MS;
         if (headPath) {
           const [version] = versions;
           requireAuthority(selection && canonical(selection.version) === canonical(version), 'stale_authority');
-          const deleteAfterMs = command.deadlineMs + DAY_MS;
-          if (!head || canonical(head.version) !== canonical(version) || head.deleteAfterMs < deleteAfterMs) tx.set(headPath, {
+          if (!head || canonical(head.version) !== canonical(version) || (!prior && head.deleteAfterMs !== deleteAfterMs)) tx.set(headPath, {
             requesterId: actor.requesterId, requesterSessionId: actor.requesterSessionId, generation: actor.generation,
-            version, deleted: false, deleteAfterMs: Math.max(deleteAfterMs, head?.deleteAfterMs ?? 0),
+            version, deleted: false, deleteAfterMs,
           });
         }
         if (!prior) tx.set(grantPath, { fingerprint, requesterId: actor.requesterId, requesterSessionId: actor.requesterSessionId,
           generation: actor.generation, scopeDigest: command.scopeDigest, sourceVersions: versions, policyIds, policyDigests, deadlineMs: command.deadlineMs,
-          deleteAfterMs: command.deadlineMs + DAY_MS });
+          admitted: false, deleteAfterMs });
         return questionResult(command);
       });
     },

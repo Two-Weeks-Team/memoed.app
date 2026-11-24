@@ -195,7 +195,7 @@ async function withQuestionService(work, { trusted = true, legacy = false } = {}
     }
     await work({ primary, open, ready, verify, post, sign, call, recordSource, localSelection, readMetadata, readEvidence,
       confirmLegacyMeasurement, settledReservation, allowedScopes, observerCalls: () => observerCalls,
-      time: (value) => { now = value; }, onRead: (hook) => { onObservation = hook; }, onApprove: (hook) => { onApproval = hook; } });
+      now: () => now, time: (value) => { now = value; }, onRead: (hook) => { onObservation = hook; }, onApprove: (hook) => { onApproval = hook; } });
   } finally {
     await Promise.all(services.map((service) => service.close()));
     await metadataPorts?.close();
@@ -353,6 +353,124 @@ test('a newer independently selected version wins a concurrent approval and fenc
     const { runId } = old.command;
     assert.equal((await old.invoke({ operation: 'snapshot', scopeId: runId, runId })).deleted, true);
     await assert.rejects(old.issueMeasurement(), { message: 'stale_authority' });
+  });
+});
+
+const correctionRevoke = (scopeId) => ({ operation: 'revoke', scopeId, idempotencyKey: 'correct:' + scopeId, windowsQuestion: true });
+const selectionVersion = (tag) => ({ sourceId: randomUUID(), rowRevision: 1, contentRevision: 1, contentDigest: digest(tag),
+  tombstoneGeneration: 0, accessEpoch: 1 });
+
+test('a normal correction withdrawal deletes the matching queued slot and prevents new provider admission', async () => {
+  await withQuestionService(async ({ open, primary, call, localSelection, readMetadata }) => {
+    const unrelated = selectionVersion('independent note');
+    localSelection(unrelated, 'note');
+    const other = await open(primary, [unrelated]);
+    const version = selectionVersion('note to correct');
+    localSelection(version, 'note');
+    const scope = await open(primary, [version]);
+    const { runId } = scope.command;
+    const { capability } = await scope.issueMeasurement();
+    const { nonce, companionSessionId } = capability;
+    const { envelope } = await encryptedSample('synthetic corrected note request');
+    assert.equal((await primary.invoke({ operation: 'mailbox_post', capability, envelope })).state, 'queued');
+    assert.ok(await readMetadata('relayMailbox', companionSessionId));
+
+    const foreign = await enrollMailbox(call, { workspaceId: primary.request.workspaceId, suffix: '-correction' });
+    await assert.rejects(foreign.invoke(correctionRevoke(runId)), { message: 'authority_denied' });
+    const withdrawn = { revoked: true, admission: 'none' };
+    assert.deepEqual(await primary.invoke(correctionRevoke(runId)), withdrawn);
+    assert.deepEqual(await primary.invoke(correctionRevoke(runId)), withdrawn);
+    assert.equal(await readMetadata('relayMailbox', companionSessionId), null);
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_peek' }, primary.companion), { state: 'closed' });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_admit', nonce }, primary.companion), { dispatch: false });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_post', capability, envelope }), { state: 'closed' });
+    assert.equal((await readMetadata('relayNonces', nonce)).usedAtMs, null);
+    assert.equal((await readMetadata('runs', runId)).charged, 0);
+    assert.deepEqual((await readMetadata('windowsQuestionSources', version.sourceId)).version, version);
+    assert.deepEqual((await readMetadata('windowsQuestionSources', unrelated.sourceId)).version, unrelated);
+    const otherRun = other.command.runId;
+    assert.equal((await other.invoke({ operation: 'snapshot', scopeId: otherRun, runId: otherRun })).deleted, false);
+  });
+});
+
+test('a correction after admission reports the admitted call and withholds its late return and settlement', async () => {
+  await withQuestionService(async ({ open, verify, primary, localSelection, readMetadata, settledReservation, observerCalls }) => {
+    const version = selectionVersion('selected source');
+    localSelection(version, 'web');
+    const scope = await open(primary, [version]);
+    const measurement = await scope.issueMeasurement();
+    const measured = scope.outcome(measurement);
+    scope.observed(measurement, measured, await scope.transfer(measurement));
+    assert.equal((await verify(measured, primary.request)).status, 200);
+    const invocation = await scope.issueInvocation(await scope.reserve());
+    const { capability } = invocation;
+    const { nonce, companionSessionId, runId } = capability;
+    const { envelope } = await encryptedSample('synthetic');
+    assert.equal((await primary.invoke({ operation: 'mailbox_post', capability, envelope })).state, 'queued');
+    const admitted = await primary.invoke({ operation: 'mailbox_admit', nonce }, primary.companion);
+    assert.equal(admitted.dispatch, true);
+    assert.deepEqual(await primary.invoke(correctionRevoke(runId)), { revoked: true, admission: 'admitted' });
+    assert.equal(await readMetadata('relayMailbox', companionSessionId), null);
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_return', nonce, envelope }, primary.companion), { state: 'closed' });
+    assert.deepEqual(await primary.invoke({ operation: 'mailbox_accept', nonce }), { state: 'closed' });
+    deny(await verify(scope.outcome(invocation), primary.request));
+    assert.equal((await settledReservation(capability)).status, 'claimed');
+    assert.equal(observerCalls(), 1);
+  });
+});
+
+test('a correction fences an independent source approval in flight and a grant waiting for scope registration', async () => {
+  await withQuestionService(async ({ ready, verify, primary, localSelection, readMetadata, allowedScopes, onApprove }) => {
+    const version = selectionVersion('local correction race');
+    localSelection(version, 'note');
+    const command = { ...ready(), sourceVersions: [version] };
+    allowedScopes.add(command.scopeDigest);
+    const revoke = (id) => primary.invoke(correctionRevoke(id));
+    const withdrawn = { revoked: true, admission: 'none' };
+    onApprove(async (entry) => {
+      if (entry.runId === command.runId) assert.deepEqual(await revoke(entry.runId), withdrawn);
+    });
+    deny(await verify(command, primary.request, 1));
+    deny(await verify(command, primary.request));
+    assert.equal(await readMetadata('windowsQuestionScopes', command.runId), null);
+    assert.equal(await readMetadata('windowsQuestionSources', version.sourceId), null);
+
+    const approved = { ...ready(), sourceVersions: [version] };
+    allowedScopes.add(approved.scopeDigest);
+    assert.equal((await verify(approved, primary.request)).status, 200);
+    assert.deepEqual(await revoke(approved.runId), withdrawn);
+    await assert.rejects(primary.invoke({ operation: 'register_scope', scopeId: approved.runId, scopeDigest: approved.scopeDigest,
+      sourceRevision: 1, sourceVersions: [version], cloudAi: true, sync: false, share: false, policyIds }), { message: 'authority_denied' });
+    assert.equal(await readMetadata('scopes', approved.runId), null);
+  });
+});
+
+test('question control retention uses server time and rejects client deadlines beyond the supported window', async () => {
+  await withQuestionService(async ({ ready, verify, primary, localSelection, readMetadata, allowedScopes, now, time }) => {
+    const version = selectionVersion('retention');
+    localSelection(version, 'note');
+    const start = now();
+    const approve = (deadlineMs) => {
+      const command = { ...ready(), sourceVersions: [version], deadlineMs };
+      allowedScopes.add(command.scopeDigest);
+      return command;
+    };
+    const tooLong = approve(start + 95_001);
+    assert.deepEqual(await verify(tooLong, primary.request), { status: 409, error: 'expired' });
+    assert.equal(await readMetadata('windowsQuestionSources', version.sourceId), null);
+    assert.equal(await readMetadata('windowsQuestionScopes', tooLong.runId), null);
+    const longest = approve(start + 95_000);
+    assert.equal((await verify(longest, primary.request)).status, 200);
+    const day = 86_400_000;
+    const expiry = async () => (await readMetadata('windowsQuestionSources', version.sourceId)).deleteAfterMs;
+    assert.equal(await expiry(), start + day);
+    assert.equal((await readMetadata('windowsQuestionScopes', longest.runId)).deleteAfterMs, start + day);
+    time(start + 100);
+    assert.equal((await verify(longest, primary.request)).status, 200);
+    assert.equal(await expiry(), start + day);
+    const short = approve(start + 1_000);
+    assert.equal((await verify(short, primary.request)).status, 200);
+    assert.equal(await expiry(), start + 100 + day);
   });
 });
 

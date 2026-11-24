@@ -99,6 +99,8 @@ export function createMailboxRoutes({ store, keys, clock = Date.now, readAuthori
           const admittedAt = await readRelayDispatch(tx, key, packet.capability, binding, clock);
           if (admittedAt === null || admittedAt >= packet.expiresAtMs) return noDispatch;
           tx.set(binding.nonceKey, { ...binding.record, usedAtMs: admittedAt });
+          if (binding.questionGrant && !binding.questionGrant.admitted)
+            tx.set(key('windowsQuestionScopes', packet.capability.runId), { ...binding.questionGrant, admitted: true });
           const { envelope: _request, ...metadata } = packet;
           tx.set(path, { ...metadata, state: 'admitted' });
           return { dispatch: true, observedAtMs: admittedAt, nonce };

@@ -73,6 +73,8 @@ internal static class QuestionJourneyChecks
         await cancelled.Workflow().Restore(cancelled.Gateway.Run);
         Ensure(cancelled.Gateway.Relayed == 1, "cancelled journal never re-dispatches on reopen");
 
+        await CheckLocalCorrection();
+
         using var badReceipt = new Scenario();
         badReceipt.Gateway.Tamper = true;
         var denied = await badReceipt.Workflow().Ask(Input, "en", [badReceipt.Evidence]);
@@ -189,6 +191,62 @@ internal static class QuestionJourneyChecks
         Console.WriteLine("7 microphone admission and start ordering cases passed");
     }
 
+    private static async Task CheckLocalCorrection()
+    {
+        foreach (var remote in new[] { QuestionRevocation.NoAdmission, QuestionRevocation.Admitted, QuestionRevocation.Unconfirmed })
+        {
+            using var context = new Scenario();
+            var workflow = context.Workflow();
+            var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseResult = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRevoke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int revokeCalls = 0;
+            string? revokedRun = null;
+            context.Gateway.BeforeRelayResult = async index => {
+                int holdAt = remote == QuestionRevocation.Admitted ? 2 : 1;
+                if (index != holdAt) return;
+                queued.TrySetResult();
+                await releaseResult.Task; // Model a provider result delivered despite local cancellation.
+            };
+            context.Gateway.CorrectingRevoke = async (command, token) => {
+                Ensure(!token.IsCancellationRequested, "correction uses independent cleanup cancellation");
+                Ensure((bool?)command["windowsQuestion"] == true, "routed to the protected revoke");
+                revokedRun = (string?)command["scopeId"];
+                revokeCalls++;
+                await releaseRevoke.Task;
+                if (remote == QuestionRevocation.Unconfirmed) throw new IOException("synthetic offline revocation");
+                return new JsonObject { ["revoked"] = true, ["admission"] = remote == QuestionRevocation.Admitted ? "admitted" : "none" };
+            };
+            Task<QuestionRevocation>? withdrawal = null;
+            Task<QuestionResult> pending = workflow.Ask(Input, "en", [context.Evidence]);
+            await queued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var library = new Dictionary<string, string> { [context.Evidence.Id] = Quote, ["different-note"] = "untouched reference" };
+            Task Correct(string id, string text) => MemorySource.CorrectTextAsync(new JsonObject { ["kind"] = "note", ["recordedAtMs"] = 1L },
+                text, 2, () => withdrawal = workflow.FenceCorrection(id), mutation => {
+                    Ensure((string?)mutation["type"] == "correct_text", "normal correction mutation");
+                    library[id] = (string)mutation["body"]!;
+                    if (id == context.Evidence.Id) context.Current = false;
+                    return Task.CompletedTask;
+                });
+            await Correct("different-note", "independent edit");
+            Ensure(withdrawal is null && revokeCalls == 0 && context.Current, "unrelated original is not fenced");
+            await Correct(context.Evidence.Id, "corrected harbor note");
+            Ensure(withdrawal is { IsCompleted: false } && revokeCalls == 1 && revokedRun == context.Gateway.Run
+                && library[context.Evidence.Id] == "corrected harbor note" && library["different-note"] == "independent edit",
+                "local correction commits while only the exact remote withdrawal is pending");
+
+            releaseResult.SetResult();
+            var hidden = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            Ensure(hidden.Status == "source_corrected" && hidden.Answer is null && hidden.Citations.Count == 0,
+                "late result is withheld even while remote closure is unconfirmed");
+            var persisted = JsonNode.Parse(context.Row.Read() ?? "{}")!;
+            Ensure(persisted["outcomes"]!.AsObject().All(row => (string?)row.Value?["type"] != "sdk_returned"), "late invocation result not accepted into journal");
+            releaseRevoke.SetResult();
+            Ensure(await withdrawal!.WaitAsync(TimeSpan.FromSeconds(5)) == remote, "correction reports the actual withdrawal evidence");
+        }
+        Console.WriteLine("3 Windows local correction and remote withdrawal cases passed");
+    }
+
     private static void Ensure(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
@@ -291,6 +349,8 @@ internal static class QuestionJourneyChecks
         internal bool Revoked, Tamper;
         internal Action<int>? OnRelay;
         internal Action<string>? OnVerify;
+        internal Func<int, Task>? BeforeRelayResult;
+        internal Func<JsonObject, CancellationToken, Task<JsonObject>>? CorrectingRevoke;
         internal TaskCompletionSource? Block;
         internal int Relayed, Reserved;
         internal JsonObject? ScopeApproval;
@@ -303,6 +363,7 @@ internal static class QuestionJourneyChecks
         {
             token.ThrowIfCancellationRequested();
             var operation = (string)command["operation"]!;
+            if (operation == "revoke" && CorrectingRevoke is { } revoke) return revoke(command, token);
             if (operation == "register_scope") { scope = (string)command["scopeDigest"]!; versions = command["sourceVersions"]!.DeepClone(); }
             if (operation == "acquire_lease")
             {
@@ -351,6 +412,7 @@ internal static class QuestionJourneyChecks
             Relayed++;
             OnRelay?.Invoke(Relayed);
             if (Block is not null) { Block.TrySetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            if (BeforeRelayResult is { } beforeResult) await beforeResult(Relayed);
             string payload = (string)request["payload"]!["sha256"]!;
             string model = (string)request["modelProfile"]!["cloudModel"]!;
             var receipt = new JsonObject { ["kind"] = kind, ["requestedMode"] = "only_in_cloud", ["selectedMode"] = "only_in_cloud",
