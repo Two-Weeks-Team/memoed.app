@@ -344,6 +344,10 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             as Questions.Result?
     }
 
+    /** How many Cloud AI revocations the screen has handled: each one withdrew the shown answer. Call on the main thread. */
+    private fun handledWithdrawals(): Long =
+        MainActivity::class.java.getDeclaredField("cloudAiWithdrawals").apply { isAccessible = true }.getLong(screen)
+
     /** Leaves the app through Home and returns to the same Activity, so it pauses and resumes for real. */
     private fun leaveAndReturn() {
         shell("input keyevent KEYCODE_HOME")
@@ -460,9 +464,16 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             leaveAndReturn()
             runBlocking { withTimeout(20_000) { entered.await() } }
             var hidden: Questions.Result? = null
-            onMain { hidden = shownQuestion() }
+            var withdrawalsBefore = 0L
+            onMain {
+                hidden = shownQuestion()
+                withdrawalsBefore = handledWithdrawals()
+            }
             // Revoked from the screen while the recheck still waits; the consent commit waits for the Store lock.
             changeCloudAi(allowed = false, awaitSaved = false)
+            // The screen handles the revocation before the held recheck may finish, so the order of the two results
+            // on the main thread is fixed by the test rather than left to the main queue.
+            await("the screen handled the revocation while the recheck waits") { handledWithdrawals() > withdrawalsBefore }
             release.complete(Unit)
             await("the recheck result reached the screen", timeoutMs = 20_000) { shownQuestion() !== hidden }
             assertTrue("An answer rechecked across a revocation is not shown", onMainValue { withheld() })
@@ -1138,6 +1149,11 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
                 val other = saveNote(otherBody, timestamp = time - 1)
                 checkNotNull(currentRecord(saveNote(body, timestamp = time))) to other
             }
+        }
+        if (!correct) {
+            // On the local route a question lists every local match. A ready on-device model lists only the originals
+            // its plan cites, so the preview of the revoked source would depend on the model's choice; keep it off.
+            application.configureVoiceQuestions(AndroidVoiceQuestions(online = { false }, textDevice = { null }) { null })
         }
         launch()
         if (!correct) {
