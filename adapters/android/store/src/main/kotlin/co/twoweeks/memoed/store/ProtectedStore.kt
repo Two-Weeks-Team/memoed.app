@@ -1710,11 +1710,39 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         }
     }
 
-    inner class QuestionJournal internal constructor(private val runId: String, private val generation: Long) {
-        private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input, false, true)
+    data class QuestionAuthority(
+        val ownerId: String,
+        val leaseGeneration: Long,
+        val leaseExpiresAtMs: Long,
+        val deadlineMs: Long,
+        val scopeDigest: String,
+    ) {
+        init {
+            require(ownerId.matches(Regex("[A-Za-z0-9._:-]{1,128}")))
+            require(leaseGeneration in 1..9_007_199_254_740_991L)
+            require(leaseExpiresAtMs in 1..deadlineMs && deadlineMs <= 9_007_199_254_740_991L)
+            require(scopeDigest.matches(Regex("[0-9a-f]{64}")))
+        }
+
+        internal fun matches(spec: JSONObject): Boolean {
+            val lease = spec.getJSONObject("lease")
+            val scope = spec.getJSONObject("scope")
+            return spec.opt("ownerId") == ownerId && lease.optLong("generation") == leaseGeneration &&
+                lease.optLong("expiresAtMs") == leaseExpiresAtMs && spec.optLong("deadlineMs") == deadlineMs &&
+                scope.opt("digest") == scopeDigest && scope.opt("cloudAi") == true
+        }
+    }
+
+    inner class QuestionJournal internal constructor(
+        private val runId: String,
+        private val generation: Long,
+        private val authority: QuestionAuthority?,
+    ) {
+        private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input,
+            false, true, questionAuthority = authority)
         fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null, consentRevision: Long? = null) =
             journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
-                "result" to JSONObject(result)), false, true, initialAudio, consentRevision) as Boolean
+                "result" to JSONObject(result)), false, true, initialAudio, consentRevision, authority) as Boolean
         fun load() = operation("load", JSONObject()) as String?
         fun matchesPending(effect: String): Boolean =
             load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
@@ -1723,13 +1751,14 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         fun recordOutcome(effect: String, event: String, consentRevision: Long? = null) {
             journalOperation("recordOutcome", runId, runId, generation,
                 obj("effect" to JSONObject(effect), "event" to JSONObject(event)), false, true,
-                questionConsentRevision = consentRevision)
+                questionConsentRevision = consentRevision, questionAuthority = authority)
         }
         fun loadOutcome(effectId: String, kind: String) =
             operation("loadOutcome", obj("effectId" to effectId, "kind" to kind)) as String?
     }
 
-    fun questionJournal(runId: String, generation: Long) = QuestionJournal(opaque(runId), generation)
+    fun questionJournal(runId: String, generation: Long, authority: QuestionAuthority? = null) =
+        QuestionJournal(opaque(runId), generation, authority)
 
     data class PurposeConsent(val revision: Long, val sync: Boolean, val cloudAi: Boolean, val share: Boolean)
 
@@ -2047,7 +2076,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
         collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null,
-        questionConsentRevision: Long? = null): Any? = transaction {
+        questionConsentRevision: Long? = null, questionAuthority: QuestionAuthority? = null): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
         fun requireCurrentQuestionConsent() {
@@ -2062,16 +2091,30 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             requireStore(row.getString("sourceId")==sourceId && (!question || row.getLong("generation")==generation),"FOREIGN_JOURNAL")
             return JSONObject(unseal(row).decodeToString())
         }
+        val saved = scoped("journal", runId)
+        val savedQuestionSpec = saved?.takeIf { question }?.getJSONObject("state")?.getJSONObject("spec")
         fun matches(state: JSONObject): Boolean {
             if (collection) return matchesCollection(state, runId)
             val spec = state.getJSONObject("spec")
-            return spec.getString("ownerId")==ownerId && spec.getString("runId")==runId &&
-                if (question) spec.getJSONObject("lease").getLong("generation") == generation
-                else state.getJSONObject("source").getString("id")==sourceId
+            if (spec.getString("runId") != runId) return false
+            if (!question) return spec.getString("ownerId") == ownerId && state.getJSONObject("source").getString("id") == sourceId
+
+            val scope = spec.optJSONObject("scope")
+            val cloud = scope?.opt("cloudAi") == true
+            if (questionAuthority != null && !questionAuthority.matches(spec)) return false
+            if (savedQuestionSpec == null && cloud) return questionAuthority != null
+            if (savedQuestionSpec != null) {
+                val savedScope = savedQuestionSpec.optJSONObject("scope")
+                if (cloud != (savedScope?.opt("cloudAi") == true)) return false
+                // A restored cloud run uses its authenticated Store row. It cannot replace its original authority.
+                if (cloud) return spec.getString("ownerId") == savedQuestionSpec.getString("ownerId") &&
+                    spec.opt("deadlineMs") == savedQuestionSpec.opt("deadlineMs") &&
+                    same(spec.getJSONObject("lease"), savedQuestionSpec.getJSONObject("lease")) && same(scope, savedScope)
+            }
+            return spec.getString("ownerId") == ownerId && spec.getJSONObject("lease").getLong("generation") == generation
         }
         fun write(kind: String, id: String, revision: Long, value: JSONObject) =
             put(if (question) "question_$kind" else kind, id, sourceId, revision, canonical(value).encodeToByteArray())
-        val saved=scoped("journal",runId)
         val dead=contextRemoved(sourceId)
         if (collection) requireStore(!dead, "SOURCE_REMOVED")
         if(saved!=null) {
