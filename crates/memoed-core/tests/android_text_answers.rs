@@ -1,6 +1,7 @@
 //! Android text questions answer the same way on the device and through Cloud AI (synthetic data only).
 //! A read original becomes the cited conclusion on every Android TextGoal route, and a Cloud AI explanation
 //! that has no read original to judge is not sent to a model. Windows and Chrome keep their behaviour.
+//! A model that cannot measure the input now (Android AICore refuses background use) defers the question.
 use memoed_core::{content::sha256, process_json};
 use serde_json::{Value, json};
 
@@ -75,6 +76,8 @@ struct Flow {
     now: u64,
     r: Value,
     calls: Vec<String>,
+    /// The step whose input measurement fails, and the port's error for it.
+    unmeasured: Option<(&'static str, &'static str)>,
 }
 
 impl Flow {
@@ -85,7 +88,12 @@ impl Flow {
             now: 1000,
             r,
             calls: vec![],
+            unmeasured: None,
         }
+    }
+    fn unmeasured(mut self, task: &'static str, error: &'static str) -> Self {
+        self.unmeasured = Some((task, error));
+        self
     }
     fn state(&self) -> Value {
         self.r["result"]["state"].clone()
@@ -106,7 +114,7 @@ impl Flow {
         );
         assert_eq!(self.r["ok"], true, "{}", self.r);
     }
-    /// Runs every host effect until the run commits its artifact. `plan` is the model's plan output.
+    /// Runs every host effect until the run commits its artifact or stops. `plan` is the model's plan output.
     fn run(mut self, plan: Value, records: &Value) -> Self {
         for _ in 0..24 {
             let e = self.effect();
@@ -116,6 +124,10 @@ impl Flow {
                 Some("reserve_attempts") => self.advance(
                     json!({"type":"reservation_committed","effectId":e["id"],"receiptId":format!("receipt-{at}")}),
                 ),
+                Some("measure_input") if self.unmeasured.map(|(task, _)| task) == e["request"]["task"].as_str() => {
+                    let error = self.unmeasured.unwrap().1;
+                    self.advance(json!({"type":"input_measurement_failed","effectId":e["id"],"error":error}));
+                }
                 Some("measure_input") => {
                     let req = &e["request"];
                     self.advance(json!({"type":"input_measured","effectId":e["id"],"measurements":[{
@@ -142,6 +154,7 @@ impl Flow {
                 Some("read_tool") => self.advance(json!({"type":"host_completed","effectId":e["id"],"success":true,
                     "receiptId":format!("read-{at}"),"records":records})),
                 Some("commit_artifact") => return self,
+                None if self.unmeasured.is_some() => return self,
                 other => panic!("unexpected effect {other:?}: {}", self.r),
             }
         }
@@ -214,5 +227,85 @@ fn windows_and_chrome_still_send_an_explanation_without_a_read_original() {
         assert_eq!(calls, ["plan", "explain"]);
         assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
         assert_eq!(answer["reason"], "no_read_sources", "{answer}");
+    }
+}
+
+const HOSTS: [Host; 3] = [Host::Android, Host::Windows, Host::Chrome];
+
+/// Stops a ko question at the failed measurement of `task`, or runs it to its committed artifact.
+fn unmeasured_at(host: Host, task: &'static str, error: &'static str, plan: Value) -> Flow {
+    let spec = spec(host, "ko");
+    let records = spec["records"].clone();
+    Flow::start(spec)
+        .unmeasured(task, error)
+        .run(plan, &records)
+}
+
+#[test]
+fn a_model_that_cannot_measure_the_plan_now_defers_the_question_with_nothing_reserved() {
+    for host in HOSTS {
+        let flow = unmeasured_at(host, "plan", "unavailable", read_plan());
+        let state = flow.state();
+        assert_eq!(state["status"], "deferred", "{state}");
+        assert_eq!(state["reason"], "sdk_input_measurement_unavailable");
+        assert!(flow.effect().is_null(), "{}", flow.r);
+        assert!(flow.calls.is_empty(), "nothing was dispatched");
+        assert_eq!(state["ledger"]["reserved"], 0);
+        assert_eq!(state["ledger"]["logicalCalls"], 0);
+        assert_eq!(state["ledger"]["unknown"], 0);
+        assert_eq!(
+            state["artifact"]["omissions"],
+            json!([]),
+            "the step is left for a later question"
+        );
+        assert!(state["artifact"]["answer"].is_null(), "{state}");
+        // The saved state is accepted again, as when the app restores the question.
+        let restored =
+            call(json!({"schemaVersion":1,"operation":"runtime_withhold_view","state":state}));
+        assert_eq!(restored["ok"], true, "{restored}");
+    }
+}
+
+#[test]
+fn other_unmeasured_plans_still_fail_the_question() {
+    for host in HOSTS {
+        for error in [
+            "unknown",
+            "network",
+            "deadline",
+            "invalid_response",
+            "input_rejected",
+            "rate_limited",
+            "app_check",
+            "permission_denied",
+            "safety",
+            "unsupported",
+        ] {
+            let state = unmeasured_at(host, "plan", error, read_plan()).state();
+            assert_eq!(state["status"], "failed", "{error}: {state}");
+            assert_eq!(state["reason"], format!("sdk_input_measurement_{error}"));
+            assert_eq!(state["ledger"]["logicalCalls"], 0);
+            assert_eq!(
+                state["artifact"]["omissions"][0]["reason"],
+                format!("sdk_input_measurement_{error}")
+            );
+        }
+    }
+}
+
+#[test]
+fn an_explanation_that_cannot_be_measured_still_renders_its_answer() {
+    for host in [Host::Windows, Host::Chrome] {
+        let flow = unmeasured_at(
+            host,
+            "explain",
+            "unavailable",
+            json!({"type":"plan","steps":[]}),
+        );
+        assert_eq!(flow.calls, ["plan"], "the explanation is never dispatched");
+        assert_eq!(flow.effect()["kind"], "commit_artifact", "{}", flow.r);
+        let answer = &flow.state()["artifact"]["answer"];
+        assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+        assert_eq!(answer["origin"], "deterministic_template", "{answer}");
     }
 }

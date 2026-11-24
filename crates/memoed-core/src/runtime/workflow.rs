@@ -2833,6 +2833,18 @@ pub fn advance_run(
                     .ok_or(ErrorCode::InternalError)?
             );
             s.pending = None;
+            if error == SdkFailure::Unavailable
+                && !matches!(s.current_task(), Some(Task::Explain | Task::Prepare))
+            {
+                // The model could not measure the input now (Android AICore
+                // refuses background use). Nothing was reserved or
+                // dispatched, so the run is deferred like any other step that
+                // cannot be admitted yet. An explanation keeps its rendered
+                // current-evidence answer instead.
+                s.status = RunStatus::Deferred;
+                s.reason = Some(reason);
+                return Ok(s.finish());
+            }
             s.fail_inference(input_ref, &reason, false)?;
         }
         RuntimeEvent::ReservationCommitted {
