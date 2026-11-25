@@ -1,0 +1,23 @@
+{
+  "description": "Synthetic Kotlin-generated memoed-android-question-receipt@1 vector (test key only)",
+  "version": "memoed-android-question-receipt@1",
+  "ownerId": "synthetic-owner-m401",
+  "workspaceId": "m401-workspace",
+  "requesterSessionId": "android-session-m401",
+  "generation": 1,
+  "runId": "run-m401-0001",
+  "scopeDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "effectId": "effect:m401.invoke-1",
+  "effectSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "kind": "invoke_sdk",
+  "inputSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "outcome": "sdk_returned",
+  "observedAtMs": 1795000000123,
+  "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEp7o7V_hnY5LVdPBpyDHOeGGtG5PtTWC9cpEC-fH5cKQEhtstTv2xRyK5VRKw0yv_d143lBDK7qX4_h3FDQgFGA",
+  "privateKeyPkcs8": "MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCDnXNOLaALpgiJSsNzVU3k8SL6nynER2X-aAlR0XMuInQ",
+  "signedJson": "[\"memoed-android-question-receipt@1\",\"synthetic-owner-m401\",\"m401-workspace\",\"android-session-m401\",1,\"run-m401-0001\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"effect:m401.invoke-1\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"invoke_sdk\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sdk_returned\",1795000000123]",
+  "deviceReceipt": "eyJvd25lcklkIjoic3ludGhldGljLW93bmVyLW00MDEiLCJ3b3Jrc3BhY2VJZCI6Im00MDEtd29ya3NwYWNlIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoiYW5kcm9pZC1zZXNzaW9uLW00MDEiLCJnZW5lcmF0aW9uIjoxLCJydW5JZCI6InJ1bi1tNDAxLTAwMDEiLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJlZmZlY3RJZCI6ImVmZmVjdDptNDAxLmludm9rZS0xIiwiZWZmZWN0U2hhMjU2IjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsImtpbmQiOiJpbnZva2Vfc2RrIiwiaW5wdXRTaGEyNTYiOiJjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjIiwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMDEyMywic2lnbmF0dXJlIjoiaGZKWkN6X0cxb21oSVpTTzRHdUFCUl9GQzdLMFFfbkY4Zzd6cFpXUnI2cjRMZHZsUzNTUWFTSkZsdVhJVm1oWVJfVFYyekJ3cGVDdE1fVEJzaE5rbVEifQ",
+  "receiptSha256": "17616e7a2e6151ca28d884f6fe6d185283986e21947ad4375e79b3bfbe39f445",
+  "escapeInput": "a\"b\\c\n\t\u0001/é😀\ud800 ",
+  "escapeKotlin": "\"a\\\"b\\\\c\\n\\t\\u0001/é😀\\ud800 \""
+}

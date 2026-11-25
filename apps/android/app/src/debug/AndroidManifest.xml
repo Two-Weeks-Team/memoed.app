@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug-only M4-01 entry points, started with adb (`am start`); release builds do not contain them.
+         They are exported for the adb shell but require android.permission.DUMP. The shell user holds it; an
+         ordinary app cannot obtain it by itself (it can only be granted through adb), so other apps cannot start
+         them. -->
+    <application android:networkSecurityConfig="@xml/memoed_debug_network">
+        <activity
+            android:name=".EnrollmentActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/Theme.Memoed" />
+        <activity
+            android:name=".SyncDebugActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/Theme.Memoed" />
+    </application>
+</manifest>
