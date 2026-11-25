@@ -666,9 +666,12 @@ class MainActivity : Activity() {
             "ORIGINAL_UNAVAILABLE", "STALE_WORK_GENERATION" -> null
             else -> return epoch.takeIf { requestIsCurrent }
         }
-        // An older detail request cannot open, but a confirmed removal still applies to the current scope.
-        if (!requestIsCurrent && (code != "ORIGINAL_UNAVAILABLE" ||
-            memoed.useStore { currentRecord(sourceId) != null })) return null
+        // An older detail request cannot open, but a confirmed removal or newer version still applies to the current scope.
+        if (!requestIsCurrent) {
+            val current = memoed.useStore { currentRecord(sourceId) }
+            if (current != null && (code != "STALE_ORIGINAL" ||
+                JSONObject(current.version).getLong("rowRevision") == revision)) return null
+        }
 
         val refusalEpoch = if (requestIsCurrent) epoch else feedRequests.current
         val refreshedEpoch = feedRequests.invalidateIfCurrent(refusalEpoch) ?: return null
