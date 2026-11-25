@@ -1,0 +1,149 @@
+// Production entrypoint for the Memoed authority HTTP service.
+//   node src/serve.mjs
+// Configuration comes only from the environment (see deploy/server/.env.example).
+// Any missing, unknown or malformed setting refuses to start (exit 78).
+import { realpathSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { isAbsolute } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { firebaseEmulatorVariables, productionProject, validAppCheckAppIds } from './auth.mjs';
+import { createProductionAuthorityService } from './main.mjs';
+import { loadPolicyCatalog } from './policy-catalog.mjs';
+import { loadRelaySigner } from './relay.mjs';
+
+export const serveVariables = Object.freeze([
+  'MEMOED_AUTHORITY_HOST', 'MEMOED_AUTHORITY_PORT', 'MEMOED_FIREBASE_PROJECT_ID', 'MEMOED_APP_CHECK_APP_IDS',
+  'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256',
+  'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
+]);
+const knownVariables = new Set(serveVariables);
+const shutdownTimeoutMs = 15_000;
+export const exitConfig = 78;
+
+function refuse(field, code = 'invalid_serve_config') {
+  return Object.assign(new Error(code), { code, field });
+}
+
+function absolutePath(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 4_096 && isAbsolute(value);
+}
+
+// Returns the parsed configuration or throws { code, field }. Errors name the
+// variable, never its value.
+export function readServeConfig(env) {
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('MEMOED_') && !knownVariables.has(name)) throw refuse(name);
+  }
+  for (const name of firebaseEmulatorVariables) {
+    if (Object.hasOwn(env, name)) throw refuse(name);
+  }
+  const host = env.MEMOED_AUTHORITY_HOST;
+  if (typeof host !== 'string' || isIP(host) === 0) throw refuse('MEMOED_AUTHORITY_HOST');
+  const portText = env.MEMOED_AUTHORITY_PORT;
+  if (typeof portText !== 'string' || !/^[1-9][0-9]{0,4}$/u.test(portText) || Number(portText) > 65_535) {
+    throw refuse('MEMOED_AUTHORITY_PORT');
+  }
+  const projectId = env.MEMOED_FIREBASE_PROJECT_ID;
+  if (!productionProject(projectId)) throw refuse('MEMOED_FIREBASE_PROJECT_ID');
+  // firebase-admin and Google clients read these too; they must not point elsewhere.
+  for (const alias of ['GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT']) {
+    if (Object.hasOwn(env, alias) && env[alias] !== projectId) throw refuse(alias);
+  }
+  const credentialsFile = env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (!absolutePath(credentialsFile)) throw refuse('GOOGLE_APPLICATION_CREDENTIALS');
+  const appCheckAppIds = typeof env.MEMOED_APP_CHECK_APP_IDS === 'string' ? env.MEMOED_APP_CHECK_APP_IDS.split(',') : [];
+  if (!validAppCheckAppIds(appCheckAppIds)) throw refuse('MEMOED_APP_CHECK_APP_IDS');
+  const catalogFile = env.MEMOED_POLICY_CATALOG_FILE;
+  if (!absolutePath(catalogFile)) throw refuse('MEMOED_POLICY_CATALOG_FILE');
+  const catalogSha256 = env.MEMOED_POLICY_CATALOG_SHA256;
+  if (typeof catalogSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(catalogSha256)) throw refuse('MEMOED_POLICY_CATALOG_SHA256');
+  const keyFile = env.MEMOED_RELAY_SIGNING_KEY_FILE;
+  const keyId = env.MEMOED_RELAY_SIGNER_KEY_ID;
+  if ((keyFile === undefined) !== (keyId === undefined)) {
+    throw refuse(keyFile === undefined ? 'MEMOED_RELAY_SIGNING_KEY_FILE' : 'MEMOED_RELAY_SIGNER_KEY_ID');
+  }
+  if (keyFile !== undefined && !absolutePath(keyFile)) throw refuse('MEMOED_RELAY_SIGNING_KEY_FILE');
+  return {
+    host, port: Number(portText), projectId, credentialsFile, appCheckAppIds,
+    policyCatalog: { file: catalogFile, sha256: catalogSha256 },
+    relaySigner: keyFile === undefined ? null : { keyFile, keyId },
+  };
+}
+
+// Starts the service and returns { origin, close }. Nothing is listening when it throws.
+export async function startAuthority({ env = process.env, log = () => {} } = {}) {
+  const config = readServeConfig(env);
+  let catalog;
+  try { catalog = loadPolicyCatalog(config.policyCatalog); }
+  catch (error) { throw refuse('MEMOED_POLICY_CATALOG_FILE', error.code ?? 'invalid_policy_catalog'); }
+  if (config.relaySigner) {
+    // Validated so a bad key fails now, but relay provisioning has no production
+    // confirmation verifier, so the signer is not mounted.
+    try { await loadRelaySigner(config.relaySigner); }
+    catch { throw refuse('MEMOED_RELAY_SIGNING_KEY_FILE', 'invalid_relay_signer'); }
+  }
+  let service;
+  try {
+    service = await createProductionAuthorityService({ projectId: config.projectId, credentialsFile: config.credentialsFile,
+      appCheckAppIds: config.appCheckAppIds, policies: catalog.policies });
+  } catch (error) {
+    if (error?.code === 'invalid_firebase_credentials') throw refuse('GOOGLE_APPLICATION_CREDENTIALS', error.code);
+    if (error?.code === 'invalid_firebase_config') throw refuse('MEMOED_FIREBASE_PROJECT_ID', error.code);
+    throw error;
+  }
+  let origin;
+  try { origin = await service.listen(config.port, config.host); }
+  catch (error) { await service.close(); throw error; }
+  log({
+    event: 'authority_listening', origin, projectId: config.projectId, appCheckApps: config.appCheckAppIds.length,
+    policyCatalogSha256: catalog.sha256, policies: catalog.policies.length,
+    routes: ['/v0/authority', '/v0/android-question-verification', '/healthz'],
+    closed: {
+      windowsQuestionVerification: 'not_routed', androidQuestionVerification: 'verifier_unavailable',
+      relayProvisioning: 'not_routed', androidEnrollment: 'not_routed',
+    },
+  });
+  return { origin, close: () => service.close() };
+}
+
+const configCodes = new Set(['invalid_serve_config', 'invalid_policy_catalog', 'invalid_relay_signer',
+  'invalid_firebase_credentials', 'invalid_firebase_config']);
+
+function publicCode(error) {
+  const code = error?.code;
+  return typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? code : 'startup_failed';
+}
+
+async function main() {
+  const emit = (stream, record) => stream.write(JSON.stringify(record) + '\n');
+  let running;
+  try {
+    running = await startAuthority({ log: (record) => emit(process.stdout, record) });
+  } catch (error) {
+    emit(process.stderr, { event: 'authority_refused', error: publicCode(error),
+      ...(typeof error?.field === 'string' ? { field: error.field } : {}) });
+    process.exit(configCodes.has(error?.code) ? exitConfig : 1);
+  }
+  let stopping = false;
+  const stop = (signal) => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    emit(process.stdout, { event: 'authority_stopping', signal });
+    setTimeout(() => {
+      emit(process.stderr, { event: 'authority_stop_timeout' });
+      process.exit(1);
+    }, shutdownTimeoutMs).unref();
+    running.close().then(() => {
+      emit(process.stdout, { event: 'authority_stopped' });
+      process.exit(0);
+    }, (error) => {
+      emit(process.stderr, { event: 'authority_stop_failed', error: publicCode(error) });
+      process.exit(1);
+    });
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
+
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) await main();

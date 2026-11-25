@@ -1,4 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { capabilityBytes, validSignedFields, verifyServerCapability } from '../authority/capability-wire.mjs';
 
 const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
@@ -17,6 +19,30 @@ export async function checkSigner(signer, keys) {
   if (!await crypto.subtle.verify(algorithm, keys.get(signer.keyId), signature, proof)) {
     throw new TypeError('invalid_relay_signer');
   }
+}
+
+// Loads the relay P-256 signer from an unencrypted PKCS#8 PEM file and derives
+// its verification key. Errors never include the file content.
+export async function loadRelaySigner({ keyFile, keyId }) {
+  if (typeof keyId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/u.test(keyId)
+    || typeof keyFile !== 'string' || !isAbsolute(keyFile)) throw new TypeError('invalid_relay_signer');
+  let pkcs8;
+  let spki;
+  try {
+    const status = statSync(keyFile);
+    if (!status.isFile() || status.size === 0 || status.size > 4_096) throw new Error('size');
+    const privateKey = createPrivateKey({ key: readFileSync(keyFile, 'utf8'), format: 'pem' });
+    if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+      throw new Error('curve');
+    }
+    pkcs8 = privateKey.export({ type: 'pkcs8', format: 'der' });
+    spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  } catch { throw new TypeError('invalid_relay_signer'); }
+  const curve = { name: 'ECDSA', namedCurve: 'P-256' };
+  const signer = { keyId, privateKey: await crypto.subtle.importKey('pkcs8', pkcs8, curve, false, ['sign']) };
+  const keys = new Map([[keyId, await crypto.subtle.importKey('spki', spki, curve, true, ['verify'])]]);
+  await checkSigner(signer, keys);
+  return { signer, keys };
 }
 
 export async function exportSigningKeys(keys) {
