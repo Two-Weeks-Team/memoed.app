@@ -9,6 +9,29 @@
     "consent": ["granted", "revoked"],
     "aggregation": ["window", "cohort", "duplicate"]
   },
+  "hostScope": {
+    "note": "Host denominator for connecting real producers and the local adapter. Events carry no host field. Every host result is NOT_RUN until its own host test.",
+    "hackathon": [
+      {"host": "ios", "appPath": "apps/ios", "adapterResult": "NOT_RUN"},
+      {"host": "android", "appPath": "apps/android", "adapterResult": "NOT_RUN"},
+      {"host": "chrome_browser", "appPath": "apps/web", "adapterResult": "NOT_RUN"},
+      {"host": "chrome_extension", "appPath": "apps/chrome", "adapterResult": "NOT_RUN"}
+    ],
+    "gtmTransferred": [
+      {
+        "host": "macos",
+        "appPath": "apps/macos",
+        "status": "GTM_TRANSFERRED",
+        "reason": "Coordinator scope change on 2026-11-25: the hackathon targets iOS, Android, the Chrome browser surface and the Chrome extension only; macOS moves to the GTM stage."
+      },
+      {
+        "host": "windows",
+        "appPath": "apps/windows",
+        "status": "GTM_TRANSFERRED",
+        "reason": "Coordinator scope change on 2026-11-25: the hackathon targets iOS, Android, the Chrome browser surface and the Chrome extension only; Windows moves to the GTM stage."
+      }
+    ]
+  },
   "eventCases": [
     {
       "id": "E01-save",
