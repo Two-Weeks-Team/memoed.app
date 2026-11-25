@@ -31,9 +31,13 @@
  *     <evidence-root>/submission-evidence.csv.
  *
  * The runner never edits the repository CSV; copy reviewed rows into
- * evidence/submission-evidence.csv. CHR-CLOUD/EXT-CLOUD are proposed cases that
- * are not yet in the frozen table: their rows go to proposed-cloud.csv until
- * route-acceptance.md adds them. */
+ * evidence/submission-evidence.csv. Every case here, CHR-CLOUD/EXT-CLOUD
+ * included, is in the frozen table.
+ *
+ * Server link: the authority keys a cloud-page run by the Goal id (a UUID), not
+ * by this runner's run_id. The run record carries it as authority_run_id (from
+ * the cloud page trace), bound by the record's SHA-256 in the CSV row; the
+ * checker looks up the server export under that id. */
 import {spawn, execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, readlinkSync} from 'node:fs';
@@ -66,9 +70,8 @@ export const CASES = {
   'EXT-CANCEL': {host: 'chrome_extension', klass: 'CANCEL', script: 'panelStop', brief: 'X-4'},
   'EXT-REVOKE': {host: 'chrome_extension', klass: 'REVOKE', script: 'panelRevoke', brief: '—'},
   'EXT-FAIL-COMPANION': {host: 'chrome_extension', klass: 'FAIL_COMPANION', script: 'closeCompanion', brief: 'X-2 (closed)'},
-  // Proposed (D-13): not in the frozen table yet; written to proposed-cloud.csv.
-  'CHR-CLOUD': {host: 'chrome_browser', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, proposed: true, brief: 'D-13'},
-  'EXT-CLOUD': {host: 'chrome_extension', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, proposed: true, brief: 'D-13'},
+  'CHR-CLOUD': {host: 'chrome_browser', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, brief: 'D-13'},
+  'EXT-CLOUD': {host: 'chrome_extension', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, brief: 'D-13'},
 };
 /** AI inference destinations. Everything else is operational or unrelated. */
 export const AI_HOSTS = ['firebasevertexai.googleapis.com', 'generativelanguage.googleapis.com', 'aiplatform.googleapis.com'];
@@ -150,13 +153,10 @@ async function freshNonce({nonces, root, packet}) {
   const raw = JSON.parse(await readFile(nonces, 'utf8'));
   if (!Array.isArray(raw)) throw new Error('NONCES_NOT_ARRAY');
   const used = new Set();
-  for (const file of ['submission-evidence.csv', 'proposed-cloud.csv']) {
-    const path = join(root, file);
-    if (!existsSync(path)) continue;
-    // Quoted cells may hold commas or line breaks: take every 64-hex value in the file. A nonce digest
-    // matching any of them counts as used, so a reason text can never hide a used nonce.
-    for (const match of (await readFile(path, 'utf8')).matchAll(/\b[0-9a-f]{64}\b/g)) used.add(match[0]);
-  }
+  const path = join(root, 'submission-evidence.csv');
+  // Quoted cells may hold commas or line breaks: take every 64-hex value in the file. A nonce digest
+  // matching any of them counts as used, so a reason text can never hide a used nonce.
+  if (existsSync(path)) for (const match of (await readFile(path, 'utf8')).matchAll(/\b[0-9a-f]{64}\b/g)) used.add(match[0]);
   for (const nonce of raw) {
     const digest = sha256(String(nonce));
     if (used.has(digest)) continue;
@@ -188,7 +188,7 @@ async function launchChrome({profile, netlog, lang}) {
 async function main() {
   const o = options(process.argv.slice(2));
   if (o.list) {
-    for (const [id, c] of Object.entries(CASES)) console.log([id, c.host, c.klass, c.script, c.brief, c.proposed ? 'proposed' : 'frozen'].join('\t'));
+    for (const [id, c] of Object.entries(CASES)) console.log([id, c.host, c.klass, c.script, c.brief].join('\t'));
     return;
   }
   const spec = CASES[o.case];
@@ -332,7 +332,12 @@ async function main() {
       step('cloud_send_clicked');
       operator('Complete Google sign-in in the popup if Chrome shows one. The run continues by itself.');
     };
-    const cloudTrace = async popup => { try { return JSON.parse(await popup.evaluate(() => document.body.dataset.cloudTrace ?? 'null')); } catch { return null; } };
+    const cloudTrace = async popup => {
+      // The page writes its trace when runCloudGoal returns. A withdrawal or Stop settles the answer first,
+      // so wait for the trace: its runId links the run to the server export and its counts are final then.
+      await popup.waitForFunction(() => document.body.dataset.cloudTrace !== undefined, null, {timeout: 30_000}).catch(() => {});
+      try { return JSON.parse(await popup.evaluate(() => document.body.dataset.cloudTrace ?? 'null')); } catch { return null; }
+    };
 
     switch (spec.script) {
       case 'localAnswer': {
@@ -489,9 +494,14 @@ async function main() {
     : outcomeEnum === 'cancelled' ? (spec.klass === 'REVOKE' ? 'revoked' : 'cancelled')
     : outcomeEnum === 'failed' ? 'failed' : 'held';
   const cloud = ui.cloud ?? null;
-  const preconditionMismatch = ui.precondition || ui.error;
+  // A dismissed or cancelled sign-in popup is the operator's environment, not the route: the run did not
+  // happen. Other sign-in errors (unauthorized domain, configuration) stay product results.
+  const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
+  const preconditionMismatch = ui.precondition || ui.error || (dismissed ? `sign-in dismissed: ${ui.signInError}` : null);
   const status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
+    // The id the server authority recorded for this run (cloud page Goal id); null when no cloud run started.
+    authority_run_id: typeof cloud?.runId === 'string' ? cloud.runId : null,
     prompt_sha256: packet?.prompt_sha256 ?? sha256(fixture.question), nonce_sha256: nonceSha, nonce_note: 'raw nonce kept in the private nonce file',
     started_at: iso(started), ended_at: iso(ended), chrome: ui.chromeVersion ?? null, profile_sha256: sha256(profile),
     extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
@@ -510,7 +520,7 @@ async function main() {
   await writeFile(join(root, networkRef), networkText, {mode: 0o600});
   const sentAt = cloud?.sentAtMs ? iso(cloud.sentAtMs) : '';
   const row = {
-    case_id: o.case, host: spec.host, run_id: runId, status, reason: preconditionMismatch ? String(ui.precondition ?? ui.error) : '',
+    case_id: o.case, host: spec.host, run_id: runId, status, reason: preconditionMismatch ? String(preconditionMismatch) : '',
     source: o.rehearsal ? 'synthetic' : 'submission', app_commit: packet?.app_commit ?? '', app_sha256: appSha,
     firebase_project: packet?.firebase_project ?? 'memoed-app-20261125', sdk: hostPacket?.sdk ?? 'firebase-js-13.3.0',
     toolchain: hostPacket?.toolchain ?? '', host_version: (ui.chromeVersion ?? '') + ' macOS ' + execFileSync('sw_vers', ['-productVersion'], {encoding: 'utf8'}).trim(),
@@ -531,7 +541,7 @@ async function main() {
     ai_payload_bytes: network.ai_payload_bytes, inference_connections: network.inference_connections,
     network_ref: networkRef, network_sha256: sha256(networkText), evidence_ref: recordRef, evidence_sha256: sha256(recordText),
   };
-  const csv = join(root, spec.proposed ? 'proposed-cloud.csv' : 'submission-evidence.csv');
+  const csv = join(root, 'submission-evidence.csv');
   if (!existsSync(csv)) await writeFile(csv, COLUMNS.join(',') + '\n', {mode: 0o600});
   await appendFile(csv, COLUMNS.map(column => csvCell(row[column])).join(',') + '\n');
   console.log(JSON.stringify({run_id: runId, case: o.case, status, outcome: ui.outcome ?? null, network: network.status,

@@ -7,9 +7,10 @@ const FROZEN = 'case_id,host,run_id,status,reason,source,app_commit,app_sha256,f
 
 test('runner rows use the frozen CSV header and the frozen Chrome case IDs', () => {
   assert.equal(COLUMNS.join(','), FROZEN);
-  const frozen = Object.entries(CASES).filter(([, c]) => !c.proposed).map(([id]) => id).sort();
-  assert.deepEqual(frozen, ['CHR-CANCEL','CHR-DENY','CHR-FAIL-DEADLINE','CHR-LOCAL','CHR-ONLY','CHR-REVOKE',
-    'EXT-CANCEL','EXT-DENY','EXT-FAIL-COMPANION','EXT-LOCAL','EXT-REVOKE']);
+  // Every runner case is frozen (CHR-CLOUD/EXT-CLOUD joined the table with D-13); none is held apart.
+  assert.deepEqual(Object.keys(CASES).sort(), ['CHR-CANCEL','CHR-CLOUD','CHR-DENY','CHR-FAIL-DEADLINE','CHR-LOCAL','CHR-ONLY','CHR-REVOKE',
+    'EXT-CANCEL','EXT-CLOUD','EXT-DENY','EXT-FAIL-COMPANION','EXT-LOCAL','EXT-REVOKE']);
+  assert.ok(Object.values(CASES).every(c => !('proposed' in c)));
 });
 
 const constants = {logEventTypes: {URL_REQUEST_START_JOB: 1, UPLOAD_DATA_STREAM_INIT: 2, SSL_CONNECT: 3, SOCKET_POOL_CONNECT_JOB_CREATED: 4},
