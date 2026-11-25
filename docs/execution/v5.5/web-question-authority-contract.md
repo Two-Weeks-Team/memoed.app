@@ -18,7 +18,7 @@
 | 확인 경로 | `POST /v0/android-question-verification` | `POST /v0/web-question-verification` |
 | 제어 경로 | `POST /v0/authority` | `POST /v0/authority`(같다) |
 | 기기 키 | Android Keystore P-256, Key Attestation | WebCrypto P-256, `extractable: false`, IndexedDB에 CryptoKey로 보관 |
-| 등록 증거 | 하드웨어 인증서 체인(Google 루트) | 등록 nonce에 대한 키 소유 서명 + Google 로그인 ID 토큰 + reCAPTCHA v3 App Check(app_id 결속) |
+| 등록 증거 | 하드웨어 인증서 체인(Google 루트) | 등록 nonce에 대한 키 소유 서명 + Google 로그인 ID 토큰 + reCAPTCHA Enterprise App Check(app_id 결속) |
 | App Check 결속 | `verifyAndroidAppCheck(token,{ownerId, firebaseAppId})` | `verifyWebAppCheck(token,{ownerId, firebaseAppId})`: 토큰 `app_id`가 등록한 Web 앱 ID와 같아야 한다 |
 | 등록 기록 | `androidDeviceSessions/{sessionId}` | `webDeviceSessions/{sessionId}` |
 | grant·effect | `androidQuestionScopes`, `androidQuestionEffects` | `webQuestionScopes`, `webQuestionEffects` |

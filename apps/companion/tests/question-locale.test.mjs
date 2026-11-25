@@ -36,3 +36,13 @@ test('localizeTree replaces only the text of data-i18n elements and leaves unkno
   assert.equal(nodes[0].textContent, uiText.cloudHeading.ko);
   assert.equal(nodes[1].textContent, 'keep');
 });
+
+test('every data-i18n key in the side panel and cloud page has a UI string (no silent English fallback)', async () => {
+  const {readFile} = await import('node:fs/promises');
+  for (const page of ['../../chrome/src/sidepanel.html', '../cloud.html']) {
+    const html = await readFile(new URL(page, import.meta.url), 'utf8');
+    const keys = [...html.matchAll(/data-i18n="([^"]+)"/gu)].map(match => match[1]);
+    assert.ok(keys.length > 5, page);
+    for (const key of keys) assert.ok(Object.hasOwn(uiText, key), page + ' ' + key);
+  }
+});

@@ -165,7 +165,8 @@ byId<HTMLFormElement>('question-form').onsubmit = async event => {
     // offers only the consented cloud route, with the reason shown.
     const korean = goal.locale === 'ko';
     run.hidden = !MEMOED_COMPANION_URL || korean;
-    localNote.hidden = !korean;
+    // The note points to the cloud option, so it shows only when that option exists.
+    localNote.hidden = !(korean && MEMOED_COMPANION_CLOUD_URL);
     cloud.hidden = !MEMOED_COMPANION_CLOUD_URL;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-input').hidden = false;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-excerpt').textContent = response.excerpt;
@@ -178,7 +179,7 @@ function settle(route: 'local' | 'cloud', result: GoalResult) {
   answer.dataset.outcome = result.status === 'answered' ? 'answered' : result.status + ':' + result.reason;
 }
 run.onclick = () => {
-  if (!goal || attempted || active) return;
+  if (!goal || goal.locale !== 'en' || attempted || active) return;
   attempted = true;
   run.hidden = true;
   cloudConsent.hidden = true;

@@ -5,7 +5,9 @@
  * run. The UI language only picks the strings below. */
 export type Language = 'en' | 'ko';
 
-// Hangul Jamo, Compatibility Jamo, Jamo Extended-A/B and Syllables.
+// Rule: any Hangul character (Jamo, Compatibility Jamo, Jamo Extended-A/B, Syllables) makes a Korean
+// question; everything else is English, the only on-device input language Chrome's Prompt API offers here.
+// One Korean word in an English question therefore routes it to the consented cloud, by design.
 const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
 
 export function questionLocale(question: string): Language {
@@ -21,6 +23,7 @@ const t = (en: string, ko: string): Text => ({ en, ko });
 
 export const uiText = {
   // Side panel: library.
+  panelTitle: t('Memoed · Saved reading', 'Memoed · 저장한 읽기 자료'),
   libraryHeading: t('Saved reading', '저장한 읽기 자료'),
   readingDistinction: t('Reading references are kept separately from confirmed visits.', '읽기 참고 자료는 확인된 방문 기록과 따로 보관됩니다.'),
   saveSelection: t('Save selection', '선택 영역 저장'),

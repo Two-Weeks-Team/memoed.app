@@ -31,7 +31,7 @@ For a trusted HTTPS Companion build, set `MEMOED_COMPANION_URL` to its full HTTP
 
 A build can also offer **Ask Gemini in the cloud instead…** next to the on-device route. Set `MEMOED_COMPANION_CLOUD_URL` to the separate cloud page (`/cloud/`) during the extension build, and `MEMOED_CLOUD_OPTIONS` during the Companion build. The cloud page sends the question and reading to Gemini through Firebase AI Logic only after two steps. First, the side panel shows what will be sent and asks for consent; **Not now** sends nothing. Second, the cloud page needs its own consent tick and a click on **Sign in and send to Gemini**. **Withdraw consent** stops before the next server step or model call. The on-device page keeps `connect-src 'none'` and contains no cloud code.
 
-Each cloud step is granted by the Memoed authority under the [web question authority contract](../../docs/execution/v5.5/web-question-authority-contract.md). A non-extractable WebCrypto key signs requests and outcomes. App Check uses reCAPTCHA v3. Measurement events stay with the extension.
+Each cloud step is granted by the Memoed authority under the [web question authority contract](../../docs/execution/v5.5/web-question-authority-contract.md). A non-extractable WebCrypto key signs requests and outcomes. App Check uses reCAPTCHA Enterprise. Measurement events stay with the extension.
 
 ### M4-01 tools
 

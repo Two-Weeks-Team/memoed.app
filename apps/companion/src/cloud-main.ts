@@ -100,6 +100,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN, channel: CLOUD_GOAL_CHANNEL,
     onReady(goal) {
       question.textContent = goal.question;
+      question.lang = goal.locale;
       reference.textContent = goal.excerpt;
       goalSection.hidden = false;
       output.textContent = say('reviewDecide');
