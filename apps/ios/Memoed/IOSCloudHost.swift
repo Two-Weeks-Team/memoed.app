@@ -1,4 +1,5 @@
 import Foundation
+import Security
 #if DEBUG
 import FirebaseCore
 import MemoedFirebase
@@ -11,6 +12,7 @@ extension IOSCloudQuestions {
     /// The product question route. `MemoryModel` uses it by default.
     @MainActor static let defaultRoute: AppServices.QuestionRouteProvider? = {
         #if DEBUG
+        IOSReturnCleanup.runIfRequested()
         guard LocalFirebaseBootstrap.result == .configured else {
             RouteStatus.write(firebase: String(describing: LocalFirebaseBootstrap.result))
             return nil
@@ -30,6 +32,11 @@ extension IOSCloudQuestions {
             await RouteEvidence.shared.event(runID: runID, name, detail)
         }
         guard !identity.restoring else { return nil }
+        // Without Cloud AI consent the route touches nothing Firebase (no token, no sign-in).
+        guard IOSCloudQuestions.consentGranted else {
+            await events("consent_denied", [:])
+            return nil
+        }
         guard let app = FirebaseApp.app() else {
             await events("route_unavailable", ["reason": "firebase_unconfigured"])
             return nil
@@ -168,11 +175,20 @@ actor RouteEvidence {
 
 /// `Application Support/memoed-route-status.json`: the G1 gate of the iPhone run
 /// (Firebase, App Check, ID token, registration, consent). Never token values.
+///
+/// The App Check exchange and anonymous sign-in probe is an operator gate, not a product
+/// path: it runs only when the harness G1 launch sets `MEMOED_ROUTE_PROBE=1`. Any other
+/// launch (including every case run) writes the local status and makes no Firebase request.
 enum RouteStatus {
     static let fileName = "memoed-route-status.json"
+    static let probeEnvironmentKey = "MEMOED_ROUTE_PROBE"
 
-    static func write(firebase: String) {
-        let environment = ProcessInfo.processInfo.environment
+    static func probeRequested(_ environment: [String: String]) -> Bool {
+        environment[probeEnvironmentKey] == "1"
+    }
+
+    static func write(firebase: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                      probe: (@Sendable ([String: Any], IOSRegistration?) -> Void)? = nil) {
         var status: [String: Any] = [
             "schema": "memoed-ios-route-status/v1", "launchedAtMs": Int64(Date().timeIntervalSince1970 * 1_000),
             "firebase": firebase, "appCheckProvider": "debug",
@@ -184,8 +200,10 @@ enum RouteStatus {
         status["registration"] = registration == nil ? "missing_or_invalid" : "present"
         status["keyStorage"] = registration?.keyStorage ?? NSNull()
         status["attestationStage"] = registration?.attestationStage ?? NSNull()
+        status["probeRequested"] = probeRequested(environment)
         save(status)
-        guard firebase == "configured" else { return }
+        guard firebase == "configured", probeRequested(environment) else { return }
+        if let probe { return probe(status, registration) }
         Task.detached {
             var probe = status
             guard let app = FirebaseApp.app() else { return }
@@ -208,6 +226,40 @@ enum RouteStatus {
                                                      appropriateFor: nil, create: true).appendingPathComponent(fileName),
               let data = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys, .prettyPrinted]) else { return }
         try? data.write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Return cleanup (DEBUG)
+
+/// Rental return (M5): deleting the app does not delete its Keychain items, so the harness
+/// launches once with `MEMOED_IOS_RETURN_CLEANUP=1` before uninstalling. It deletes the
+/// question key blobs (`SecItemDelete`), the Firebase anonymous user kept in the Keychain
+/// (local sign-out, no request) and the registration file, then writes
+/// `memoed-ios-return-cleanup.json`.
+enum IOSReturnCleanup {
+    static let environmentKey = "MEMOED_IOS_RETURN_CLEANUP"
+    static let resultFileName = "memoed-ios-return-cleanup.json"
+
+    @MainActor static func runIfRequested(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard environment[environmentKey] == "1" else { return }
+        var result: [String: Any] = ["schema": "memoed-ios-return-cleanup/v1",
+                                     "startedAtMs": Int64(Date().timeIntervalSince1970 * 1_000)]
+        result["keychainQuestionKeys"] = IOSDeviceKeychain.deleteAll() == errSecSuccess ? "deleted" : "failed"
+        if LocalFirebaseBootstrap.result == .configured, let app = FirebaseApp.app() {
+            result["firebaseAnonymousUser"] = (try? MemoedFirebaseSession.signOut(app: app)) != nil ? "signed_out" : "failed"
+        } else {
+            result["firebaseAnonymousUser"] = "firebase_unconfigured"
+        }
+        if let url = try? IOSRegistration.defaultURL() {
+            try? FileManager.default.removeItem(at: url)
+            result["registration"] = FileManager.default.fileExists(atPath: url.path) ? "present" : "deleted"
+        }
+        result["finishedAtMs"] = Int64(Date().timeIntervalSince1970 * 1_000)
+        if let url = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true).appendingPathComponent(resultFileName),
+           let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted]) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }
 

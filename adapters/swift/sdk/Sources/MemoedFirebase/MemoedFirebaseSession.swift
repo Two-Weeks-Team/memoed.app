@@ -44,6 +44,11 @@ public enum MemoedFirebaseSession {
         return (user.uid, try await user.getIDToken())
     }
 
+    /// Local sign-out: removes the anonymous user Firebase Auth keeps in the Keychain (return cleanup).
+    public static func signOut(app: FirebaseApp) throws {
+        try Auth.auth(app: app).signOut()
+    }
+
     /// The Apple SDK port for the cloud question route. AI Logic requests carry
     /// limited-use App Check tokens.
     public static func aiPort(app: FirebaseApp,

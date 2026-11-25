@@ -38,10 +38,11 @@
 
 ### 3.1 기기 키
 
-- `SecureEnclave.P256.Signing.PrivateKey`. 키 blob은 Keychain(`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, 기기 이전 불가)에 둔다.
+- `SecureEnclave.P256.Signing.PrivateKey`. 키는 `accessControl`(`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, `.privateKeyUsage`)로 만들고, 키 blob은 Keychain(`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, 기기 이전 불가)에 둔다. 실기기에서 Secure Enclave를 쓸 수 없으면 route를 열지 않는다(오류).
 - 공개 키는 SPKI DER을 base64url(패딩 없음)로 보낸다. 서버는 기존 `publicKey()`로 canonical SPKI인지 확인한다. **[대칭]**
 - 서명은 ECDSA P-256 SHA-256, **raw r‖s 64바이트**다. CryptoKit `rawRepresentation` 그대로이고 WebCrypto `verify`와 맞다. **[대칭]**
-- 시뮬레이터에는 Secure Enclave가 없다. 리허설은 소프트웨어 키를 쓰고, 등록 기록 `keyStorage=software_simulator`로 표시한다. 이 키의 회차는 합성이다.
+- 시뮬레이터에는 Secure Enclave가 없다. 소프트웨어 키는 시뮬레이터 빌드(`targetEnvironment(simulator)`)에만 있고, 등록 기록 `keyStorage=software_simulator`로 표시한다. 이 키의 회차는 합성이다. 실기기 하네스 G1은 `keyStorage=secure_enclave`를 요구한다.
+- 반납 정리: 앱 삭제만으로는 Keychain 항목이 남는다. DEBUG 실행 환경 `MEMOED_IOS_RETURN_CLEANUP=1`이 질문 키 blob(`SecItemDelete`), Firebase 익명 사용자(로컬 로그아웃), 등록 파일을 지운다.
 
 ### 3.2 등록 명령 **[차이]**
 
@@ -123,6 +124,7 @@ JSON.stringify(["memoed-pair-proof@1", ownerId, workspaceId, "ios_requester", se
 - 텍스트 질문의 빈 `sourceVersions` **[차이]**: Android는 텍스트 질문에 원본 1개 이상을 요구한다. iOS 텍스트 grant는 `sourceVersions=[]`를 받아야 한다. `textInputSha256`이 `register_scope`에 들어가는 조건(`actor.role === 'android_requester'`)에 `ios_requester`를 더한다.
 - PTT 질의 등록 **[차이]**: Swift runtime에는 `registerPttQuery` 포트가 없다. iOS host는 plan 단계 binding에 `queryDigest`가 처음 나올 때 `register_ptt_query`(`runId, leaseGeneration, serverSequence, priorQueryDigest:null, queryDigest`)를 먼저 보낸 뒤 새 snapshot으로 binding을 만든다. 서버 규칙(`stale_query`)은 그대로다.
 - 철회: 기기 동의(설정 앱 `Cloud AI questions`)가 꺼지면 host는 다음 서버 명령 전에 `revoke` `{operation, workspaceId, scopeId, runId, idempotencyKey}`를 보내고 그 run을 중단한다. 철회 뒤 claim·permit은 없어야 한다. **[서버 결정]** `revoke`의 `ios_requester` 필드 집합(Android 규칙과 맞춤).
+- 앱 안 철회(D-18): cloud 질문이 진행 중일 때만 질문 화면에 **Withdraw cloud consent**(클라우드 동의 철회) 버튼이 보인다. 누르면 앱이 포그라운드에 있는 동안 (1) 설정 값을 끄고, (2) `revoke`를 바로 보내고(scope가 아직 없으면 `register_scope` 직후에 보낸다), (3) 질문 작업을 취소해 진행 중인 SDK 호출을 멈추고, (4) run을 `consent_withdrawn`으로 끝낸다. 그 뒤 도착한 응답은 표시하지 않는다. `revoke`는 run마다 한 번만 나가고, 질문 취소와 별개의 작업에서 보내므로 취소로 끊기지 않는다. 장부에는 누른 시각이 `consent_withdrawn` 이벤트로 남는다.
 - Core가 보는 권위 값: `lease.generation`·`lease.expiresAtMs`는 `acquire_lease` 응답, `deadlineMs`는 grant 값이다(Android `cloudAuthority`와 같음). **[차이]** spec `ownerId`는 로컬 store owner(`device-local`)로 둔다. Swift Store가 journal을 이 owner에 묶기 때문이다. host는 서버 snapshot의 `ownerId`가 등록 uid와 같은지 확인한 뒤 Core에 로컬 owner로 넘긴다. 서버로 가는 명령·proof·영수증은 모두 uid를 쓴다.
 
 ## 6. 기기 서명 영수증 **[대칭]**
@@ -146,6 +148,10 @@ JSON.stringify(["memoed-pair-proof@1", ownerId, workspaceId, "ios_requester", se
   ```json
   {"evidence":"device_signed_receipt","providerUsageObservedByServer":false,"deviceKeyAttestation":"debug"}
   ```
+
+## 6.1 G1 운영자 프로브 (DEBUG)
+
+`memoed-route-status.json`을 위한 App Check 교환·익명 로그인 프로브는 제품 경로가 아니라 실기기 하네스 G1의 운영자 게이트다. 실행 환경 `MEMOED_ROUTE_PROBE=1`이 있을 때만 돈다. case 실행에는 이 변수를 넣지 않으므로, 동의가 꺼진 상태의 앱 실행은 Firebase 요청을 보내지 않는다. G1 트래픽은 case의 네트워크 관측 창 밖에 둔다. App Check 자동 갱신도 꺼 둔다(`FirebaseAppCheckTokenAutoRefreshEnabled=false`).
 
 ## 7. 오류 코드와 클라이언트 처리
 

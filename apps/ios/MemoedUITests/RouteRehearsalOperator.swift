@@ -2,7 +2,8 @@ import XCTest
 
 /// Simulator rehearsal operator for `tools/device/iphone16` (synthetic runs only).
 /// It does what the human operator does on the iPhone: launch the app with the harness
-/// run environment, type the fixed packet question, ask, and optionally cancel. It is
+/// run environment, type the fixed packet question, ask, and optionally cancel or press the
+/// in-app "Withdraw cloud consent" button (D-18, IOS-REVOKE). It is
 /// skipped unless the harness sets `MEMOED_OPERATOR_ACTION` (passed as
 /// `TEST_RUNNER_MEMOED_OPERATOR_ACTION`), so product UI journeys never run it.
 final class RouteRehearsalOperator: XCTestCase {
@@ -22,7 +23,7 @@ final class RouteRehearsalOperator: XCTestCase {
         switch action {
         case "launch":
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
-        case "ask_text", "ask_text_cancel":
+        case "ask_text", "ask_text_cancel", "ask_text_revoke":
             let field = app.textFields["memory.search.input"]
             XCTAssertTrue(field.waitForExistence(timeout: 20))
             field.tap()
@@ -33,6 +34,11 @@ final class RouteRehearsalOperator: XCTestCase {
             if action == "ask_text_cancel" {
                 let cancel = app.buttons["memory.question.cancel"]
                 if cancel.waitForExistence(timeout: 5) { cancel.tap() }
+            }
+            if action == "ask_text_revoke" {
+                // Shown only while a cloud question runs; without a cloud route it never appears.
+                let withdraw = app.buttons["memory.question.withdrawCloudConsent"]
+                if withdraw.waitForExistence(timeout: 5) { withdraw.tap() }
             }
             let status = app.staticTexts["memory.question.status"]
             XCTAssertTrue(status.waitForExistence(timeout: 60))

@@ -170,8 +170,17 @@ struct SecureEnclaveSigner: IOSDeviceSigner {
     var spki: Data { key.publicKey.derRepresentation }
 
     init(dataRepresentation: Data?) throws {
-        key = try dataRepresentation.map { try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: $0) }
-            ?? SecureEnclave.P256.Signing.PrivateKey()
+        if let dataRepresentation {
+            key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: dataRepresentation)
+        } else {
+            // This device only, usable while unlocked, signing only (contract §3.1).
+            var error: Unmanaged<CFError>?
+            guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                               .privateKeyUsage, &error) else {
+                throw error.map { $0.takeRetainedValue() as any Error } ?? IOSDeviceKeychain.Failure.secureEnclaveUnavailable
+            }
+            key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
+        }
     }
 
     var dataRepresentation: Data { key.dataRepresentation }
@@ -193,10 +202,12 @@ struct SoftwareSigner: IOSDeviceSigner {
 }
 
 enum IOSDeviceKeychain {
-    enum Failure: Error { case keychain(OSStatus) }
+    enum Failure: Error { case keychain(OSStatus), secureEnclaveUnavailable }
     private static let service = "co.2weeks.memoedagent.question-key"
 
     /// Loads or creates the key for `tag`. The Keychain item is this-device-only.
+    /// A device without the Secure Enclave has no route key; only the simulator
+    /// (rehearsal, `keyStorage=software_simulator`) falls back to a software key.
     static func signer(tag: String) throws -> any IOSDeviceSigner {
         let stored = try read(tag)
         if SecureEnclave.isAvailable {
@@ -204,9 +215,21 @@ enum IOSDeviceKeychain {
             if stored == nil { try save(signer.dataRepresentation, tag: tag) }
             return signer
         }
+        #if targetEnvironment(simulator)
         let signer = try SoftwareSigner(rawRepresentation: stored)
         if stored == nil { try save(signer.rawRepresentation, tag: tag) }
         return signer
+        #else
+        throw Failure.secureEnclaveUnavailable
+        #endif
+    }
+
+    /// Return cleanup (M5): deletes every question key blob this app stored.
+    @discardableResult
+    static func deleteAll() -> OSStatus {
+        let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service] as CFDictionary)
+        return status == errSecItemNotFound ? errSecSuccess : status
     }
 
     private static func query(_ tag: String) -> [String: Any] {
@@ -459,9 +482,9 @@ actor IOSQuestionRun: MemoedPorts {
     private let consent: @Sendable () -> Bool
     private let clock: @Sendable () -> Int64
     private let events: @Sendable (_ name: String, _ detail: [String: String]) async -> Void
+    private let revocation: IOSScopeRevocation
     private var admitted: Admission?
     private var registeredQuery: String?
-    private var revoked = false
 
     private var policies: [String: IOSRegistration.Policy] {
         question.kind == .text ? registration.textPolicies : registration.policies
@@ -469,7 +492,7 @@ actor IOSQuestionRun: MemoedPorts {
 
     private init(question: Question, client: IOSAuthorityClient, registration: IOSRegistration, leaseGeneration: Int64,
                  leaseExpiresAtMs: Int64, epoch: Int64, consent: @escaping @Sendable () -> Bool,
-                 clock: @escaping @Sendable () -> Int64,
+                 revocation: IOSScopeRevocation, clock: @escaping @Sendable () -> Int64,
                  events: @escaping @Sendable (String, [String: String]) async -> Void) {
         self.question = question
         self.client = client
@@ -478,20 +501,27 @@ actor IOSQuestionRun: MemoedPorts {
         self.leaseExpiresAtMs = leaseExpiresAtMs
         self.epoch = epoch
         self.consent = consent
+        self.revocation = revocation
         self.clock = clock
         self.events = events
     }
 
     /// Grant, scope, lease and first snapshot (contract §5 steps 1–4).
     static func open(question: Question, client: IOSAuthorityClient, registration: IOSRegistration,
-                     consent: @escaping @Sendable () -> Bool,
+                     consent: @escaping @Sendable () -> Bool, revocation: IOSScopeRevocation? = nil,
                      clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
                      events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in }) async throws -> IOSQuestionRun {
         let tasks = question.kind == .text ? IOSRegistration.textTasks : IOSRegistration.voiceTasks
         let bound = question.kind == .text ? registration.textPolicies : registration.policies
         let policyIDs = tasks.sorted().compactMap { bound[$0]?.id }
+        let revocation = revocation ?? IOSScopeRevocation(client: client, runID: question.runID, events: events)
+        // A withdrawal before the server scope exists stops the run; once `register_scope`
+        // succeeded it also revokes that scope (contract §5, D-18).
         let requireConsent: @Sendable () async throws -> Void = {
-            guard consent() else { throw IOSAuthorityError.client("consent_withdrawn") }
+            guard consent(), !revocation.requested else {
+                await revocation.revoke()
+                throw IOSAuthorityError.client("consent_withdrawn")
+            }
         }
         let workspace = registration.workspaceId
         var opening: [String: Any] = ["operation": "question_scope_ready", "workspaceId": workspace,
@@ -518,6 +548,8 @@ actor IOSQuestionRun: MemoedPorts {
         await events("grant", ["runId": question.runID])
 
         let registered = try await client.post(IOSAuthorityHTTP.controlPath, register, requireCurrent: requireConsent)
+        await revocation.scopeRegistered()
+        try await requireConsent()
         try requireScope(registered, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: 0, clock: clock)
         let granted = try await client.post(IOSAuthorityHTTP.controlPath, [
             "operation": "acquire_lease", "workspaceId": workspace, "scopeId": question.runID, "runId": question.runID,
@@ -538,7 +570,8 @@ actor IOSQuestionRun: MemoedPorts {
               ((current["serverSequence"] as? NSNumber)?.int64Value ?? -1) >= ((registered["serverSequence"] as? NSNumber)?.int64Value ?? 0),
               client.beforeExpiry(expires) else { throw IOSAuthorityError.client("question_scope_denied") }
         return IOSQuestionRun(question: question, client: client, registration: registration, leaseGeneration: generation,
-                              leaseExpiresAtMs: expires, epoch: epoch, consent: consent, clock: clock, events: events)
+                              leaseExpiresAtMs: expires, epoch: epoch, consent: consent, revocation: revocation,
+                              clock: clock, events: events)
     }
 
     static func requireScope(_ scope: [String: Any], ownerID: String, scopeDigest: String, lease: Int64,
@@ -572,19 +605,13 @@ actor IOSQuestionRun: MemoedPorts {
         guard await consentCurrent() else { throw IOSAuthorityError.client("consent_withdrawn") }
     }
 
-    /// Sends the server `revoke` once when consent has been withdrawn.
+    /// Sends the server `revoke` once when consent has been withdrawn (Settings or the in-app button).
     private func consentCurrent() async -> Bool {
-        if revoked { return false }
-        guard !consent() else { return true }
-        revoked = true
-        await events("revoke_requested", ["runId": question.runID])
-        do {
-            _ = try await client.post(IOSAuthorityHTTP.controlPath, command("revoke", idempotencyFor: "revoke:" + question.runID))
-            await events("revoked", ["runId": question.runID])
-        } catch {
-            await events("revoke_failed", ["runId": question.runID, "error": Self.code(error)])
+        guard !revocation.requested, consent() else {
+            await revocation.revoke()
+            return false
         }
-        return false
+        return true
     }
 
     private func submit(_ command: [String: Any]) async throws -> [String: Any] {
@@ -871,6 +898,95 @@ actor IOSQuestionRun: MemoedPorts {
     }
 }
 
+// MARK: - Withdrawal
+
+/// Revokes one run's server scope at most once (contract §5). The open phase, the run's
+/// consent checks and the in-app withdrawal (D-18) share it. The request runs in its own
+/// task, so cancelling the question (which stops the SDK call) never cancels the revoke.
+final class IOSScopeRevocation: Sendable {
+    private struct State: Sendable {
+        var scopeRegistered = false
+        var requested = false
+        var request: Task<Void, Never>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let send: @Sendable () async -> Void
+
+    init(client: IOSAuthorityClient, runID: String, events: @escaping @Sendable (String, [String: String]) async -> Void) {
+        let workspace = client.workspaceID
+        send = {
+            await events("revoke_requested", ["runId": runID])
+            do {
+                _ = try await client.post(IOSAuthorityHTTP.controlPath, [
+                    "operation": "revoke", "workspaceId": workspace, "runId": runID, "scopeId": runID,
+                    "idempotencyKey": WireJSON.sha256(Data(("revoke:" + runID).utf8)),
+                ])
+                await events("revoked", ["runId": runID])
+            } catch {
+                await events("revoke_failed", ["runId": runID, "error": IOSQuestionRun.code(error)])
+            }
+        }
+    }
+
+    /// Consent was withdrawn for this run.
+    var requested: Bool { state.withLock { $0.requested } }
+
+    /// The server scope exists from now on; a withdrawal requested earlier is sent now.
+    func scopeRegistered() async {
+        let request = state.withLock { state -> Task<Void, Never>? in
+            state.scopeRegistered = true
+            return state.requested ? start(&state) : nil
+        }
+        await request?.value
+    }
+
+    /// Marks the run withdrawn and, once the scope exists, sends `revoke` (once) and waits for it.
+    func revoke() async {
+        let request = state.withLock { state -> Task<Void, Never>? in
+            state.requested = true
+            return state.scopeRegistered ? start(&state) : nil
+        }
+        await request?.value
+    }
+
+    /// Waits for a revoke request already started.
+    func settle() async {
+        await state.withLock { $0.request }?.value
+    }
+
+    private func start(_ state: inout State) -> Task<Void, Never> {
+        if let request = state.request { return request }
+        let send = send
+        let request = Task { await send() }
+        state.request = request
+        return request
+    }
+}
+
+/// Cloud question runs that the in-app "Withdraw cloud consent" button can reach, by Core run ID.
+enum IOSQuestionWithdrawals {
+    private static let runs = OSAllocatedUnfairLock(initialState: [String: IOSScopeRevocation]())
+
+    static func register(runID: String, _ revocation: IOSScopeRevocation) {
+        runs.withLock { $0[runID] = revocation }
+    }
+
+    /// Withdraws the run: revokes its server scope (once it exists) and waits for the request.
+    /// Returns false when the run has no cloud route.
+    @discardableResult
+    static func withdraw(runID: String) async -> Bool {
+        guard let revocation = runs.withLock({ $0[runID] }) else { return false }
+        await revocation.revoke()
+        return true
+    }
+
+    /// The question finished: waits for any revoke in flight and forgets the run.
+    static func finish(runID: String) async {
+        await runs.withLock { $0.removeValue(forKey: runID) }?.settle()
+    }
+}
+
 // MARK: - Route
 
 enum IOSCloudQuestions {
@@ -879,6 +995,9 @@ enum IOSCloudQuestions {
 
     /// Cloud AI consent from the system Settings bundle (default off).
     static var consentGranted: Bool { UserDefaults.standard.bool(forKey: consentKey) }
+
+    /// The in-app withdrawal (D-18) turns the Settings value off, like the Settings switch.
+    static func withdrawConsent() { UserDefaults.standard.set(false, forKey: consentKey) }
 
     static func configuration() throws -> Data {
         try WireJSON.encode([
@@ -924,8 +1043,10 @@ enum IOSCloudQuestions {
         let question = IOSQuestionRun.Question(runID: runID, scopeDigest: scopeDigest, kind: identity.kind,
                                                inputSHA256: inputDigest, pttAudio: identity.media,
                                                deadlineMs: clock() + 45_000, coreOwnerID: identity.ownerID)
+        let revocation = IOSScopeRevocation(client: client, runID: runID, events: events)
+        IOSQuestionWithdrawals.register(runID: runID, revocation)
         let run = try await IOSQuestionRun.open(question: question, client: client, registration: registration,
-                                                consent: consent, clock: clock, events: events)
+                                                consent: consent, revocation: revocation, clock: clock, events: events)
         return AppServices.QuestionCloudRoute(
             scope: try await run.scope(), configuration: try configuration(), host: run, sdk: sdk,
             authority: await run.cloudAuthority,

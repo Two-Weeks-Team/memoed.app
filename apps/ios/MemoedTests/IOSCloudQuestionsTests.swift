@@ -59,7 +59,81 @@ struct IOSCloudQuestionsTests {
         #expect(result.ledger.logicalCalls == 0 && result.ledger.observedCloud == 0)
         #expect(await harness.server.operations.isEmpty)
         #expect(await harness.model.payloads.isEmpty)
+        // No Firebase ID token or App Check token was requested.
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
         try await app.close()
+    }
+
+    /// C2: only the harness G1 launch (`MEMOED_ROUTE_PROBE=1`) exchanges App Check and signs in.
+    /// Every other launch, consent on or off, makes no Firebase request.
+    @Test func launchWithoutTheOperatorProbeMakesNoFirebaseRequest() {
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let probe: @Sendable ([String: Any], IOSRegistration?) -> Void = { _, _ in probes.withLock { $0 += 1 } }
+        RouteStatus.write(firebase: "configured", environment: [:], probe: probe)
+        RouteStatus.write(firebase: "configured", environment: ["MEMOED_ROUTE_PROBE": "0"], probe: probe)
+        RouteStatus.write(firebase: "configured", environment: ["MEMOED_ROUTE_RUN": "ios-cloud-1"], probe: probe)
+        #expect(probes.withLock { $0 } == 0)
+        RouteStatus.write(firebase: "missing", environment: ["MEMOED_ROUTE_PROBE": "1"], probe: probe)
+        #expect(probes.withLock { $0 } == 0)
+        RouteStatus.write(firebase: "configured", environment: ["MEMOED_ROUTE_PROBE": "1"], probe: probe)
+        #expect(probes.withLock { $0 } == 1)
+    }
+
+    /// D-18: the in-app withdrawal turns the run into a withdrawn run: one server revoke, no
+    /// claim or SDK call after it, and the answer is never returned.
+    @Test func inAppWithdrawalRevokesOnceStopsTheSDKAndHidesTheAnswer() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        #expect(!app.withdrawCloudQuestion())
+        let question = OSAllocatedUnfairLock<Task<AppServices.QuestionRun, any Error>?>(initialState: nil)
+        let withdrew = OSAllocatedUnfairLock(initialState: false)
+        await harness.model.setWithdrawConsentAfterFirstMeasure {
+            // What MemoryModel.withdrawCloudConsent does: consent off, withdraw, stop the SDK call.
+            harness.consent.withLock { $0 = false }
+            withdrew.withLock { $0 = app.withdrawCloudQuestion() }
+            question.withLock { $0?.cancel() }
+        }
+        let task = Task { try await app.startQuestion(.text("Where is the synthetic lighthouse?"), locale: .en) }
+        question.withLock { $0 = task }
+        await #expect(throws: IOSAuthorityError.client("consent_withdrawn")) { try await task.value }
+
+        #expect(withdrew.withLock { $0 })
+        #expect(await harness.server.count("revoke") == 1)
+        #expect(await harness.server.count("claim_dispatch") == 0)
+        #expect(await harness.server.claimsAfterRevoke == 0)
+        #expect(await harness.model.payloads.map(\.kind) == ["measure"])
+        #expect(!app.withdrawCloudQuestion())
+        try await app.close()
+    }
+
+    /// D-18: a withdrawal without cancelling still revokes once and never returns the answer.
+    @Test func inAppWithdrawalWithoutCancelDoesNotReturnTheAnswer() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        await harness.model.setWithdrawConsentAfterFirstMeasure {
+            harness.consent.withLock { $0 = false }
+            _ = app.withdrawCloudQuestion()
+        }
+        await #expect(throws: IOSAuthorityError.client("consent_withdrawn")) {
+            _ = try await app.startQuestion(.text("Where is the synthetic lighthouse?"), locale: .en)
+        }
+        #expect(await harness.server.count("revoke") == 1)
+        #expect(await harness.server.count("claim_dispatch") == 0)
+        #expect(await harness.server.claimsAfterRevoke == 0)
+        #expect(await harness.model.payloads.map(\.kind) == ["measure"])
+        try await app.close()
+    }
+
+    /// D-18: the button exists only for a question that can take the cloud route.
+    @MainActor @Test func withdrawalButtonNeedsConsentAndACloudQuestion() {
+        #expect(!MemoryModel.cloudQuestionPossible(routeConfigured: true, consent: false, mode: .cloudWithConsent))
+        #expect(!MemoryModel.cloudQuestionPossible(routeConfigured: true, consent: true, mode: .onDeviceOnly))
+        #expect(!MemoryModel.cloudQuestionPossible(routeConfigured: false, consent: true, mode: .cloudWithConsent))
+        #expect(MemoryModel.cloudQuestionPossible(routeConfigured: true, consent: true, mode: .cloudWithConsent))
+        let model = MemoryModel(questionRoute: nil)
+        #expect(!model.offersCloudWithdrawal)
+        model.withdrawCloudConsent()
+        #expect(!model.offersCloudWithdrawal)
     }
 
     @Test func onDeviceOnlyHoldsWithoutAskingTheProvider() async throws {
@@ -169,6 +243,7 @@ private struct Harness {
     let server: SyntheticAuthority
     let model = SyntheticModel()
     let consent: OSAllocatedUnfairLock<Bool>
+    let credentialCalls = OSAllocatedUnfairLock(initialState: 0)
     let registration: IOSRegistration
 
     init(consent: Bool = true, rejectAppCheck: Bool = false) throws {
@@ -190,12 +265,16 @@ private struct Harness {
 
     func services(mode: AppServices.QuestionMode = .cloudWithConsent) throws -> AppServices {
         let registration = registration, signer = signer, server = server, model = model, consent = consent
+        let credentialCalls = credentialCalls
         Task { await server.register(spki: signer.spki, session: Self.session) }
         return try AppServices(root: root, questionRoute: { identity in
             await server.register(spki: signer.spki, session: Self.session)
             return try await IOSCloudQuestions.route(
                 for: identity, registration: registration, signer: signer, sdk: model.port(),
-                credentials: { .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check") },
+                credentials: {
+                    credentialCalls.withLock { $0 += 1 }
+                    return .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check")
+                },
                 send: server.send, consent: { consent.withLock { $0 } })
         }, questionMode: { mode })
     }

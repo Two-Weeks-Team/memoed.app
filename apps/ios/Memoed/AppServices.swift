@@ -119,6 +119,13 @@ actor AppServices {
     private let questionRoute: QuestionRouteProvider?
     private let questionMode: @Sendable () -> QuestionMode
     private var questionRequestInFlight = false
+    /// The question in flight and whether its cloud consent was withdrawn in the app (D-18).
+    private let cloudQuestion = OSAllocatedUnfairLock(initialState: CloudQuestionState())
+
+    private struct CloudQuestionState: Sendable {
+        var runID: String?
+        var withdrawal: Task<Void, Never>?
+    }
 
     init(root: URL, questionRoute: QuestionRouteProvider? = nil,
          questionMode: @escaping @Sendable () -> QuestionMode = { QuestionMode.current }) throws {
@@ -835,20 +842,52 @@ extension AppServices {
         questionRequestInFlight = true
         defer { questionRequestInFlight = false }
         let runID = UUID().uuidString
+        cloudQuestion.withLock { $0 = CloudQuestionState(runID: runID) }
         #if DEBUG
         let mode = questionMode()
         await RouteEvidence.shared.begin(runID: runID, input: input, mode: mode)
-        do {
-            let run = try await runQuestion(input, locale: locale, expectedGeneration: expectedGeneration, runID: runID)
-            await RouteEvidence.shared.finish(runID: runID, run: run, error: nil)
-            return run
-        } catch {
-            await RouteEvidence.shared.finish(runID: runID, run: nil, error: error)
-            throw error
-        }
-        #else
-        return try await runQuestion(input, locale: locale, expectedGeneration: expectedGeneration, runID: runID)
         #endif
+        var outcome: Result<QuestionRun, any Swift.Error>
+        do {
+            outcome = .success(try await runQuestion(input, locale: locale, expectedGeneration: expectedGeneration, runID: runID))
+        } catch {
+            outcome = .failure(error)
+        }
+        // A withdrawn run ends as withdrawn: a late answer or the cancellation that stopped
+        // the SDK call is never the result. The revoke request finishes before the ledger closes.
+        let withdrawal = cloudQuestion.withLock { state -> Task<Void, Never>? in
+            defer { state = CloudQuestionState() }
+            return state.withdrawal
+        }
+        if let withdrawal {
+            await withdrawal.value
+            outcome = .failure(IOSAuthorityError.client("consent_withdrawn"))
+        }
+        await IOSQuestionWithdrawals.finish(runID: runID)
+        #if DEBUG
+        switch outcome {
+        case .success(let run): await RouteEvidence.shared.finish(runID: runID, run: run, error: nil)
+        case .failure(let error): await RouteEvidence.shared.finish(runID: runID, run: nil, error: error)
+        }
+        #endif
+        return try outcome.get()
+    }
+
+    /// In-app cloud consent withdrawal (D-18) for the question in flight: marks it withdrawn
+    /// at once and revokes its server scope. The caller turns consent off first and then
+    /// cancels the question task to stop the SDK call. Returns false without a question.
+    @discardableResult
+    nonisolated func withdrawCloudQuestion() -> Bool {
+        cloudQuestion.withLock { state in
+            guard let runID = state.runID, state.withdrawal == nil else { return false }
+            state.withdrawal = Task {
+                #if DEBUG
+                await RouteEvidence.shared.event(runID: runID, "consent_withdrawn", ["source": "in_app"])
+                #endif
+                await IOSQuestionWithdrawals.withdraw(runID: runID)
+            }
+            return true
+        }
     }
 
     private func runQuestion(_ input: QuestionInput, locale: QuestionLocale,

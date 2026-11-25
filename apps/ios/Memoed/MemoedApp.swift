@@ -195,7 +195,18 @@ final class MemoryModel {
     }
     private(set) var questionMessage: LocalizedStringKey?
     private(set) var questionBusy = false
+    /// The question in flight may use the cloud route: consent on, not on-device only, route configured.
+    private(set) var cloudQuestionActive = false
+    private var cloudConsentWithdrawn = false
     private var questionTask: Task<Void, Never>?
+    /// The in-app "Withdraw cloud consent" button (D-18) shows only while a cloud question runs.
+    var offersCloudWithdrawal: Bool { questionBusy && cloudQuestionActive && !cloudConsentWithdrawn }
+
+    /// Whether a new question may take the cloud route (the button's precondition).
+    nonisolated static func cloudQuestionPossible(routeConfigured: Bool, consent: Bool,
+                                                  mode: AppServices.QuestionMode) -> Bool {
+        routeConfigured && consent && mode != .onDeviceOnly
+    }
     private var voiceReady = false
     private var voiceStart: Task<Void, Never>?
     private var voiceStartedByHold = false
@@ -680,11 +691,15 @@ final class MemoryModel {
         }
         questionBusy = true
         questionMessage = nil
+        beginCloudQuestion()
         let task = Task {
             defer { finishQuestionTask() }
             do {
                 let question = try await services.startQuestion(.text(text), locale: .current)
+                if cloudConsentWithdrawn { throw IOSAuthorityError.client("consent_withdrawn") }
                 showQuestion(question)
+            } catch _ where cloudConsentWithdrawn {
+                questionMessage = "Cloud consent withdrawn."
             } catch is CancellationError {
                 questionMessage = "Question cancelled."
             } catch {
@@ -703,9 +718,27 @@ final class MemoryModel {
         questionTask?.cancel()
     }
 
+    /// D-18: turns Cloud AI consent off, revokes the server scope and stops the SDK call.
+    /// The question ends as withdrawn; an answer that arrives later is not shown.
+    func withdrawCloudConsent() {
+        guard offersCloudWithdrawal, let services else { return }
+        IOSCloudQuestions.withdrawConsent()
+        cloudConsentWithdrawn = true
+        services.withdrawCloudQuestion()
+        questionTask?.cancel()
+    }
+
+    private func beginCloudQuestion() {
+        cloudConsentWithdrawn = false
+        cloudQuestionActive = Self.cloudQuestionPossible(routeConfigured: questionRoute != nil,
+                                                         consent: IOSCloudQuestions.consentGranted,
+                                                         mode: AppServices.QuestionMode.current)
+    }
+
     private func finishQuestionTask() {
         questionTask = nil
         questionBusy = false
+        cloudQuestionActive = false
     }
 
     func toggleVoiceQuestion() {
@@ -752,6 +785,7 @@ final class MemoryModel {
         guard voiceCapture.isRecording else { return }
         voiceCapture.stop()
         questionBusy = true
+        beginCloudQuestion()
         questionTask = Task {
             defer { finishQuestionTask() }
             do {
@@ -768,7 +802,10 @@ final class MemoryModel {
                 try Task.checkCancellation()
                 let question = try await services.startQuestion(.voice(audio), locale: .current,
                                                                 expectedGeneration: generation)
+                if cloudConsentWithdrawn { throw IOSAuthorityError.client("consent_withdrawn") }
                 showQuestion(question)
+            } catch _ where cloudConsentWithdrawn {
+                questionMessage = "Cloud consent withdrawn."
             } catch is CancellationError {
                 questionMessage = "Question cancelled."
             } catch {
