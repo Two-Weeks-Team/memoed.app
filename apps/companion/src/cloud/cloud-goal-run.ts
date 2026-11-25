@@ -49,6 +49,9 @@ export interface CloudGoalHost {
   observeResponse?: (effect: Dict, response: Dict) => Promise<Dict>;
 }
 export interface CloudTrace {
+  /** Run id the authority records for this run (the Goal id, a UUID), so the evidence runner can
+   * link its own run record to the server export. Not personal data. */
+  runId: string | null;
   /** Server permits (reservations) and claims granted to this run. */
   permits: number; claims: number;
   /** SDK generation dispatches started by this page. */
@@ -88,10 +91,11 @@ async function boundInput(request: Dict, textInputSha256: string) {
 }
 
 export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: CloudGoalHost,
-  trace: CloudTrace = { permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null },
+  trace: CloudTrace = { runId: null, permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null },
 ): Promise<GoalResult> {
   const clock = host.clock ?? Date.now;
   const reg = host.registration;
+  trace.runId = goal.id;
   if (signal.aborted || clock() >= goal.deadline) return { status: 'cancelled', reason: 'cancelled' };
   if (!host.consented()) return { status: 'deferred', reason: 'consent_required' };
   const { ownerId, workspaceId, requesterId } = reg;

@@ -142,7 +142,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
           if (auth.currentUser?.uid !== ownerId) throw Object.assign(new Error('authority_denied'), { code: 'authority_denied' });
         } });
       // Counts and identifiers only (no text, tokens or keys), for the evidence runner.
-      const trace: CloudTrace = { permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null };
+      const trace: CloudTrace = { runId: null, permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null };
       try {
         return await runCloudGoal(goal, signal, {
           process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION, authority, registration: reg,

@@ -25,7 +25,7 @@ async function setup({deny,consent={value:true},gate,text}={}){
    signReceipt:values=>signDeviceReceipt(key,values),consented:()=>consent.value})};
 }
 const planStub=(goal,options={})=>sdkStub({text:JSON.stringify({type:'plan',steps:[{tool:'get_evidence',sources:[{originalId:'reading:'+goal.id,revision:1}]}]}),source:'IN_CLOUD',...options});
-const trace=()=>({permits:0,claims:0,dispatches:0,sentAtMs:null,verified:0,settled:null,provenance:null,model:null,error:null});
+const trace=()=>({runId:null,permits:0,claims:0,dispatches:0,sentAtMs:null,verified:0,settled:null,provenance:null,model:null,error:null});
 
 test('enrollment signs the server nonce with a non-extractable key; a replayed nonce is refused',async()=>{
  const {server,pair,key}=await setup();
@@ -43,6 +43,8 @@ test('cloud Goal: grant, scope, lease, permit and claims precede the one cloud g
  assert.deepEqual(result,{status:'answered',lines:['Reference with no confirmed visit: Check the parking sign before dawn.']});
  assert.equal(stub.calls.generateContent,1);assert.equal(stub.calls.countTokens,1);
  assert.equal(t.dispatches,1);assert.equal(t.provenance,'in_cloud');assert.equal(t.model,CLOUD_MODEL);
+ // The authority keys this run by the Goal id; the trace carries it so evidence can be linked to the server export.
+ assert.equal(t.runId,goal.id);
  assert.ok(t.permits>=1);assert.equal(t.claims,2);assert.equal(t.verified,2);assert.equal(s.server.receipts,2);assert.equal(t.settled,true);
  const ops=s.server.log.filter(r=>r.operation!=='issue_device_challenge').map(r=>r.operation);
  assert.deepEqual(ops.slice(2,6),['question_scope_ready','register_scope','acquire_lease','snapshot']);
