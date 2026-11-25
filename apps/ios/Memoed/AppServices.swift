@@ -1035,8 +1035,10 @@ extension AppServices {
         [
             "runId": runID, "requestKey": key.uuidString, "ownerId": ownerID,
             "scope": questionScope(key, permissions: permissions),
-            "lease": ["generation": generation, "expiresAtMs": now + 90_000],
-            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            // 90-second question window: a cloud question makes two model calls and, per server command,
+            // a device challenge round trip (measured on a real iPhone: about 60-70 s end to end).
+            "lease": ["generation": generation, "expiresAtMs": now + 120_000],
+            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 90_000, "stopAtMs": now + 120_000,
             "inputRef": key.uuidString, "records": [],
         ]
     }

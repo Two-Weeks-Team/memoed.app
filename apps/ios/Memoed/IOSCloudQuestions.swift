@@ -1042,7 +1042,7 @@ enum IOSCloudQuestions {
         })
         let question = IOSQuestionRun.Question(runID: runID, scopeDigest: scopeDigest, kind: identity.kind,
                                                inputSHA256: inputDigest, pttAudio: identity.media,
-                                               deadlineMs: clock() + 45_000, coreOwnerID: identity.ownerID)
+                                               deadlineMs: clock() + 90_000, coreOwnerID: identity.ownerID)
         let revocation = IOSScopeRevocation(client: client, runID: runID, events: events)
         IOSQuestionWithdrawals.register(runID: runID, revocation)
         let run = try await IOSQuestionRun.open(question: question, client: client, registration: registration,
