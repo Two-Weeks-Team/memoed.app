@@ -38,6 +38,8 @@
 | `MEMOED_SYNC_ACCOUNT_MAX_BYTES` | 아니오 | 계정별 원본 총량. 기본 1 GiB |
 | `MEMOED_SYNC_ACCOUNT_MAX_SCOPES` | 아니오 | 계정별 동기화 scope 수. 기본 32 |
 | `MEMOED_SYNC_ACCOUNT_MAX_DEVICES` | 아니오 | 계정별 동기화 기기 수. 기본 8 |
+| `MEMOED_SYNC_ACCOUNT_MAX_SOURCES` | 아니오 | 계정별 동기화 소스 수(tombstone하면 반환). 기본 200 |
+| `MEMOED_DEVICE_CHALLENGE_PER_MINUTE`, `MEMOED_DEVICE_CHALLENGE_PER_DAY` | 아니오 | `issue_device_challenge`의 owner별 상한. 기본 분당 60회, 24시간 3,000회 |
 | `MEMOED_SYNC_ORIGINALS_DIR` | 예 | 절대 경로의 기존 디렉터리. 읽기·쓰기가 가능해야 하고 group/other 쓰기 권한은 거부한다. |
 | `MEMOED_POLICY_CATALOG_FILE` | 예 | 절대 경로, ≤256 KiB |
 | `MEMOED_POLICY_CATALOG_SHA256` | 예 | 파일 바이트의 SHA-256(소문자 hex). 다르면 거부한다. |
@@ -65,8 +67,10 @@
    - **challenge**: 이 owner·workspace·session에 발급했고 만료되지 않은 challenge여야 한다. 등록 트랜잭션이 challenge별 evidence 문서를 만들므로 한 번만 쓸 수 있다.
    - **부팅 상태**: 하드웨어 강제 `rootOfTrust`가 있어야 하고 `deviceLocked=true`, `verifiedBootState=Verified`여야 한다. `MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT=1`일 때만 잠금 해제·SelfSigned·Unverified를 허용하며, 이때도 Failed는 거부한다.
    - **앱**: attestation application ID의 패키지가 정확히 하나이고 `selection.firebaseAppId`에 설정한 패키지와 같아야 한다. 서명 인증서 digest도 모두 설정값과 같아야 한다. debug 패키지는 `MEMOED_ALLOW_DEBUG_ANDROID_APP=1`일 때만 설정할 수 있다.
-   - **속도**: `issue_android_enrollment_challenge`와 `issue_device_challenge`는 owner별로 분당 10회, 24시간 100회까지다(넘으면 429).
+   - **속도**: `issue_android_enrollment_challenge`는 owner별로 분당 5회, 24시간 20회까지다. `issue_device_challenge`는 증명이 필요한 명령마다 한 번 부른다. Android 클라이언트(`AndroidVoiceAuthority.kt`)를 보면 음성 질문 하나에 약 25–30회(범위·lease·snapshot·질의, 그리고 단계마다 측정 claim·검증·예약·dispatch·검증), 텍스트 질문 하나에 약 20회다. 그래서 기본값을 분당 60회(분당 질문 2개), 24시간 3,000회(질문 약 100개)로 두었다. 둘 다 환경변수로 바꿀 수 있다. 넘으면 429다.
 4. 통과하면 세션 문서에 `attestation: {securityLevel, packageName, attestationVersion, deviceLocked, verifiedBootState}`을 함께 기록한다.
+
+질문 검증기도 같은 기준을 매번 다시 적용한다. 완화가 꺼져 있으면 등록 기록에 `deviceLocked=true`와 `verifiedBootState=verified`가 있는 세션만 grant와 영수증을 받는다. 그래서 완화를 켠 동안 등록한 세션도 완화를 끄면 바로 멈춘다. 부팅 상태를 기록하기 전에 등록된 세션도 같이 멈춘다.
 
 인증서 유효 기간은 강제하지 않는다. Google 문서는 2021년 이전 기기의 만료된 공장 attestation 키도 폐기 목록에 없으면 신뢰하라고 안내한다. 또 2016년 RSA 루트 인증서는 2026-05-24에 만료됐지만 같은 키가 현재 루트에서도 쓰인다.
 
@@ -106,12 +110,14 @@
 - **인증**: Firebase ID token의 `firebase.sign_in_provider`가 `google.com`이어야 하고 App Check도 통과해야 한다. 아니면 `account_required` 403이다. Firestore 경로는 계정 UID로 정한다.
 - **네임스페이스**: 동기화 문서는 `sync:<workspaceId>` workspace에 둔다. 클라이언트가 같은 workspaceId를 써도 Android 질문 권위의 workspace(소스, sequence)와 섞이지 않는다.
 - **`deviceId`와 기기 secret**: `sync_register_device`가 처음 등록할 때 32바이트 secret을 한 번만 돌려준다. 서버는 그 SHA-256만 저장한다. 이후 그 기기의 모든 요청(JSON·업로드·다운로드)에 `x-memoed-device-secret`이 있어야 하고, 서버는 constant-time으로 비교한다. 이미 등록된 deviceId를 다시 등록하면 `device_exists` 409이고, secret을 잃으면 새 deviceId로 등록한다.
-- **상한**: 계정별 기기 수·scope 수·원본 총량, 서버 전체 동시 업로드 수, 여유 공간 하한이 있다(진입점 계약 표). 기기 등록은 owner별로 분당 5회, 24시간 20회까지다. 넘으면 `sync_quota_exceeded` 409, `rate_limited` 429, `sync_storage_unavailable` 507이다. 계정 수량은 Firestore `syncAccounts/<hash>`에 기록한다. 원본 총량은 디스크의 계정 디렉터리 합계로 계산한다. 같은 계정의 수량 검사는 프로세스 안에서 직렬화한다.
+- **상한**: 계정별 기기 수·scope 수·소스 수·원본 총량, 서버 전체 동시 업로드 수, 여유 공간 하한이 있다(진입점 계약 표). 철회됐고 저장된 원본이 없는 scope는 scope 수에서 빠지고, 철회된 기기는 기기 수에서 빠진다. 계정별 요청 상한도 있다. 읽기(`sync_receive`, 다운로드)는 분당 240회·하루 20,000회, 쓰기(나머지 동작, 업로드)는 분당 60회·하루 3,000회다. 기기 등록은 따로 분당 5회·하루 20회다. 업로드는 계정당 동시에 1개뿐이다. 본문은 30초 넘게 멈추거나 전체 평균이 256 KiB/s보다 느리면 `upload_too_slow` 408로 끊고 임시 파일을 지운다. 넘으면 `sync_quota_exceeded` 409, `rate_limited` 429, `sync_storage_unavailable` 507이다. 계정 수량은 Firestore `syncAccounts/<hash>`에 기록한다. 원본 총량은 디스크의 계정 디렉터리 합계로 계산한다. 같은 계정의 수량 검사는 프로세스 안에서 직렬화한다.
 - **`POST /v0/sync`**: 본문을 읽기 전에 인증한다. 아래 동작을 받고, 필드는 정확히 일치해야 하며 본문은 384 KiB까지다.
 
   | operation | 연결 | 비고 |
   |---|---|---|
-  | `sync_register_device` | `registerDevice` | |
+  | `sync_register_device` | 기기 문서, secret, 수량 슬롯을 한 트랜잭션에서 만든다 | secret은 이때 한 번만 돌려준다 |
+  | `sync_rotate_device_secret` | 새 secret 발급, 기존 secret 폐기 | 기존 secret, 또는 5분 안의 Google 로그인(ID token `auth_time`) |
+  | `sync_revoke_device` | 그 기기가 보내거나 받는 scope를 철회하고 파일 삭제, 기기·secret·슬롯 삭제 | 계정 Google token과 App Check만 있으면 된다(secret 불필요) |
   | `sync_record_source` | 권위 `recordSource` | 정정(revision 증가)·tombstone(`deleted: true`). 현재 버전이 아닌 원본 파일을 지우고, tombstone이면 그 소스의 모든 파일을 지운다. |
   | `sync_approve` | `approve` | `explicitRequest: true` 필수. 클라이언트의 주장이다. |
   | `sync_publish` / `sync_receive` | `publish` / `receive` | receive는 수신자만 |
@@ -133,6 +139,12 @@
   - 파일은 0600, 디렉터리는 0700이다.
   - Cloud Storage와 Blaze는 쓰지 않는다.
 
+### 기기 secret 분실·폐기 복구
+
+- **secret을 잃었지만 기기는 내 것**: 같은 기기에서 Google로 다시 로그인한 직후(5분 안) `sync_rotate_device_secret`을 보낸다. 새 secret을 받고 예전 secret은 즉시 무효가 된다.
+- **기기를 잃었거나 버린다**: 다른 기기에서 같은 계정으로 `sync_revoke_device`(`deviceId` = 잃은 기기)를 보낸다. 그 기기가 보내거나 받던 scope가 철회되고 원본 파일이 지워지며, 기기 슬롯과 scope 슬롯이 반환된다. 같은 `deviceId`는 다시 등록할 수 있다.
+- **계정 자체가 탈취됐다**: Firebase 콘솔에서 해당 사용자의 refresh token을 폐기한다(Auth → 사용자 → 세션 폐기). 서버는 `verifyIdToken(token, true)`로 폐기를 확인하므로 기존 ID token이 거부된다. 그다음 기기를 모두 `sync_revoke_device`로 지운다.
+
 ### 동기화 위협 모델 (같은 계정 안)
 
 계정 자격(Google 로그인 ID token과 App Check)을 가진 클라이언트는 서버에 같은 사용자로 보인다. 기기 secret으로 이미 등록된 다른 기기를 사칭하는 것은 막았지만, 다음은 남는다.
@@ -144,8 +156,10 @@
 
 ### 삭제 이행과 보존
 
-- **reconciler**: 시작 후 30초와 이후 10분마다 모든 `selectedSync` 문서를 훑는다. 소스의 현재 버전이 아닌 파일과 tombstone된 소스의 파일을 지우고, `purging` 원본의 파일을 지운 뒤 `confirmPurge`를 부른다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다.
-- **임시 파일**: 시작할 때 포트를 열기 전에, 그리고 주기 작업마다 1시간보다 오래된 `.upload-*`를 지운다.
+- **dirty 표시**: 파일을 남길 수 있는 변경(정정·tombstone, scope 철회·원본 중지·발췌 철회, 기기 철회, 수신 때 생긴 `purging`)은 커밋 전에 Firestore `syncDirty/<hash>`에 표시를 쓴다. 파일 삭제와 `confirmPurge`가 끝난 뒤에만 지운다.
+- **reconciler**: 시작 후 30초와 이후 10분마다 dirty 표시만 읽어 마무리한다. 깨끗한 상태라면 문서를 읽지 않는다(목록 조회 1회). 전체 `selectedSync` 훑기는 하루 한 번이다. 한 실행 안에서 소스의 현재 버전은 캐시한다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다. 철회됐고 원본이 없는 scope는 scope 수에서 뺀다.
+- **단계 분리**: 정비의 세 단계(임시 파일, 보존 스윕, reconciler)는 각각 실패를 기록하고(`maintenance_stage_failed`) 다음 단계로 넘어간다.
+- **임시 파일**: 시작할 때 포트를 열기 전에, 그리고 주기 작업마다 1시간보다 오래된 `.upload-*`를 지운다. owner 해시 디렉터리(64자 hex)만 순회하고, 읽을 수 없거나 사라진 항목(EACCES·EPERM·ENOENT)은 건너뛴다. 시작 시 정리가 실패해도 로그(`startup_cleanup_failed`)만 남기고 기동을 계속한다.
 - **보존 스윕**: 같은 주기로 `deleteAfterMs`가 지난 임시 제어 문서를 지운다. 대상 collection group은 `androidEnrollmentChallenges`, `androidEnrollmentEvidence`, `androidQuestionEffects`, `androidQuestionScopes`, `androidQuestionEvidence`, `deviceNonces`, `provisioning`이다. relay sweep과는 별개로 돈다. 스윕 쿼리(`deleteAfterMs <=`)에는 collection group 범위의 단일 필드 색인이 필요할 수 있다. 실패하면 `retention_sweep_failed`를 남기고 다음 collection으로 넘어간다.
 - **Firestore TTL**: 서버는 `deleteAfterMs`가 있는 문서에 같은 시각의 Timestamp 필드 `deleteAt`을 함께 쓴다(읽을 때는 제거한다). 위 collection group마다 TTL 정책을 켜면 Firestore도 지운다(배포 순서 참고). TTL 삭제는 무료 한도의 삭제 수에 포함된다. Spark 요금제에서 TTL을 쓸 수 있는지는 확인하지 않았다.
 
@@ -209,7 +223,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 | [compose.yml](compose.yml) | bridge 네트워크와 loopback 게시, 읽기 전용 FS, `/tmp` tmpfs(`noexec,nosuid,nodev`), `cap_drop: ALL`, 512 MiB, CPU 1, `nofile` 4096, compose secret 하나, 정책 파일, 원본 named volume, 동기화 상한 기본값, healthcheck |
 | [.env.example](.env.example) | 키 이름과 비밀이 아닌 기본값(포트, 프로젝트 ID) |
 | [config/policies.example.json](config/policies.example.json) | 정책 파일 예시(비밀 아님) |
-| [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 설정. 80→443 redirect, Origin CA, Cloudflare real IP, Cloudflare 범위 밖 403, HSTS, `limit_req`·`limit_conn`, `GET /healthz`. 본문 상한은 경로별로 둔다: 기본 64 KiB, `/v0/sync` 384 KiB, `/v0/sync-original`만 99,000,000 바이트·600초·요청 버퍼링 없음. |
+| [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 설정. 80→443 redirect, Origin CA, Authenticated Origin Pulls(`ssl_verify_client on`), Cloudflare real IP(직접 설정, recursive), Cloudflare 범위 밖 403, HSTS, IPv6 /64 단위 제한 키, `limit_req`·`limit_conn`, `GET /healthz`. 본문 상한은 경로별로 둔다: 기본 64 KiB, `/v0/sync` 384 KiB, `/v0/sync-original`만 99,000,000 바이트·600초·요청 버퍼링 없음. |
 | [nginx/cloudflare-ips.geo](nginx/cloudflare-ips.geo) | Cloudflare edge 범위(2026-11-25). 호스트의 `/etc/nginx/snippets/memoed-cloudflare-ips.geo` |
 | [transport-smoke.mjs](transport-smoke.mjs) | 자격 없이 HTTP 경계만 확인한다(9항목). `--probe <origin>`은 실행 중인 서비스를, `--self`는 운영과 같은 라우팅의 fail-closed 포트를 임시 loopback 포트에 띄워 확인한다. Firebase를 호출하지 않는다. |
 
@@ -235,7 +249,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 7. **외부 HTTPS**: 컨테이너가 `android.googleapis.com`(폐기 목록)과 Google 인증 endpoint로 나갈 수 있어야 한다.
 8. **Firestore TTL 정책**(`deleteAt`, 7개 collection group)과, 스윕이 색인 오류를 남기면 `deleteAfterMs` collection group 단일 필드 색인
 9. **완화 설정 확인**: `.env`의 `MEMOED_ALLOW_DEBUG_ANDROID_APP`, `MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT`. 시연 기간에 켰다면 심사 종료 뒤 "시연 뒤 debug 항목 폐기" 절차로 끈다.
-10. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule, Rate limiting rule(아래 순서), nginx용 Cloudflare 범위 파일.
+10. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule, Rate limiting rule, Authenticated Origin Pulls 활성화와 origin pull CA 설치(아래 순서), nginx용 Cloudflare 범위 파일.
 
 ## 배포 순서
 
@@ -298,9 +312,11 @@ done
 ```bash
 sudo fallocate -l 20G /srv/memoed-originals.img            # 크기는 계정 수 × MEMOED_SYNC_ACCOUNT_MAX_BYTES + 여유
 sudo mkfs.ext4 -F /srv/memoed-originals.img
-sudo install -d -m 700 /srv/memoed-originals
+sudo install -d -m 755 /srv/memoed-originals
 echo '/srv/memoed-originals.img /srv/memoed-originals ext4 loop,nodev,nosuid,noexec 0 2' | sudo tee -a /etc/fstab
-sudo mount /srv/memoed-originals && sudo chown 1000:1000 /srv/memoed-originals && sudo chmod 700 /srv/memoed-originals
+sudo mount /srv/memoed-originals
+# mkfs가 만든 root 소유 lost+found를 피해 한 단계 아래 data를 원본 디렉터리로 쓴다.
+sudo install -d -o 1000 -g 1000 -m 700 /srv/memoed-originals/data
 ```
 
 그다음 `compose.yml`의 `volumes.originals`를 이 경로에 묶는다. 서비스 쪽 마운트(`originals:/var/lib/memoed/originals`)는 바꾸지 않는다.
@@ -310,14 +326,15 @@ volumes:
   originals:
     name: memoed-authority-originals
     driver: local
-    driver_opts: { type: none, o: bind, device: /srv/memoed-originals }
+    driver_opts: { type: none, o: bind, device: /srv/memoed-originals/data }
 ```
 
 이미 named volume을 만든 뒤라면 `docker compose down` 다음 `docker volume rm memoed-authority-originals`로 지우고 다시 올린다(원본이 지워진다). 파일시스템이 가득 차면 업로드는 `MEMOED_SYNC_MIN_FREE_BYTES` 하한 때문에 507로 먼저 거부된다.
 
 ### Cloudflare와 nginx의 속도 제한
 
-- nginx(vhost에 포함): 방문자 IP별로 API·동기화 JSON은 초당 10회(burst 20), 원본 경로는 초당 1회(burst 3)다. 동시 연결은 20개, 원본 경로는 2개다. 넘으면 429다.
+- nginx(vhost에 포함): 방문자 IP별로 API·동기화 JSON은 초당 10회(burst 20), 원본 경로는 초당 1회(burst 3)다. 동시 연결은 20개, 원본 경로는 2개다. 넘으면 429다. IPv6 방문자는 /64 단위로 묶어 센다.
+- real_ip: vhost가 직접 `set_real_ip_from`(geo와 같은 Cloudflare 범위), `real_ip_header CF-Connecting-IP`, `real_ip_recursive on`을 설정한다. 호스트의 기존 snippet에 의존하지 않는다.
 - Cloudflare 대시보드 → Security → WAF → Rate limiting rules에 규칙을 하나 둔다. 예: `http.host eq "api.memoed.app" and starts_with(http.request.uri.path, "/v0/")`, 같은 IP 기준 10초에 100회를 넘으면 10초 차단. 원본 경로에 더 낮은 규칙을 따로 둘 수 있는지는 요금제의 규칙 수에 달려 있다. Free 요금제의 규칙 수·기간 제약은 확인하지 않았다.
 - Origin 보호: nginx는 TCP 상대가 Cloudflare 범위([cloudflare-ips.geo](nginx/cloudflare-ips.geo), 2026-11-25 <https://www.cloudflare.com/ips-v4>·<https://www.cloudflare.com/ips-v6>)가 아니면 403을 돌려준다. 범위는 바뀔 수 있으므로 분기마다 다시 받는다.
 
@@ -326,7 +343,19 @@ volumes:
     | sudo tee /etc/nginx/snippets/memoed-cloudflare-ips.geo && sudo nginx -t && sudo systemctl reload nginx
   ```
 
-  더 강하게 하려면 Cloudflare Authenticated Origin Pulls(SSL/TLS → Origin Server)를 켠다. 그다음 nginx에 `ssl_client_certificate <Cloudflare origin pull CA>; ssl_verify_client on;`을 추가한다. 이 설정은 vhost에 넣지 않았고 확인하지 않았다.
+  범위를 바꾸면 vhost의 `set_real_ip_from` 목록도 같이 바꾼다.
+- **Authenticated Origin Pulls(기본)**: vhost는 `ssl_verify_client on`으로 Cloudflare의 클라이언트 인증서만 받는다. 배포 전에 다음을 한다. 둘 중 하나라도 빠지면 nginx가 시작하지 않거나 모든 요청이 400이다.
+  1. Cloudflare 대시보드 → SSL/TLS → Origin Server → Authenticated Origin Pulls를 켠다(영역 단위 기본 인증서).
+  2. 호스트에서 CA를 설치한다.
+
+     ```bash
+     curl -fsSL https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem \
+       | sudo tee /etc/ssl/memoed/cloudflare-origin-pull-ca.pem >/dev/null
+     openssl x509 -in /etc/ssl/memoed/cloudflare-origin-pull-ca.pem -noout -fingerprint -sha256
+     # 2026-11-25 조회값: 9A:1A:C2:B4:BE:15:F9:F2:7E:EE:20:A7:34:CB:A4:E9:89:8F:61:00:1B:3B:D7:C8:4B:69:B5:6A:3E:25:A2:B9 (만료 2029-11-01)
+     ```
+
+  영역 단위 인증서는 같은 Cloudflare 계정의 다른 영역도 같은 인증서를 쓸 수 있다는 한계가 있다. 더 좁히려면 호스트 단위 인증서(Per-hostname)를 쓴다.
 - HSTS: `Strict-Transport-Security: max-age=31536000`(includeSubDomains 없음)
 - 본문 상한: Cloudflare Free·Pro의 요청 본문 상한은 100 MB다. 그래서 업로드 상한을 99,000,000 바이트로 두었다(nginx `client_max_body_size 99000000`, `MEMOED_SYNC_MAX_UPLOAD_BYTES`).
 
@@ -382,13 +411,26 @@ POST /v0/sync-original 2 MB -> 401 (서비스, nginx 통과) · GET /v0/sync-ori
 POST /v0/windows-question-verification -> 404 (nginx)
 ```
 
+재검토 반영 뒤(같은 날) 다시 확인한 결과:
+
+```console
+docker test 단계: ℹ tests 100 ℹ pass 100 ℹ fail 0 · 기본 CMD exit 78 · --self 9/9
+compose: Healthy, probe 9/9. 원본 디렉터리에 mode 000 lost+found를 만든 뒤 restart → startup_cleanup 후 authority_listening, 재시작 0회
+nginx (외부망 없는 서비스 컨테이너의 namespace, 합성 origin pull CA와 edge 인증서):
+  클라이언트 인증서 없음 -> 400 · 인증서 있음, 상대가 Cloudflare 범위 밖 -> 403 · 둘 다 충족 -> 200
+  같은 /64 (2001:db8:1:2::1..6)로 원본 경로 6회 -> 401 401 401 401 429 401
+  서로 다른 /64 6회 -> 모두 401 · 압축 표기 같은 /64 (2001:db8:5::a/::b) -> 다섯째부터 429
+  access log의 주소는 CF-Connecting-IP 방문자 주소
+```
+
 운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
 
 ## 미결 사항과 위험
 
 - **결제 경계**: [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)은 결제 gate가 닫힌 동안 "서버 제어/relay가 필요한 통합"을 NOT_RUN으로 둔다. 자체 호스트와 Spark 요금제 Auth·Firestore 조합은 결제 계정 연결 없이 가능하다. 다만 이 해석은 제품 결정으로 기록해야 한다.
-- **Spark 한도**: Firestore 일일 무료 한도를 넘으면 그날 요청이 실패한다. 서버의 상한은 계정별 수량과 속도뿐이고 Firestore 읽기·쓰기 수를 직접 세지는 않는다. reconciler와 스윕은 10분마다 `selectedSync` 전체와 7개 collection group을 읽는다.
-- **원본 저장**: 백업이 없다. 상한·속도 제한은 프로세스 안에 있으므로 재시작하면 속도 창이 초기화된다. 인스턴스를 여러 개 띄우면 계정별 직렬화가 깨진다(지금은 1개).
+- **Spark 한도**: Firestore 일일 무료 한도를 넘으면 그날 요청이 실패한다. 서버는 Firestore 읽기·쓰기 수를 직접 세지 않는다. 주기 작업은 10분마다 dirty 목록 1회와 보존 스윕 7회의 조회(하루 약 1,150회의 조회와 결과 문서 수만큼의 읽기)를 하고, 하루 한 번 전체 `selectedSync`를 읽는다. 동기화 요청은 계정별 속도 상한 안에서 요청당 3–10회를 읽는다.
+- **원본 저장**: 백업이 없다. 상한·속도 제한·업로드 슬롯은 프로세스 안에 있으므로 재시작하면 속도 창이 초기화된다. 인스턴스를 여러 개 띄우면 계정별 직렬화가 깨진다(지금은 1개).
+- **secret 교체**: 기존 secret 없이 교체하려면 5분 안의 Google 로그인이 필요하다. 계정 token을 가진 공격자도 재로그인 없이는 교체할 수 없지만, `sync_revoke_device`로 기기를 지우는 것은 막지 않는다(복구 우선 결정).
 - **같은 계정 안의 위험**: 위협 모델 절을 참고한다(새 기기 등록, 소스 정정으로 다른 scope 중단, `explicitRequest` 미확인, 위조 본문).
 - **Android 영수증**: 공급자 소비량은 서버가 독립 관측하지 않는다. 앱이 영수증 계약을 구현하기 전까지 운영 Android 질문 확정은 거부된다.
 - **Key Attestation**: 실제 기기 체인으로 검증하지 않았다. 폐기 목록을 못 받으면 등록이 막힌다. 유효 기간은 확인하지 않는다. 잠금 해제된 시연 기기는 `MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT=1` 없이는 등록되지 않는다.
