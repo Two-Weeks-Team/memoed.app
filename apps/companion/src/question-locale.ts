@@ -112,6 +112,12 @@ export const uiText = {
   sending: t('Sending to Gemini…', 'Gemini로 보내는 중…'),
   openFromMemoed: t('Open this page from Memoed in Chrome.', 'Chrome의 Memoed에서 이 페이지를 여세요.'),
   cloudFailed: t('Cloud question failed.', '클라우드 질문에 실패했습니다.'),
+  accountIntro: t('You can sign in with Google here ahead of a cloud question. Signing in sends no question or reading.',
+    '클라우드 질문 전에 여기서 Google 계정으로 미리 로그인할 수 있습니다. 로그인은 질문이나 읽기 자료를 보내지 않습니다.'),
+  accountSignIn: t('Sign in with Google', 'Google 계정으로 로그인'),
+  accountSignOut: t('Sign out', '로그아웃'),
+  accountSignedIn: t('Signed in. Cloud questions from Memoed will use this account.', '로그인했습니다. Memoed의 클라우드 질문은 이 계정을 사용합니다.'),
+  accountSignedOut: t('Not signed in.', '로그인하지 않았습니다.'),
 } satisfies Record<string, Text>;
 
 export type TextKey = keyof typeof uiText;

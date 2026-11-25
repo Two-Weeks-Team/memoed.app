@@ -9,7 +9,7 @@ import { SDK_VERSION, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
 import { ReCaptchaEnterpriseProvider, getToken, initializeAppCheck } from 'firebase/app-check';
 import type { AppCheck } from 'firebase/app-check';
-import { GoogleAuthProvider, browserPopupRedirectResolver, browserSessionPersistence, initializeAuth, signInWithPopup } from 'firebase/auth';
+import { GoogleAuthProvider, browserPopupRedirectResolver, indexedDBLocalPersistence, initializeAuth, signInWithPopup, signOut } from 'firebase/auth';
 import type { Auth } from 'firebase/auth';
 import loadWasm from '#memoed-wasm';
 import { CLOUD_GOAL_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
@@ -52,7 +52,9 @@ function startFirebase() {
   if (MEMOED_APPCHECK_DEBUG) (globalThis as { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
   // D-15: the console no longer registers reCAPTCHA v3 (classic); the Web app uses reCAPTCHA Enterprise.
   const appCheck = initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(MEMOED_CLOUD_OPTIONS!.appCheckSiteKey), isTokenAutoRefreshEnabled: false });
-  const auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
+  // The Google sign-in is kept for this origin (IndexedDB): each cloud question opens a new tab, and a
+  // session-only sign-in would ask again every time, often past the question's 90 s deadline.
+  const auth = initializeAuth(app, { persistence: indexedDBLocalPersistence, popupRedirectResolver: browserPopupRedirectResolver });
   firebase = { app, auth, appCheck };
   return firebase;
 }
@@ -149,7 +151,37 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       }
     },
   });
-  if (!channel) output.textContent = say('openFromMemoed');
+  if (!channel) {
+    // Opened directly (not from Memoed): only account controls. Firebase starts on a click, and
+    // signing in sends no question or reading. The sign-in stays for this origin (IndexedDB).
+    output.textContent = say('openFromMemoed');
+    const account = byId('account');
+    const signIn = byId<HTMLButtonElement>('sign-in');
+    const signOutButton = byId<HTMLButtonElement>('sign-out');
+    const accountText = byId('account-text');
+    const showAccount = (signedIn: boolean) => {
+      signIn.hidden = signedIn;
+      signOutButton.hidden = !signedIn;
+      accountText.textContent = say(signedIn ? 'accountSignedIn' : 'accountIntro');
+    };
+    account.hidden = false;
+    signIn.onclick = async () => {
+      const { auth } = startFirebase();
+      try {
+        if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
+        showAccount(true);
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code;
+        document.body.dataset.signInError = typeof code === 'string' ? code.slice(0, 64) : 'unknown';
+        accountText.textContent = say('sign_in_required');
+      }
+    };
+    signOutButton.onclick = async () => {
+      await signOut(startFirebase().auth).catch(() => {});
+      showAccount(false);
+      accountText.textContent = say('accountSignedOut');
+    };
+  }
   consentBox.onchange = () => { send.disabled = !consentBox.checked; };
   send.onclick = () => {
     if (!navigator.userActivation.isActive || !consentBox.checked) return;
