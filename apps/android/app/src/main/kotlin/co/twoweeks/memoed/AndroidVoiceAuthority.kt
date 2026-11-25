@@ -34,6 +34,10 @@ internal class AndroidVoiceAuthority(
 
     @Volatile private var serverClock: ServerClockBound? = null
 
+    /** The session generation the server named in the latest device challenge; a signed receipt carries it. */
+    @Volatile var generation: Long? = null
+        private set
+
     private val keyId = sha(JSONObject.quote(encode(publicKey.encoded)))
 
     init {
@@ -65,6 +69,7 @@ internal class AndroidVoiceAuthority(
             generation > 0 && nonce.matches(Regex("[A-Za-z0-9_-]{43}")) && challenge.getString("keyId") == keyId)
         // Charging the full challenge round trip gives an upper bound on server time after receipt.
         serverClock = ServerClockBound(issued + (receivedElapsed - startedElapsed).coerceAtLeast(0L), receivedElapsed)
+        this.generation = generation
         check(beforeExpiry(expires))
 
         val signed = JSONArray().put("memoed-pair-proof@1")
