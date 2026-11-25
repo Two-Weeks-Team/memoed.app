@@ -7,7 +7,8 @@
 # request of the host's other sites (on 2026-11-25 they got 400 for 42 s: this vhost demands a
 # Cloudflare client certificate). Install it as zz-api.memoed.app.conf and run, before reload:
 #   sudo nginx -T 2>/dev/null | sh check-default-server.sh
-# Input: the `nginx -T` dump on stdin. Output: one line per shared listen address.
+# Input: the `nginx -T` dump on stdin. Output: one line per shared listen address. Exit 2 when the
+# dump has no api.memoed.app server (empty input or a failed nginx -T): the check fails closed.
 awk '
 function key(listen,   parts) {
   split(listen, parts, " ")
@@ -41,6 +42,10 @@ function key(listen,   parts) {
   if (inserver && depth == 0) inserver = 0
 }
 END {
+  # Fail closed: a dump without this vhost (empty input, nginx -T failed) is not a pass.
+  found = 0
+  for (i = 1; i <= servers; i++) if (names[i] ~ /(^| )api\.memoed\.app( |$)/) found = 1
+  if (!found) { print "api.memoed.app server not found in the nginx -T dump" > "/dev/stderr"; exit 2 }
   status = 0
   for (k in count) {
     chosen = (k in marked) ? marked[k] : first[k]

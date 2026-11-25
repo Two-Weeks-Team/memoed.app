@@ -25,9 +25,11 @@ export const retentionCollections = Object.freeze([
   'windowsQuestionScopes', 'windowsQuestionSources', 'windowsQuestionEffects', 'windowsQuestionEvidence',
   'windowsQuestionRevocations', 'relayNonces',
 ]);
+const errorCode = (error) => (typeof error?.code === 'string' || typeof error?.code === 'number' ? String(error.code) : 'unknown');
 const defaultBatchSize = 100;
-// Per run and collection: at most this many deletions. The run repeats every 10 minutes, so one
-// collection can shed 288,000 documents a day, above any rate the owner limits allow to be written.
+// Per run and collection: at most this many deletions (10-minute runs). On Spark the binding limit is
+// the project quota (20,000 deletes and 50,000 reads a day; each deletion costs one query read and one
+// transaction read), not this cap; a quota failure is logged per collection and retried next run.
 const defaultMaxPerCollection = 2_000;
 
 // Deletes expired documents batch by batch until a collection has none left, its cap is reached, or a
@@ -44,18 +46,23 @@ export async function sweepRetention(store, clock = Date.now, { log = () => {}, 
       try { candidates = await store.expiredRetention(collection, now, Math.min(batchSize, maxPerCollection - swept)); }
       catch (error) {
         // A missing collection-group index fails one collection, not the sweep.
-        log({ event: 'retention_sweep_failed', collection, error: typeof error?.code === 'string' || typeof error?.code === 'number'
-          ? String(error.code) : 'unknown' });
+        log({ event: 'retention_sweep_failed', collection, phase: 'query', error: errorCode(error) });
         break;
       }
-      const results = await Promise.all(candidates.map((path) => store.runTransaction(async (tx) => {
+      // A failed delete (quota, aborted transaction) stops this collection for the run, never the others.
+      const results = await Promise.allSettled(candidates.map((path) => store.runTransaction(async (tx) => {
         const record = await tx.get(path);
         if (!record || !Number.isSafeInteger(record.deleteAfterMs) || record.deleteAfterMs > now) return 0;
         tx.delete(path);
         return 1;
       })));
-      const deleted = results.reduce((total, count) => total + count, 0);
+      const deleted = results.reduce((total, result) => total + (result.status === 'fulfilled' ? result.value : 0), 0);
       swept += deleted;
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) {
+        log({ event: 'retention_sweep_failed', collection, phase: 'delete', error: errorCode(failure.reason) });
+        break;
+      }
       if (deleted === 0 || candidates.length < batchSize || swept >= maxPerCollection) break;
     }
     if (swept >= maxPerCollection) log({ event: 'retention_sweep_capped', collection, swept });
@@ -69,7 +76,6 @@ export async function sweepRetention(store, clock = Date.now, { log = () => {}, 
 // 10 minutes. Each stage runs on its own; the Sync reconciler reads only scopes
 // marked dirty, with a full pass at most once a day.
 const dayMs = 86_400_000;
-const errorCode = (error) => (typeof error?.code === 'string' || typeof error?.code === 'number' ? String(error.code) : 'unknown');
 
 export function createProductionMaintenance({ originals, clock = Date.now, log = () => {} }) {
   let lastFullMs = null;

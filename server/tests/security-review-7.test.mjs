@@ -233,6 +233,26 @@ test('I-2 the sweep keeps deleting in batches until a collection is clear or its
   assert.equal(await sweepRetention(stubborn, () => 500, { batchSize: 1 }), 0);
 });
 
+test('I-A a delete transaction failure in one collection does not starve the later collections', async () => {
+  const store = memoryStore();
+  const paths = workspacePaths('o', workspaceId);
+  const first = retentionCollections[0];
+  const last = retentionCollections.at(-1);
+  store.records.set(paths(first, 'a'), { deleteAfterMs: 10 });
+  store.records.set(paths(last, 'z'), { deleteAfterMs: 10 });
+  const events = [];
+  const failing = { ...store, expiredRetention: store.expiredRetention,
+    runTransaction: async (body) => body({ get: async (path) => {
+      if (path === paths(first, 'a')) throw Object.assign(new Error('aborted'), { code: 10 });
+      return store.records.get(path);
+    }, delete: (path) => store.records.delete(path) }) };
+  assert.equal(await sweepRetention(failing, () => 500, { log: (event) => events.push(event) }), 1);
+  assert.equal(store.records.has(paths(last, 'z')), false);
+  assert.ok(store.records.has(paths(first, 'a')));
+  assert.deepEqual(events.filter((event) => event.event === 'retention_sweep_failed'),
+    [{ event: 'retention_sweep_failed', collection: first, phase: 'delete', error: '10' }]);
+});
+
 // ---------------------------------------------------------------- M-1 .. M-5
 
 test('M-1 with the debug stage off, iOS enrollment challenges are refused at issue', async () => {
@@ -332,4 +352,15 @@ test('the nginx vhost installs last and a check refuses it as the default server
   assert.equal(check([...ours.map((line) => line.replace('NAME', 'api.memoed.app.conf')), ...other(' default_server')]).status, 0);
   // Alone on an address it is the default of nothing shared.
   assert.equal(check(ours.map((line) => line.replace('NAME', 'zz-api.memoed.app.conf'))).status, 0);
+  // 0.0.0.0:443 is the same address as 443; [::]:443 is checked on its own.
+  const wildcard = check([...ours.map((line) => line.replace('NAME', 'api.memoed.app.conf')),
+    ...other().map((line) => line.replace('listen 443 ssl', 'listen 0.0.0.0:443 ssl'))]);
+  assert.equal(wildcard.status, 1, wildcard.stdout);
+  const v6 = check([...ours.map((line) => line.replace('NAME', 'api.memoed.app.conf')),
+    ...other().map((line) => line.replace('listen 443 ssl', 'listen [::]:443 ssl'))]);
+  assert.equal(v6.status, 1, v6.stdout);
+  assert.match(v6.stdout, /\[::\]:443 default: api\.memoed\.app/u);
+  // Fail closed: an empty dump, or one without this vhost, is not a pass.
+  assert.equal(check([]).status, 2);
+  assert.equal(check(other()).status, 2);
 });
