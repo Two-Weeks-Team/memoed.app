@@ -40,10 +40,11 @@ macOS 27.2 arm64, .NET SDK 11.0.100, 기존 Rust 1.100.0 Core DLL(호스트용 d
 
 | 검증 | 관측 |
 |---|---|
-| Windows 질문·검토 합성 13개 시나리오 | 실제 Core ABI와 제품 `QuestionHost`·`QuestionWorkflow`·`QuestionJournal`을 실행했다. 호스트와 CAS 저장 backend는 합성이다. 근거 질문은 Plan의 measure/reserve/invoke 뒤 검증 원본 read와 결정론적 설명을 완료했다. 무근거 질문은 Core가 낸 Plan 및 Explain 각각의 measure/reserve/invoke를 따라갔다. |
+| Windows 질문·검토 합성 14개 시나리오 | 실제 Core ABI와 제품 `QuestionHost`·`QuestionWorkflow`·`QuestionJournal`을 실행했다. 호스트와 CAS 저장 backend는 합성이다. 근거 질문은 Plan의 measure/reserve/invoke 뒤 검증 원본 read와 결정론적 설명을 완료했다. 무근거 질문은 Core가 낸 Plan 및 Explain 각각의 measure/reserve/invoke를 따라갔다. |
 | 철회·만료·재시작 | 권한 철회, 분석 중 원본 변경, 기한 경계, 취소 및 영수증 변조 이후 새 SDK 호출이 없었다. 합성 디스크 CAS 행을 새 runtime에서 다시 열어 완료된 답변과 불확실한 작업을 검사했다. SDK 호출을 반복하지 않았다. |
+| 등록 교체 후 복원 (2026-11-25, main `cca53da` 기준 보정. 실행 기록은 `docs/execution/v5.5/reports/M2-05.md`의 해당 절) | 질문 scope digest(`memoed-windows-question-scope@2`)는 owner, 전체 등록 지문, 로컬 binding, run, 입력 해시, 원본 버전에 결속한다. 복원은 runtime이나 gateway를 호출하기 전에 저장된 digest를 현재 등록으로 다시 계산해 비교한다. 목적지·workspace·requester·session·정책·model profile을 바꾼 등록 여섯 가지에서 (교체 목적지가 승인된 scope로 snapshot에 응답해도) 새 목적지로 가는 control·verify·relay 요청 0건, 이전 답변 미표시(`invalidated`)를 확인했다. 결속이 없는 이전 형식 행도 요청 0건으로 무효 처리한다. 같은 등록(키 순서만 다른 JSON 포함)의 복원은 그대로 답변을 보인다. 무효 처리된 행도 사용자의 입력은 로컬에서 다시 보여 준다. 수정 전 main 코드에서는 첫 교체에서 요청 1건이 나갔다(RED). |
 | 등록·원본·오디오 | 다른 HTTPS 목적지, workspace 또는 만료된 credential의 launch 및 전송 건수 0. 원본 해시 변조와 앱 버퍼 제거, 100회 PCM 압력에서 저장 3,840,000바이트 한계와 정확한 WAV 데이터 길이, deadline 이후와 정지 신호 이후 수용 0건을 확인했다. |
-| 마이크 시작 경계 | 합성 7/7. 등록 전 잠금, 잠금과 절전 중첩, 등록 후 열기 전 잠금, 시작 직전 중지, native 열기 중 도착한 중지, 시작 후 절전, 종료를 각각 확인했다. 120초·최대 표본 수·반환 버퍼 검사는 기존 13개 시나리오에 포함돼 있다. |
+| 마이크 시작 경계 | 합성 7/7. 등록 전 잠금, 잠금과 절전 중첩, 등록 후 열기 전 잠금, 시작 직전 중지, native 열기 중 도착한 중지, 시작 후 절전, 종료를 각각 확인했다. 120초·최대 표본 수·반환 버퍼 검사는 기존 질문·검토 시나리오에 포함돼 있다. |
 | 서버 단위와 demo HTTP | `npm test` 42/42. 기본 `npm run test:emulator` 82/82로 Windows 승인 15개를 실행했다. 로컬 추가 옵션을 준 같은 명령은 83/83으로 .NET requester의 device-proof mailbox도 실행했다. 신규 메모·웹은 .NET 제품 호스트의 합성 요청 JSON에 demo 식별자·시각을 넣어 Node에서 서명하고 HTTP로 전송했다. Windows 앱·Chrome·실제 provider를 연결한 실행은 M4-01에 남는다. |
 | 정정과 보존 | .NET 합성 3/3에서 평범한 정정 시 사용하는 제품 코드와 Core 질문 흐름을 실행했다. 합성 저장은 원격 회신 전에 완료했고, 관련 질문의 늦은 반환과 journal 결과는 숨겼으며 관련 없는 원본은 유지했다. 독립 demo HTTP에서 기존 head를 바꾸지 않고 대상 slot의 신규 forwarding 0건, 이미 admit된 실행의 늦은 반환 거절, 승인 중 및 grant 확정 직후의 경합, 95초 상한과 서버 기준 24시간 마커를 확인했다. |
 | 미승인 정책과 지연 결과 | grant 부재·거절 및 기존 generic scope/lease/서명 nonce의 Plan·Explain 우회는 forwarding 0건과 추가 예산 0건이었다. 이미 admit한 호출은 dispatch permit 이후 mailbox 기한에 앞서 정확히 한 번 정산됐다. 타 actor, 변경된 receipt, 두 번째 mailbox accept와 기한 이후 검증은 거절됐고 현재 receipt 조회는 관측 호출을 반복하지 않았다. effect·evidence의 `deleteAfterMs` 값을 Firestore에서 검증했다. |

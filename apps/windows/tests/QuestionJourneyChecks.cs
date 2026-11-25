@@ -21,6 +21,7 @@ internal static class QuestionJourneyChecks
             "Core SDK ordering and checked evidence rendering: " + context.Gateway.Calls);
         var saved = await context.Workflow(reopen: true).Restore(result.RunId);
         Ensure(saved.Answer == result.Answer && saved.Citations.Count == 1 && context.Gateway.Relayed == 2, "reopen completed journal without dispatch");
+        await CheckReplacementRegistration(context, result.RunId);
         context.Current = false;
         var stale = await context.Workflow().Restore(result.RunId);
         Ensure(stale.Answer is null && stale.Citations.Count == 0 && context.Gateway.Relayed == 2, "hide answer after source changes");
@@ -129,10 +130,73 @@ internal static class QuestionJourneyChecks
             Ensure(stoppedBuffer.Append(burst, 111, true) == 0 && stoppedBuffer.Append(burst, 200, false) == 0
                 && stoppedBuffer.Count == 0, "stop and UI delay admit no samples");
         });
-        Console.WriteLine("13 Windows question and review scenario groups passed");
+        Console.WriteLine("14 Windows question and review scenario groups passed");
         Console.WriteLine("Scoped Core host calls: " + context.Gateway.Calls);
         Console.WriteLine("Unscoped Core host calls: " + ungrounded.Gateway.Calls);
         return context.Gateway.ScopeApproval ?? throw new InvalidOperationException("Expected product question approval body");
+    }
+
+    // A run approved under one registration must not send any control, verify or relay request to a replaced
+    // registration on restore, and an answer restored there must stay hidden. A stored scope digest that does not
+    // bind the current registration (including rows written before the binding existed) is treated the same way.
+    private static async Task CheckReplacementRegistration(Scenario context, string run)
+    {
+        var replacements = new (string Name, Action<JsonObject> Change)[] {
+            ("destination", settings => {
+                settings["authority"] = "https://replacement.memoed.test/v0/authority";
+                settings["chrome"] = "https://replacement.memoed.test/companion";
+            }),
+            ("workspace", settings => settings["workspaceId"] = "workspace-replacement"),
+            ("requester", settings => settings["requesterId"] = "requester-replacement"),
+            ("session", settings => settings["requesterSessionId"] = "requester-session-replacement"),
+            ("policy", settings => settings["plan"] = new JsonObject { ["id"] = "plan-policy", ["digest"] = new string('c', 64) }),
+            ("model profile", settings => settings["modelProfile"]!["configDigest"] = "synthetic-config-replacement"),
+        };
+        var (approved, _) = await context.Workflow(reopen: true).Read(run);
+        var approvedScope = approved["scope"]!;
+        foreach (var (name, change) in replacements)
+        {
+            var settings = Scenario.Settings();
+            change(settings);
+            // The replacement destination is assumed to know the earlier run: it answers snapshots with the approved
+            // scope, so only the registration binding (not a server mismatch) can keep the answer hidden.
+            var replacement = new FakeGateway { Now = context.Gateway.Now };
+            replacement.Preload((string)approvedScope["digest"]!, approvedScope["sourceVersions"]!);
+            var restored = await context.Workflow(settings, replacement, reopen: true).Restore(run);
+            Ensure(replacement.Requests == 0,
+                $"A replacement registration ({name}) must receive no old question requests; got {replacement.Requests}");
+            Ensure(restored.Status == "invalidated" && restored.Answer is null && restored.Citations.Count == 0 && restored.Input == Input,
+                $"A replacement registration ({name}) must not restore the earlier answer: {restored.Status}");
+        }
+
+        var reordered = new JsonObject();
+        foreach (var pair in Scenario.Settings().Reverse()) reordered[pair.Key] = pair.Value!.DeepClone();
+        int reorderedBefore = context.Gateway.Requests;
+        var sameRegistration = await context.Workflow(reordered, context.Gateway, reopen: true).Restore(run);
+        Ensure(sameRegistration.Status == "completed" && sameRegistration.Answer is not null && context.Gateway.Requests > reorderedBefore,
+            "the same registration written in another key order still restores its answer");
+
+        int before = context.Gateway.Requests;
+        var same = await context.Workflow(reopen: true).Restore(run);
+        Ensure(same.Status == "completed" && same.Answer is not null && context.Gateway.Requests > before,
+            "the unchanged registration still restores its own answer");
+
+        string saved = context.Row.Read() ?? throw new InvalidOperationException("missing saved question row");
+        var (spec, _) = await context.Workflow(reopen: true).Read(run);
+        string digest = (string)spec["scope"]!["digest"]!;
+        var legacyVersions = spec["scope"]!["sourceVersions"]!.DeepClone();
+        string legacy = QuestionWire.Hash(new JsonArray("owner-synthetic", "protected-test-owner:1", run,
+            QuestionWire.HashText((string)spec["inputText"]!), legacyVersions));
+        Ensure(legacy != digest && saved.Contains(digest, StringComparison.Ordinal), "saved row carries the bound scope digest");
+        File.WriteAllText(context.RowPath, saved.Replace(digest, legacy, StringComparison.Ordinal));
+        try
+        {
+            before = context.Gateway.Requests;
+            var unbound = await context.Workflow(reopen: true).Restore(run);
+            Ensure(context.Gateway.Requests == before && unbound.Status == "invalidated" && unbound.Answer is null,
+                $"a row without the registration binding restores nothing and sends nothing: {unbound.Status}");
+        }
+        finally { File.WriteAllText(context.RowPath, saved); }
     }
 
     private static void CheckMicrophoneStartGate()
@@ -346,15 +410,18 @@ internal static class QuestionJourneyChecks
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("memoed-question-fixture-");
         private readonly object gate = new();
         private string Pathname => Path.Combine(directory.FullName, "synthetic-row.json");
+        internal string RowPath => Pathname;
         internal TestRow Row { get; }
         internal FakeGateway Gateway { get; } = new();
         internal bool Current { get; set; } = true;
         internal QuestionEvidence Evidence { get; } = MakeEvidence();
         internal Scenario() => Row = new TestRow(Pathname, gate);
-        internal QuestionWorkflow Workflow(bool reopen = false) => new(QuestionRegistration.ReadRegistered(Settings().ToJsonString()).Host(Gateway),
+        internal QuestionWorkflow Workflow(bool reopen = false) => Workflow(Settings(), Gateway, reopen);
+        internal QuestionWorkflow Workflow(JsonObject settings, FakeGateway gateway, bool reopen) => new(
+            QuestionRegistration.ReadRegistered(settings.ToJsonString()).Host(gateway),
             _ => reopen ? new TestRow(Pathname, gate) : Row,
             (access, card) => Current && access == Evidence.Access && card == Evidence.Card ? Evidence : null,
-            () => Gateway.Now, "protected-test-owner:1");
+            () => gateway.Now, "protected-test-owner:1");
         public void Dispose() => directory.Delete(recursive: true);
 
         internal static JsonObject Settings() => new() {
@@ -418,16 +485,22 @@ internal static class QuestionJourneyChecks
         internal bool OmitObserved;
         internal readonly List<JsonObject> Snapshots = [];
         internal TaskCompletionSource? Block;
-        internal int Relayed, Reserved;
+        internal int Relayed, Reserved, Requests;
         internal JsonObject? ScopeApproval;
         private string scope = "";
         private JsonNode versions = new JsonArray();
+        internal void Preload(string approvedScope, JsonNode approvedVersions)
+        {
+            scope = approvedScope;
+            versions = approvedVersions.DeepClone();
+        }
         private readonly List<string> calls = [];
         internal string Calls => string.Join(",", calls);
 
         public Task<JsonObject> Control(JsonObject command, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Requests++;
             var operation = (string)command["operation"]!;
             if (operation == "revoke" && CorrectingRevoke is { } revoke) return revoke(command, token);
             if (operation == "register_scope") { scope = (string)command["scopeDigest"]!; versions = command["sourceVersions"]!.DeepClone(); }
@@ -457,6 +530,7 @@ internal static class QuestionJourneyChecks
         public Task<JsonObject> Verify(JsonObject command, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Requests++;
             if ((string?)command["operation"] == "question_scope_ready")
             {
                 Ensure(command.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal).SetEquals(
@@ -472,6 +546,7 @@ internal static class QuestionJourneyChecks
         public async Task<JsonObject> Relay(JsonObject effect, JsonObject claim, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            Requests++;
             string kind = (string)effect["kind"]!, id = (string)effect["id"]!;
             RelayClaim.ValidateTextClaim(claim, kind);
             Ensure((string?)claim["effectSha256"] == QuestionWire.Hash(effect), "claim binds actual Core effect");

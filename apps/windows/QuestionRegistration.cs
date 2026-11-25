@@ -58,7 +58,7 @@ internal sealed class QuestionRegistration
         return (auth, appCheck);
     }
 
-    internal QuestionHost Host(IQuestionGateway gateway) => new(Owner, Workspace, Requester, Profile, EvidenceId, Plan, Explain, gateway);
+    internal QuestionHost Host(IQuestionGateway gateway) => new(Owner, Workspace, Requester, Profile, EvidenceId, Plan, Explain, Fingerprint, gateway);
 
     private static string Id(JsonNode node, string name)
     {

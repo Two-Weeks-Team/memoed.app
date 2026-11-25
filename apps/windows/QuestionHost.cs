@@ -16,10 +16,13 @@ internal interface IQuestionGateway
 }
 
 internal sealed class QuestionHost(string owner, string workspace, string requester, JsonObject profile, string evidenceId,
-    QuestionPolicy plan, QuestionPolicy explain, IQuestionGateway gateway)
+    QuestionPolicy plan, QuestionPolicy explain, string registration, IQuestionGateway gateway)
 {
     internal const string Transport = "chrome-document-companion-v1";
     internal string Owner => owner;
+    // Fingerprint of the whole local registration (destination, workspace, requester, session, profile and policies).
+    // Question scopes are bound to it so a run approved under one registration is never resumed through another.
+    internal string Registration => registration;
 
     internal JsonObject Configuration() => new() {
         ["host"] = new JsonObject { ["platform"] = "windows", ["surface"] = "firebase_web", ["sdkVersion"] = "13.3.0",
