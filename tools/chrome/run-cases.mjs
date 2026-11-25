@@ -8,7 +8,7 @@
  *     --packet DIR/packet.json --nonces PRIVATE/nonces.json \
  *     --companion-url https://memoed-app-20261125.web.app/ [--cloud-url https://…/cloud/] \
  *     [--authority-origin https://api.memoed.app] [--profile DIR] [--panel native|tab]
- *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400]
+ *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json]
  *   node tools/chrome/run-cases.mjs --list
  *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --rehearsal --evidence-root DIR …   (no packet; source=synthetic)
  *
@@ -205,7 +205,10 @@ async function main() {
   const operatorTimeout = Number(o['operator-timeout'] ?? 180) * 1000;
 
   // Fixture and packet.
-  const fixtureText = await readFile(join(repo, 'tools/chrome/route-fixture.json'), 'utf8');
+  // A fixture file name inside tools/chrome (route-fixture.json by default; route-fixture.ko.json for Korean).
+  const fixtureName = o.fixture ?? 'route-fixture.json';
+  if (!/^route-fixture(\.[a-z]{2})?\.json$/.test(fixtureName)) throw new Error('INVALID_FIXTURE');
+  const fixtureText = await readFile(join(repo, 'tools/chrome', fixtureName), 'utf8');
   const fixture = JSON.parse(fixtureText);
   const packet = o.rehearsal ? null : JSON.parse(await readFile(o.packet, 'utf8'));
   const extensionDist = join(repo, 'apps/chrome/dist');
@@ -247,7 +250,8 @@ async function main() {
   const operator = message => { console.log('\n>>> PERSON: ' + message + '\n'); step('operator_prompt', {message}); };
   const {chromium} = await import(pathToFileURL(join(repo, 'apps/chrome/node_modules/playwright/index.mjs')).href);
   const started = Date.now();
-  // The run locale follows the browser language (sidepanel.ts); pin it to the fixture's.
+  // The run locale follows the question text (sidepanel.ts); the browser UI language is pinned to the fixture's
+  // so a Korean run also shows the Korean UI.
   const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: fixture.locale === 'ko' ? 'ko-KR' : 'en-US'});
   step('chrome_started');
   let browser;
@@ -407,10 +411,21 @@ async function main() {
         break;
       }
       case 'cloudAnswer': {
+        ui.localHiddenForKorean = await panel.evaluate(() => document.getElementById('companion').hidden
+          && !document.getElementById('local-language-note').hidden);
         const popup = await cloudOpen();
+        ui.cloudPageLang = await popup.evaluate(() => document.documentElement.lang);
         await cloudSend(popup);
         Object.assign(ui, await waitAnswer(operatorTimeout));
         ui.cloud = await cloudTrace(popup);
+        ui.signInError = await popup.evaluate(() => document.body.dataset.signInError ?? null).catch(() => null);
+        // The answer text stays in the run record (synthetic fixture only); reopening the original is checked.
+        ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
+        const reopened = context.waitForEvent('page', {timeout: 10_000}).catch(() => null);
+        await panel.locator('#evidence-original').click();
+        const original = await reopened;
+        ui.originalReopened = original ? original.url().startsWith(articleUrl.replace(/\/article$/, '')) : false;
+        step('original_reopened', {ok: ui.originalReopened});
         break;
       }
       default: throw new Error('UNKNOWN_SCRIPT');
@@ -462,7 +477,9 @@ async function main() {
     started_at: iso(started), ended_at: iso(ended), chrome: ui.chromeVersion ?? null, profile_sha256: sha256(profile),
     extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
     companion_url: o['companion-url'], cloud_url: o['cloud-url'] ?? null, panel_mode: ui.panelMode ?? null,
-    availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed},
+    availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed,
+      local_hidden_for_korean: ui.localHiddenForKorean ?? null, cloud_page_lang: ui.cloudPageLang ?? null,
+      sign_in_error: ui.signInError ?? null, original_reopened: ui.originalReopened ?? null, answer_text: ui.answerText ?? null},
     native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
     attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};
   const recordText = JSON.stringify(record, null, 1) + '\n';

@@ -117,7 +117,12 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       const { auth } = startFirebase();
       try {
         if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
-      } catch { return failed('sign_in_required'); }
+      } catch (error) {
+        // Firebase error code only (e.g. auth/popup-closed-by-user), for the evidence runner.
+        const code = (error as { code?: unknown })?.code;
+        document.body.dataset.signInError = typeof code === 'string' ? code.slice(0, 64) : 'unknown';
+        return failed('sign_in_required');
+      }
       if (!consented || signal.aborted) return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
       try { await credentials(); } catch { return failed('app_check_unavailable'); }
       const ownerId = auth.currentUser!.uid;
