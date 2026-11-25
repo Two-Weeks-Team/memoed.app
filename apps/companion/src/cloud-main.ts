@@ -7,7 +7,7 @@
 import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
-import { ReCaptchaV3Provider, getToken, initializeAppCheck } from 'firebase/app-check';
+import { ReCaptchaEnterpriseProvider, getToken, initializeAppCheck } from 'firebase/app-check';
 import type { AppCheck } from 'firebase/app-check';
 import { GoogleAuthProvider, browserPopupRedirectResolver, browserSessionPersistence, initializeAuth, signInWithPopup } from 'firebase/auth';
 import type { Auth } from 'firebase/auth';
@@ -19,6 +19,8 @@ import type { CloudTrace } from './cloud/cloud-goal-run.ts';
 import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceReceipt } from './cloud/web-authority.ts';
 import { openDeviceStore } from './cloud/web-device-store.ts';
 import type { WebRegistration } from './cloud/web-device-store.ts';
+import { localizeTree, text, uiLanguage } from './question-locale.ts';
+import type { TextKey } from './question-locale.ts';
 
 const WORKSPACE = 'chrome-cloud-v1';
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -30,6 +32,10 @@ const consentBox = byId<HTMLInputElement>('consent');
 const send = byId<HTMLButtonElement>('send');
 const withdraw = byId<HTMLButtonElement>('withdraw');
 const cancel = byId<HTMLButtonElement>('cancel');
+const language = uiLanguage(navigator.language);
+const say = (key: TextKey) => text(key, language);
+document.documentElement.lang = language;
+localizeTree(document, language);
 
 let consented = false;
 let firebase: { app: FirebaseApp; auth: Auth; appCheck: AppCheck } | null = null;
@@ -44,7 +50,8 @@ function startFirebase() {
     ? location.host : options.projectId + '.firebaseapp.com';
   const app = initializeApp({ ...options, authDomain }, 'memoed-chrome-cloud');
   if (MEMOED_APPCHECK_DEBUG) (globalThis as { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
-  const appCheck = initializeAppCheck(app, { provider: new ReCaptchaV3Provider(MEMOED_CLOUD_OPTIONS!.appCheckSiteKey), isTokenAutoRefreshEnabled: false });
+  // D-15: the console no longer registers reCAPTCHA v3 (classic); the Web app uses reCAPTCHA Enterprise.
+  const appCheck = initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(MEMOED_CLOUD_OPTIONS!.appCheckSiteKey), isTokenAutoRefreshEnabled: false });
   const auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
   firebase = { app, auth, appCheck };
   return firebase;
@@ -80,32 +87,29 @@ async function registration(ownerId: string) {
   } finally { store.close(); }
 }
 
-const messages: Record<string, string> = {
-  answered: 'Answer returned to Memoed.', cancelled: 'Question stopped.', consent_withdrawn: 'Consent withdrawn. Nothing more was sent.',
-  consent_required: 'Consent is required before anything is sent.', sign_in_required: 'Sign-in did not finish. Nothing was sent to Gemini.',
-  app_check_unavailable: 'This browser could not be verified. Nothing was sent to Gemini.', enrollment_failed: 'This browser could not be registered with Memoed.',
-  authority_denied: 'Memoed did not permit this cloud question.', offer_timeout: 'No question arrived from Memoed.',
-};
+const RESULT_KEYS = new Set<string>(['answered', 'cancelled', 'consent_withdrawn', 'consent_required', 'sign_in_required',
+  'app_check_unavailable', 'enrollment_failed', 'authority_denied', 'offer_timeout']);
+const message = (code: string) => say(RESULT_KEYS.has(code) ? code as TextKey : 'cloudUnavailable');
 const failed = (reason: string): GoalResult => ({ status: 'failed', reason });
 
 if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_CLOUD_OPTIONS) {
-  output.textContent = 'The cloud route is not configured in this build.';
+  output.textContent = say('notConfigured');
 } else {
-  output.textContent = 'Waiting for Memoed.';
+  output.textContent = say('waitingMemoed');
   const channel = listenForChromeGoal({
     host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN, channel: CLOUD_GOAL_CHANNEL,
     onReady(goal) {
       question.textContent = goal.question;
       reference.textContent = goal.excerpt;
       goalSection.hidden = false;
-      output.textContent = 'Review what will be sent, then decide.';
+      output.textContent = say('reviewDecide');
     },
     onClose(result) {
       goalSection.hidden = true;
       question.textContent = '';
       reference.textContent = '';
       consented = false;
-      output.textContent = result ? messages[result.status === 'answered' ? 'answered' : result.reason] ?? 'Cloud answer unavailable.' : 'This question ended.';
+      output.textContent = result ? message(result.status === 'answered' ? 'answered' : result.reason) : say('questionEnded');
     },
     async run(goal, signal) {
       // Runs inside the Send click: sign-in opens its popup within that activation.
@@ -119,7 +123,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       let device;
       try { device = await registration(ownerId); } catch { return failed('enrollment_failed'); }
       const { key, registration: reg } = device;
-      output.textContent = 'Sending to Gemini…';
+      output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,
         send: httpsSend(reg.authorityOrigin),
         requireCurrent: () => {
@@ -139,7 +143,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       }
     },
   });
-  if (!channel) output.textContent = 'Open this page from Memoed in Chrome.';
+  if (!channel) output.textContent = say('openFromMemoed');
   consentBox.onchange = () => { send.disabled = !consentBox.checked; };
   send.onclick = () => {
     if (!navigator.userActivation.isActive || !consentBox.checked) return;
@@ -147,7 +151,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     send.disabled = true;
     consentBox.disabled = true;
     withdraw.hidden = false;
-    void channel?.start().catch(() => { output.textContent = 'Cloud question failed.'; });
+    void channel?.start().catch(() => { output.textContent = say('cloudFailed'); });
   };
   withdraw.onclick = () => {
     consented = false;
@@ -156,12 +160,12 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     // The run sees the withdrawal before its next server write or SDK call, and
     // the in-flight SDK signal is aborted. Memoed receives the withdrawal, not a Stop.
     channel?.cancel('consent_withdrawn');
-    output.textContent = messages.consent_withdrawn;
+    output.textContent = say('consent_withdrawn');
   };
   cancel.onclick = () => {
     send.disabled = true;
     cancel.disabled = true;
     channel?.cancel();
-    output.textContent = 'Question stopped.';
+    output.textContent = say('cancelled');
   };
 }
