@@ -6,17 +6,29 @@ export function memoryStore() {
   // Ordered write log: { op: 'set' | 'delete', path } for ordering assertions.
   const writes = [];
   const sorted = (filter) => [...records.keys()].filter(filter).sort();
-  return {
+  const store = {
     records,
     counts,
+    // Optional hook called after each write (tests use it to interleave a concurrent change).
+    onWrite: undefined,
     writes,
     resetCounts() { counts.gets = 0; counts.getPaths = []; counts.listings = 0; counts.transactions = 0; counts.queries = []; },
     runTransaction(decide) {
       counts.transactions++;
       return decide({
         get: async (path) => { counts.gets++; counts.getPaths.push(path); return structuredClone(records.get(path) ?? null); },
-        set: (path, value) => { writes.push({ op: 'set', path, value: structuredClone(value) }); records.set(path, structuredClone(value)); },
-        delete: (path) => { writes.push({ op: 'delete', path }); records.delete(path); },
+        set: (path, value) => {
+          const write = { op: 'set', path, value: structuredClone(value) };
+          writes.push(write);
+          records.set(path, structuredClone(value));
+          store.onWrite?.(write);
+        },
+        delete: (path) => {
+          const write = { op: 'delete', path };
+          writes.push(write);
+          records.delete(path);
+          store.onWrite?.(write);
+        },
       });
     },
     async expiredRetention(collection, nowMs, limit) {
@@ -44,4 +56,5 @@ export function memoryStore() {
       return sorted((path) => path.startsWith('syncDirty/')).filter((path) => after === undefined || path > after).slice(0, limit);
     },
   };
+  return store;
 }

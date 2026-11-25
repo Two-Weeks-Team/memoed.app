@@ -168,15 +168,16 @@ test('I-A2 periodic reconcile reads only dirty scopes; a full pass runs once a d
     assert.equal(files(s.root).length, 0);
     assert.equal(periodic.scanned, 1);
     assert.ok(s.store.counts.gets <= 12, 'periodic reads: ' + s.store.counts.gets);
-    // The finished scope is deleted (re-review 3, I-1).
-    assert.equal(s.store.records.has(workspacePaths(ownerId, ns)('selectedSync', 'scope-0')), false);
+    // The finished scope keeps only a minimal sync:false record (fourth review, I-A).
+    const record = s.store.records.get(workspacePaths(ownerId, ns)('selectedSync', 'scope-0'));
+    assert.deepEqual([record.sync, record.sources, record.payloadJson], [false, [], null]);
     s.store.resetCounts();
     await s.routes.reconcile({ full: false });
     assert.equal(s.store.counts.gets, 0, 'the dirty mark was cleared');
     // Full pass: every scope, but the shared source version is read once.
     s.store.resetCounts();
     const full = await s.routes.reconcile({ full: true });
-    assert.equal(full.scanned, 7);
+    assert.equal(full.scanned, 8);
     assert.equal(s.store.counts.getPaths.filter((path) => path === workspacePaths(ownerId, ns)('sources', 's')).length, 1);
   } finally { await s.close(); }
 });

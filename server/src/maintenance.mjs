@@ -6,6 +6,8 @@
 export const retentionCollections = Object.freeze([
   'androidEnrollmentChallenges', 'androidEnrollmentEvidence', 'androidQuestionEffects', 'androidQuestionScopes',
   'androidQuestionEvidence', 'deviceNonces', 'provisioning',
+  // Minimal sync:false records of revoked Sync scopes (30 days); live scopes have no deleteAfterMs.
+  'selectedSync',
 ]);
 const batchSize = 100;
 

@@ -110,7 +110,10 @@ test('I-1 approve/revoke cycles leave no scope or effect documents and keep read
       perCycle.push(s.store.counts.gets);
     }
     const paths = [...s.store.records.keys()];
-    assert.equal(paths.filter((path) => path.split('/').at(-2) === 'selectedSync').length, 0);
+    // Only minimal sync:false revocation records remain (fourth review, I-A), and they expire.
+    const scopes = paths.filter((path) => path.split('/').at(-2) === 'selectedSync').map((path) => s.store.records.get(path));
+    assert.ok(scopes.every((record) => record.sync === false && record.sources.length === 0 && record.payloadJson === null
+      && Number.isSafeInteger(record.deleteAfterMs)));
     assert.equal(paths.filter((path) => path.split('/').at(-2) === 'selectedSyncEffects').length, 0);
     assert.equal(paths.filter((path) => path.startsWith('syncDirty/')).length, 0);
     assert.equal(Math.max(...perCycle.slice(2)), Math.min(...perCycle.slice(2)), 'reads per cycle: ' + perCycle.join(','));
@@ -257,9 +260,10 @@ test('M-4 upload pacing limits are configurable', () => {
     GOOGLE_APPLICATION_CREDENTIALS: '/run/secrets/x', MEMOED_APP_CHECK_APP_IDS: '1:111:android:abc123',
     MEMOED_ANDROID_APPS: 'co.twoweeks.memoedagent=1:111:android:abc123=' + 'ab'.repeat(32), MEMOED_SYNC_ORIGINALS_DIR: '/data',
     MEMOED_POLICY_CATALOG_FILE: '/p.json', MEMOED_POLICY_CATALOG_SHA256: 'a'.repeat(64) };
+  // 131,072 B/s only fits the 600 s request limit with a smaller upload cap (fourth review, M-5).
   const config = readServeConfig({ ...base, MEMOED_SYNC_UPLOAD_IDLE_MS: '20000', MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND: '131072',
-    MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS: '3000', MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS: '90000' });
-  assert.deepEqual(config.syncLimits, { uploadIdleMs: 20_000, uploadMinBytesPerSecond: 131_072, uploadFirstByteMs: 3_000,
-    uploadFailureCooldownMs: 90_000 });
+    MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS: '3000', MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS: '90000', MEMOED_SYNC_MAX_UPLOAD_BYTES: '50000000' });
+  assert.deepEqual(config.syncLimits, { maxUploadBytes: 50_000_000, uploadIdleMs: 20_000, uploadMinBytesPerSecond: 131_072,
+    uploadFirstByteMs: 3_000, uploadFailureCooldownMs: 90_000 });
   assert.throws(() => readServeConfig({ ...base, MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND: '0' }), { field: 'MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND' });
 });

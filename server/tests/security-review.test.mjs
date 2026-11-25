@@ -366,8 +366,10 @@ test('I-5 the reconciler finishes deletions interrupted after a correction, a to
     assert.equal(files(revoked.root).length, 1);
     await revoked.routes.reconcile();
     assert.equal(files(revoked.root).length, 0);
-    // A finished (revoked, no stored original) scope is deleted.
-    assert.equal(revoked.store.records.has(workspacePaths(ownerId, syncWorkspaceId(workspaceId))('selectedSync', 'selection')), false);
+    // A finished (revoked, no stored original) scope keeps only a minimal sync:false record (fourth review, I-A).
+    const record = revoked.store.records.get(workspacePaths(ownerId, syncWorkspaceId(workspaceId))('selectedSync', 'selection'));
+    assert.equal(record.sync, false);
+    assert.deepEqual(record.sources, []);
   } finally { await revoked.close(); }
 
   const tombstone = await syncService();

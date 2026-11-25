@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url';
 
 import { validAndroidApps } from './android-attestation.mjs';
 import { firebaseEmulatorVariables, productionProject, validAppCheckAppIds } from './auth.mjs';
-import { createProductionAuthorityService, defaultDeviceChallengeRate } from './main.mjs';
+import { createProductionAuthorityService, defaultDeviceChallengeRate, productionRequestTimeoutMs } from './main.mjs';
+import { defaultSyncLimits } from './sync-routes.mjs';
 import { loadPolicyCatalog } from './policy-catalog.mjs';
 import { loadRelaySigner } from './relay.mjs';
 
@@ -89,8 +90,17 @@ export function readServeConfig(env) {
   };
   const syncLimits = {};
   for (const [name, key] of Object.entries(syncLimitVariables)) {
-    const parsed = positive(name, name === 'MEMOED_SYNC_MAX_UPLOAD_BYTES' ? 100 * 1024 * 1024 : Number.MAX_SAFE_INTEGER);
+    const max = name === 'MEMOED_SYNC_MAX_UPLOAD_BYTES' ? 100 * 1024 * 1024
+      : name.startsWith('MEMOED_SYNC_UPLOAD_') ? 2 ** 31 - 1 : Number.MAX_SAFE_INTEGER;
+    const parsed = positive(name, max);
     if (parsed !== undefined) syncLimits[key] = parsed;
+  }
+  // The largest upload must fit the 600 s request limit: first byte + idle allowance +
+  // size / minimum rate (defaults: 5 + 30 + 378 = 413 s).
+  const pacing = { ...defaultSyncLimits, ...syncLimits };
+  if (pacing.uploadFirstByteMs + pacing.uploadIdleMs
+    + Math.ceil(pacing.maxUploadBytes / pacing.uploadMinBytesPerSecond) * 1000 > productionRequestTimeoutMs) {
+    throw refuse('MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND');
   }
   const minFreeBytes = env.MEMOED_SYNC_MIN_FREE_BYTES === undefined ? defaultMinFreeBytes : positive('MEMOED_SYNC_MIN_FREE_BYTES');
   const deviceChallengeRate = { ...defaultDeviceChallengeRate,

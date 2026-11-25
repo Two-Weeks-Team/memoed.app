@@ -53,6 +53,8 @@ export const defaultSyncLimits = Object.freeze({
   uploadFailureCooldownMs: 60_000,
   // Dirty marks younger than this belong to requests that may still be running.
   markGraceMs: 300_000,
+  // A revoked scope keeps a minimal sync:false record this long for its recipient.
+  revocationRetentionMs: 30 * 86_400_000,
   // Rotating a lost device secret needs a Google sign-in within this many seconds.
   recentLoginSeconds: 300,
 });
@@ -115,12 +117,23 @@ async function afterFirstChunk(request, ms) {
     onReadable();
   });
   const body = new PassThrough();
+  // pipe() does not forward a client disconnect; without this the write would wait for
+  // the idle timer while holding the slots.
+  const aborted = () => { if (!request.complete) body.destroy(failure('upload_aborted')); };
+  const errored = () => body.destroy(failure('upload_aborted'));
+  request.on('close', aborted);
+  request.on('error', errored);
   if (first === null) body.end();
   else {
     request.unshift(first);
     request.pipe(body);
   }
-  return { body, detach() { request.unpipe(body); request.resume(); } };
+  return { body, detach() {
+    request.off('close', aborted);
+    request.off('error', errored);
+    request.unpipe(body);
+    request.resume();
+  } };
 }
 
 export function createSyncRoutes({ store, authority, sync, originals, limits = {}, clock = Date.now, log = () => {} }) {
@@ -129,7 +142,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
   const settings = { ...defaultSyncLimits, ...limits };
   for (const name of ['maxUploadBytes', 'maxConcurrentUploads', 'accountMaxBytes', 'accountMaxScopes', 'accountMaxDevices',
     'accountMaxSources', 'uploadIdleMs', 'uploadMinBytesPerSecond', 'recentLoginSeconds', 'uploadFirstByteMs',
-    'uploadFailureCooldownMs']) {
+    'uploadFailureCooldownMs', 'revocationRetentionMs']) {
     if (!Number.isSafeInteger(settings[name]) || settings[name] <= 0) throw new TypeError('invalid_sync_routes');
   }
   if (!Number.isSafeInteger(settings.markGraceMs) || settings.markGraceMs < 0) throw new TypeError('invalid_sync_routes');
@@ -221,19 +234,25 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     return purged;
   }
 
-  // A scope that is no longer synced and holds no stored original is deleted with its
-  // effect binding and stops counting toward accountMaxScopes, so approve/revoke cycles
-  // leave no documents behind.
+  // A scope that is no longer synced and holds no stored original is reduced to a minimal
+  // revocation record: sync:false with no sources, payload, original controls or bodies,
+  // kept for revocationRetentionMs so the recipient's next receive still returns sync:false
+  // (Core then clears its projection). Its effect binding is deleted and it stops counting
+  // toward accountMaxScopes. Callers hold the account lock.
   async function releaseIfFinished(ownerId, workspaceId, scopeId) {
     const paths = workspacePaths(ownerId, workspaceId);
     const scope = member(workspaceId, scopeId);
     return store.runTransaction(async (tx) => {
       const record = await tx.get(paths('selectedSync', scopeId));
-      const finished = record && record.sync === false
+      const finished = record && record.sync === false && record.revokedAtMs === undefined
         && (record.sources ?? []).every((control) => !control.original || control.original.phase === 'removed');
       if (!finished) return false;
       const usage = { ...emptyUsage(), ...(await tx.get(accountPath(ownerId)) ?? {}) };
-      tx.delete(paths('selectedSync', scopeId));
+      const now = clock();
+      tx.set(paths('selectedSync', scopeId), { scope: record.scope, payloadSha256: record.payloadSha256,
+        consentEpoch: record.consentEpoch, approvedSequence: record.approvedSequence, sync: false, sources: [],
+        effectId: null, commit: null, payloadJson: null, collectionDependencies: null, withdrawnExcerpts: [],
+        deliveryCommit: null, deliverySha256: null, revokedAtMs: now, deleteAfterMs: now + settings.revocationRetentionMs });
       if (record.scope?.senderDeviceId && record.effectId) tx.delete(paths('selectedSyncEffects', [record.scope.senderDeviceId, record.effectId]));
       tx.set(accountPath(ownerId), { ...usage, scopes: usage.scopes.filter((item) => item !== scope) });
       return true;
@@ -255,7 +274,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     const { ownerId, workspaceId, scopeId } = record.scope;
     for (const control of record.sources ?? []) await retainCurrent(ownerId, workspaceId, control.source.sourceId, versions);
     const purged = await purgeRecord(record);
-    await releaseIfFinished(ownerId, workspaceId, scopeId);
+    await withAccountLock(ownerId, () => releaseIfFinished(ownerId, workspaceId, scopeId));
     return purged.length;
   }
 
@@ -263,6 +282,22 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     const secret = randomBytes(32).toString('base64url');
     tx.set(paths('syncDeviceSecrets', deviceId), { secretSha256: sha256(secret) });
     return secret;
+  }
+
+  async function rotateSecret(account, command, secret) {
+    const current = await verifySecret(account, command.workspaceId, command.deviceId, secret);
+    // auth_time must be in the past (60 s skew allowed) and within recentLoginSeconds.
+    const nowSec = clock() / 1000;
+    const recent = Number.isSafeInteger(account.authTimeSec) && account.authTimeSec <= nowSec + 60
+      && nowSec - account.authTimeSec <= settings.recentLoginSeconds;
+    if (!current && !recent) throw failure('recent_login_required');
+    const paths = workspacePaths(account.ownerId, command.workspaceId);
+    const issued = await store.runTransaction(async (tx) => {
+      const device = await tx.get(paths('syncDevices', command.deviceId));
+      if (device?.ownerId !== account.ownerId) throw failure('authority_denied');
+      return issueSecret(tx, paths, command.deviceId);
+    });
+    return { deviceId: command.deviceId, deviceSecret: issued };
   }
 
   const scopeInput = (command, extra = {}) => ({ workspaceId: command.workspaceId, scopeId: command.scopeId, ...extra });
@@ -288,19 +323,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     },
     // Needs the current secret, or a sign-in within recentLoginSeconds when the secret is lost.
     async sync_rotate_device_secret(account, command, secret) {
-      const current = await verifySecret(account, command.workspaceId, command.deviceId, secret);
-      // auth_time must be in the past (60 s skew allowed) and within recentLoginSeconds.
-      const nowSec = clock() / 1000;
-      const recent = Number.isSafeInteger(account.authTimeSec) && account.authTimeSec <= nowSec + 60
-        && nowSec - account.authTimeSec <= settings.recentLoginSeconds;
-      if (!current && !recent) throw failure('recent_login_required');
-      const paths = workspacePaths(account.ownerId, command.workspaceId);
-      const issued = await store.runTransaction(async (tx) => {
-        const device = await tx.get(paths('syncDevices', command.deviceId));
-        if (device?.ownerId !== account.ownerId) throw failure('authority_denied');
-        return issueSecret(tx, paths, command.deviceId);
-      });
-      return { deviceId: command.deviceId, deviceSecret: issued };
+      return withAccountLock(account.ownerId, () => rotateSecret(account, command, secret));
     },
     // Account-level recovery (Google sign-in and App Check, no device secret). The secret
     // is deleted first so the device can make no further request; then every scope it
@@ -339,6 +362,8 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
         const slot = member(command.workspaceId, command.deviceId);
         await store.runTransaction(async (tx) => {
           const usage = { ...emptyUsage(), ...(await tx.get(accountPath(account.ownerId)) ?? {}) };
+          // Deleted again: a secret recreated while the scopes were being revoked must not survive.
+          tx.delete(paths('syncDeviceSecrets', command.deviceId));
           tx.delete(paths('syncDevices', command.deviceId));
           tx.set(accountPath(account.ownerId), { ...usage, devices: usage.devices.filter((item) => item !== slot) });
         });
@@ -378,14 +403,22 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       if (!id(command.scopeId)) throw failure('invalid_request');
       return withAccountLock(account.ownerId, async () => {
         const scope = member(command.workspaceId, command.scopeId);
-        const usage = { ...emptyUsage(), ...(await store.runTransaction((tx) => tx.get(accountPath(account.ownerId))) ?? {}) };
-        const known = usage.scopes.includes(scope);
-        if (!known && usage.scopes.length >= settings.accountMaxScopes) throw failure('sync_quota_exceeded');
-        const result = await sync.approve(actorFor(account, command, true), scopeInput(command, {
-          recipientDeviceId: command.recipientDeviceId, consentEpoch: command.consentEpoch,
-          effectId: command.effectId, payloadJson: command.payloadJson }));
-        if (!known) await updateUsage(account.ownerId, (current) => ({ ...current, scopes: [...new Set([...current.scopes, scope])] }));
-        return result;
+        // Check and reserve the slot in one transaction; release it if the approval fails.
+        const reserved = await store.runTransaction(async (tx) => {
+          const usage = { ...emptyUsage(), ...(await tx.get(accountPath(account.ownerId)) ?? {}) };
+          if (usage.scopes.includes(scope)) return false;
+          if (usage.scopes.length >= settings.accountMaxScopes) throw failure('sync_quota_exceeded');
+          tx.set(accountPath(account.ownerId), { ...usage, scopes: [...usage.scopes, scope] });
+          return true;
+        });
+        try {
+          return await sync.approve(actorFor(account, command, true), scopeInput(command, {
+            recipientDeviceId: command.recipientDeviceId, consentEpoch: command.consentEpoch,
+            effectId: command.effectId, payloadJson: command.payloadJson }));
+        } catch (error) {
+          if (reserved) await updateUsage(account.ownerId, (current) => ({ ...current, scopes: current.scopes.filter((item) => item !== scope) }));
+          throw error;
+        }
       });
     },
     async sync_publish(account, command, secret) {
@@ -396,7 +429,13 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     // before the receive commits, and removed once the files are deleted (here, or by
     // the next reconcile).
     async sync_receive(account, command, secret) {
-      await registeredDevice(account, command.workspaceId, command.deviceId, secret);
+      if (!id(command.scopeId)) throw failure('invalid_request');
+      const paths = await registeredDevice(account, command.workspaceId, command.deviceId, secret);
+      // Only an existing scope this device receives gets a dirty mark.
+      const existing = await store.runTransaction((tx) => tx.get(paths('selectedSync', command.scopeId)));
+      if (existing?.scope?.ownerId !== account.ownerId || existing.scope.recipientDeviceId !== command.deviceId) {
+        throw failure('authority_denied');
+      }
       const mark = await markDirty({ kind: 'scope', ownerId: account.ownerId, workspaceId: command.workspaceId, scopeId: command.scopeId });
       const result = await sync.receive(actorFor(account, command), scopeInput(command));
       try {
@@ -416,23 +455,23 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     },
     async sync_stop_original(account, command, secret) {
       await senderScope(account, command.workspaceId, command.deviceId, command.scopeId, secret);
-      return withScopeCleanup(account, command.workspaceId, command.scopeId,
-        () => sync.stopOriginal(actorFor(account, command), scopeInput(command, { sourceId: command.sourceId })));
+      return withAccountLock(account.ownerId, () => withScopeCleanup(account, command.workspaceId, command.scopeId,
+        () => sync.stopOriginal(actorFor(account, command), scopeInput(command, { sourceId: command.sourceId }))));
     },
     async sync_withdraw_excerpt(account, command, secret) {
       await senderScope(account, command.workspaceId, command.deviceId, command.scopeId, secret);
-      return withScopeCleanup(account, command.workspaceId, command.scopeId,
-        () => sync.withdrawExcerpt(actorFor(account, command), scopeInput(command, { sourceId: command.sourceId })));
+      return withAccountLock(account.ownerId, () => withScopeCleanup(account, command.workspaceId, command.scopeId,
+        () => sync.withdrawExcerpt(actorFor(account, command), scopeInput(command, { sourceId: command.sourceId }))));
     },
     async sync_revoke(account, command, secret) {
       await senderScope(account, command.workspaceId, command.deviceId, command.scopeId, secret);
-      return withScopeCleanup(account, command.workspaceId, command.scopeId,
-        () => sync.revoke(actorFor(account, command), scopeInput(command)));
+      return withAccountLock(account.ownerId, () => withScopeCleanup(account, command.workspaceId, command.scopeId,
+        () => sync.revoke(actorFor(account, command), scopeInput(command))));
     },
     async sync_purge_originals(account, command, secret) {
       const record = await senderScope(account, command.workspaceId, command.deviceId, command.scopeId, secret);
       const purged = await purgeRecord(record);
-      await releaseIfFinished(account.ownerId, command.workspaceId, command.scopeId);
+      await withAccountLock(account.ownerId, () => releaseIfFinished(account.ownerId, command.workspaceId, command.scopeId));
       return { purged };
     },
   };
@@ -510,7 +549,13 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
           return await sync.recordUpload(actorFor(account, target), { workspaceId: target.workspaceId, scopeId: target.scopeId,
             sourceId: target.sourceId, sha256: target.sha256, bytes: length });
         } catch (error) {
-          await originals.remove(location);
+          // The stored file is not recorded: remove this scope's copies, or leave them to the reconciler.
+          try {
+            await originals.removeScope({ ownerId: account.ownerId, workspaceId: target.workspaceId, sourceId: target.sourceId,
+              scopeId: target.scopeId });
+          } catch {
+            await markDirty({ kind: 'scope', ownerId: account.ownerId, workspaceId: target.workspaceId, scopeId: target.scopeId });
+          }
           throw error;
         }
       } catch (error) {

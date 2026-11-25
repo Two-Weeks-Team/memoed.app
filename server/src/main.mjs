@@ -41,7 +41,7 @@ const publicErrors = new Map([
   ['account_required', 403], ['source_conflict', 409], ['sync_commit_conflict', 409], ['sync_original_mismatch', 409],
   ['sync_original_not_uploaded', 409], ['sync_original_unavailable', 404], ['rate_limited', 429],
   ['sync_quota_exceeded', 409], ['sync_storage_unavailable', 507], ['device_exists', 409],
-  ['upload_too_slow', 408], ['recent_login_required', 403],
+  ['upload_too_slow', 408], ['recent_login_required', 403], ['upload_aborted', 400],
 ]);
 // Paths that appear in request logs; anything else is logged as "unrouted".
 const loggedPaths = new Set(['/v0/authority', '/v0/android-question-verification', '/v0/windows-question-verification',
@@ -274,6 +274,8 @@ function createDeviceProof(clock) {
 // sends about 25 to 30 proven commands (scope, lease, snapshots, query, and per step
 // claim/verify/reserve/dispatch/verify); a typed question about 20. 60 per minute is
 // two questions a minute; 3,000 a day is about 100 questions.
+// Whole-request receive limit for the production service (original uploads).
+export const productionRequestTimeoutMs = 600_000;
 export const defaultDeviceChallengeRate = Object.freeze({ max: 60, windowMs: 60_000, dailyMax: 3_000 });
 const enrollmentChallengeRate = Object.freeze({ max: 5, windowMs: 60_000, dailyMax: 20 });
 
@@ -389,5 +391,5 @@ export async function createProductionAuthorityService({ projectId, credentialsF
     ownerRoutes: new Map([['issue_android_enrollment_challenge', (actor, command) => attestation.issueChallenge(actor, command)]]),
     challengeLimiter: createRateLimiter({ ...enrollmentChallengeRate, clock }),
     deviceChallengeLimiter: createRateLimiter({ ...deviceChallengeRate, clock }),
-    originals, syncLimits, maintenance, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: 600_000 });
+    originals, syncLimits, maintenance, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: productionRequestTimeoutMs });
 }

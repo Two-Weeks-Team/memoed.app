@@ -103,6 +103,13 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
       const tooSlow = () => { slow = true; meter.destroy(failure('upload_too_slow')); };
       idle = setTimeout(tooSlow, idleMs);
       const deadline = setTimeout(tooSlow, idleMs + Math.ceil(bytes / minBytesPerSecond) * 1000);
+      // Running floor: after the idle allowance, the bytes received so far must keep up
+      // with the minimum rate, so a trickle fails early instead of at the overall deadline.
+      const started = Date.now();
+      const pace = setInterval(() => {
+        const elapsed = Date.now() - started;
+        if (elapsed > idleMs && received < ((elapsed - idleMs) / 1000) * minBytesPerSecond) tooSlow();
+      }, Math.min(1_000, idleMs));
       try {
         await pipeline(body, meter, createWriteStream(temporary, { flags: 'wx', mode: 0o600, flush: true }));
         if (received !== bytes || hash.digest('hex') !== target.sha256) throw failure('sync_original_mismatch');
@@ -117,6 +124,7 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
       } finally {
         clearTimeout(idle);
         clearTimeout(deadline);
+        clearInterval(pace);
       }
     },
     // Total bytes stored for one account (all workspaces).

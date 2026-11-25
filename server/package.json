@@ -20,7 +20,7 @@
     "firebase-tools": "15.37.0"
   },
   "scripts": {
-    "test": "node --test tests/authority.test.mjs tests/android-device-proof.test.mjs tests/mailbox.test.mjs tests/windows-question-http.test.mjs tests/serve.test.mjs tests/android-production.test.mjs tests/sync-http.test.mjs tests/security-review.test.mjs tests/security-review-2.test.mjs tests/security-review-3.test.mjs",
-    "test:emulator": "firebase --non-interactive --project demo-memoed-authority emulators:exec --only firestore,auth \"node --test --test-timeout=30000 tests/authority.emulator.test.mjs tests/relay.test.mjs tests/provisioning.test.mjs tests/relay-http.test.mjs tests/core-integration.test.mjs tests/sync.emulator.test.mjs tests/mailbox.emulator.test.mjs tests/windows-question.emulator.test.mjs tests/sync-http.emulator.test.mjs tests/maintenance.emulator.test.mjs\""
+    "test": "node --test tests/authority.test.mjs tests/android-device-proof.test.mjs tests/mailbox.test.mjs tests/windows-question-http.test.mjs tests/serve.test.mjs tests/android-production.test.mjs tests/sync-http.test.mjs tests/security-review.test.mjs tests/security-review-2.test.mjs tests/security-review-3.test.mjs tests/security-review-4.test.mjs",
+    "test:emulator": "firebase --non-interactive --project demo-memoed-authority emulators:exec --only firestore,auth \"node --test --test-timeout=30000 tests/authority.emulator.test.mjs tests/relay.test.mjs tests/provisioning.test.mjs tests/relay-http.test.mjs tests/core-integration.test.mjs tests/sync.emulator.test.mjs tests/mailbox.emulator.test.mjs tests/windows-question.emulator.test.mjs tests/sync-http.emulator.test.mjs tests/maintenance.emulator.test.mjs tests/sync-revocation.core.test.mjs\""
   }
 }
