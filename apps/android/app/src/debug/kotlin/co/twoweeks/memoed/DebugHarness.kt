@@ -33,14 +33,35 @@ internal object DebugHarness {
     const val TAG = "MemoedM401"
     private const val EMULATOR_APP = "memoed-m401-emulator"
 
-    class Connection(val server: MemoedServer, val accounts: ServerAccounts, val firebaseAppId: String?, val mode: String)
+    /**
+     * The registration file of an enrollment against the local synthetic authority. The product Cloud AI path reads
+     * only [AndroidVoiceProvisioning.REGISTRATION_FILE], so a local enrollment never replaces or shadows it.
+     */
+    const val EMULATOR_REGISTRATION_FILE = "memoed-m401-emulator-registration.json"
+
+    class Connection(
+        val server: MemoedServer,
+        val accounts: ServerAccounts,
+        val firebaseAppId: String?,
+        val mode: String,
+        val signOut: suspend () -> Unit,
+    ) {
+        val emulator get() = mode == "emulator"
+
+        /** Where an enrollment through this connection keeps its registration. */
+        fun registrationFile(context: Context) = File(context.noBackupFilesDir,
+            if (emulator) EMULATOR_REGISTRATION_FILE else AndroidVoiceProvisioning.REGISTRATION_FILE)
+
+        fun readRegistration(context: Context) =
+            AndroidVoiceProvisioning.readRegistration(registrationFile(context), allowLoopbackOrigin = emulator)
+    }
 
     fun connection(context: Context, extras: Bundle?): Connection {
         val mode = extras?.getString("mode") ?: "production"
         if (mode == "production") {
             val signIn = AccountSignIn(context)
             val appId = runCatching { FirebaseApp.getInstance().options.applicationId }.getOrNull()
-            return Connection(MemoedServer.https(AndroidEnrollment.PRODUCTION_ORIGIN), signIn, appId, mode)
+            return Connection(MemoedServer.https(AndroidEnrollment.PRODUCTION_ORIGIN), signIn, appId, mode, signIn::signOut)
         }
         require(mode == "emulator") { "DEBUG_MODE" }
         val serverPort = extras?.getInt("serverPort", 2630) ?: 2630
@@ -58,7 +79,9 @@ internal object DebugHarness {
             val token = checkNotNull(user.getIdToken(false).awaitMemoed().token)
             ServerAccount(user.uid, MemoedServer.Credentials(token, appCheck))
         }
-        return Connection(MemoedServer.loopback(serverPort), accounts, extras?.getString("firebaseAppId"), mode)
+        return Connection(loopbackServer(serverPort), accounts, extras?.getString("firebaseAppId"), mode) {
+            FirebaseAuth.getInstance(app).signOut()
+        }
     }
 
     @Synchronized

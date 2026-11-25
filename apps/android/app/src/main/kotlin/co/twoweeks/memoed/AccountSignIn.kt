@@ -11,9 +11,15 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.util.Base64
 
 /** A signed-in account and the tokens a server request carries. */
-internal data class ServerAccount(val uid: String, val credentials: MemoedServer.Credentials)
+internal data class ServerAccount(val uid: String, val credentials: MemoedServer.Credentials) {
+    override fun toString() = "ServerAccount(uid=$uid, credentials=<redacted>)"
+}
 
 /** Supplies the current account for enrollment and Sync requests. */
 internal fun interface ServerAccounts {
@@ -55,20 +61,29 @@ internal class AccountSignIn(
             else Status.SignedOut
     }
 
-    /** Shows the Google account sheet and signs Firebase in; returns the Firebase UID. */
+    /**
+     * Shows the Google account sheet and signs Firebase in; returns the Firebase UID.
+     *
+     * A fresh nonce binds the ID token to this request: the Google option carries its SHA-256 (hex), which Google
+     * puts in the token's `nonce` claim; the token is checked for that claim here, and Firebase receives the raw
+     * nonce and checks the claim again before it accepts the token.
+     */
     suspend fun signIn(activity: Activity): String {
         val app = firebase() ?: throw Unavailable(FIREBASE_NOT_CONFIGURED)
         val clientId = serverClientId() ?: throw Unavailable(OAUTH_CLIENT_MISSING)
+        val nonce = newNonce()
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(GetSignInWithGoogleOption.Builder(clientId).build())
+            .addCredentialOption(GetSignInWithGoogleOption.Builder(clientId).setNonce(nonce.hashed).build())
             .build()
         val credential = CredentialManager.create(activity).getCredential(activity, request).credential
         check(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
             "GOOGLE_CREDENTIAL_UNEXPECTED"
         }
         val google = GoogleIdTokenCredential.createFrom(credential.data)
-        val result = FirebaseAuth.getInstance(app)
-            .signInWithCredential(GoogleAuthProvider.getCredential(google.idToken, null)).awaitMemoed()
+        check(nonceClaim(google.idToken) == nonce.hashed) { "GOOGLE_NONCE_MISMATCH" }
+        val firebaseCredential = OAuthProvider.newCredentialBuilder(GoogleAuthProvider.PROVIDER_ID)
+            .setIdTokenWithRawNonce(google.idToken, nonce.raw).build()
+        val result = FirebaseAuth.getInstance(app).signInWithCredential(firebaseCredential).awaitMemoed()
         return checkNotNull(result.user).uid
     }
 
@@ -89,7 +104,25 @@ internal class AccountSignIn(
         runCatching { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }
     }
 
+    /** A sign-in nonce: [raw] goes to Firebase, [hashed] (lowercase hex SHA-256 of [raw]) to Google. */
+    class Nonce(val raw: String, val hashed: String) {
+        override fun toString() = "Nonce(<redacted>)"
+    }
+
     companion object {
+        fun newNonce(random: SecureRandom = SecureRandom()): Nonce {
+            val raw = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
+            return Nonce(raw, MemoedServer.sha256Hex(raw.encodeToByteArray()))
+        }
+
+        /** The `nonce` claim of an ID token (JWT payload, unverified; Firebase verifies the signature). */
+        fun nonceClaim(idToken: String): String? = runCatching {
+            val parts = idToken.split('.')
+            check(parts.size == 3)
+            JSONObject(Base64.getUrlDecoder().decode(parts[1].trimEnd('=')).decodeToString(throwOnInvalidSequence = true))
+                .optString("nonce").ifEmpty { null }
+        }.getOrNull()
+
         const val FIREBASE_NOT_CONFIGURED = "FIREBASE_NOT_CONFIGURED"
         const val OAUTH_CLIENT_MISSING = "OAUTH_CLIENT_MISSING"
         const val SIGNED_OUT = "SIGNED_OUT"

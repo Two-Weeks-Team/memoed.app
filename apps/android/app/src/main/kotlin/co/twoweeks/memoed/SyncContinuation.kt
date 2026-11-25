@@ -3,6 +3,8 @@ package co.twoweeks.memoed
 import android.content.Context
 import android.os.SystemClock
 import example.memoed.MemoedCore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,23 +16,40 @@ import java.util.UUID
  *
  * Sender: `sync_record_source` → Core `source_transfer_preview`/`_begin` (purpose `sync`) → the Core asks for an
  * owned copy of the original (`prepare_original_copy`) → the copy is reviewed (`reviewed`) → Core emits
- * `dispatch_transfer` → `sync_approve` (explicit request) and `sync_publish` with that effect and payload → Core
- * `sync_committed` with the server receipt → the original's prepared bytes are uploaded and activated.
+ * `dispatch_transfer` → the dispatch is kept in this device's outbox → `sync_approve` (explicit request) and
+ * `sync_publish` with that effect and payload → Core `sync_committed` with the server receipt → the original's bytes
+ * are uploaded and activated → the outbox entry is removed.
+ *
+ * Resuming: the server treats `sync_approve` and `sync_publish` with the same scope, effect and payload as the same
+ * request (it returns the recorded approval and receipt), accepts an upload again while the original is
+ * `pending`/`uploaded`/`active`, and activation of an `active` original is a no-op. A [send] for a scope that still has
+ * an outbox entry therefore skips the Core run and repeats only the unfinished steps with the stored effect ID and
+ * payload; the original bytes come from the caller's selection and must match the stored SHA-256. The plain-text copies
+ * the Core asks for are deleted when [send] returns or fails.
  *
  * Recipient: `sync_receive` → Core `source_sync_receive` with the server authority and publication → an
  * `apply_required` plan is applied (active originals downloaded and checked against the published SHA-256) and its
- * receipt stored → the next receive confirms `current`.
+ * receipt stored → originals no installed projection refers to any more are deleted → the next receive confirms
+ * `current`. A 403 `authority_denied` for a scope this device has installed means the scope was revoked (or the
+ * device can no longer prove itself); its projection and original copies are deleted (server README, "삭제 이행과
+ * 보존").
+ *
+ * Received projections and outbox entries are kept per account; when another account uses Sync on this device, the
+ * previous account's received data and outbox are deleted. [clearAll] removes everything (sign-out,
+ * [forgetSyncAndSignOut]).
  *
  * Limits: only note originals (`text/plain`, which carry no metadata to remove) can be attached; the received
  * projection is kept in this component's own no-backup files, not in the protected Store or the main UI.
  */
 internal class SyncContinuation(
-    private val context: Context,
+    private val filesDir: File,
+    private val cacheDir: File,
     private val client: SyncClient,
     private val processCore: (String) -> String = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
-    private val wallClock: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
+    constructor(context: Context, client: SyncClient) : this(context.noBackupFilesDir, context.cacheDir, client)
+
     data class Selection(
         val source: JSONObject,
         val original: ByteArray,
@@ -49,6 +68,7 @@ internal class SyncContinuation(
         val serverSequence: Long,
         val phase: String,
         val activatedOriginals: List<String>,
+        val resumed: Boolean = false,
     )
 
     data class Received(
@@ -60,8 +80,17 @@ internal class SyncContinuation(
         val rejection: String? = null,
     )
 
+    /** Serialises every change to the received files, the original copies and the outbox. */
+    private val local = Mutex()
+
+    private val appliedDir get() = File(filesDir, APPLIED_DIR)
+    private val originalsDir get() = File(filesDir, ORIGINALS_DIR)
+    private val outboxDir get() = File(filesDir, OUTBOX_DIR)
+    private val copiesDir get() = File(cacheDir, COPIES_DIR)
+
     suspend fun send(workspaceId: String, scopeId: String, recipientDeviceId: String, selection: Selection): Sent {
         val device = client.device(workspaceId)
+        local.withLock { retainOwner(device.ownerId) }
         val source = selection.source
         check(source.getString("ownerId") == device.ownerId && source.getString("kind") == "note") { "SYNC_SOURCE_OWNER" }
         check(recipientDeviceId != device.deviceId) { "SYNC_RECIPIENT_SELF" }
@@ -71,6 +100,13 @@ internal class SyncContinuation(
         val original = source.getJSONObject("original")
         check(MemoedServer.sha256Hex(selection.original) == original.getString("sha256") &&
             selection.original.size.toLong() == original.getLong("bytes")) { "SYNC_ORIGINAL_MISMATCH" }
+
+        local.withLock { loadOutbox(device, scopeId) }?.let { pending ->
+            check(pending.getString("recipientDeviceId") == recipientDeviceId &&
+                pending.getString("sourceId") == sourceId &&
+                pending.getString("originalSha256") == original.getString("sha256")) { "SYNC_OUTBOX_CONFLICT" }
+            return finish(device, pending, selection, commit = null)
+        }
 
         // The server's view of the source version (accessEpoch is the Core sourceEpoch).
         val body = (source.optJSONObject("correction") ?: source.optJSONObject("content"))?.optString("body")
@@ -111,96 +147,160 @@ internal class SyncContinuation(
             return result
         }
 
-        val copies = File(context.cacheDir, "memoed-sync-copies").apply { mkdirs() }
-        val prepared = mutableMapOf<String, File>()
-        var effect = step("source_transfer_prepare_effect", null).optJSONObject("effect")
-        while (effect?.getString("kind") == "prepare_original_copy") {
-            check(effect.getString("originalSha256") == original.getString("sha256") &&
-                effect.getLong("originalBytes") == original.getLong("bytes")) { "SYNC_COPY_REQUEST" }
-            // A text/plain note original has no metadata; the owned copy is the same bytes.
-            val handle = "sync-copy-" + UUID.randomUUID()
-            val copy = File(copies, handle).apply { writeBytes(selection.original) }
-            prepared[handle] = copy
-            step("source_transfer_advance", JSONObject().put("type", "original_copy_prepared")
-                .put("effectId", effect.getString("id")).put("copy", JSONObject()
-                    .put("source", effect.getJSONObject("source")).put("originalSha256", effect.getString("originalSha256"))
-                    .put("sha256", effect.getString("originalSha256")).put("bytes", effect.getLong("originalBytes"))
-                    .put("mime", "text/plain").put("metadataPolicy", "memoed-export@1").put("handle", handle)))
-            check(result.getJSONObject("view").getString("phase") == "awaiting_review") { "SYNC_REVIEW_EXPECTED" }
-            // Review of the final bytes is the caller's explicit Sync request.
-            step("source_transfer_advance", JSONObject().put("type", "reviewed")
-                .put("payloadSha256", result.getJSONObject("state").getJSONObject("preview").getString("payloadSha256")))
-            effect = step("source_transfer_prepare_effect", null).optJSONObject("effect")
+        val prepared = mutableListOf<File>()
+        try {
+            var effect = step("source_transfer_prepare_effect", null).optJSONObject("effect")
+            while (effect?.getString("kind") == "prepare_original_copy") {
+                check(effect.getString("originalSha256") == original.getString("sha256") &&
+                    effect.getLong("originalBytes") == original.getLong("bytes")) { "SYNC_COPY_REQUEST" }
+                // A text/plain note original has no metadata; the owned copy is the same bytes.
+                val handle = "sync-copy-" + UUID.randomUUID()
+                val copy = File(copiesDir.apply { mkdirs() }, handle)
+                prepared += copy
+                copy.writeBytes(selection.original)
+                step("source_transfer_advance", JSONObject().put("type", "original_copy_prepared")
+                    .put("effectId", effect.getString("id")).put("copy", JSONObject()
+                        .put("source", effect.getJSONObject("source")).put("originalSha256", effect.getString("originalSha256"))
+                        .put("sha256", effect.getString("originalSha256")).put("bytes", effect.getLong("originalBytes"))
+                        .put("mime", "text/plain").put("metadataPolicy", "memoed-export@1").put("handle", handle)))
+                check(result.getJSONObject("view").getString("phase") == "awaiting_review") { "SYNC_REVIEW_EXPECTED" }
+                // Review of the final bytes is the caller's explicit Sync request.
+                step("source_transfer_advance", JSONObject().put("type", "reviewed")
+                    .put("payloadSha256", result.getJSONObject("state").getJSONObject("preview").getString("payloadSha256")))
+                effect = step("source_transfer_prepare_effect", null).optJSONObject("effect")
+            }
+            val dispatch = checkNotNull(effect) { "SYNC_DISPATCH_MISSING" }
+            check(dispatch.getString("kind") == "dispatch_transfer" && dispatch.getString("purpose") == "sync") { "SYNC_DISPATCH_KIND" }
+            val payloadJson = dispatch.getString("payloadJson")
+            val payloadSha256 = dispatch.getString("payloadSha256")
+            check(MemoedServer.sha256Hex(payloadJson.encodeToByteArray()) == payloadSha256) { "SYNC_PAYLOAD_DIGEST" }
+            val attachments = JSONArray()
+            val dispatched = dispatch.getJSONArray("attachments")
+            for (index in 0 until dispatched.length()) {
+                val attachment = dispatched.getJSONObject(index)
+                check(attachment.getJSONObject("source").getString("sourceId") == sourceId) { "SYNC_ATTACHMENT_SOURCE" }
+                val copy = prepared.firstOrNull { it.name == attachment.getString("handle") }
+                check(copy != null && MemoedServer.sha256Hex(copy.readBytes()) == attachment.getString("sha256")) { "SYNC_COPY_DIGEST" }
+                attachments.put(JSONObject().put("sourceId", sourceId).put("sha256", attachment.getString("sha256")))
+            }
+            val outbox = JSONObject().put("schemaVersion", 1).put("ownerId", device.ownerId)
+                .put("workspaceId", device.workspaceId).put("deviceId", device.deviceId).put("scopeId", scopeId)
+                .put("recipientDeviceId", recipientDeviceId).put("sourceId", sourceId)
+                .put("originalSha256", original.getString("sha256")).put("effectId", dispatch.getString("id"))
+                .put("payloadJson", payloadJson).put("payloadSha256", payloadSha256).put("attachments", attachments)
+                .put("published", JSONObject.NULL).put("phase", JSONObject.NULL)
+                .put("uploaded", JSONArray()).put("activated", JSONArray())
+            local.withLock { saveOutbox(outbox) }
+            return finish(device, outbox, selection) { receiptId, serverSequence ->
+                step("source_transfer_advance", JSONObject().put("type", "sync_committed")
+                    .put("effectId", outbox.getString("effectId")).put("payloadSha256", payloadSha256)
+                    .put("receiptId", receiptId).put("serverSequence", serverSequence), serverSequence)
+                result.getJSONObject("view").getString("phase")
+            }
+        } finally {
+            prepared.forEach { it.delete() }
         }
-        val dispatch = checkNotNull(effect) { "SYNC_DISPATCH_MISSING" }
-        check(dispatch.getString("kind") == "dispatch_transfer" && dispatch.getString("purpose") == "sync") { "SYNC_DISPATCH_KIND" }
-        val payloadJson = dispatch.getString("payloadJson")
-        val payloadSha256 = dispatch.getString("payloadSha256")
-        check(MemoedServer.sha256Hex(payloadJson.encodeToByteArray()) == payloadSha256) { "SYNC_PAYLOAD_DIGEST" }
-        val effectId = dispatch.getString("id")
+    }
 
+    /**
+     * The server steps after the Core dispatch, each skipped when the outbox records it as done. [commit] advances the
+     * Core run of this call; a resumed send has no Core run (the earlier one ended with its process or call).
+     */
+    private suspend fun finish(device: SyncDeviceStore.Device, outbox: JSONObject, selection: Selection,
+        commit: ((String, Long) -> String)?): Sent {
+        val scopeId = outbox.getString("scopeId")
+        val effectId = outbox.getString("effectId")
+        val payloadJson = outbox.getString("payloadJson")
+        val payloadSha256 = outbox.getString("payloadSha256")
+        val recipientDeviceId = outbox.getString("recipientDeviceId")
         val approved = client.command(device, "sync_approve", JSONObject().put("scopeId", scopeId)
             .put("recipientDeviceId", recipientDeviceId).put("consentEpoch", CONSENT_EPOCH).put("effectId", effectId)
             .put("payloadJson", payloadJson).put("explicitRequest", true))
         check(approved.getString("payloadSha256") == payloadSha256) { "SYNC_APPROVE_DIGEST" }
-        val published = client.command(device, "sync_publish", JSONObject().put("scopeId", scopeId)
-            .put("effectId", effectId).put("payloadJson", payloadJson))
+        val published = outbox.optJSONObject("published") ?: client.command(device, "sync_publish", JSONObject()
+            .put("scopeId", scopeId).put("effectId", effectId).put("payloadJson", payloadJson)).let {
+            JSONObject().put("receiptId", it.getString("receiptId")).put("serverSequence", it.getLong("serverSequence"))
+        }.also { local.withLock { saveOutbox(outbox.put("published", it)) } }
         val receiptId = published.getString("receiptId")
         val serverSequence = published.getLong("serverSequence")
-        step("source_transfer_advance", JSONObject().put("type", "sync_committed").put("effectId", effectId)
-            .put("payloadSha256", payloadSha256).put("receiptId", receiptId).put("serverSequence", serverSequence),
-            serverSequence)
-        val phase = result.getJSONObject("view").getString("phase")
+        if (commit != null && outbox.isNull("phase")) {
+            val phase = commit(receiptId, serverSequence)
+            local.withLock { saveOutbox(outbox.put("phase", phase)) }
+        }
 
-        val activated = mutableListOf<String>()
-        val attachments = dispatch.getJSONArray("attachments")
+        val attachments = outbox.getJSONArray("attachments")
         for (index in 0 until attachments.length()) {
             val attachment = attachments.getJSONObject(index)
-            val attachedSource = attachment.getJSONObject("source").getString("sourceId")
-            val copy = checkNotNull(prepared[attachment.getString("handle")]) { "SYNC_COPY_MISSING" }
-            val bytes = copy.readBytes()
-            check(MemoedServer.sha256Hex(bytes) == attachment.getString("sha256")) { "SYNC_COPY_DIGEST" }
-            client.upload(device, scopeId, attachedSource, bytes)
-            client.command(device, "sync_activate_original", JSONObject().put("scopeId", scopeId).put("sourceId", attachedSource))
-            activated += attachedSource
+            val sourceId = attachment.getString("sourceId")
+            if (!outbox.getJSONArray("uploaded").contains(sourceId)) {
+                check(MemoedServer.sha256Hex(selection.original) == attachment.getString("sha256")) { "SYNC_COPY_DIGEST" }
+                client.upload(device, scopeId, sourceId, selection.original)
+                local.withLock { saveOutbox(outbox.put("uploaded", outbox.getJSONArray("uploaded").put(sourceId))) }
+            }
+            if (!outbox.getJSONArray("activated").contains(sourceId)) {
+                client.command(device, "sync_activate_original", JSONObject().put("scopeId", scopeId).put("sourceId", sourceId))
+                local.withLock { saveOutbox(outbox.put("activated", outbox.getJSONArray("activated").put(sourceId))) }
+            }
         }
-        prepared.values.forEach { it.delete() }
-        return Sent(scopeId, device.deviceId, recipientDeviceId, payloadSha256, receiptId, serverSequence, phase, activated)
+        local.withLock { outboxFile(device.ownerId, device.workspaceId, scopeId).delete() }
+        val activated = outbox.getJSONArray("activated").let { list -> (0 until list.length()).map(list::getString) }
+        return Sent(scopeId, device.deviceId, recipientDeviceId, payloadSha256, receiptId, serverSequence,
+            outbox.optString("phase").takeUnless { outbox.isNull("phase") } ?: "resumed", activated, resumed = commit == null)
     }
 
     suspend fun receive(workspaceId: String, scopeId: String, senderDeviceId: String): Received {
         val device = client.device(workspaceId)
         val scope = JSONObject().put("ownerId", device.ownerId).put("workspaceId", "sync:$workspaceId")
             .put("scopeId", scopeId).put("senderDeviceId", senderDeviceId).put("recipientDeviceId", device.deviceId)
-        repeat(2) {
-            val stored = loadApplied(scopeId)
-            val connectedAt = wallClock() - CLOCK_ALLOWANCE_MS
-            val snapshot = client.command(device, "sync_receive", JSONObject().put("scopeId", scopeId))
-            val decision = core("source_sync_receive", JSONObject().put("input", JSONObject()
-                .put("scope", scope).put("nowMs", wallClock() + CLOCK_ALLOWANCE_MS).put("connectedAtMs", connectedAt)
-                .put("authority", snapshot.getJSONObject("authority"))
-                .put("publication", snapshot.opt("publication") ?: JSONObject.NULL)
-                .put("watermark", stored?.opt("watermark") ?: JSONObject.NULL)
-                .put("applied", stored?.opt("applied") ?: JSONObject.NULL)))
-            val state = decision.getString("state")
-            val watermark = decision.optJSONObject("observedWatermark")?.getLong("sequence")
-            when (state) {
-                "apply_required" -> apply(scopeId, device, decision.getJSONObject("plan"))
-                "current" -> return Received(state, scopeId, watermark, stored?.getJSONObject("projection"), files(stored))
-                else -> return Received(state, scopeId, watermark, null, emptyMap(), decision.optString("rejectionCode").ifEmpty { null })
+        local.withLock {
+            retainOwner(device.ownerId)
+            repeat(2) {
+                val stored = loadApplied(device, scopeId)
+                val requested = elapsed()
+                val snapshot = try {
+                    client.command(device, "sync_receive", JSONObject().put("scopeId", scopeId))
+                } catch (failure: MemoedServer.Failure) {
+                    if (failure.status == 403 && failure.code == "authority_denied" && stored != null) {
+                        forget(device, scopeId)
+                        return Received(REVOKED, scopeId, null, null, emptyMap(), failure.code)
+                    }
+                    throw failure
+                }
+                val answered = elapsed()
+                val authority = snapshot.getJSONObject("authority")
+                val window = serverWindow(authority.getLong("observedAtMs"), requested, answered, elapsed())
+                val decision = core("source_sync_receive", JSONObject().put("input", JSONObject()
+                    .put("scope", scope).put("nowMs", window.nowMs).put("connectedAtMs", window.connectedAtMs)
+                    .put("authority", authority)
+                    .put("publication", snapshot.opt("publication") ?: JSONObject.NULL)
+                    .put("watermark", stored?.opt("watermark") ?: JSONObject.NULL)
+                    .put("applied", stored?.opt("applied") ?: JSONObject.NULL)))
+                val state = decision.getString("state")
+                val watermark = decision.optJSONObject("observedWatermark")?.getLong("sequence")
+                when (state) {
+                    "apply_required" -> apply(scopeId, device, decision.getJSONObject("plan"))
+                    "current" -> return Received(state, scopeId, watermark, stored?.getJSONObject("projection"), files(stored))
+                    else -> return Received(state, scopeId, watermark, null, emptyMap(), decision.optString("rejectionCode").ifEmpty { null })
+                }
             }
         }
         error("SYNC_APPLY_NOT_CONFIRMED")
     }
 
+    /** Deletes every received projection, original copy, outbox entry and plain-text copy on this device. */
+    suspend fun clearAll() = local.withLock {
+        listOf(appliedDir, originalsDir, outboxDir, copiesDir).forEach { it.deleteRecursively() }
+    }
+
     private suspend fun apply(scopeId: String, device: SyncDeviceStore.Device, plan: JSONObject) {
         val originals = plan.getJSONArray("originals")
-        val directory = File(context.noBackupFilesDir, ORIGINALS_DIR).apply { mkdirs() }
+        val directory = originalsDir.apply { mkdirs() }
         for (index in 0 until originals.length()) {
             val original = originals.getJSONObject(index)
             if (original.getString("availability") != "local") continue
             val prepared = original.getJSONObject("prepared")
             val sha256 = prepared.getString("sha256")
+            check(SHA256.matches(sha256)) { "SYNC_ORIGINAL_DIGEST" }
             val target = File(directory, sha256)
             if (target.isFile && MemoedServer.sha256Hex(target.readBytes()) == sha256) continue
             val bytes = prepared.getLong("bytes")
@@ -212,27 +312,80 @@ internal class SyncContinuation(
         }
         val projection = JSONObject().put("collections", plan.getJSONArray("collections"))
             .put("excerpts", plan.getJSONArray("excerpts")).put("originals", originals)
-        val record = JSONObject().put("schemaVersion", 1).put("scopeId", scopeId)
+        val record = JSONObject().put("schemaVersion", 2).put("ownerId", device.ownerId)
+            .put("workspaceId", device.workspaceId).put("scopeId", scopeId)
             .put("watermark", plan.getJSONObject("authorityWatermark")).put("applied", plan.getJSONObject("receipt"))
             .put("projection", projection)
-        val file = appliedFile(scopeId)
-        val temporary = File(file.parentFile, file.name + ".tmp").apply { writeText(record.toString()) }
-        check(temporary.renameTo(file)) { "SYNC_APPLY_WRITE" }
+        writeAtomically(appliedFile(device.ownerId, device.workspaceId, scopeId), record)
+        // The new projection replaces the old one: copies it no longer names (and no other scope names) go.
+        collectOriginals()
+    }
+
+    /** Removes one scope's projection and the original copies no other installed projection refers to. */
+    private fun forget(device: SyncDeviceStore.Device, scopeId: String) {
+        appliedFile(device.ownerId, device.workspaceId, scopeId).delete()
+        collectOriginals()
+    }
+
+    /** Deletes received projections and outbox entries of any other account (or of an unknown one), then their copies. */
+    private fun retainOwner(ownerId: String) {
+        for (directory in listOf(appliedDir, outboxDir)) {
+            directory.listFiles()?.forEach { file ->
+                val owner = runCatching { JSONObject(file.readText(Charsets.UTF_8)).optString("ownerId") }.getOrNull()
+                if (owner != ownerId) file.delete()
+            }
+        }
+        collectOriginals()
+    }
+
+    /** Deletes every original copy (and leftover temporary file) that no installed projection names as local. */
+    private fun collectOriginals() {
+        val referenced = appliedDir.listFiles()?.filter { it.name.endsWith(".json") }.orEmpty().flatMap { file ->
+            runCatching { localOriginals(JSONObject(file.readText(Charsets.UTF_8))) }.getOrDefault(emptyList())
+        }.toSet()
+        originalsDir.listFiles()?.filter { it.name !in referenced }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun localOriginals(record: JSONObject): List<String> {
+        val originals = record.getJSONObject("projection").getJSONArray("originals")
+        return (0 until originals.length()).map(originals::getJSONObject)
+            .filter { it.getString("availability") == "local" }
+            .map { it.getJSONObject("prepared").getString("sha256") }
     }
 
     private fun files(stored: JSONObject?): Map<String, File> {
         val originals = stored?.getJSONObject("projection")?.getJSONArray("originals") ?: return emptyMap()
-        val directory = File(context.noBackupFilesDir, ORIGINALS_DIR)
         return (0 until originals.length()).map(originals::getJSONObject)
             .filter { it.getString("availability") == "local" }
-            .associate { it.getString("sourceId") to File(directory, it.getJSONObject("prepared").getString("sha256")) }
+            .associate { it.getString("sourceId") to File(originalsDir, it.getJSONObject("prepared").getString("sha256")) }
     }
 
-    private fun appliedFile(scopeId: String) = File(File(context.noBackupFilesDir, APPLIED_DIR).apply { mkdirs() },
-        MemoedServer.sha256Hex(scopeId.encodeToByteArray()) + ".json")
+    private fun appliedFile(ownerId: String, workspaceId: String, scopeId: String) =
+        File(appliedDir, slot(ownerId, workspaceId, scopeId) + ".json")
 
-    private fun loadApplied(scopeId: String): JSONObject? = appliedFile(scopeId).takeIf { it.isFile }?.let {
-        JSONObject(it.readText()).takeIf { record -> record.getString("scopeId") == scopeId }
+    private fun outboxFile(ownerId: String, workspaceId: String, scopeId: String) =
+        File(outboxDir, slot(ownerId, workspaceId, scopeId) + ".json")
+
+    private fun loadApplied(device: SyncDeviceStore.Device, scopeId: String): JSONObject? =
+        read(appliedFile(device.ownerId, device.workspaceId, scopeId), device, scopeId)
+
+    private fun loadOutbox(device: SyncDeviceStore.Device, scopeId: String): JSONObject? =
+        read(outboxFile(device.ownerId, device.workspaceId, scopeId), device, scopeId)
+            ?.takeIf { it.getString("deviceId") == device.deviceId }
+
+    private fun saveOutbox(outbox: JSONObject) =
+        writeAtomically(outboxFile(outbox.getString("ownerId"), outbox.getString("workspaceId"), outbox.getString("scopeId")), outbox)
+
+    private fun read(file: File, device: SyncDeviceStore.Device, scopeId: String): JSONObject? =
+        file.takeIf { it.isFile }?.let { JSONObject(it.readText(Charsets.UTF_8)) }?.takeIf { record ->
+            record.optString("ownerId") == device.ownerId && record.optString("workspaceId") == device.workspaceId &&
+                record.optString("scopeId") == scopeId
+        }
+
+    private fun writeAtomically(file: File, record: JSONObject) {
+        file.parentFile?.mkdirs()
+        val temporary = File(file.parentFile, file.name + ".tmp").apply { writeText(record.toString()) }
+        check(temporary.renameTo(file)) { "SYNC_LOCAL_WRITE" }
     }
 
     private fun core(operation: String, arguments: JSONObject): JSONObject {
@@ -241,15 +394,66 @@ internal class SyncContinuation(
         return response.getJSONObject("result")
     }
 
+    /** The Core receive window, on the server's clock. */
+    data class ServerWindow(val connectedAtMs: Long, val nowMs: Long)
+
     companion object {
+        const val REVOKED = "revoked"
         private const val CLOCK_DOMAIN = "android-boot-elapsed-v1"
         private const val CONSENT_EPOCH = 1L
         private const val RUN_MS = 120_000L
-        // Core accepts an authority observed after connecting and at most 5 s before now. The server observes on
-        // its own clock; this allowance absorbs a small device/server clock difference on both ends of the window.
-        private const val CLOCK_ALLOWANCE_MS = 1_500L
         private const val MAX_DOWNLOAD_BYTES = 16L * 1024 * 1024
         private const val ORIGINALS_DIR = "memoed-sync-originals"
         private const val APPLIED_DIR = "memoed-sync-received"
+        private const val OUTBOX_DIR = "memoed-sync-outbox"
+        private const val COPIES_DIR = "memoed-sync-copies"
+        private val SHA256 = Regex("[0-9a-f]{64}")
+
+        /**
+         * Core accepts an authority observed after connecting and at most 5 s before now, all on one clock. The
+         * server stamps `observedAtMs` on its own clock while handling this request, so the window is expressed on
+         * that clock with the device's monotonic clock (not its wall clock): the server cannot have observed before
+         * the request left ([requestedElapsed]) or after the reply arrived ([answeredElapsed]). Hence
+         * `connectedAtMs = observedAtMs − round trip` and `nowMs = observedAtMs + time since the request left`, and
+         * the 5 s check becomes "the reply took at most 5 s from request to decision", whatever the device's wall
+         * clock says.
+         */
+        fun serverWindow(observedAtMs: Long, requestedElapsed: Long, answeredElapsed: Long, nowElapsed: Long): ServerWindow {
+            val roundTrip = (answeredElapsed - requestedElapsed).coerceAtLeast(0L)
+            val sinceRequest = (nowElapsed - requestedElapsed).coerceAtLeast(roundTrip)
+            return ServerWindow((observedAtMs - roundTrip).coerceAtLeast(0L), observedAtMs + sinceRequest)
+        }
+
+        private fun slot(ownerId: String, workspaceId: String, scopeId: String) =
+            MemoedServer.sha256Hex("memoed-sync-scope@1\u0000$ownerId\u0000$workspaceId\u0000$scopeId".encodeToByteArray())
+
+        private fun JSONArray.contains(value: String) = (0 until length()).any { getString(it) == value }
     }
+}
+
+/**
+ * Sign-out with Sync clean-up: deletes this device's received projections, original copies, outbox and plain-text
+ * copies and its sealed device secrets, then signs the account out. With [revokeDevices], the current account's
+ * stored devices are first revoked on the server (which also revokes their scopes and frees their device slots);
+ * otherwise they stay registered on the server without a secret on this device (README, Sync device secret recovery).
+ * Local data is removed before the sign-out, so a failed sign-out leaves nothing behind.
+ */
+internal suspend fun forgetSyncAndSignOut(
+    sync: SyncContinuation,
+    client: SyncClient,
+    devices: SyncDeviceStore,
+    revokeDevices: Boolean,
+    signOut: suspend () -> Unit,
+): List<String> {
+    val revoked = mutableListOf<String>()
+    if (revokeDevices) {
+        for (registration in client.storedRegistrations()) {
+            client.revokeDevice(registration)
+            revoked += registration.deviceId
+        }
+    }
+    sync.clearAll()
+    devices.clearAll()
+    signOut()
+    return revoked
 }

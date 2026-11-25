@@ -38,14 +38,21 @@ internal object AndroidVoiceProvisioning {
         val invoke: suspend (String, (String) -> ByteArray, suspend () -> Unit) -> String,
     )
 
-    fun readRegistration(context: Context): Binding? = runCatching {
-        val file = File(context.noBackupFilesDir, REGISTRATION_FILE)
+    fun readRegistration(context: Context): Binding? = readRegistration(File(context.noBackupFilesDir, REGISTRATION_FILE))
+
+    /**
+     * Reads a registration file. The product file ([REGISTRATION_FILE]) always names an HTTPS authority; only the
+     * debug harness's separate local-authority file may name the loopback origin ([allowLoopbackOrigin]).
+     */
+    fun readRegistration(file: File, allowLoopbackOrigin: Boolean = false): Binding? = runCatching {
         if (!file.isFile || file.length() !in 1..8_192) return null
         val config = JSONObject(file.readText(Charsets.UTF_8))
         val version = config.getInt("schemaVersion")
         check(version in 1..2 &&
             config.keys().asSequence().toSet() == if (version == 1) baseFields else baseFields + "textPolicies")
-        val origin = URI(config.getString("authorityOrigin")).also { check(AndroidVoiceAuthority.isHttpsOrigin(it)) }
+        val origin = URI(config.getString("authorityOrigin")).also {
+            check(AndroidVoiceAuthority.isHttpsOrigin(it) || allowLoopbackOrigin && MemoedServer.isLoopbackHttp(it))
+        }
         val firebaseAppId = config.getString("firebaseAppId").also { check(it.matches(Regex("1:[0-9]+:android:[0-9a-fA-F]+"))) }
         fun policies(field: String, expected: Set<String>): Map<String, M103VoiceHost.Policy> {
             val policies = config.getJSONObject(field)
@@ -123,7 +130,10 @@ internal object AndroidVoiceProvisioning {
                     generation = checkNotNull(transport.generation) { "QUESTION_RECEIPT_GENERATION" },
                     runId = request.runId, scopeDigest = request.scopeDigest, effectId = effectId,
                     effectSha256 = effectSha256, kind = kind, inputSha256 = inputSha256,
-                    outcome = JSONObject(outcome).getString("type"), observedAtMs = System.currentTimeMillis(),
+                    // The server accepts ±30 s around its own clock; the bound from this session's challenges
+                    // follows the server clock even when the device clock is off.
+                    outcome = JSONObject(outcome).getString("type"),
+                    observedAtMs = checkNotNull(transport.serverTimeMs()) { "QUESTION_RECEIPT_CLOCK" },
                 ), key.privateKey)
                 val extra = JSONObject().put("effectId", effectId).put("effectSha256", effectSha256)
                     .put("receiptSha256", AndroidQuestionReceipt.sha256Hex(receipt)).put("deviceReceipt", receipt)

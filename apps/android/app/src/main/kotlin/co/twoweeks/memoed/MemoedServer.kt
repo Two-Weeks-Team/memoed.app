@@ -9,56 +9,74 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** The Memoed server requests used by enrollment and Sync; [MemoedServer] is the HTTP implementation. */
+internal interface MemoedServerApi {
+    /** The origin requests go to; a registration records it as its `authorityOrigin`. */
+    val origin: URI
+
+    /** POSTs a JSON command and returns its `result` object. */
+    suspend fun post(path: String, command: JSONObject, credentials: MemoedServer.Credentials,
+        headers: Map<String, String> = emptyMap(), maxResponseBytes: Int = 65_536): JSONObject
+
+    /** Uploads an original's bytes (`POST /v0/sync-original`). */
+    suspend fun upload(headers: Map<String, String>, bytes: ByteArray, credentials: MemoedServer.Credentials): JSONObject
+
+    /** Downloads an original (`GET /v0/sync-original`) and checks its size and SHA-256 before returning it. */
+    suspend fun download(headers: Map<String, String>, expectedSha256: String, maxBytes: Int,
+        credentials: MemoedServer.Credentials): MemoedServer.Download
+}
+
 /**
  * HTTP connection to the Memoed server for owner-only authority routes (device enrollment) and account Sync.
- * Production uses [https]. A debug harness may name a cleartext loopback origin (`http://127.0.0.1:<port>`,
- * reached through `adb reverse`) for a local synthetic server; nothing else is accepted.
+ * Production uses [https]. The debug source set adds a factory for a cleartext loopback origin
+ * (`http://127.0.0.1:<port>`, reached through `adb reverse`) for a local synthetic server; nothing else is accepted.
+ * Release builds have no network security config, so the platform refuses cleartext there even if such an origin
+ * were constructed.
  */
-internal class MemoedServer private constructor(val origin: URI) {
-    data class Credentials(val idToken: String, val appCheck: String)
+internal class MemoedServer internal constructor(override val origin: URI) : MemoedServerApi {
+    init {
+        require(AndroidVoiceAuthority.isHttpsOrigin(origin) || isLoopbackHttp(origin)) { "SERVER_ORIGIN" }
+    }
 
-    /** A non-200 reply; [code] is the server's `error` value. */
+    data class Credentials(val idToken: String, val appCheck: String) {
+        override fun toString() = "Credentials(idToken=<redacted>, appCheck=<redacted>)"
+    }
+
+    /** A non-200 reply; [code] is the server's `error` value, or a local code when the error body is unusable. */
     class Failure(val status: Int, val code: String) : IllegalStateException("SERVER_$status:$code")
 
     class Download(val bytes: ByteArray, val sha256: String, val mime: String)
 
-    /** POSTs a JSON command and returns its `result` object. */
-    suspend fun post(path: String, command: JSONObject, credentials: Credentials,
-        headers: Map<String, String> = emptyMap(), maxResponseBytes: Int = 65_536): JSONObject {
+    override suspend fun post(path: String, command: JSONObject, credentials: Credentials,
+        headers: Map<String, String>, maxResponseBytes: Int): JSONObject {
         require(path in JSON_PATHS)
         val body = command.toString().encodeToByteArray()
         require(body.size <= MAX_JSON_BODY)
         val text = exchange(path, "POST", credentials, headers + ("Content-Type" to "application/json"), body) { status, stream, _ ->
-            val json = readBounded(stream, maxResponseBytes).decodeToString(throwOnInvalidSequence = true)
-            if (status != 200) throw Failure(status, runCatching { JSONObject(json).getString("error") }.getOrDefault("unknown"))
-            json
+            if (status != 200) throw failure(status, stream)
+            readBounded(stream, maxResponseBytes).decodeToString(throwOnInvalidSequence = true)
         }
         return JSONObject(text).getJSONObject("result")
     }
 
-    /** Uploads an original's bytes (`POST /v0/sync-original`). */
-    suspend fun upload(headers: Map<String, String>, bytes: ByteArray, credentials: Credentials): JSONObject {
+    override suspend fun upload(headers: Map<String, String>, bytes: ByteArray, credentials: Credentials): JSONObject {
         require(bytes.isNotEmpty())
         val text = exchange(ORIGINAL_PATH, "POST", credentials,
             headers + ("Content-Type" to "application/octet-stream"), bytes) { status, stream, _ ->
-            val json = readBounded(stream, 65_536).decodeToString(throwOnInvalidSequence = true)
-            if (status != 200) throw Failure(status, runCatching { JSONObject(json).getString("error") }.getOrDefault("unknown"))
-            json
+            if (status != 200) throw failure(status, stream)
+            readBounded(stream, 65_536).decodeToString(throwOnInvalidSequence = true)
         }
         return JSONObject(text).getJSONObject("result")
     }
 
-    /** Downloads an original (`GET /v0/sync-original`) and checks its size and SHA-256 before returning it. */
-    suspend fun download(headers: Map<String, String>, expectedSha256: String, maxBytes: Int,
+    override suspend fun download(headers: Map<String, String>, expectedSha256: String, maxBytes: Int,
         credentials: Credentials): Download = exchange(ORIGINAL_PATH, "GET", credentials, headers, null) { status, stream, reply ->
-        if (status != 200) {
-            val json = readBounded(stream, 65_536).decodeToString()
-            throw Failure(status, runCatching { JSONObject(json).getString("error") }.getOrDefault("unknown"))
-        }
+        if (status != 200) throw failure(status, stream)
         val bytes = readBounded(stream, maxBytes)
         val actual = sha256Hex(bytes)
         check(actual == expectedSha256 && reply.getHeaderField("x-memoed-sha256") == expectedSha256) { "SYNC_ORIGINAL_DIGEST" }
@@ -98,6 +116,9 @@ internal class MemoedServer private constructor(val origin: URI) {
         const val ORIGINAL_PATH = "/v0/sync-original"
         private val JSON_PATHS = setOf(AUTHORITY_PATH, SYNC_PATH)
         private const val MAX_JSON_BODY = 393_216
+        const val MAX_ERROR_BYTES = 65_536
+        const val ERROR_BODY_TOO_LARGE = "error_body_too_large"
+        const val ERROR_BODY_NOT_UTF8 = "error_body_not_utf8"
 
         /** The production origin, for example `https://api.memoed.app`. */
         fun https(origin: URI): MemoedServer {
@@ -105,14 +126,36 @@ internal class MemoedServer private constructor(val origin: URI) {
             return MemoedServer(URI(origin.scheme, null, origin.host, origin.port, null, null, null))
         }
 
-        /** Debug harness only: a cleartext origin on the device's own loopback interface. */
-        internal fun loopback(port: Int): MemoedServer {
-            require(port in 1024..65_535) { "SERVER_ORIGIN" }
-            return MemoedServer(URI("http", null, "127.0.0.1", port, null, null, null))
+        /** `http://127.0.0.1:<port>` exactly: the only cleartext origin, used by the debug harness. */
+        fun isLoopbackHttp(origin: URI): Boolean =
+            origin.scheme == "http" && origin.host == "127.0.0.1" && origin.port in 1024..65_535 &&
+                origin.rawUserInfo == null && origin.rawQuery == null && origin.rawFragment == null &&
+                origin.rawPath.orEmpty() in setOf("", "/")
+
+        /**
+         * The [Failure] for a non-200 reply. An error body is read up to [MAX_ERROR_BYTES]; a larger or non-UTF-8
+         * body, or one without a string `error`, still becomes a [Failure] with a local code, so callers that branch
+         * on the status see every server refusal the same way.
+         */
+        internal fun failure(status: Int, stream: InputStream): Failure {
+            val bytes = try {
+                readBounded(stream, MAX_ERROR_BYTES)
+            } catch (_: ResponseTooLarge) {
+                return Failure(status, ERROR_BODY_TOO_LARGE)
+            }
+            val text = try {
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) {
+                return Failure(status, ERROR_BODY_NOT_UTF8)
+            }
+            val code = runCatching { JSONObject(text).getString("error") }.getOrNull()
+            return Failure(status, code?.takeIf { it.isNotEmpty() && it.length <= 128 } ?: "unknown")
         }
 
         fun sha256Hex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        private class ResponseTooLarge : IllegalStateException("SERVER_RESPONSE_TOO_LARGE")
 
         private fun readBounded(stream: InputStream, limit: Int): ByteArray {
             val output = ByteArrayOutputStream()
@@ -121,7 +164,7 @@ internal class MemoedServer private constructor(val origin: URI) {
                 val count = stream.read(buffer)
                 if (count < 0) break
                 output.write(buffer, 0, count)
-                check(output.size() <= limit) { "SERVER_RESPONSE_TOO_LARGE" }
+                if (output.size() > limit) throw ResponseTooLarge()
             }
             return output.toByteArray()
         }

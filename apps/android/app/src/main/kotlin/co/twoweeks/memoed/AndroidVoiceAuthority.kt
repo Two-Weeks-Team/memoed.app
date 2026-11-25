@@ -28,7 +28,9 @@ internal class AndroidVoiceAuthority(
     private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
     private val send: suspend (path: String, body: String, credentials: Credentials, proof: String?) -> String,
 ) {
-    data class Credentials(val idToken: String, val appCheck: String)
+    data class Credentials(val idToken: String, val appCheck: String) {
+        override fun toString() = "Credentials(idToken=<redacted>, appCheck=<redacted>)"
+    }
 
     private data class ServerClockBound(val latestAtReceiptMs: Long, val receivedElapsedMs: Long)
 
@@ -93,11 +95,15 @@ internal class AndroidVoiceAuthority(
         return send(path, body, credentials, encode(proof.toString().encodeToByteArray()))
     }
 
-    fun beforeExpiry(expiresAtMs: Long): Boolean {
-        val latestServer = serverClock?.let { sample ->
-            sample.latestAtReceiptMs + (elapsedClock() - sample.receivedElapsedMs).coerceAtLeast(0L)
-        } ?: 0L
-        return maxOf(clock(), latestServer) < expiresAtMs
+    fun beforeExpiry(expiresAtMs: Long): Boolean = maxOf(clock(), serverTimeMs() ?: 0L) < expiresAtMs
+
+    /**
+     * An upper bound on the server's current time, from the latest device challenge (its `issuedAtMs` plus the
+     * monotonic time since the challenge request started), or null before the first challenge. It does not depend
+     * on the device's wall clock.
+     */
+    fun serverTimeMs(): Long? = serverClock?.let { sample ->
+        sample.latestAtReceiptMs + (elapsedClock() - sample.receivedElapsedMs).coerceAtLeast(0L)
     }
 
     private suspend fun requireCurrent(operation: String) {

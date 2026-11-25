@@ -20,6 +20,10 @@ import org.json.JSONObject
  * - `send`: `--es scopeId <id> --es recipientDeviceId <id> [--es note <synthetic text without spaces>]`
  * - `receive`: `--es scopeId <id> --es senderDeviceId <id>`
  * - `receipt`: signs a synthetic question receipt with the enrolled key (no network), for the server verifier
+ *   (`mode=emulator` uses the local-authority registration)
+ * - `signout`: deletes this device's Sync data (received projections, original copies, outbox, sealed device
+ *   secrets) and signs the account out; `--ez revokeDevices true` first revokes the account's stored devices on the
+ *   server (which also revokes their scopes)
  *
  * Results are shown, logged (tag MemoedM401) and kept in `files/m401-debug/sync-<action>.json`. Notes are synthetic.
  */
@@ -39,7 +43,7 @@ class SyncDebugActivity : Activity() {
                     val token = MemoedAppCheck.of(app).getAppCheckToken(false).awaitMemoed().token
                     JSONObject().put("tokenIssued", token.isNotEmpty()).put("projectId", app.options.projectId)
                 }
-                "receipt" -> receiptProbe(extras)
+                "receipt" -> receiptProbe(extras, DebugHarness.connection(applicationContext, extras))
                 else -> sync(action, extras)
             }
         }
@@ -48,7 +52,8 @@ class SyncDebugActivity : Activity() {
     private suspend fun sync(action: String, bundle: Bundle?): JSONObject {
         val extras = bundle ?: Bundle()
         val connection = DebugHarness.connection(applicationContext, extras)
-        val client = SyncClient(connection.server, connection.accounts, SyncDeviceStore(applicationContext))
+        val devices = SyncDeviceStore(applicationContext)
+        val client = SyncClient(connection.server, connection.accounts, devices)
         val workspaceId = extras.getString("workspaceId") ?: "m401-sync"
         val continuation = SyncContinuation(applicationContext, client)
         return when (action) {
@@ -65,7 +70,13 @@ class SyncDebugActivity : Activity() {
                 JSONObject().put("mode", connection.mode).put("scopeId", sent.scopeId).put("senderDeviceId", sent.senderDeviceId)
                     .put("recipientDeviceId", sent.recipientDeviceId).put("payloadSha256", sent.payloadSha256)
                     .put("receiptId", sent.receiptId).put("serverSequence", sent.serverSequence).put("phase", sent.phase)
-                    .put("activatedOriginals", JSONArray(sent.activatedOriginals))
+                    .put("activatedOriginals", JSONArray(sent.activatedOriginals)).put("resumed", sent.resumed)
+            }
+            "signout" -> {
+                val revoked = forgetSyncAndSignOut(continuation, client, devices,
+                    revokeDevices = extras.getBoolean("revokeDevices", false), signOut = connection.signOut)
+                JSONObject().put("mode", connection.mode).put("signedOut", true).put("syncDataCleared", true)
+                    .put("revokedDevices", JSONArray(revoked))
             }
             "receive" -> {
                 val received = continuation.receive(workspaceId, requireNotNull(extras.getString("scopeId")) { "scopeId" },
@@ -93,8 +104,8 @@ class SyncDebugActivity : Activity() {
      * Signs a synthetic question receipt with the enrolled Keystore key (no server call), so the server verifier can
      * be run against a hardware-key signature: `--es runId <id> [--es kind measure_input|invoke_sdk]`.
      */
-    private fun receiptProbe(extras: Bundle?): JSONObject {
-        val binding = checkNotNull(AndroidVoiceProvisioning.readRegistration(applicationContext)) { "REGISTRATION_MISSING" }
+    private fun receiptProbe(extras: Bundle?, connection: DebugHarness.Connection): JSONObject {
+        val binding = checkNotNull(connection.readRegistration(applicationContext)) { "REGISTRATION_MISSING" }
         val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val key = keyStore.getEntry(binding.keyAlias, null) as java.security.KeyStore.PrivateKeyEntry
         val kind = extras?.getString("kind") ?: "invoke_sdk"

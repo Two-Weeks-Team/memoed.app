@@ -13,6 +13,10 @@ import java.util.UUID
  *   --es workspaceId <id> [--es sessionId <id>] [--ez replace true] [--es mode emulator --es firebaseAppId <id> ...]
  * ```
  * The result is shown, logged (tag MemoedM401) and kept in `files/m401-debug/enrollment.json`.
+ *
+ * `mode=production` writes the product registration file with `https://api.memoed.app`. `mode=emulator` records the
+ * loopback origin it actually enrolled with in its own file ([DebugHarness.EMULATOR_REGISTRATION_FILE]), which the
+ * product Cloud AI path never reads.
  */
 class EnrollmentActivity : Activity() {
     private val scope = DebugHarness.scope()
@@ -29,13 +33,14 @@ class EnrollmentActivity : Activity() {
                 firebaseAppId = checkNotNull(connection.firebaseAppId) { AccountSignIn.FIREBASE_NOT_CONFIGURED },
                 replaceExisting = extras?.getBoolean("replace", false) ?: false,
             )
-            val result = AndroidEnrollment(applicationContext, connection.server, connection.accounts).enroll(request)
+            val file = connection.registrationFile(applicationContext)
+            val result = AndroidEnrollment(connection.server, connection.accounts, file).enroll(request)
             JSONObject().put("mode", connection.mode).put("workspaceId", result.binding.workspaceId)
                 .put("sessionId", result.binding.sessionId).put("requesterId", result.binding.requesterId)
                 .put("ownerId", result.binding.ownerId).put("firebaseAppId", result.binding.firebaseAppId)
                 .put("authorityOrigin", result.binding.origin.toString()).put("generation", result.generation)
                 .put("chainLength", result.chainLength).put("publicKeySha256", result.publicKeySha256)
-                .put("registrationFile", AndroidVoiceProvisioning.REGISTRATION_FILE).put("registrationSchemaVersion", 2)
+                .put("registrationFile", file.name).put("registrationSchemaVersion", 2)
         }
     }
 

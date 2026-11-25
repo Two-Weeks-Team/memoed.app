@@ -19,24 +19,44 @@ import java.util.Base64
  *    challenge as its attestation challenge.
  * 3. `register_android_device` sends the attestation chain (leaf first, unpadded base64url DER joined by `.`) and
  *    the key's SPKI. The server verifies the chain to a Google root and records the session (generation 1).
- * 4. The registration file (`AndroidVoiceProvisioning.REGISTRATION_FILE`, schema version 2) is written for
- *    [AndroidVoiceProvisioning.readRegistration].
+ * 4. The registration file (schema version 2) is written for [AndroidVoiceProvisioning.readRegistration]. Its
+ *    `authorityOrigin` is the origin the enrollment actually talked to ([MemoedServerApi.origin]).
  *
- * A key is created only for a fresh session and removed again if any later step fails. An existing registration
- * is replaced only when the caller asks to; replacing changes the registration digest, so earlier saved Cloud AI
- * answers stop restoring.
+ * [registrationFile] is the product file ([AndroidVoiceProvisioning.REGISTRATION_FILE]) unless the debug harness
+ * enrolls against its local synthetic authority, which uses a file of its own; the product file only ever records an
+ * HTTPS origin.
+ *
+ * A key is created only for a fresh session. If any later step fails, the new key is removed and the registration
+ * file is put back as it was (restored from a copy, or removed when this call created it). An existing registration
+ * is replaced only when the caller asks to; after a successful replacement the previous session's key is deleted.
+ * Replacing changes the registration digest, so earlier saved Cloud AI answers stop restoring.
  */
 internal class AndroidEnrollment(
-    private val context: Context,
-    private val server: MemoedServer,
+    private val server: MemoedServerApi,
     private val accounts: ServerAccounts,
-    private val keyStore: () -> KeyStore = { KeyStore.getInstance(KEYSTORE).apply { load(null) } },
+    private val registrationFile: File,
+    private val keys: Keys = AndroidKeystoreKeys,
 ) {
+    constructor(context: Context, server: MemoedServerApi, accounts: ServerAccounts) :
+        this(server, accounts, File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE))
+
+    /** The device keys enrollment uses; [AndroidKeystoreKeys] in the app. */
+    interface Keys {
+        fun contains(alias: String): Boolean
+
+        /** Creates an attested EC P-256 signing key and returns its certificate chain (DER, leaf first). */
+        fun generate(alias: String, challenge: ByteArray): List<ByteArray>
+
+        /** The leaf certificate's SubjectPublicKeyInfo. */
+        fun publicKey(alias: String): ByteArray
+
+        fun delete(alias: String)
+    }
+
     data class Request(
         val workspaceId: String,
         val sessionId: String,
         val firebaseAppId: String,
-        val authorityOrigin: URI = PRODUCTION_ORIGIN,
         val policies: Map<String, M103VoiceHost.Policy> = VOICE_POLICIES,
         val textPolicies: Map<String, M103VoiceHost.Policy> = TEXT_POLICIES,
         val replaceExisting: Boolean = false,
@@ -44,7 +64,6 @@ internal class AndroidEnrollment(
         init {
             require(ID.matches(workspaceId) && ID.matches(sessionId)) { "ENROLLMENT_ID" }
             require(firebaseAppId.matches(Regex("1:[0-9]+:android:[0-9a-fA-F]+")) && firebaseAppId.length <= 128) { "ENROLLMENT_APP_ID" }
-            require(AndroidVoiceAuthority.isHttpsOrigin(authorityOrigin)) { "ENROLLMENT_ORIGIN" }
             require(policies.keys == setOf("ptt_asr", "plan", "explain") && textPolicies.keys == setOf("plan", "explain")) {
                 "ENROLLMENT_POLICIES"
             }
@@ -58,12 +77,19 @@ internal class AndroidEnrollment(
         val publicKeySha256: String,
     )
 
+    private val productFile = registrationFile.name == AndroidVoiceProvisioning.REGISTRATION_FILE
+
     suspend fun enroll(request: Request): Result {
-        val file = File(context.noBackupFilesDir, AndroidVoiceProvisioning.REGISTRATION_FILE)
+        val origin = server.origin
+        check(AndroidVoiceAuthority.isHttpsOrigin(origin) || !productFile && MemoedServer.isLoopbackHttp(origin)) {
+            "ENROLLMENT_ORIGIN"
+        }
+        val file = registrationFile
         check(request.replaceExisting || !file.exists()) { "ENROLLMENT_REGISTRATION_EXISTS" }
         val alias = "memoed.voice.requester.${request.sessionId}"
-        val store = keyStore()
-        check(!store.containsAlias(alias)) { "ENROLLMENT_SESSION_KEY_EXISTS" }
+        check(!keys.contains(alias)) { "ENROLLMENT_SESSION_KEY_EXISTS" }
+        val previousAlias = readRegistration(file)?.keyAlias
+        val previousBytes = if (file.isFile) file.readBytes() else null
 
         val account = accounts.current()
         check(ID.matches(account.uid)) { "ENROLLMENT_OWNER" }
@@ -78,26 +104,21 @@ internal class AndroidEnrollment(
             "ENROLLMENT_CHALLENGE"
         }
 
-        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply {
-            initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setAttestationChallenge(challenge)
-                .build())
-            generateKeyPair()
-        }
+        val chain = keys.generate(alias, challenge)
+        var registrationWritten = false
         try {
-            val chain = checkNotNull(store.getCertificateChain(alias)) { "ENROLLMENT_CHAIN_MISSING" }
             check(chain.size in 2..10) { "ENROLLMENT_CHAIN_LENGTH" }
-            val proof = chain.joinToString(".") { encode(it.encoded) }
+            val proof = chain.joinToString(".") { encode(it) }
             check(proof.length <= 24_576) { "ENROLLMENT_CHAIN_SIZE" }
-            val spki = chain[0].publicKey.encoded
-            val publicKey = encode(spki)
+            val spki = keys.publicKey(alias)
             val selection = JSONObject()
                 .put("workspaceId", request.workspaceId).put("sessionId", request.sessionId)
-                .put("firebaseAppId", request.firebaseAppId).put("publicKey", publicKey).put("enrollmentProof", proof)
+                .put("firebaseAppId", request.firebaseAppId).put("publicKey", encode(spki)).put("enrollmentProof", proof)
+            // A fresh token for the same account: the registration names the UID that requested the challenge.
+            val registering = accounts.current()
+            check(registering.uid == account.uid) { "ENROLLMENT_ACCOUNT_CHANGED" }
             val registered = server.post(MemoedServer.AUTHORITY_PATH,
-                JSONObject().put("operation", "register_android_device").put("selection", selection), accounts.current().credentials)
+                JSONObject().put("operation", "register_android_device").put("selection", selection), registering.credentials)
             check(registered.keys().asSequence().toSet() ==
                 setOf("workspaceId", "sessionId", "firebaseAppId", "requesterId", "generation")) { "ENROLLMENT_RESULT_SHAPE" }
             check(registered.getString("workspaceId") == request.workspaceId &&
@@ -106,20 +127,28 @@ internal class AndroidEnrollment(
             val requesterId = registered.getString("requesterId").also { check(ID.matches(it)) { "ENROLLMENT_REQUESTER" } }
             val generation = registered.getLong("generation").also { check(it >= 1) { "ENROLLMENT_GENERATION" } }
 
-            val expected = AndroidVoiceProvisioning.Binding(request.authorityOrigin, request.firebaseAppId, account.uid,
+            val expected = AndroidVoiceProvisioning.Binding(origin, request.firebaseAppId, account.uid,
                 request.workspaceId, requesterId, request.sessionId, request.policies, request.textPolicies)
-            writeRegistration(file, expected)
-            val written = AndroidVoiceProvisioning.readRegistration(context)
-            check(written == expected) { "ENROLLMENT_REGISTRATION_UNREADABLE" }
+            registrationWritten = true
+            writeRegistration(file, registrationBytes(expected))
+            check(readRegistration(file) == expected) { "ENROLLMENT_REGISTRATION_UNREADABLE" }
+            if (previousAlias != null && previousAlias != alias) runCatching { keys.delete(previousAlias) }
             return Result(expected, generation, chain.size, MemoedServer.sha256Hex(spki))
         } catch (error: Throwable) {
             // The server may already hold the session; a new enrollment uses a new session ID.
-            runCatching { store.deleteEntry(alias) }
+            runCatching { keys.delete(alias) }
+            if (registrationWritten) {
+                runCatching { if (previousBytes != null) writeRegistration(file, previousBytes) else file.delete() }
+                    .exceptionOrNull()?.let(error::addSuppressed)
+            }
             throw error
         }
     }
 
-    private fun writeRegistration(file: File, binding: AndroidVoiceProvisioning.Binding) {
+    private fun readRegistration(file: File) =
+        AndroidVoiceProvisioning.readRegistration(file, allowLoopbackOrigin = !productFile)
+
+    private fun registrationBytes(binding: AndroidVoiceProvisioning.Binding): ByteArray {
         fun policies(values: Map<String, M103VoiceHost.Policy>) = JSONObject().apply {
             values.forEach { (task, policy) -> put(task, JSONObject().put("id", policy.id).put("digest", policy.digest)) }
         }
@@ -134,14 +163,45 @@ internal class AndroidEnrollment(
             .put("policies", policies(binding.policies))
             .put("textPolicies", policies(binding.textPolicies))
             .toString()
-        val bytes = json.encodeToByteArray()
-        check(bytes.size <= 8_192) { "ENROLLMENT_REGISTRATION_SIZE" }
+        return json.encodeToByteArray().also { check(it.size <= 8_192) { "ENROLLMENT_REGISTRATION_SIZE" } }
+    }
+
+    private fun writeRegistration(file: File, bytes: ByteArray) {
         val temporary = File(file.parentFile, file.name + ".tmp")
         temporary.outputStream().use { stream ->
             stream.write(bytes)
             stream.fd.sync()
         }
         check(temporary.renameTo(file)) { "ENROLLMENT_REGISTRATION_WRITE" }
+    }
+
+    /** Attested requester keys in Android Keystore. */
+    object AndroidKeystoreKeys : Keys {
+        private fun store() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+        override fun contains(alias: String) = store().containsAlias(alias)
+
+        override fun generate(alias: String, challenge: ByteArray): List<ByteArray> {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply {
+                initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setAttestationChallenge(challenge)
+                    .build())
+                generateKeyPair()
+            }
+            return try {
+                checkNotNull(store().getCertificateChain(alias)) { "ENROLLMENT_CHAIN_MISSING" }.map { it.encoded }
+            } catch (error: Throwable) {
+                runCatching { delete(alias) }
+                throw error
+            }
+        }
+
+        override fun publicKey(alias: String): ByteArray =
+            checkNotNull(store().getCertificate(alias)) { "ENROLLMENT_CHAIN_MISSING" }.publicKey.encoded
+
+        override fun delete(alias: String) = store().deleteEntry(alias)
     }
 
     companion object {

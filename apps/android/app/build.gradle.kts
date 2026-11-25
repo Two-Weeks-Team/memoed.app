@@ -132,6 +132,8 @@ dependencies {
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    // The real org.json for JVM unit tests (android.jar has only stubs); Sync and enrollment tests read their files.
+    testImplementation("org.json:json:20260814")
 }
 
 dependencyLocking {
