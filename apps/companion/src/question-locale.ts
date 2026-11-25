@@ -6,8 +6,8 @@
 export type Language = 'en' | 'ko';
 
 // Rule: any Hangul character (Jamo, Compatibility Jamo, Jamo Extended-A/B, Syllables) makes a Korean
-// question; everything else is English, the only on-device input language Chrome's Prompt API offers here.
-// One Korean word in an English question therefore routes it to the consented cloud, by design.
+// question; everything else is English. Chrome's Prompt API takes English only here, so a Korean question
+// runs on the device through Chrome's Translator (translate-goal.ts) or, with consent, in the cloud.
 const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
 
 export function questionLocale(question: string): Language {
@@ -44,8 +44,9 @@ export const uiText = {
   readingReference: t('Reading reference', '읽기 참고 자료'),
   reviewForCompanion: t('Review the reading for Companion', '보낼 읽기 자료 확인'),
   openCompanion: t('Open companion for an on-device answer', '기기 내 답변을 위해 Companion 열기'),
-  koreanLocalNote: t('On-device answers do not support Korean questions yet. To get an answer, review the cloud option below.',
-    '기기 내 답변은 아직 한국어 질문을 지원하지 않습니다. 답변을 받으려면 아래 클라우드 옵션을 확인하세요.'),
+  koreanLocalNote: t('For a Korean question, Chrome translates the reading on this device to answer, and the answer quotes the original sentences. Nothing is sent.',
+    '한국어 질문은 Chrome이 이 기기에서 자료를 번역해 답하고, 답변에는 원문 문장을 그대로 보여 줍니다. 아무것도 전송하지 않습니다.'),
+  translationUnavailable: t('On-device translation for Korean is not available in this Chrome yet.', '이 Chrome에서는 아직 한국어 기기 내 번역을 쓸 수 없습니다.'),
   askCloud: t('Ask Gemini in the cloud instead…', '대신 클라우드의 Gemini에 묻기…'),
   cloudConsentBody: t('The cloud route sends this question and the reading above to Google\'s Gemini model through Firebase, signed in with your Google account. Memoed\'s server permits each step but does not receive the text. The on-device route sends nothing.',
     '클라우드 경로는 이 질문과 위의 읽기 자료를 Google 계정으로 로그인해 Firebase를 거쳐 Google Gemini 모델로 보냅니다. Memoed 서버는 각 단계를 허가하지만 본문은 받지 않습니다. 기기 내 경로는 아무것도 보내지 않습니다.'),

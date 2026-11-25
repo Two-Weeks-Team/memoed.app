@@ -1,10 +1,13 @@
 import {createMemoedCore} from '../../../adapters/web/memoed.mjs';
 import {startCompanionLocalRun} from './local-run.ts';
 import {openCompanionStore, sha256Hex} from './sdk-session.ts';
+import {prepareKoreanGoal, restoreKoreanLines} from './translate-goal.ts';
+import type {ReadyKoreanGoal, TranslatorFactory} from './translate-goal.ts';
 import type {LocalRunOptions} from './local-run.ts';
 import type {ChromeGoal, GoalResult} from './chrome-goal-channel.ts';
 
-type HostPort = Pick<LocalRunOptions, 'process_bytes' | 'firebaseAi' | 'sdkVersion' | 'createAi' | 'noCloudGuard' | 'environment' | 'port'>;
+type HostPort = Pick<LocalRunOptions, 'process_bytes' | 'firebaseAi' | 'sdkVersion' | 'createAi' | 'noCloudGuard' | 'environment' | 'port'>
+  & {translator?: TranslatorFactory};
 const OWNER = 'chrome-profile-local';
 const DATABASE = 'memoed-chrome-goals-v1';
 
@@ -15,7 +18,7 @@ export type GoalSnapshot = {records: GoalRecord[]; sources: GoalRef[]; sourceVer
 /** The one explicitly offered reading as a Core source (`reading:<goal id>`)
  * and its inference snapshot. Shared by the local and the cloud route. */
 export function goalSnapshot(core: (request: Record<string, unknown>) => {ok: boolean; result?: unknown}, goal: ChromeGoal,
-  ownerId: string, now: number): GoalSnapshot {
+  ownerId: string, now: number, sourcePrefix = 'reading:'): GoalSnapshot {
   function compute<T>(operation: string, fields: Record<string, unknown>): T {
     const response = core({schemaVersion: 1, operation, ...fields});
     if (!response.ok) throw new Error('CORE_REJECTED');
@@ -23,7 +26,7 @@ export function goalSnapshot(core: (request: Record<string, unknown>) => {ok: bo
   }
   const text = compute<{content: {originalSha256: string}; originalBytes: number}>('text_content',
     {sourceKind: 'web', contentRevision: 1, purpose: 'reference', text: goal.excerpt});
-  const sourceId = 'reading:' + goal.id;
+  const sourceId = sourcePrefix + goal.id;
   return compute<GoalSnapshot>('source_inference_snapshot', {ownerId, sources: [{
     schemaVersion: 1, id: sourceId, ownerId, kind: 'web', origin: 'unknown_import', isSample: false, status: 'active',
     uploadStatus: 'pending', rowRevision: 1, contentRevision: 1, sourceEpoch: 1,
@@ -40,12 +43,30 @@ export function goalRecords(snapshot: GoalSnapshot, refs: GoalRef[]) {
 
 // All scope is manufactured from the single, explicitly offered reference.
 // The opener cannot provide policies, tools, credentials or a source ID.
-export async function runChromeGoal(goal: ChromeGoal, signal: AbortSignal, host: HostPort): Promise<GoalResult> {
-  if (signal.aborted || Date.now() >= goal.deadline) return {status: 'cancelled', reason: 'cancelled'};
+export async function runChromeGoal(offered: ChromeGoal, signal: AbortSignal, host: HostPort): Promise<GoalResult> {
+  if (signal.aborted || Date.now() >= offered.deadline) return {status: 'cancelled', reason: 'cancelled'};
+  // A Korean Goal runs as English analysis text translated on the device; its answer lines are
+  // mapped back to the reading's own Korean sentences (translate-goal.ts). Nothing leaves the device.
+  let korean: Awaited<ReturnType<typeof prepareKoreanGoal>> | null = null;
+  if (offered.locale === 'ko') {
+    korean = await prepareKoreanGoal(offered, host.translator, {signal});
+    if (korean.status !== 'ready') return {status: 'deferred', reason: 'language'};
+    if (signal.aborted) { korean.back.destroy?.(); return {status: 'cancelled', reason: 'cancelled'}; }
+  }
+  const goal = korean?.status === 'ready' ? korean.goal : offered;
+  try {
+    return await runGoal(goal, korean?.status === 'ready' ? korean : null, signal, host);
+  } finally {
+    if (korean?.status === 'ready') korean.back.destroy?.();
+  }
+}
+
+async function runGoal(goal: ChromeGoal, korean: ReadyKoreanGoal | null, signal: AbortSignal, host: HostPort): Promise<GoalResult> {
   const core = createMemoedCore(host);
   type Ref = GoalRef;
   const now = Date.now();
-  const snapshot = goalSnapshot(core, goal, OWNER, now);
+  // A translated reading is a derived analysis text, never the original: its own source ID says so.
+  const snapshot = goalSnapshot(core, goal, OWNER, now, korean ? 'translation-en:' : 'reading:');
   const digest = await sha256Hex(JSON.stringify([goal.id, goal.deadline, goal.locale, goal.question, snapshot.sourceVersions]));
   const scope = {digest, epoch: 1, sourceRevision: 1, cloudAi: false, sync: false, share: false, serverSequence: 1,
     sources: snapshot.sources, sourceVersions: snapshot.sourceVersions};
@@ -104,6 +125,13 @@ export async function runChromeGoal(goal: ChromeGoal, signal: AbortSignal, host:
         .map((row: {body?: string}) => row.body)
         .filter((line: unknown): line is string => typeof line === 'string' && !!line);
       if (!lines.length) return {status: 'deferred', reason: 'no_grounded_answer'};
+      if (korean) {
+        // The answer is already recorded: a failed restoration drops lines, it does not fail the Goal.
+        let restored: string[] = [];
+        try { restored = await restoreKoreanLines(lines.slice(0, 8), korean, signal); } catch { restored = []; }
+        if (signal.aborted) return {status: 'cancelled', reason: 'cancelled'};
+        return restored.length ? {status: 'answered', lines: restored} : {status: 'deferred', reason: 'no_grounded_answer'};
+      }
       return {status: 'answered', lines: lines.slice(0, 8)};
     } finally {
       store.close();

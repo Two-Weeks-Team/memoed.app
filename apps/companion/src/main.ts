@@ -4,6 +4,23 @@ import loadWasm from '#memoed-wasm';
 import { connectCompanionDocument } from './document.ts';
 import { listenForChromeGoal } from './chrome-goal-channel.ts';
 import { runChromeGoal } from './chrome-goal-run.ts';
+import type { TranslatorFactory, TranslatorLike } from './translate-goal.ts';
+
+// Chrome's on-device Translator; a pack this origin has not used reports 'downloadable', and creating it
+// needs the user's click. The Continue click therefore creates both directions for a Korean Goal.
+const translatorApi = (globalThis as { Translator?: TranslatorFactory }).Translator;
+let offeredLocale: string | null = null;
+let warmed: Promise<[TranslatorLike, TranslatorLike]> | null = null;
+const translator: TranslatorFactory | undefined = translatorApi && {
+  availability: async options => {
+    const state = await translatorApi.availability(options);
+    return warmed && state !== 'unavailable' ? 'available' : state;
+  },
+  create: options => {
+    if (!warmed) return translatorApi.create(options);
+    return warmed.then(([toEnglish, toKorean]) => (options.sourceLanguage === 'ko' ? toEnglish : toKorean));
+  },
+};
 
 const output = document.getElementById('session');
 const goalSection = document.getElementById('goal');
@@ -17,6 +34,7 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
   const channel = listenForChromeGoal({
     host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN,
     onReady(goal) {
+      offeredLocale = goal.locale;
       question.textContent = goal.question;
       reference.textContent = goal.excerpt;
       goalSection.hidden = false;
@@ -39,6 +57,8 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
       const result = await runChromeGoal(goal, signal, {
         process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION,
         createAi: () => firebaseAi.getAI(initializeApp(config, 'memoed-chrome-local')),
+        // Chrome's on-device Translator (ko<->en) for Korean Goals; absent in other browsers.
+        translator,
         noCloudGuard: () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')
           ?.getAttribute('content')?.split(';').some(value => value.trim() === "connect-src 'none'") === true,
       });
@@ -49,6 +69,11 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
   start.onclick = () => {
     if (!navigator.userActivation.isActive) return;
     start.disabled = true;
+    if (offeredLocale === 'ko' && translatorApi && !warmed) {
+      warmed = Promise.all([translatorApi.create({ sourceLanguage: 'ko', targetLanguage: 'en' }),
+        translatorApi.create({ sourceLanguage: 'en', targetLanguage: 'ko' })]);
+      warmed.catch(() => {});
+    }
     void channel?.start().catch(() => { output.textContent = 'On-device question failed.'; });
   };
   cancel.onclick = () => {

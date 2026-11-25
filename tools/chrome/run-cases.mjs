@@ -209,7 +209,7 @@ async function main() {
   // Fixture and packet.
   // A fixture file name inside tools/chrome (route-fixture.json by default; route-fixture.ko.json for Korean).
   const fixtureName = o.fixture ?? 'route-fixture.json';
-  if (!/^route-fixture(\.[a-z]{2})?\.json$/.test(fixtureName)) throw new Error('INVALID_FIXTURE');
+  if (!/^route-fixture(\.[a-z0-9-]{2,8})?\.json$/.test(fixtureName)) throw new Error('INVALID_FIXTURE');
   const fixtureText = await readFile(join(repo, 'tools/chrome', fixtureName), 'utf8');
   const fixture = JSON.parse(fixtureText);
   const packet = o.rehearsal ? null : JSON.parse(await readFile(o.packet, 'utf8'));
@@ -342,9 +342,24 @@ async function main() {
         step('availability', {availability});
         if (spec.needs === 'model_not_available' && availability === 'available') ui.precondition = 'model_available';
         if (spec.klass === 'LOCAL' && availability !== 'available') ui.precondition = 'model_' + availability;
+        if (fixture.locale === 'ko') {
+          // The second on-device model of a Korean run: Chrome's Translator, both directions.
+          ui.translatorAvailability = await popup.evaluate(async () => {
+            if (typeof self.Translator?.availability !== 'function') return 'api_missing';
+            const read = (sourceLanguage, targetLanguage) => Translator.availability({sourceLanguage, targetLanguage}).catch(e => 'error:' + e.name);
+            return {koEn: await read('ko', 'en'), enKo: await read('en', 'ko')};
+          });
+          step('translator_availability', ui.translatorAvailability);
+        }
         await popup.locator('#continue').click();
         step('continue_clicked');
         Object.assign(ui, await waitAnswer());
+        // Synthetic fixture only: the answer text and whether the original reopens.
+        ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
+        const reopened = context.waitForEvent('page', {timeout: 10_000}).catch(() => null);
+        await panel.locator('#evidence-original').click();
+        const opened = await reopened;
+        ui.originalReopened = opened ? opened.url().startsWith(articleUrl.replace(/\/article$/, '')) : false;
         break;
       }
       case 'companionStop':
@@ -416,8 +431,7 @@ async function main() {
         break;
       }
       case 'cloudAnswer': {
-        ui.localHiddenForKorean = await panel.evaluate(() => document.getElementById('companion').hidden
-          && !document.getElementById('local-language-note').hidden);
+        ui.koreanNoteShown = await panel.evaluate(() => !document.getElementById('local-language-note').hidden);
         const popup = await cloudOpen();
         ui.cloudPageLang = await popup.evaluate(() => document.documentElement.lang);
         await cloudSend(popup);
@@ -483,7 +497,8 @@ async function main() {
     extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
     companion_url: o['companion-url'], cloud_url: o['cloud-url'] ?? null, panel_mode: ui.panelMode ?? null,
     availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed,
-      local_hidden_for_korean: ui.localHiddenForKorean ?? null, cloud_page_lang: ui.cloudPageLang ?? null,
+      korean_note_shown: ui.koreanNoteShown ?? null, translator_availability: ui.translatorAvailability ?? null,
+      original_excerpt_sha256: sha256(fixture.paragraphs.join('\n')), cloud_page_lang: ui.cloudPageLang ?? null,
       sign_in_error: ui.signInError ?? null, original_reopened: ui.originalReopened ?? null, answer_text: ui.answerText ?? null},
     native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
     attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};
