@@ -822,7 +822,7 @@
           }
         ],
         "clients": [
-          "Apple Mail"
+          "iOS Mail"
         ]
       },
       {
@@ -851,64 +851,15 @@
         ]
       },
       {
-        "host": "macos",
-        "routes": [
-          {
-            "route": "mail_compose",
-            "api": "NSSharingService.composeEmail"
-          },
-          {
-            "route": "share_sheet",
-            "api": "NSSharingServicePicker"
-          },
-          {
-            "route": "file_save",
-            "api": "NSSavePanel"
-          },
-          {
-            "route": "copy_text",
-            "api": "NSPasteboard"
-          }
-        ],
-        "clients": [
-          "Mail"
-        ]
-      },
-      {
-        "host": "windows",
-        "routes": [
-          {
-            "route": "mail_compose",
-            "api": "EmailManager.ShowComposeNewEmailAsync (attachments unverified outside Mail)"
-          },
-          {
-            "route": "share_sheet",
-            "api": "IDataTransferManagerInterop.GetForWindow + DataPackage StorageItems"
-          },
-          {
-            "route": "file_save",
-            "api": "FileSavePicker"
-          },
-          {
-            "route": "copy_text",
-            "api": "Clipboard"
-          }
-        ],
-        "clients": [
-          "new Outlook",
-          "Mail"
-        ]
-      },
-      {
-        "host": "chrome",
+        "host": "chrome_browser",
         "routes": [
           {
             "route": "mailto_text",
-            "api": "mailto: URI (RFC 6068, text only)"
+            "api": "mailto: URI (RFC 6068, text only) opened by the registered webmail handler"
           },
           {
             "route": "file_save",
-            "api": "chrome.downloads / anchor download"
+            "api": "anchor download"
           },
           {
             "route": "copy_text",
@@ -916,7 +867,27 @@
           }
         ],
         "clients": [
-          "OS default mailto handler"
+          "Webmail opened in Chrome (e.g. Gmail web as mailto handler)"
+        ]
+      },
+      {
+        "host": "chrome_extension",
+        "routes": [
+          {
+            "route": "mailto_text",
+            "api": "mailto: URI opened via chrome.tabs (text only)"
+          },
+          {
+            "route": "file_save",
+            "api": "chrome.downloads"
+          },
+          {
+            "route": "copy_text",
+            "api": "navigator.clipboard (extension page)"
+          }
+        ],
+        "clients": [
+          "Webmail opened in Chrome (e.g. Gmail web as mailto handler)"
         ]
       }
     ],
@@ -932,6 +903,62 @@
       "duplicate_click",
       "disconnected_after_handoff"
     ],
-    "expectedClientCases": 324
+    "expectedClientCases": 216,
+    "scope": "Hackathon surfaces only: iOS, Android, Chrome browser surface and Chrome extension.",
+    "deferredToGtm": {
+      "status": "GTM_DEFERRED",
+      "reason": "Windows and macOS are outside the hackathon surfaces and move to the GTM stage; they are not part of this denominator.",
+      "hosts": [
+        {
+          "host": "macos",
+          "routes": [
+            {
+              "route": "mail_compose",
+              "api": "NSSharingService.composeEmail"
+            },
+            {
+              "route": "share_sheet",
+              "api": "NSSharingServicePicker"
+            },
+            {
+              "route": "file_save",
+              "api": "NSSavePanel"
+            },
+            {
+              "route": "copy_text",
+              "api": "NSPasteboard"
+            }
+          ],
+          "clients": [
+            "macOS Mail"
+          ]
+        },
+        {
+          "host": "windows",
+          "routes": [
+            {
+              "route": "mail_compose",
+              "api": "EmailManager.ShowComposeNewEmailAsync (attachments unverified outside Mail)"
+            },
+            {
+              "route": "share_sheet",
+              "api": "IDataTransferManagerInterop.GetForWindow + DataPackage StorageItems"
+            },
+            {
+              "route": "file_save",
+              "api": "FileSavePicker"
+            },
+            {
+              "route": "copy_text",
+              "api": "Clipboard"
+            }
+          ],
+          "clients": [
+            "Windows Mail",
+            "new Outlook"
+          ]
+        }
+      ]
+    }
   }
 }

@@ -620,3 +620,41 @@ fn export_contract_schema_names_exactly_the_core_wire_fields() {
         assert_eq!(required, declared, "{name}");
     }
 }
+
+#[test]
+fn real_client_matrix_covers_only_hackathon_surfaces_and_is_not_claimed_as_run() {
+    let matrix = &cases()["clientMatrix"];
+    assert_eq!(matrix["status"], "NOT_RUN");
+    let hosts: Vec<&str> = matrix["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hosts,
+        ["ios", "android", "chrome_browser", "chrome_extension"]
+    );
+    let rows: usize = matrix["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["routes"].as_array().unwrap().len() * h["clients"].as_array().unwrap().len())
+        .sum();
+    let cells = rows
+        * matrix["attachments"].as_array().unwrap().len()
+        * matrix["failures"].as_array().unwrap().len();
+    assert_eq!(
+        cells as u64,
+        matrix["expectedClientCases"].as_u64().unwrap()
+    );
+    let deferred = &matrix["deferredToGtm"];
+    assert_eq!(deferred["status"], "GTM_DEFERRED");
+    let gtm: Vec<&str> = deferred["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(gtm, ["macos", "windows"]);
+}
