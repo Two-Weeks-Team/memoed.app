@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import { validAndroidApps } from './android-attestation.mjs';
 import { firebaseEmulatorVariables, productionProject, validAppCheckAppIds } from './auth.mjs';
-import { createProductionAuthorityService } from './main.mjs';
+import { createProductionAuthorityService, defaultDeviceChallengeRate } from './main.mjs';
 import { loadPolicyCatalog } from './policy-catalog.mjs';
 import { loadRelaySigner } from './relay.mjs';
 
@@ -18,6 +18,7 @@ export const serveVariables = Object.freeze([
   'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256', 'MEMOED_ANDROID_APPS', 'MEMOED_SYNC_ORIGINALS_DIR',
   'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
   'MEMOED_ALLOW_DEBUG_ANDROID_APP', 'MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT',
+  'MEMOED_DEVICE_CHALLENGE_PER_MINUTE', 'MEMOED_DEVICE_CHALLENGE_PER_DAY', 'MEMOED_SYNC_ACCOUNT_MAX_SOURCES',
   ...Object.keys({ MEMOED_SYNC_MIN_FREE_BYTES: 0, MEMOED_SYNC_MAX_UPLOAD_BYTES: 0, MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: 0,
     MEMOED_SYNC_ACCOUNT_MAX_BYTES: 0, MEMOED_SYNC_ACCOUNT_MAX_SCOPES: 0, MEMOED_SYNC_ACCOUNT_MAX_DEVICES: 0 }),
 ]);
@@ -25,7 +26,7 @@ export const serveVariables = Object.freeze([
 const syncLimitVariables = Object.freeze({
   MEMOED_SYNC_MAX_UPLOAD_BYTES: 'maxUploadBytes', MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: 'maxConcurrentUploads',
   MEMOED_SYNC_ACCOUNT_MAX_BYTES: 'accountMaxBytes', MEMOED_SYNC_ACCOUNT_MAX_SCOPES: 'accountMaxScopes',
-  MEMOED_SYNC_ACCOUNT_MAX_DEVICES: 'accountMaxDevices',
+  MEMOED_SYNC_ACCOUNT_MAX_DEVICES: 'accountMaxDevices', MEMOED_SYNC_ACCOUNT_MAX_SOURCES: 'accountMaxSources',
 });
 const defaultMinFreeBytes = 2 * 1024 ** 3;
 const knownVariables = new Set(serveVariables);
@@ -88,6 +89,9 @@ export function readServeConfig(env) {
     if (parsed !== undefined) syncLimits[key] = parsed;
   }
   const minFreeBytes = env.MEMOED_SYNC_MIN_FREE_BYTES === undefined ? defaultMinFreeBytes : positive('MEMOED_SYNC_MIN_FREE_BYTES');
+  const deviceChallengeRate = { ...defaultDeviceChallengeRate,
+    ...(env.MEMOED_DEVICE_CHALLENGE_PER_MINUTE === undefined ? {} : { max: positive('MEMOED_DEVICE_CHALLENGE_PER_MINUTE', 10_000) }),
+    ...(env.MEMOED_DEVICE_CHALLENGE_PER_DAY === undefined ? {} : { dailyMax: positive('MEMOED_DEVICE_CHALLENGE_PER_DAY', 10_000_000) }) };
   // package=firebaseAppId=signingCertSha256, comma-separated (one entry per Android package).
   const androidApps = typeof env.MEMOED_ANDROID_APPS === 'string' ? env.MEMOED_ANDROID_APPS.split(',').map((entry) => {
     const [packageName, firebaseAppId, signingCertSha256, extra] = entry.split('=');
@@ -107,7 +111,7 @@ export function readServeConfig(env) {
   if (keyFile !== undefined && !absolutePath(keyFile)) throw refuse('MEMOED_RELAY_SIGNING_KEY_FILE');
   return {
     host, port: Number(portText), projectId, credentialsFile, appCheckAppIds, androidApps, originalsRoot,
-    allowDebugPackage, allowUnverifiedBoot, syncLimits, minFreeBytes,
+    allowDebugPackage, allowUnverifiedBoot, syncLimits, minFreeBytes, deviceChallengeRate,
     policyCatalog: { file: catalogFile, sha256: catalogSha256 },
     relaySigner: keyFile === undefined ? null : { keyFile, keyId },
   };
@@ -130,7 +134,8 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
     service = await createProductionAuthorityService({ projectId: config.projectId, credentialsFile: config.credentialsFile,
       appCheckAppIds: config.appCheckAppIds, policies: catalog.policies, androidApps: config.androidApps,
       originalsRoot: config.originalsRoot, log, syncLimits: config.syncLimits, minFreeBytes: config.minFreeBytes,
-      allowDebugPackage: config.allowDebugPackage, allowUnverifiedBoot: config.allowUnverifiedBoot });
+      allowDebugPackage: config.allowDebugPackage, allowUnverifiedBoot: config.allowUnverifiedBoot,
+      deviceChallengeRate: config.deviceChallengeRate });
   } catch (error) {
     if (error?.code === 'invalid_original_store') throw refuse('MEMOED_SYNC_ORIGINALS_DIR', error.code);
     if (error?.code === 'invalid_firebase_credentials') throw refuse('GOOGLE_APPLICATION_CREDENTIALS', error.code);
@@ -148,7 +153,7 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
   for (const warning of warnings) log({ event: 'authority_warning', warning, at: new Date().toISOString() });
   log({
     event: 'authority_listening', origin, projectId: config.projectId, appCheckApps: config.appCheckAppIds.length,
-    warnings, syncLimits: config.syncLimits, minFreeBytes: config.minFreeBytes,
+    warnings, syncLimits: config.syncLimits, minFreeBytes: config.minFreeBytes, deviceChallengeRate: config.deviceChallengeRate,
     policyCatalogSha256: catalog.sha256, policies: catalog.policies.length,
     androidPackages: config.androidApps.map((app) => app.packageName),
     routes: ['/v0/authority', '/v0/android-question-verification', '/v0/sync', '/v0/sync-original', '/healthz'],

@@ -11,7 +11,7 @@ import { createAndroidKeyAttestation, createAttestationStatusList } from './andr
 import { createAndroidQuestionVerifier } from './android-receipt.mjs';
 import { createRateLimiter, limitOwnerRoute } from './limits.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
-import { sweepRetention } from './maintenance.mjs';
+import { createProductionMaintenance } from './maintenance.mjs';
 import { createOriginalStore } from './original-store.mjs';
 import { createSyncRoutes, syncMaxBodyBytes, syncOperations, syncOriginalPath, syncPath } from './sync-routes.mjs';
 import { createSelectedSync } from './sync.mjs';
@@ -41,6 +41,7 @@ const publicErrors = new Map([
   ['account_required', 403], ['source_conflict', 409], ['sync_commit_conflict', 409], ['sync_original_mismatch', 409],
   ['sync_original_not_uploaded', 409], ['sync_original_unavailable', 404], ['rate_limited', 429],
   ['sync_quota_exceeded', 409], ['sync_storage_unavailable', 507], ['device_exists', 409],
+  ['upload_too_slow', 408], ['recent_login_required', 403],
 ]);
 // Paths that appear in request logs; anything else is logged as "unrouted".
 const loggedPaths = new Set(['/v0/authority', '/v0/android-question-verification', '/v0/windows-question-verification',
@@ -173,6 +174,8 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
         if (!question && request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
         const { command, bodySha256 } = await parseCommand(request, question?.operations ?? admittedOperations);
+        // The "sync:" workspace namespace belongs to Sync; authority commands cannot name it.
+        if (typeof command.workspaceId === 'string' && command.workspaceId.startsWith('sync:')) throw rejected('invalid_request');
         const route = question ?? relayRoutes.get(command.operation);
         const check = route?.ownerOnly ? authenticateOwner : authenticate;
         const actor = await check({
@@ -267,11 +270,18 @@ function createDeviceProof(clock) {
   return holder;
 }
 
+// issue_device_challenge is called once per proven command. An Android voice question
+// sends about 25 to 30 proven commands (scope, lease, snapshots, query, and per step
+// claim/verify/reserve/dispatch/verify); a typed question about 20. 60 per minute is
+// two questions a minute; 3,000 a day is about 100 questions.
+export const defaultDeviceChallengeRate = Object.freeze({ max: 60, windowMs: 60_000, dailyMax: 3_000 });
+const enrollmentChallengeRate = Object.freeze({ max: 5, windowMs: 60_000, dailyMax: 20 });
+
 // maintenance: { intervalMs, run(context) } runs at listen and then periodically (production).
 // challengeLimiter rate-limits the owner-only challenge routes per owner.
 async function assembleAuthorityService(ports, { policies, clock, relay, questionVerification, androidEnrollment,
   androidQuestionVerification, proofStore, windowsQuestionRoute, healthPath, ownerRoutes = new Map(), originals,
-  requestTimeoutMs, syncLimits, challengeLimiter, maintenance, log }) {
+  requestTimeoutMs, syncLimits, challengeLimiter, deviceChallengeLimiter, maintenance, log }) {
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
     const sync = originals ? {
@@ -279,13 +289,13 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
       routes: createSyncRoutes({ store: ports.store, authority, sync: createSelectedSync({ store: ports.store, clock }), originals,
         limits: syncLimits, clock, log }),
     } : undefined;
-    const limited = (execute) => (challengeLimiter ? limitOwnerRoute(challengeLimiter, execute) : execute);
+    const limited = (execute, limiter = challengeLimiter) => (limiter ? limitOwnerRoute(limiter, execute) : execute);
     const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, clock }) : new Map();
     if (proofStore && (relay || androidEnrollment)) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: limited((actor, command) => {
       if ((command.role === 'android_requester' ? !androidEnrollment : !relay)) throw rejected('invalid_proof_scope');
       return proofStore.challenge({ ownerId: actor.ownerId, workspaceId: command.workspaceId,
         sessionId: command.sessionId, role: command.role });
-    }) });
+    }, deviceChallengeLimiter ?? challengeLimiter) });
     if (androidEnrollment) {
       const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
       relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
@@ -356,6 +366,7 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, r
 // verification path is not routed at all.
 export async function createProductionAuthorityService({ projectId, credentialsFile, appCheckAppIds, policies,
   androidApps, originalsRoot, clock = Date.now, log = () => {}, syncLimits = {}, minFreeBytes = 2 * 1024 ** 3,
+  deviceChallengeRate = defaultDeviceChallengeRate,
   allowDebugPackage = false, allowUnverifiedBoot = false,
   attestationStatus = createAttestationStatusList({ clock, log }) }) {
   const originals = await createOriginalStore({ root: originalsRoot, minFreeBytes });
@@ -367,30 +378,16 @@ export async function createProductionAuthorityService({ projectId, credentialsF
   try {
     attestation = createAndroidKeyAttestation({ store: ports.store, apps: androidApps, statusList: attestationStatus, clock,
       allowDebugPackage, allowUnverifiedBoot });
-    androidQuestionVerification = createAndroidQuestionVerifier({ store: ports.store, apps: androidApps, clock });
+    androidQuestionVerification = createAndroidQuestionVerifier({ store: ports.store, apps: androidApps, clock, allowUnverifiedBoot });
   } catch (error) {
     await ports.close();
     throw error;
   }
-  // Retention sweep, stale upload temporaries and the Sync deletion reconciler,
-  // at start and every 10 minutes.
-  const maintenance = {
-    intervalMs: 600_000,
-    firstDelayMs: 30_000,
-    async startup() {
-      const temporaries = await originals.cleanTemporary(60 * 60_000, clock());
-      log({ event: 'startup_cleanup', at: new Date(clock()).toISOString(), temporaries });
-    },
-    async run({ store, sync }) {
-      const temporaries = await originals.cleanTemporary(60 * 60_000, clock());
-      const swept = await sweepRetention(store, clock, { log });
-      const reconciled = await sync.routes.reconcile();
-      log({ event: 'maintenance', at: new Date(clock()).toISOString(), temporaries, swept, ...reconciled });
-    },
-  };
+  const maintenance = createProductionMaintenance({ originals, clock, log });
   return assembleAuthorityService(ports, { policies, clock, proofStore: proof.proofStore, log,
     androidEnrollment: { verifyEnrollment: attestation.verifyEnrollment }, androidQuestionVerification,
     ownerRoutes: new Map([['issue_android_enrollment_challenge', (actor, command) => attestation.issueChallenge(actor, command)]]),
-    challengeLimiter: createRateLimiter({ max: 10, windowMs: 60_000, dailyMax: 100, clock }),
+    challengeLimiter: createRateLimiter({ ...enrollmentChallengeRate, clock }),
+    deviceChallengeLimiter: createRateLimiter({ ...deviceChallengeRate, clock }),
     originals, syncLimits, maintenance, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: 600_000 });
 }

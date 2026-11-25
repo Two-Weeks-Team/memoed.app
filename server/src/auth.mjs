@@ -71,7 +71,8 @@ function createAuthenticators({
     async authenticateAccount(request) {
       const claims = await identify(request);
       if (claims.firebase?.sign_in_provider !== 'google.com') throw failure('account_required');
-      return { ownerId: claims.uid };
+      // auth_time lets a lost Sync device secret be replaced only after a recent sign-in.
+      return { ownerId: claims.uid, ...(Number.isSafeInteger(claims.auth_time) ? { authTimeSec: claims.auth_time } : {}) };
     },
     // Only the fixed provisioning and device-challenge operations use this port.
     async authenticateOwner(request) {

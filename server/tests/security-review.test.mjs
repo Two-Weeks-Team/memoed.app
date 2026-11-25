@@ -21,6 +21,7 @@ import { createAndroidDeviceEnrollment } from '../src/provisioning.mjs';
 import { createSyncRoutes, syncWorkspaceId } from '../src/sync-routes.mjs';
 import { createSelectedSync } from '../src/sync.mjs';
 import { createAttestationAuthority, keyDescription, signatureKeyUsage } from './attestation-fixture.mjs';
+import { memoryStore } from './memory-store.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const base64 = (bytes) => Buffer.from(bytes).toString('base64url');
@@ -49,23 +50,6 @@ function files(root) {
   } };
   walk(root);
   return found;
-}
-
-function memoryStore() {
-  const records = new Map();
-  return {
-    records,
-    runTransaction: (decide) => decide({ get: async (path) => structuredClone(records.get(path) ?? null),
-      set: (path, value) => records.set(path, structuredClone(value)), delete: (path) => records.delete(path) }),
-    async expiredRetention(collection, nowMs, limit) {
-      return [...records.entries()].filter(([path, value]) => path.split('/').at(-2) === collection
-        && Number.isSafeInteger(value?.deleteAfterMs) && value.deleteAfterMs <= nowMs).slice(0, limit).map(([path]) => path);
-    },
-    async listSelectedSync(limit, after) {
-      return [...records.keys()].filter((path) => path.split('/').at(-2) === 'selectedSync').sort()
-        .filter((path) => after === undefined || path > after).slice(0, limit);
-    },
-  };
 }
 
 // ---------------------------------------------------------------- Key Attestation (I-3, I-4, M-3, M-8)
@@ -175,7 +159,8 @@ test('M-8 a receipt observed exactly 30 s before admission is accepted and 30.00
   const device = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   store.records.set(paths('androidDeviceSessions', 'session'), { requesterId: 'device', generation: 1, revoked: false,
     firebaseAppId: releaseApp, publicKey: base64(await crypto.subtle.exportKey('spki', device.publicKey)),
-    attestation: { securityLevel: 'trusted_environment', packageName: 'co.twoweeks.memoedagent' } });
+    attestation: { securityLevel: 'trusted_environment', packageName: 'co.twoweeks.memoedagent',
+      deviceLocked: true, verifiedBootState: 'verified' } });
   store.records.set(paths('androidQuestionScopes', 'run'), { requesterSessionId: 'session', generation: 1,
     scopeDigest: 'd'.repeat(64), pttAudioSha256: 'a'.repeat(64) });
   const verifier = createAndroidQuestionVerifier({ store, apps: releaseOnly, clock: () => 100_000 });

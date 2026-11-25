@@ -12,6 +12,16 @@ export function createFirestoreAuthorityStore(database) {
       const expired = await database.collectionGroup(collection).where('deleteAfterMs', '<=', nowMs).limit(limit).get();
       return expired.docs.map((document) => document.ref.path);
     },
+    async listDirty(limit, after) {
+      let query = database.collection('syncDirty').orderBy(FieldPath.documentId()).limit(limit);
+      if (after !== undefined) query = query.startAfter(after.split('/').at(-1));
+      return (await query.get()).docs.map((document) => document.ref.path);
+    },
+    async listScopes(workspacePath, limit, after) {
+      let query = database.collection(workspacePath + '/selectedSync').orderBy(FieldPath.documentId()).limit(limit);
+      if (after !== undefined) query = query.startAfter(after.split('/').at(-1));
+      return (await query.get()).docs.map((document) => document.ref.path);
+    },
     async listSelectedSync(limit, after) {
       let query = database.collectionGroup('selectedSync').orderBy(FieldPath.documentId()).limit(limit);
       if (after !== undefined) query = query.startAfter(after);

@@ -58,12 +58,28 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
   async function children(directory) {
     try { return await readdir(directory); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   }
+  // Depth-first walk that skips entries that vanish or cannot be read (ENOENT, EACCES, EPERM).
+  async function walk(directory, visit) {
+    let entries;
+    try { entries = await readdir(directory); }
+    catch (error) { if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return; throw error; }
+    for (const entry of entries) {
+      const path = join(directory, entry);
+      let status;
+      try { status = await lstat(path); }
+      catch (error) { if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) continue; throw error; }
+      if (status.isDirectory()) await walk(path, visit);
+      else if (status.isFile()) await visit(path, status, entry);
+    }
+  }
 
   return {
     root,
     // Streams exactly `bytes` bytes whose SHA-256 is `sha256` into place.
     // Partial, oversized or mismatched bodies leave nothing behind.
-    async write(target, body, { bytes }) {
+    // idleMs: longest pause between body chunks; minBytesPerSecond: the whole body
+    // must arrive within idleMs + bytes / minBytesPerSecond. Either ends in upload_too_slow.
+    async write(target, body, { bytes, idleMs = 30_000, minBytesPerSecond = 262_144 }) {
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxOriginalBytes) throw failure('invalid_request');
       const { directory, path } = file(target);
       let space;
@@ -73,14 +89,20 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
       const temporary = join(directory, '.upload-' + randomBytes(16).toString('hex'));
       const hash = createHash('sha256');
       let received = 0;
+      let slow = false;
+      let idle;
       const meter = new Transform({
         transform(chunk, _encoding, callback) {
           received += chunk.length;
           if (received > bytes) { callback(failure('sync_original_mismatch')); return; }
           hash.update(chunk);
+          idle.refresh();
           callback(null, chunk);
         },
       });
+      const tooSlow = () => { slow = true; meter.destroy(failure('upload_too_slow')); };
+      idle = setTimeout(tooSlow, idleMs);
+      const deadline = setTimeout(tooSlow, idleMs + Math.ceil(bytes / minBytesPerSecond) * 1000);
       try {
         await pipeline(body, meter, createWriteStream(temporary, { flags: 'wx', mode: 0o600, flush: true }));
         if (received !== bytes || hash.digest('hex') !== target.sha256) throw failure('sync_original_mismatch');
@@ -90,39 +112,34 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
         return { path, bytes: received };
       } catch (error) {
         await rm(temporary, { force: true });
+        if (slow) throw failure('upload_too_slow');
         throw error.code === 'sync_original_mismatch' ? error : failure(error.code === 'ENOSPC' ? 'sync_storage_unavailable' : 'invalid_request');
+      } finally {
+        clearTimeout(idle);
+        clearTimeout(deadline);
       }
     },
     // Total bytes stored for one account (all workspaces).
     async usage(ownerId) {
       if (!id(ownerId)) throw failure('invalid_request');
       let total = 0;
-      const walk = async (directory) => {
-        for (const entry of await children(directory)) {
-          const path = join(directory, entry);
-          const status = await lstat(path);
-          if (status.isDirectory()) await walk(path);
-          else total += status.size;
-        }
-      };
-      await walk(inside(hex(['owner', ownerId])));
+      await walk(inside(hex(['owner', ownerId])), (_path, status) => { total += status.size; });
       return total;
     },
     // Removes upload temporaries older than olderThanMs left by a crashed process.
+    // Only owner directories (64-hex names) are visited, so a filesystem's root-owned
+    // lost+found or other foreign entries are never read.
     async cleanTemporary(olderThanMs, nowMs = Date.now()) {
       let removed = 0;
-      const walk = async (directory) => {
-        for (const entry of await children(directory)) {
-          const path = join(directory, entry);
-          const status = await lstat(path);
-          if (status.isDirectory()) await walk(path);
-          else if (entry.startsWith('.upload-') && status.mtimeMs < nowMs - olderThanMs) {
+      for (const entry of await children(root)) {
+        if (!/^[0-9a-f]{64}$/u.test(entry)) continue;
+        await walk(join(root, entry), async (path, status, name) => {
+          if (name.startsWith('.upload-') && status.mtimeMs < nowMs - olderThanMs) {
             await rm(path, { force: true });
             removed++;
           }
-        }
-      };
-      await walk(root);
+        });
+      }
       return removed;
     },
     async read(target, { bytes }) {

@@ -54,6 +54,26 @@ test('retention documents carry a TTL timestamp, are swept after deleteAfterMs, 
     }
     assert.ok(scopes.every((path) => seen.includes(path)));
     assert.equal(new Set(seen).size, seen.length);
+
+    // Per-workspace scope listing and the dirty-mark listing page the same way.
+    const pageAll = async (list) => {
+      const found = [];
+      let cursor;
+      for (;;) {
+        const page = await list(2, cursor);
+        found.push(...page);
+        if (page.length < 2) return found;
+        cursor = page.at(-1);
+      }
+    };
+    assert.deepEqual((await pageAll((limit, cursor) => store.listScopes(workspacePaths(owner, 'sync:workspace')(), limit, cursor))).sort(),
+      [...scopes].sort());
+    const marks = ['m1', 'm2', 'm3'].map((name) => 'syncDirty/' + owner + '-' + name);
+    await store.runTransaction(async (tx) => { for (const path of marks) tx.set(path, { kind: 'scope' }); });
+    const dirty = await pageAll((limit, cursor) => store.listDirty(limit, cursor));
+    assert.ok(marks.every((path) => dirty.includes(path)));
+    assert.equal(new Set(dirty).size, dirty.length);
+    await store.runTransaction(async (tx) => { for (const path of marks) tx.delete(path); });
   } finally {
     await database.terminate();
     await deleteApp(app);

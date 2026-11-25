@@ -78,6 +78,7 @@ test('serve configuration parses a complete production environment', () => {
     androidApps: [{ packageName: 'co.twoweeks.memoedagent', firebaseAppId: androidApp, signingCertSha256: signing }],
     originalsRoot, policyCatalog: { file: policies.file, sha256: policies.sha256 }, relaySigner: null,
     allowDebugPackage: false, allowUnverifiedBoot: false, syncLimits: {}, minFreeBytes: 2 * 1024 ** 3,
+    deviceChallengeRate: { max: 60, windowMs: 60_000, dailyMax: 3_000 },
   });
   assert.equal(readServeConfig(baseEnv({ MEMOED_AUTHORITY_HOST: '0.0.0.0' })).host, '0.0.0.0');
   assert.equal(readServeConfig(baseEnv({ GOOGLE_CLOUD_PROJECT: projectId })).projectId, projectId);

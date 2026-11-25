@@ -46,7 +46,10 @@ function inputDigest(grant) {
   return grant.textInputSha256 ?? grant.pttAudioSha256;
 }
 
-export function createAndroidQuestionVerifier({ store, apps, clock = Date.now }) {
+// allowUnverifiedBoot mirrors the enrollment relaxation. When it is off, a session
+// is accepted only if its enrollment recorded a locked bootloader and Verified boot,
+// so turning the relaxation off also stops sessions enrolled while it was on.
+export function createAndroidQuestionVerifier({ store, apps, clock = Date.now, allowUnverifiedBoot = false }) {
   if (typeof store?.runTransaction !== 'function' || !Array.isArray(apps) || apps.length === 0) {
     throw new TypeError('invalid_android_question_verifier');
   }
@@ -63,7 +66,8 @@ export function createAndroidQuestionVerifier({ store, apps, clock = Date.now })
   function attested(session, binding) {
     return session?.revoked === false && session.requesterId === binding.requesterId
       && session.generation === binding.generation && attestedLevels.has(session.attestation?.securityLevel)
-      && packageByApp.get(session.firebaseAppId) === session.attestation.packageName;
+      && packageByApp.get(session.firebaseAppId) === session.attestation.packageName
+      && (allowUnverifiedBoot || (session.attestation.deviceLocked === true && session.attestation.verifiedBootState === 'verified'));
   }
 
   return {
