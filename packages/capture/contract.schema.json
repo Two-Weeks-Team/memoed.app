@@ -13,6 +13,10 @@
     "omissionInput": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,149}$"},
     "timestamp": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
     "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "observedTime": {
+      "description": "OS stop time in the spec clock domain. Any JSON number is accepted so that a stop is never refused; a value that is not an integer in [pressedAtMs, nowMs] is discarded with an observed_cutoff_out_of_range omission.",
+      "type": "number"
+    },
     "coordinate": {"type": "integer", "minimum": -1000000000000, "maximum": 1000000000000},
     "sha256": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"},
     "phase": {
@@ -37,13 +41,13 @@
       ]
     },
     "omissionReason": {
-      "description": "Coverage gaps kept in the ledger. outside_acquisition_interval, input_after_acquisition and received_after_store_sealed are the late verdicts for inputs that arrive after the cutoff. after_observed_cutoff removes a member admitted before the stop event whose interval ends after the observed OS stop time. observed_cutoff_out_of_range records that an observedAtMs outside [pressedAtMs, nowMs] was discarded and the gate closed at nowMs.",
+      "description": "Coverage gaps kept in the ledger. outside_acquisition_interval, input_after_acquisition and received_after_store_sealed are the late verdicts for inputs that arrive after the cutoff. after_observed_cutoff removes a member admitted before the stop event whose interval ends after the observed OS stop time. after_observed_cutoff_overflow is one reserved-slot record that more removals happened than the ordinary ledger could hold. observed_cutoff_out_of_range records that an observedAtMs that is not an integer in [pressedAtMs, nowMs] was discarded and the stop applied as without it.",
       "enum": [
         "outside_acquisition_interval", "received_after_store_sealed", "input_before_acquisition", "input_after_acquisition",
         "gesture_outside_acquisition", "gesture_interrupted", "frame_outcome_unknown", "audio_without_samples", "frame_failed",
         "empty_region_selection", "capture_already_pending", "image_storage_exceeded", "member_storage_exceeded",
         "audio_chunk_cap", "manifest_size_exceeded", "host_unavailable", "host_permission_denied", "host_conflict", "host_unknown",
-        "after_observed_cutoff", "observed_cutoff_out_of_range"
+        "after_observed_cutoff", "after_observed_cutoff_overflow", "observed_cutoff_out_of_range"
       ]
     },
     "routing": {"enum": ["pass_through", "region_selection"]},
@@ -178,14 +182,14 @@
       "oneOf": [
         {"properties": {"type": {"const": "tick"}}, "additionalProperties": false},
         {
-          "properties": {"type": {"const": "release"}, "observedAtMs": {"$ref": "#/$defs/timestamp"}},
+          "properties": {"type": {"const": "release"}, "observedAtMs": {"$ref": "#/$defs/observedTime"}},
           "additionalProperties": false
         },
         {"properties": {"type": {"const": "cancel"}}, "additionalProperties": false},
         {"properties": {"type": {"const": "retry_save"}}, "additionalProperties": false},
         {"properties": {"type": {"const": "retry_stop"}}, "additionalProperties": false},
         {
-          "properties": {"type": {"const": "abort"}, "reason": {"$ref": "#/$defs/stopReason"}, "observedAtMs": {"$ref": "#/$defs/timestamp"}},
+          "properties": {"type": {"const": "abort"}, "reason": {"$ref": "#/$defs/stopReason"}, "observedAtMs": {"$ref": "#/$defs/observedTime"}},
           "required": ["reason"],
           "additionalProperties": false
         },

@@ -1630,17 +1630,26 @@ fn capture_schema_stop_reasons_are_the_core_abort_reasons() {
         json!({"schemaVersion":1,"operation":"collection_advance","state":a["state"],"expectedRevision":a["state"]["revision"],"nowMs":2400,"clockDomain":"host-monotonic","authority":authority(2400),"event":{"type":"abort","reason":"paused_forever"}}),
     );
     assert_eq!(unknown["error"]["code"], "invalid_json");
-    // The other direction: serde names every Core variant in its rejection of
-    // an unknown one, so a Core reason missing from the schema fails here.
-    let error =
-        serde_json::from_value::<memoed_core::collection::AcquisitionStop>(json!("paused_forever"))
-            .unwrap_err()
-            .to_string();
+    // The other direction: a Core reason missing from the schema fails here.
+    let core = serde_variants::<memoed_core::collection::AcquisitionStop>();
+    let mut documented = schema_enum(&schema, "stopReason");
+    documented.sort();
+    assert_eq!(
+        core, documented,
+        "schema stopReason must equal the Core variants"
+    );
+}
+/// serde names every variant of a unit enum when it rejects an unknown one.
+fn serde_variants<T: serde::de::DeserializeOwned>() -> Vec<String> {
+    let error = serde_json::from_value::<T>(json!("not-a-variant"))
+        .err()
+        .expect("unknown variant must fail")
+        .to_string();
     let expected = error
         .split_once("expected one of ")
         .unwrap_or_else(|| panic!("{error}"))
         .1;
-    let mut core: Vec<String> = expected
+    let mut variants: Vec<String> = expected
         .split(", ")
         .map(|v| {
             v.split(" at line")
@@ -1650,11 +1659,33 @@ fn capture_schema_stop_reasons_are_the_core_abort_reasons() {
                 .to_owned()
         })
         .collect();
-    core.sort();
-    let mut documented = schema_enum(&schema, "stopReason");
-    documented.sort();
+    variants.sort();
+    variants
+}
+#[test]
+fn capture_schema_reason_and_phase_enums_equal_the_core_catalogues() {
+    let (_, schema) = cutoff_contract();
+    let sorted = |v: &[&str]| {
+        let mut v: Vec<String> = v.iter().map(|s| (*s).to_owned()).collect();
+        v.sort();
+        v
+    };
+    let mut end = schema_enum(&schema, "endReason");
+    end.sort();
     assert_eq!(
-        core, documented,
-        "schema stopReason must equal the Core variants"
+        end,
+        sorted(&memoed_core::collection::COLLECTION_END_REASONS)
+    );
+    let mut omission = schema_enum(&schema, "omissionReason");
+    omission.sort();
+    assert_eq!(
+        omission,
+        sorted(&memoed_core::collection::COLLECTION_OMISSION_REASONS)
+    );
+    let mut phase = schema_enum(&schema, "phase");
+    phase.sort();
+    assert_eq!(
+        phase,
+        serde_variants::<memoed_core::collection::CollectionPhase>()
     );
 }
