@@ -1404,6 +1404,11 @@ fn check_case_expect(expect: &Value, response: &Value, context: &str) {
                 }
                 continue;
             }
+            "omissionCount" => {
+                assert_eq!(&json!(reasons.len()), want, "{context}: omission count");
+                assert!(reasons.len() <= 128, "{context}: ledger above 128");
+                continue;
+            }
             "noOmissions" => {
                 for reason in want.as_array().unwrap() {
                     assert!(!reasons.contains(reason), "{context}: unexpected {reason}");
@@ -1688,4 +1693,53 @@ fn capture_schema_reason_and_phase_enums_equal_the_core_catalogues() {
         phase,
         serde_variants::<memoed_core::collection::CollectionPhase>()
     );
+}
+
+#[test]
+fn an_observed_time_beyond_the_f64_range_is_invalid_json_and_the_stop_must_be_resent_without_it() {
+    let a = active();
+    let prefix = format!(
+        r#"{{"schemaVersion":1,"operation":"collection_advance","state":{},"expectedRevision":{},"nowMs":2500,"clockDomain":"host-monotonic","authority":{},"event":"#,
+        a["state"],
+        a["state"]["revision"],
+        authority(2500)
+    );
+    let raw = format!(r#"{prefix}{{"type":"release","observedAtMs":1e999}}}}"#);
+    let refused: Value = serde_json::from_slice(&process_json(raw.as_bytes())).unwrap();
+    assert_eq!(refused["error"]["code"], "invalid_json", "{refused}");
+    // The documented host recovery: resend the same stop without the field.
+    let resent = format!(r#"{prefix}{{"type":"release"}}}}"#);
+    let closed: Value = serde_json::from_slice(&process_json(resent.as_bytes())).unwrap();
+    assert_eq!(closed["result"]["state"]["reason"], "released", "{closed}");
+    assert_eq!(closed["result"]["state"]["endedAtMs"], 2500);
+    // The largest finite f64 is still a number: discarded, and the stop applies.
+    let finite = format!(r#"{prefix}{{"type":"release","observedAtMs":1.7976931348623157e308}}}}"#);
+    let discarded: Value = serde_json::from_slice(&process_json(finite.as_bytes())).unwrap();
+    assert_eq!(
+        discarded["result"]["state"]["endedAtMs"], 2500,
+        "{discarded}"
+    );
+}
+#[test]
+fn a_restored_state_with_a_forged_or_missing_end_reason_fails_closed() {
+    let restore = |state: &Value| {
+        call(
+            json!({"schemaVersion":1,"operation":"collection_restore","state":state,"expectedRevision":state["revision"],"nowMs":5000,"clockDomain":"host-monotonic","authority":authority(5000)}),
+        )
+    };
+    let closed = send(&active(), 2500, json!({"type":"release"}));
+    assert_eq!(restore(&closed["state"])["ok"], true);
+    let mut forged = closed["state"].clone();
+    forged["reason"] = json!("totally_made_up");
+    assert_eq!(restore(&forged)["error"]["code"], "invalid_state");
+    let mut missing = closed["state"].clone();
+    missing["reason"] = Value::Null;
+    assert_eq!(restore(&missing)["error"]["code"], "invalid_state");
+    let mut open = active()["state"].clone();
+    open["reason"] = json!("released");
+    assert_eq!(restore(&open)["error"]["code"], "invalid_state");
+    let mut dismissed = send(&begin(), 1500, json!({"type":"release"}))["state"].clone();
+    assert_eq!(restore(&dismissed)["ok"], true);
+    dismissed["reason"] = Value::Null;
+    assert_eq!(restore(&dismissed)["error"]["code"], "invalid_state");
 }

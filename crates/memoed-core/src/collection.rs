@@ -571,6 +571,21 @@ impl CollectionState {
         {
             return Err(ErrorCode::InvalidState.into());
         }
+        // An open gate has no end reason; every closed phase has one the Core
+        // can record. A restored state cannot smuggle an arbitrary reason into
+        // the manifest or a re-close.
+        let open = matches!(
+            self.phase,
+            CollectionPhase::Arming | CollectionPhase::Active
+        );
+        if self.reason.is_some() == open
+            || self
+                .reason
+                .as_deref()
+                .is_some_and(|r| !COLLECTION_END_REASONS.contains(&r))
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
         if self.no_collection
             && (self.active_at_ms.is_none()
                 || self.ended_at_ms != self.active_at_ms
