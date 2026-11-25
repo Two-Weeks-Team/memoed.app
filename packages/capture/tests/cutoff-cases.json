@@ -1,0 +1,1501 @@
+{
+  "schemaVersion": 1,
+  "contract": "capture-cutoff-v1",
+  "denominator": ["CAP-01", "CAP-02", "CAP-03", "CAP-04", "CAP-05", "CAP-06", "CAP-07", "CAP-08", "SET-01", "VOICE-01", "VOICE-02"],
+  "hosts": ["ios", "android", "chrome", "chrome_extension"],
+  "gtmDeferredHosts": ["macos", "windows"],
+  "baseSpec": {
+    "runId": "capture-case",
+    "ownerId": "synthetic-owner",
+    "clockDomain": "host-monotonic",
+    "pressedAtMs": 1000,
+    "stopAtMs": 200000,
+    "scopeDigest": "capture-scope-1",
+    "permissionEpoch": 1,
+    "targets": ["window-a", "window-b"],
+    "audioAllowed": true,
+    "imagesAllowed": true,
+    "eventsAllowed": true
+  },
+  "baseTiming": {
+    "rawClockDomain": "os-capture-clock",
+    "rawTicks": "123456789",
+    "rawUnit": "ns",
+    "mappingId": "verified-map-1",
+    "mappedClockDomain": "host-monotonic",
+    "verified": true,
+    "lowerMs": 0,
+    "upperMs": 0
+  },
+  "cases": [
+    {
+      "id": "cap01-release-before-threshold",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP15"],
+      "checks": "1초 전 release는 무수집 취소: 시작 명령·원본 0",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 1999, "event": {"type": "tick"}, "expect": {"phase": "arming", "effects": [], "holdRemainingMs": 1}},
+        {"at": 1999, "event": {"type": "release"}, "expect": {"phase": "dismissed", "outcome": "dismissed", "collecting": false, "reason": "released", "activeAtMs": null, "effects": [], "images": 0, "audio": 0}}
+      ]
+    },
+    {
+      "id": "cap01-threshold-release-saved-partial",
+      "denominator": ["CAP-01", "CAP-07"],
+      "requirements": ["CP01", "CP02", "CP15", "DC23"],
+      "checks": "1초 통과 시각이 activeAtMs, release가 gate를 닫고 stop·store ack가 따로 진행, 음성 없음은 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}, "expect": {"phase": "acquisition_ended", "collecting": false, "reason": "released", "endedAtMs": 2500, "effects": ["stop_acquisition"]}},
+        {"at": 3000, "event": {"type": "tick"}, "expect": {"collecting": false, "activeAtMs": 2000, "effects": ["stop_acquisition"]}},
+        {"at": 3001, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing", "effects": ["store_context"], "omissions": ["audio_without_samples"], "manifest": {"endReason": "released", "endedAtMs": 2500, "images": 0, "audio": 0}}},
+        {"at": 3100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-1"}, "expect": {"phase": "saved", "outcome": "partial", "partial": true, "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-release-observed-time-is-the-cutoff",
+      "denominator": ["CAP-01", "CAP-03"],
+      "requirements": ["CP01", "CP06", "CP11"],
+      "checks": "OS key-up 시각(observedAtMs)이 처리 시각보다 앞서면 그 시각이 cutoff, 그 뒤 확보한 frame은 late 누락",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2600, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"reason": "released", "endedAtMs": 2400, "collecting": false}},
+        {"at": 2610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-keyup", "lower": 2450, "upper": 2450}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap01-release-observed-before-threshold-collects-nothing",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP19"],
+      "checks": "1초 전에 놓았지만 활성 처리 뒤 도착한 release는 무수집 취소: OS stop만 내고 저장 없이 dismissed",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active"}},
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}, "expect": {"reason": "released", "endedAtMs": 2000, "activeAtMs": 2000, "effects": ["stop_acquisition"]}},
+        {"at": 2010, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "race-chunk", "lower": 2000, "upper": 2001}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}},
+        {"at": 2020, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "outcome": "dismissed", "effects": [], "audio": 0}}
+      ]
+    },
+    {
+      "id": "cap06-lock-observed-before-threshold-collects-nothing",
+      "denominator": ["CAP-06", "CAP-01"],
+      "requirements": ["CP01", "CP12"],
+      "checks": "활성 처리 전에 관측된 잠금도 무수집 취소이며 이미 받은 chunk는 cutoff 뒤로 누락",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2600, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "after-lock", "lower": 2000, "upper": 2600}}}, "expect": {"audio": 1}},
+        {"at": 2700, "event": {"type": "abort", "reason": "locked", "observedAtMs": 1999}, "expect": {"reason": "locked", "endedAtMs": 2000, "audio": 0, "omissions": ["after_observed_cutoff"]}},
+        {"at": 2710, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-out-of-range-observed-still-stops",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP11", "CP13"],
+      "checks": "처리 시각보다 늦거나 눌림 전의 observedAtMs는 버리고 처리 시각에 닫으며, 그 사실을 누락으로 남김",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release", "observedAtMs": 2501}, "expect": {"reason": "released", "endedAtMs": 2500, "collecting": false, "effects": ["stop_acquisition"], "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap06-abort-observed-before-press-still-stops",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "눌림 시각보다 이른 observedAtMs도 정지를 막지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 999}, "expect": {"reason": "locked", "endedAtMs": 3000, "collecting": false, "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap01-late-duplicate-stop-is-a-no-op",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP11", "CP19"],
+      "checks": "수집이 끝난 뒤 온 중복 release·abort는 observed 값과 무관하게 상태를 바꾸지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2600, "event": {"type": "release", "observedAtMs": 2700}, "expect": {"endedAtMs": 2500, "reason": "released", "noOmissions": ["observed_cutoff_out_of_range"]}},
+        {"at": 2600, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 2100}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "locked", "observedAtMs": 10}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing"}},
+        {"at": 2800, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"phase": "finalizing", "endedAtMs": 2500}}
+      ]
+    },
+    {
+      "id": "cap01-admitted-member-past-observed-cutoff-is-omitted",
+      "denominator": ["CAP-01", "CAP-05"],
+      "requirements": ["CP06", "CP11", "CP19"],
+      "checks": "release 처리 전에 수용됐던 자료라도 구간이 관측 cutoff를 넘으면 명시 누락하고, 앞선 자료는 유지",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2300, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-kept", "lower": 2000, "upper": 2300}}}, "expect": {"audio": 1}},
+        {"at": 2310, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2330, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-kept", "lower": 2320, "upper": 2320}}}, "expect": {"images": 1}},
+        {"at": 2335, "event": {"type": "input_observed", "input": {"$input": {"id": "kept-down", "gesture": "g1", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2335, "upper": 2335}}}},
+        {"at": 2340, "event": {"type": "input_observed", "input": {"$input": {"id": "kept-up", "gesture": "g1", "action": "up", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2340, "upper": 2340}}}, "expect": {"events": 2}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2430, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-late", "lower": 2420, "upper": 2420}}}, "expect": {"images": 2}},
+        {"at": 2450, "event": {"type": "input_observed", "input": {"$input": {"id": "late-down", "gesture": "g2", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2450, "upper": 2450}}}, "expect": {"events": 3}},
+        {"at": 2500, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-late", "lower": 2300, "upper": 2500}}}, "expect": {"audio": 2}},
+        {"at": 2510, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"reason": "released", "endedAtMs": 2400, "images": 1, "audio": 1, "events": 2, "omissions": ["after_observed_cutoff", "gesture_interrupted"]}},
+        {"at": 2600, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"endedAtMs": 2400, "images": 1, "audio": 1, "events": 2}}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-cut"}, "expect": {"phase": "saved", "outcome": "partial"}}
+      ]
+    },
+    {
+      "id": "cap01-same-member-after-release-is-also-late",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "같은 자료가 release 뒤 도착해도 결과가 같음(도착 순서와 무관하게 비수용)",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2510, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"endedAtMs": 2400}},
+        {"at": 2520, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-late", "lower": 2300, "upper": 2500}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-sleep-observed-before-cap-wins",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "120초 상한이 지난 뒤 처리돼도 더 이른 sleep 관측 시각과 사유로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 5000}, "expect": {"reason": "sleep", "endedAtMs": 5000, "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap06-cap-earlier-than-observed-wins",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "상한 시각이 관측 시각보다 이르면 상한 사유와 시각으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 125000}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-with-revoked-authority-keeps-lock-cutoff",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "잠금과 권한 철회가 겹치면 더 이른 잠금 관측 시각과 사유로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3500, "event": {"type": "abort", "reason": "locked", "observedAtMs": 3000}, "authority": {"revoked": true}, "expect": {"reason": "locked", "endedAtMs": 3000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-with-stale-authority-keeps-lock-cutoff",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "30초 지난 권한 snapshot과 잠금이 겹쳐도 잠금 관측 시각으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 40000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 3000}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "locked", "endedAtMs": 3000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-at-100s-reported-30s-later",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17", "DC23"],
+      "checks": "활성 100초의 잠금이 30초 뒤 보고돼도 locked/잠금 시각으로 닫고 잠금 뒤 음성은 저장하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 102000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "before-lock", "lower": 92000, "upper": 102000}}}, "expect": {"audio": 1}},
+        {"at": 112000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "after-lock", "lower": 102000, "upper": 112000}}}, "expect": {"audio": 2}},
+        {"at": 132000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 102000}, "expect": {"reason": "locked", "endedAtMs": 102000, "audio": 1, "omissions": ["after_observed_cutoff"]}},
+        {"at": 132100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"endReason": "locked", "endedAtMs": 102000, "audio": 1}}}
+      ]
+    },
+    {
+      "id": "cap01-continued-hold-closes-at-duration-cap",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP17", "CP12"],
+      "checks": "key-up 없이 계속 눌려도 120초 상한에서 닫히고 stop만 발행",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 122000, "event": {"type": "tick"}, "expect": {"reason": "duration_cap", "endedAtMs": 122000, "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-key-up-lost-closes",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP12", "CP13"],
+      "checks": "host가 key-up 유실을 감지하면 key_up_lost로 즉시 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 5000, "event": {"type": "abort", "reason": "key_up_lost"}, "expect": {"reason": "key_up_lost", "collecting": false, "endedAtMs": 5000, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-missing-key-up-cannot-keep-recording",
+      "denominator": ["CAP-01", "CAP-02"],
+      "requirements": ["CP12", "CP13"],
+      "checks": "key-up과 권한 확인이 모두 끊겨도 30초 넘은 권한 snapshot으로 gate가 닫히고, 기한 도달 prepare는 stop만 반환",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 32002, "event": {"type": "tick"}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "permission_changed", "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-prepare-at-deadline-only-stops",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "기한에 도달한 outbox 준비는 stop만 반환하고 센서를 다시 시작하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"op": "prepare", "at": 122000, "expect": {"reason": "duration_cap", "effects": ["stop_acquisition"], "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap06-stale-authority-observed-after-cap-keeps-cap",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "30초 지난 권한과 상한 뒤 관측 정지가 겹치면 가장 이른 120초 상한으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 125000}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-revoked-authority-observed-after-cap-keeps-cap",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "권한 철회와 상한 뒤 관측 정지가 겹쳐도 상한 시각과 사유",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 125000}, "authority": {"revoked": true}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap02-stale-authority-tick-after-cap-keeps-cap",
+      "denominator": ["CAP-02", "CAP-06"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "관측 정지 없이 tick만 와도 상한이 권한 변경보다 이르면 상한으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "tick"}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-stop-at-equal-to-cap-is-stop-at",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP17"],
+      "checks": "stop_at과 상한이 같은 시각이면 stop_at",
+      "execution": "core_synthetic",
+      "spec": {"stopAtMs": 122000},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 125000, "event": {"type": "tick"}, "expect": {"reason": "stop_at", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-cap-before-stop-at-is-duration-cap",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP17"],
+      "checks": "상한이 stop_at보다 이르면 사유도 duration_cap",
+      "execution": "core_synthetic",
+      "spec": {"stopAtMs": 150000},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 160000, "event": {"type": "tick"}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-stop-at-before-revocation-is-stop-at",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "stop_at이 권한 변경 처리 시각보다 이르면 stop_at",
+      "execution": "core_synthetic",
+      "spec": {"stopAtMs": 50000},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 60000, "event": {"type": "tick"}, "authority": {"revoked": true}, "expect": {"reason": "stop_at", "endedAtMs": 50000}}
+      ]
+    },
+    {
+      "id": "cap01-release-after-threshold-before-delayed-tick-is-saved",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP11", "CP19"],
+      "checks": "1초 threshold 뒤 release지만 tick 처리가 늦어 활성보다 먼저 관측됐으면 무수집 취소가 아니라 [active, active] 빈 구간으로 저장",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2500, "event": {"type": "tick"}, "expect": {"phase": "active", "activeAtMs": 2500}},
+        {"at": 2501, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2600, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "after-release", "lower": 2500, "upper": 2600}}}, "expect": {"audio": 1}},
+        {"at": 2700, "event": {"type": "release", "observedAtMs": 2200}, "expect": {"reason": "released", "endedAtMs": 2500, "audio": 0, "omissions": ["after_observed_cutoff"]}},
+        {"at": 2710, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing", "manifest": {"endedAtMs": 2500, "audio": 0}}},
+        {"at": 2800, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-empty"}, "expect": {"phase": "saved", "outcome": "partial"}}
+      ]
+    },
+    {
+      "id": "cap01-full-ledger-still-records-observed-cutoff-removal",
+      "denominator": ["CAP-01", "CAP-05"],
+      "requirements": ["CP10", "CP19"],
+      "checks": "일반 누락 120칸이 차도 관측 cutoff 제거 사실은 예약 칸의 집계 1건으로 남음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-000", "gesture": "ov-g000", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2100, "upper": 2100}}}},
+        {"at": 2101, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-001", "gesture": "ov-g001", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2101, "upper": 2101}}}},
+        {"at": 2102, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-002", "gesture": "ov-g002", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2102, "upper": 2102}}}},
+        {"at": 2103, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-003", "gesture": "ov-g003", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2103, "upper": 2103}}}},
+        {"at": 2104, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-004", "gesture": "ov-g004", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2104, "upper": 2104}}}},
+        {"at": 2105, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-005", "gesture": "ov-g005", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2105, "upper": 2105}}}},
+        {"at": 2106, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-006", "gesture": "ov-g006", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2106, "upper": 2106}}}},
+        {"at": 2107, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-007", "gesture": "ov-g007", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2107, "upper": 2107}}}},
+        {"at": 2108, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-008", "gesture": "ov-g008", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2108, "upper": 2108}}}},
+        {"at": 2109, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-009", "gesture": "ov-g009", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2109, "upper": 2109}}}},
+        {"at": 2110, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-010", "gesture": "ov-g010", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2110, "upper": 2110}}}},
+        {"at": 2111, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-011", "gesture": "ov-g011", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2111, "upper": 2111}}}},
+        {"at": 2112, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-012", "gesture": "ov-g012", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2112, "upper": 2112}}}},
+        {"at": 2113, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-013", "gesture": "ov-g013", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2113, "upper": 2113}}}},
+        {"at": 2114, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-014", "gesture": "ov-g014", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2114, "upper": 2114}}}},
+        {"at": 2115, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-015", "gesture": "ov-g015", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2115, "upper": 2115}}}},
+        {"at": 2116, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-016", "gesture": "ov-g016", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2116, "upper": 2116}}}},
+        {"at": 2117, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-017", "gesture": "ov-g017", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2117, "upper": 2117}}}},
+        {"at": 2118, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-018", "gesture": "ov-g018", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2118, "upper": 2118}}}},
+        {"at": 2119, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-019", "gesture": "ov-g019", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2119, "upper": 2119}}}},
+        {"at": 2120, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-020", "gesture": "ov-g020", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2120, "upper": 2120}}}},
+        {"at": 2121, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-021", "gesture": "ov-g021", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2121, "upper": 2121}}}},
+        {"at": 2122, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-022", "gesture": "ov-g022", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2122, "upper": 2122}}}},
+        {"at": 2123, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-023", "gesture": "ov-g023", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2123, "upper": 2123}}}},
+        {"at": 2124, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-024", "gesture": "ov-g024", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2124, "upper": 2124}}}},
+        {"at": 2125, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-025", "gesture": "ov-g025", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2125, "upper": 2125}}}},
+        {"at": 2126, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-026", "gesture": "ov-g026", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2126, "upper": 2126}}}},
+        {"at": 2127, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-027", "gesture": "ov-g027", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2127, "upper": 2127}}}},
+        {"at": 2128, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-028", "gesture": "ov-g028", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2128, "upper": 2128}}}},
+        {"at": 2129, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-029", "gesture": "ov-g029", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2129, "upper": 2129}}}},
+        {"at": 2130, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-030", "gesture": "ov-g030", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2130, "upper": 2130}}}},
+        {"at": 2131, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-031", "gesture": "ov-g031", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2131, "upper": 2131}}}},
+        {"at": 2132, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-032", "gesture": "ov-g032", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2132, "upper": 2132}}}},
+        {"at": 2133, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-033", "gesture": "ov-g033", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2133, "upper": 2133}}}},
+        {"at": 2134, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-034", "gesture": "ov-g034", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2134, "upper": 2134}}}},
+        {"at": 2135, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-035", "gesture": "ov-g035", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2135, "upper": 2135}}}},
+        {"at": 2136, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-036", "gesture": "ov-g036", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2136, "upper": 2136}}}},
+        {"at": 2137, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-037", "gesture": "ov-g037", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2137, "upper": 2137}}}},
+        {"at": 2138, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-038", "gesture": "ov-g038", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2138, "upper": 2138}}}},
+        {"at": 2139, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-039", "gesture": "ov-g039", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2139, "upper": 2139}}}},
+        {"at": 2140, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-040", "gesture": "ov-g040", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2140, "upper": 2140}}}},
+        {"at": 2141, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-041", "gesture": "ov-g041", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2141, "upper": 2141}}}},
+        {"at": 2142, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-042", "gesture": "ov-g042", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2142, "upper": 2142}}}},
+        {"at": 2143, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-043", "gesture": "ov-g043", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2143, "upper": 2143}}}},
+        {"at": 2144, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-044", "gesture": "ov-g044", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2144, "upper": 2144}}}},
+        {"at": 2145, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-045", "gesture": "ov-g045", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2145, "upper": 2145}}}},
+        {"at": 2146, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-046", "gesture": "ov-g046", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2146, "upper": 2146}}}},
+        {"at": 2147, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-047", "gesture": "ov-g047", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2147, "upper": 2147}}}},
+        {"at": 2148, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-048", "gesture": "ov-g048", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2148, "upper": 2148}}}},
+        {"at": 2149, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-049", "gesture": "ov-g049", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2149, "upper": 2149}}}},
+        {"at": 2150, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-050", "gesture": "ov-g050", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2150, "upper": 2150}}}},
+        {"at": 2151, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-051", "gesture": "ov-g051", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2151, "upper": 2151}}}},
+        {"at": 2152, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-052", "gesture": "ov-g052", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2152, "upper": 2152}}}},
+        {"at": 2153, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-053", "gesture": "ov-g053", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2153, "upper": 2153}}}},
+        {"at": 2154, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-054", "gesture": "ov-g054", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2154, "upper": 2154}}}},
+        {"at": 2155, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-055", "gesture": "ov-g055", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2155, "upper": 2155}}}},
+        {"at": 2156, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-056", "gesture": "ov-g056", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2156, "upper": 2156}}}},
+        {"at": 2157, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-057", "gesture": "ov-g057", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2157, "upper": 2157}}}},
+        {"at": 2158, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-058", "gesture": "ov-g058", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2158, "upper": 2158}}}},
+        {"at": 2159, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-059", "gesture": "ov-g059", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2159, "upper": 2159}}}},
+        {"at": 2160, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-060", "gesture": "ov-g060", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2160, "upper": 2160}}}},
+        {"at": 2161, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-061", "gesture": "ov-g061", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2161, "upper": 2161}}}},
+        {"at": 2162, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-062", "gesture": "ov-g062", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2162, "upper": 2162}}}},
+        {"at": 2163, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-063", "gesture": "ov-g063", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2163, "upper": 2163}}}},
+        {"at": 2164, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-064", "gesture": "ov-g064", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2164, "upper": 2164}}}},
+        {"at": 2165, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-065", "gesture": "ov-g065", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2165, "upper": 2165}}}},
+        {"at": 2166, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-066", "gesture": "ov-g066", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2166, "upper": 2166}}}},
+        {"at": 2167, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-067", "gesture": "ov-g067", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2167, "upper": 2167}}}},
+        {"at": 2168, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-068", "gesture": "ov-g068", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2168, "upper": 2168}}}},
+        {"at": 2169, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-069", "gesture": "ov-g069", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2169, "upper": 2169}}}},
+        {"at": 2170, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-070", "gesture": "ov-g070", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2170, "upper": 2170}}}},
+        {"at": 2171, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-071", "gesture": "ov-g071", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2171, "upper": 2171}}}},
+        {"at": 2172, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-072", "gesture": "ov-g072", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2172, "upper": 2172}}}},
+        {"at": 2173, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-073", "gesture": "ov-g073", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2173, "upper": 2173}}}},
+        {"at": 2174, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-074", "gesture": "ov-g074", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2174, "upper": 2174}}}},
+        {"at": 2175, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-075", "gesture": "ov-g075", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2175, "upper": 2175}}}},
+        {"at": 2176, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-076", "gesture": "ov-g076", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2176, "upper": 2176}}}},
+        {"at": 2177, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-077", "gesture": "ov-g077", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2177, "upper": 2177}}}},
+        {"at": 2178, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-078", "gesture": "ov-g078", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2178, "upper": 2178}}}},
+        {"at": 2179, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-079", "gesture": "ov-g079", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2179, "upper": 2179}}}},
+        {"at": 2180, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-080", "gesture": "ov-g080", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2180, "upper": 2180}}}},
+        {"at": 2181, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-081", "gesture": "ov-g081", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2181, "upper": 2181}}}},
+        {"at": 2182, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-082", "gesture": "ov-g082", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2182, "upper": 2182}}}},
+        {"at": 2183, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-083", "gesture": "ov-g083", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2183, "upper": 2183}}}},
+        {"at": 2184, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-084", "gesture": "ov-g084", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2184, "upper": 2184}}}},
+        {"at": 2185, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-085", "gesture": "ov-g085", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2185, "upper": 2185}}}},
+        {"at": 2186, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-086", "gesture": "ov-g086", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2186, "upper": 2186}}}},
+        {"at": 2187, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-087", "gesture": "ov-g087", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2187, "upper": 2187}}}},
+        {"at": 2188, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-088", "gesture": "ov-g088", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2188, "upper": 2188}}}},
+        {"at": 2189, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-089", "gesture": "ov-g089", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2189, "upper": 2189}}}},
+        {"at": 2190, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-090", "gesture": "ov-g090", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2190, "upper": 2190}}}},
+        {"at": 2191, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-091", "gesture": "ov-g091", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2191, "upper": 2191}}}},
+        {"at": 2192, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-092", "gesture": "ov-g092", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2192, "upper": 2192}}}},
+        {"at": 2193, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-093", "gesture": "ov-g093", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2193, "upper": 2193}}}},
+        {"at": 2194, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-094", "gesture": "ov-g094", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2194, "upper": 2194}}}},
+        {"at": 2195, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-095", "gesture": "ov-g095", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2195, "upper": 2195}}}},
+        {"at": 2196, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-096", "gesture": "ov-g096", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2196, "upper": 2196}}}},
+        {"at": 2197, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-097", "gesture": "ov-g097", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2197, "upper": 2197}}}},
+        {"at": 2198, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-098", "gesture": "ov-g098", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2198, "upper": 2198}}}},
+        {"at": 2199, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-099", "gesture": "ov-g099", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2199, "upper": 2199}}}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-100", "gesture": "ov-g100", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2201, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-101", "gesture": "ov-g101", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2201, "upper": 2201}}}},
+        {"at": 2202, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-102", "gesture": "ov-g102", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2202, "upper": 2202}}}},
+        {"at": 2203, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-103", "gesture": "ov-g103", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2203, "upper": 2203}}}},
+        {"at": 2204, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-104", "gesture": "ov-g104", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2204, "upper": 2204}}}},
+        {"at": 2205, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-105", "gesture": "ov-g105", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2205, "upper": 2205}}}},
+        {"at": 2206, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-106", "gesture": "ov-g106", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2206, "upper": 2206}}}},
+        {"at": 2207, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-107", "gesture": "ov-g107", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2207, "upper": 2207}}}},
+        {"at": 2208, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-108", "gesture": "ov-g108", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2208, "upper": 2208}}}},
+        {"at": 2209, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-109", "gesture": "ov-g109", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2209, "upper": 2209}}}},
+        {"at": 2210, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-110", "gesture": "ov-g110", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2210, "upper": 2210}}}},
+        {"at": 2211, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-111", "gesture": "ov-g111", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2211, "upper": 2211}}}},
+        {"at": 2212, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-112", "gesture": "ov-g112", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2212, "upper": 2212}}}},
+        {"at": 2213, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-113", "gesture": "ov-g113", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2213, "upper": 2213}}}},
+        {"at": 2214, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-114", "gesture": "ov-g114", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2214, "upper": 2214}}}},
+        {"at": 2215, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-115", "gesture": "ov-g115", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2215, "upper": 2215}}}},
+        {"at": 2216, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-116", "gesture": "ov-g116", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2216, "upper": 2216}}}},
+        {"at": 2217, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-117", "gesture": "ov-g117", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2217, "upper": 2217}}}},
+        {"at": 2218, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-118", "gesture": "ov-g118", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2218, "upper": 2218}}}},
+        {"at": 2219, "event": {"type": "input_observed", "input": {"$input": {"id": "ov-move-119", "gesture": "ov-g119", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2219, "upper": 2219}}}, "expect": {"omissions": ["gesture_outside_acquisition"]}},
+        {"at": 2300, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "ov-chunk", "lower": 2000, "upper": 2300}}}, "expect": {"audio": 1}},
+        {"at": 2310, "event": {"type": "release", "observedAtMs": 2250}, "expect": {"audio": 0, "endedAtMs": 2250, "omissions": ["after_observed_cutoff_overflow"], "noOmissions": ["after_observed_cutoff"]}}
+      ]
+    },
+    {
+      "id": "cap01-negative-observed-is-discarded-and-stops",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP11", "CP13"],
+      "checks": "음수 observedAtMs도 정지를 막지 않고 폐기한 뒤 처리 시각에 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release", "observedAtMs": -5}, "expect": {"reason": "released", "endedAtMs": 2500, "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap06-fractional-observed-is-discarded-and-stops",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "실수 observedAtMs도 정지를 막지 않고 폐기한 뒤 처리 시각에 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "abort", "reason": "locked", "observedAtMs": 2400.5}, "expect": {"reason": "locked", "endedAtMs": 2500, "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap01-no-collection-restore-before-stop-ack",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP01", "CP19"],
+      "checks": "무수집 취소의 stop ACK 전 충돌 복원도 저장 없이 dismissed",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}},
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}, "expect": {"effects": ["stop_acquisition"]}},
+        {"op": "restore", "at": 3000, "expect": {"phase": "acquisition_ended", "effects": ["stop_acquisition"], "endedAtMs": 2000}},
+        {"at": 3010, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-no-collection-retry-stop",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP01", "CP12"],
+      "checks": "무수집 취소의 stop 실패 뒤 retry_stop도 저장 없이 dismissed",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}},
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}},
+        {"at": 2010, "event": {"type": "command_completed", "effectId": "$effect", "success": false, "receiptId": ""}, "expect": {"phase": "cleanup_failed"}},
+        {"at": 2020, "event": {"type": "retry_stop"}, "expect": {"effects": ["stop_acquisition"]}},
+        {"at": 2030, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-no-collection-drains-pending-frame",
+      "denominator": ["CAP-01", "CAP-03"],
+      "requirements": ["CP01", "CP19"],
+      "checks": "무수집 취소 중 미확정 frame은 draining 뒤 저장 없이 dismissed, 늦은 frame은 수용하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2002, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}},
+        {"at": 2010, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "draining"}},
+        {"at": 2100, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "draining-frame", "lower": 2003, "upper": 2003}}}, "expect": {"images": 0, "phase": "dismissed"}},
+        {"at": 4100, "event": {"type": "tick"}, "expect": {"phase": "dismissed", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap06-stop-at-at-now-with-revocation-is-stop-at",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "stop_at이 처리 시각과 같고 권한이 철회되면 자연 종료 stop_at이 우선",
+      "execution": "core_synthetic",
+      "spec": {"stopAtMs": 50000},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 50000, "event": {"type": "tick"}, "authority": {"revoked": true}, "expect": {"reason": "stop_at", "endedAtMs": 50000}}
+      ]
+    },
+    {
+      "id": "cap06-cap-at-now-with-revocation-is-duration-cap",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP17"],
+      "checks": "상한이 처리 시각과 같고 권한이 철회되면 자연 종료 duration_cap이 우선",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 122000, "event": {"type": "tick"}, "authority": {"revoked": true}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-observed-at-cap-keeps-observed-reason",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "관측 시각이 상한과 같으면 관측 사유가 우선",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 122000}, "expect": {"reason": "sleep", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap01-reserved-ledger-with-observed-cutoff-overflow",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP10", "CP19"],
+      "checks": "일반 칸 120개가 찬 실행에서 예약 사유 4종(overflow·gesture_interrupted·audio_without_samples·frame_outcome_unknown)이 모두 남고 장부는 128 이하",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-000", "gesture": "rv1-g000", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2100, "upper": 2100}}}},
+        {"at": 2101, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-001", "gesture": "rv1-g001", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2101, "upper": 2101}}}},
+        {"at": 2102, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-002", "gesture": "rv1-g002", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2102, "upper": 2102}}}},
+        {"at": 2103, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-003", "gesture": "rv1-g003", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2103, "upper": 2103}}}},
+        {"at": 2104, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-004", "gesture": "rv1-g004", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2104, "upper": 2104}}}},
+        {"at": 2105, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-005", "gesture": "rv1-g005", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2105, "upper": 2105}}}},
+        {"at": 2106, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-006", "gesture": "rv1-g006", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2106, "upper": 2106}}}},
+        {"at": 2107, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-007", "gesture": "rv1-g007", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2107, "upper": 2107}}}},
+        {"at": 2108, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-008", "gesture": "rv1-g008", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2108, "upper": 2108}}}},
+        {"at": 2109, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-009", "gesture": "rv1-g009", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2109, "upper": 2109}}}},
+        {"at": 2110, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-010", "gesture": "rv1-g010", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2110, "upper": 2110}}}},
+        {"at": 2111, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-011", "gesture": "rv1-g011", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2111, "upper": 2111}}}},
+        {"at": 2112, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-012", "gesture": "rv1-g012", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2112, "upper": 2112}}}},
+        {"at": 2113, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-013", "gesture": "rv1-g013", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2113, "upper": 2113}}}},
+        {"at": 2114, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-014", "gesture": "rv1-g014", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2114, "upper": 2114}}}},
+        {"at": 2115, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-015", "gesture": "rv1-g015", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2115, "upper": 2115}}}},
+        {"at": 2116, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-016", "gesture": "rv1-g016", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2116, "upper": 2116}}}},
+        {"at": 2117, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-017", "gesture": "rv1-g017", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2117, "upper": 2117}}}},
+        {"at": 2118, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-018", "gesture": "rv1-g018", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2118, "upper": 2118}}}},
+        {"at": 2119, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-019", "gesture": "rv1-g019", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2119, "upper": 2119}}}},
+        {"at": 2120, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-020", "gesture": "rv1-g020", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2120, "upper": 2120}}}},
+        {"at": 2121, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-021", "gesture": "rv1-g021", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2121, "upper": 2121}}}},
+        {"at": 2122, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-022", "gesture": "rv1-g022", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2122, "upper": 2122}}}},
+        {"at": 2123, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-023", "gesture": "rv1-g023", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2123, "upper": 2123}}}},
+        {"at": 2124, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-024", "gesture": "rv1-g024", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2124, "upper": 2124}}}},
+        {"at": 2125, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-025", "gesture": "rv1-g025", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2125, "upper": 2125}}}},
+        {"at": 2126, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-026", "gesture": "rv1-g026", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2126, "upper": 2126}}}},
+        {"at": 2127, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-027", "gesture": "rv1-g027", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2127, "upper": 2127}}}},
+        {"at": 2128, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-028", "gesture": "rv1-g028", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2128, "upper": 2128}}}},
+        {"at": 2129, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-029", "gesture": "rv1-g029", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2129, "upper": 2129}}}},
+        {"at": 2130, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-030", "gesture": "rv1-g030", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2130, "upper": 2130}}}},
+        {"at": 2131, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-031", "gesture": "rv1-g031", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2131, "upper": 2131}}}},
+        {"at": 2132, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-032", "gesture": "rv1-g032", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2132, "upper": 2132}}}},
+        {"at": 2133, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-033", "gesture": "rv1-g033", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2133, "upper": 2133}}}},
+        {"at": 2134, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-034", "gesture": "rv1-g034", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2134, "upper": 2134}}}},
+        {"at": 2135, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-035", "gesture": "rv1-g035", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2135, "upper": 2135}}}},
+        {"at": 2136, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-036", "gesture": "rv1-g036", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2136, "upper": 2136}}}},
+        {"at": 2137, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-037", "gesture": "rv1-g037", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2137, "upper": 2137}}}},
+        {"at": 2138, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-038", "gesture": "rv1-g038", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2138, "upper": 2138}}}},
+        {"at": 2139, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-039", "gesture": "rv1-g039", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2139, "upper": 2139}}}},
+        {"at": 2140, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-040", "gesture": "rv1-g040", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2140, "upper": 2140}}}},
+        {"at": 2141, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-041", "gesture": "rv1-g041", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2141, "upper": 2141}}}},
+        {"at": 2142, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-042", "gesture": "rv1-g042", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2142, "upper": 2142}}}},
+        {"at": 2143, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-043", "gesture": "rv1-g043", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2143, "upper": 2143}}}},
+        {"at": 2144, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-044", "gesture": "rv1-g044", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2144, "upper": 2144}}}},
+        {"at": 2145, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-045", "gesture": "rv1-g045", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2145, "upper": 2145}}}},
+        {"at": 2146, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-046", "gesture": "rv1-g046", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2146, "upper": 2146}}}},
+        {"at": 2147, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-047", "gesture": "rv1-g047", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2147, "upper": 2147}}}},
+        {"at": 2148, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-048", "gesture": "rv1-g048", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2148, "upper": 2148}}}},
+        {"at": 2149, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-049", "gesture": "rv1-g049", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2149, "upper": 2149}}}},
+        {"at": 2150, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-050", "gesture": "rv1-g050", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2150, "upper": 2150}}}},
+        {"at": 2151, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-051", "gesture": "rv1-g051", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2151, "upper": 2151}}}},
+        {"at": 2152, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-052", "gesture": "rv1-g052", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2152, "upper": 2152}}}},
+        {"at": 2153, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-053", "gesture": "rv1-g053", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2153, "upper": 2153}}}},
+        {"at": 2154, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-054", "gesture": "rv1-g054", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2154, "upper": 2154}}}},
+        {"at": 2155, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-055", "gesture": "rv1-g055", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2155, "upper": 2155}}}},
+        {"at": 2156, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-056", "gesture": "rv1-g056", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2156, "upper": 2156}}}},
+        {"at": 2157, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-057", "gesture": "rv1-g057", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2157, "upper": 2157}}}},
+        {"at": 2158, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-058", "gesture": "rv1-g058", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2158, "upper": 2158}}}},
+        {"at": 2159, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-059", "gesture": "rv1-g059", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2159, "upper": 2159}}}},
+        {"at": 2160, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-060", "gesture": "rv1-g060", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2160, "upper": 2160}}}},
+        {"at": 2161, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-061", "gesture": "rv1-g061", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2161, "upper": 2161}}}},
+        {"at": 2162, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-062", "gesture": "rv1-g062", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2162, "upper": 2162}}}},
+        {"at": 2163, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-063", "gesture": "rv1-g063", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2163, "upper": 2163}}}},
+        {"at": 2164, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-064", "gesture": "rv1-g064", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2164, "upper": 2164}}}},
+        {"at": 2165, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-065", "gesture": "rv1-g065", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2165, "upper": 2165}}}},
+        {"at": 2166, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-066", "gesture": "rv1-g066", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2166, "upper": 2166}}}},
+        {"at": 2167, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-067", "gesture": "rv1-g067", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2167, "upper": 2167}}}},
+        {"at": 2168, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-068", "gesture": "rv1-g068", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2168, "upper": 2168}}}},
+        {"at": 2169, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-069", "gesture": "rv1-g069", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2169, "upper": 2169}}}},
+        {"at": 2170, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-070", "gesture": "rv1-g070", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2170, "upper": 2170}}}},
+        {"at": 2171, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-071", "gesture": "rv1-g071", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2171, "upper": 2171}}}},
+        {"at": 2172, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-072", "gesture": "rv1-g072", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2172, "upper": 2172}}}},
+        {"at": 2173, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-073", "gesture": "rv1-g073", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2173, "upper": 2173}}}},
+        {"at": 2174, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-074", "gesture": "rv1-g074", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2174, "upper": 2174}}}},
+        {"at": 2175, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-075", "gesture": "rv1-g075", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2175, "upper": 2175}}}},
+        {"at": 2176, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-076", "gesture": "rv1-g076", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2176, "upper": 2176}}}},
+        {"at": 2177, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-077", "gesture": "rv1-g077", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2177, "upper": 2177}}}},
+        {"at": 2178, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-078", "gesture": "rv1-g078", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2178, "upper": 2178}}}},
+        {"at": 2179, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-079", "gesture": "rv1-g079", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2179, "upper": 2179}}}},
+        {"at": 2180, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-080", "gesture": "rv1-g080", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2180, "upper": 2180}}}},
+        {"at": 2181, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-081", "gesture": "rv1-g081", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2181, "upper": 2181}}}},
+        {"at": 2182, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-082", "gesture": "rv1-g082", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2182, "upper": 2182}}}},
+        {"at": 2183, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-083", "gesture": "rv1-g083", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2183, "upper": 2183}}}},
+        {"at": 2184, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-084", "gesture": "rv1-g084", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2184, "upper": 2184}}}},
+        {"at": 2185, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-085", "gesture": "rv1-g085", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2185, "upper": 2185}}}},
+        {"at": 2186, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-086", "gesture": "rv1-g086", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2186, "upper": 2186}}}},
+        {"at": 2187, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-087", "gesture": "rv1-g087", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2187, "upper": 2187}}}},
+        {"at": 2188, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-088", "gesture": "rv1-g088", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2188, "upper": 2188}}}},
+        {"at": 2189, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-089", "gesture": "rv1-g089", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2189, "upper": 2189}}}},
+        {"at": 2190, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-090", "gesture": "rv1-g090", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2190, "upper": 2190}}}},
+        {"at": 2191, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-091", "gesture": "rv1-g091", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2191, "upper": 2191}}}},
+        {"at": 2192, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-092", "gesture": "rv1-g092", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2192, "upper": 2192}}}},
+        {"at": 2193, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-093", "gesture": "rv1-g093", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2193, "upper": 2193}}}},
+        {"at": 2194, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-094", "gesture": "rv1-g094", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2194, "upper": 2194}}}},
+        {"at": 2195, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-095", "gesture": "rv1-g095", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2195, "upper": 2195}}}},
+        {"at": 2196, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-096", "gesture": "rv1-g096", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2196, "upper": 2196}}}},
+        {"at": 2197, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-097", "gesture": "rv1-g097", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2197, "upper": 2197}}}},
+        {"at": 2198, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-098", "gesture": "rv1-g098", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2198, "upper": 2198}}}},
+        {"at": 2199, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-099", "gesture": "rv1-g099", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2199, "upper": 2199}}}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-100", "gesture": "rv1-g100", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2201, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-101", "gesture": "rv1-g101", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2201, "upper": 2201}}}},
+        {"at": 2202, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-102", "gesture": "rv1-g102", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2202, "upper": 2202}}}},
+        {"at": 2203, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-103", "gesture": "rv1-g103", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2203, "upper": 2203}}}},
+        {"at": 2204, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-104", "gesture": "rv1-g104", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2204, "upper": 2204}}}},
+        {"at": 2205, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-105", "gesture": "rv1-g105", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2205, "upper": 2205}}}},
+        {"at": 2206, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-106", "gesture": "rv1-g106", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2206, "upper": 2206}}}},
+        {"at": 2207, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-107", "gesture": "rv1-g107", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2207, "upper": 2207}}}},
+        {"at": 2208, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-108", "gesture": "rv1-g108", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2208, "upper": 2208}}}},
+        {"at": 2209, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-109", "gesture": "rv1-g109", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2209, "upper": 2209}}}},
+        {"at": 2210, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-110", "gesture": "rv1-g110", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2210, "upper": 2210}}}},
+        {"at": 2211, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-111", "gesture": "rv1-g111", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2211, "upper": 2211}}}},
+        {"at": 2212, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-112", "gesture": "rv1-g112", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2212, "upper": 2212}}}},
+        {"at": 2213, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-113", "gesture": "rv1-g113", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2213, "upper": 2213}}}},
+        {"at": 2214, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-114", "gesture": "rv1-g114", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2214, "upper": 2214}}}},
+        {"at": 2215, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-115", "gesture": "rv1-g115", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2215, "upper": 2215}}}},
+        {"at": 2216, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-116", "gesture": "rv1-g116", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2216, "upper": 2216}}}},
+        {"at": 2217, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-117", "gesture": "rv1-g117", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2217, "upper": 2217}}}},
+        {"at": 2218, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-118", "gesture": "rv1-g118", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2218, "upper": 2218}}}},
+        {"at": 2219, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-move-119", "gesture": "rv1-g119", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2219, "upper": 2219}}}},
+        {"at": 2300, "event": {"type": "input_observed", "input": {"$input": {"id": "rv1-down", "gesture": "rv1-held", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2300, "upper": 2300}}}, "expect": {"events": 1}},
+        {"at": 2310, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2400, "event": {"type": "release", "observedAtMs": 2250}, "expect": {"endedAtMs": 2250, "events": 0}},
+        {"at": 2410, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "draining"}},
+        {"at": 4500, "event": {"type": "tick"}, "expect": {"phase": "finalizing", "omissions": ["gesture_outside_acquisition", "after_observed_cutoff_overflow", "gesture_interrupted", "audio_without_samples", "frame_outcome_unknown"], "omissionCount": 124, "effects": ["store_context"]}}
+      ]
+    },
+    {
+      "id": "cap01-reserved-ledger-with-discarded-observed-time",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP10", "CP13"],
+      "checks": "일반 칸 120개가 찬 실행에서 폐기된 관측 시각을 포함한 예약 사유 4종이 모두 남고 장부는 128 이하",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-000", "gesture": "rv2-g000", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2100, "upper": 2100}}}},
+        {"at": 2101, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-001", "gesture": "rv2-g001", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2101, "upper": 2101}}}},
+        {"at": 2102, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-002", "gesture": "rv2-g002", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2102, "upper": 2102}}}},
+        {"at": 2103, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-003", "gesture": "rv2-g003", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2103, "upper": 2103}}}},
+        {"at": 2104, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-004", "gesture": "rv2-g004", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2104, "upper": 2104}}}},
+        {"at": 2105, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-005", "gesture": "rv2-g005", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2105, "upper": 2105}}}},
+        {"at": 2106, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-006", "gesture": "rv2-g006", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2106, "upper": 2106}}}},
+        {"at": 2107, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-007", "gesture": "rv2-g007", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2107, "upper": 2107}}}},
+        {"at": 2108, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-008", "gesture": "rv2-g008", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2108, "upper": 2108}}}},
+        {"at": 2109, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-009", "gesture": "rv2-g009", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2109, "upper": 2109}}}},
+        {"at": 2110, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-010", "gesture": "rv2-g010", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2110, "upper": 2110}}}},
+        {"at": 2111, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-011", "gesture": "rv2-g011", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2111, "upper": 2111}}}},
+        {"at": 2112, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-012", "gesture": "rv2-g012", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2112, "upper": 2112}}}},
+        {"at": 2113, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-013", "gesture": "rv2-g013", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2113, "upper": 2113}}}},
+        {"at": 2114, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-014", "gesture": "rv2-g014", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2114, "upper": 2114}}}},
+        {"at": 2115, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-015", "gesture": "rv2-g015", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2115, "upper": 2115}}}},
+        {"at": 2116, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-016", "gesture": "rv2-g016", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2116, "upper": 2116}}}},
+        {"at": 2117, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-017", "gesture": "rv2-g017", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2117, "upper": 2117}}}},
+        {"at": 2118, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-018", "gesture": "rv2-g018", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2118, "upper": 2118}}}},
+        {"at": 2119, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-019", "gesture": "rv2-g019", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2119, "upper": 2119}}}},
+        {"at": 2120, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-020", "gesture": "rv2-g020", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2120, "upper": 2120}}}},
+        {"at": 2121, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-021", "gesture": "rv2-g021", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2121, "upper": 2121}}}},
+        {"at": 2122, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-022", "gesture": "rv2-g022", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2122, "upper": 2122}}}},
+        {"at": 2123, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-023", "gesture": "rv2-g023", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2123, "upper": 2123}}}},
+        {"at": 2124, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-024", "gesture": "rv2-g024", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2124, "upper": 2124}}}},
+        {"at": 2125, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-025", "gesture": "rv2-g025", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2125, "upper": 2125}}}},
+        {"at": 2126, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-026", "gesture": "rv2-g026", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2126, "upper": 2126}}}},
+        {"at": 2127, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-027", "gesture": "rv2-g027", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2127, "upper": 2127}}}},
+        {"at": 2128, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-028", "gesture": "rv2-g028", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2128, "upper": 2128}}}},
+        {"at": 2129, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-029", "gesture": "rv2-g029", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2129, "upper": 2129}}}},
+        {"at": 2130, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-030", "gesture": "rv2-g030", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2130, "upper": 2130}}}},
+        {"at": 2131, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-031", "gesture": "rv2-g031", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2131, "upper": 2131}}}},
+        {"at": 2132, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-032", "gesture": "rv2-g032", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2132, "upper": 2132}}}},
+        {"at": 2133, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-033", "gesture": "rv2-g033", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2133, "upper": 2133}}}},
+        {"at": 2134, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-034", "gesture": "rv2-g034", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2134, "upper": 2134}}}},
+        {"at": 2135, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-035", "gesture": "rv2-g035", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2135, "upper": 2135}}}},
+        {"at": 2136, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-036", "gesture": "rv2-g036", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2136, "upper": 2136}}}},
+        {"at": 2137, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-037", "gesture": "rv2-g037", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2137, "upper": 2137}}}},
+        {"at": 2138, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-038", "gesture": "rv2-g038", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2138, "upper": 2138}}}},
+        {"at": 2139, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-039", "gesture": "rv2-g039", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2139, "upper": 2139}}}},
+        {"at": 2140, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-040", "gesture": "rv2-g040", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2140, "upper": 2140}}}},
+        {"at": 2141, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-041", "gesture": "rv2-g041", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2141, "upper": 2141}}}},
+        {"at": 2142, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-042", "gesture": "rv2-g042", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2142, "upper": 2142}}}},
+        {"at": 2143, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-043", "gesture": "rv2-g043", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2143, "upper": 2143}}}},
+        {"at": 2144, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-044", "gesture": "rv2-g044", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2144, "upper": 2144}}}},
+        {"at": 2145, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-045", "gesture": "rv2-g045", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2145, "upper": 2145}}}},
+        {"at": 2146, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-046", "gesture": "rv2-g046", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2146, "upper": 2146}}}},
+        {"at": 2147, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-047", "gesture": "rv2-g047", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2147, "upper": 2147}}}},
+        {"at": 2148, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-048", "gesture": "rv2-g048", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2148, "upper": 2148}}}},
+        {"at": 2149, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-049", "gesture": "rv2-g049", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2149, "upper": 2149}}}},
+        {"at": 2150, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-050", "gesture": "rv2-g050", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2150, "upper": 2150}}}},
+        {"at": 2151, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-051", "gesture": "rv2-g051", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2151, "upper": 2151}}}},
+        {"at": 2152, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-052", "gesture": "rv2-g052", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2152, "upper": 2152}}}},
+        {"at": 2153, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-053", "gesture": "rv2-g053", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2153, "upper": 2153}}}},
+        {"at": 2154, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-054", "gesture": "rv2-g054", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2154, "upper": 2154}}}},
+        {"at": 2155, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-055", "gesture": "rv2-g055", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2155, "upper": 2155}}}},
+        {"at": 2156, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-056", "gesture": "rv2-g056", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2156, "upper": 2156}}}},
+        {"at": 2157, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-057", "gesture": "rv2-g057", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2157, "upper": 2157}}}},
+        {"at": 2158, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-058", "gesture": "rv2-g058", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2158, "upper": 2158}}}},
+        {"at": 2159, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-059", "gesture": "rv2-g059", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2159, "upper": 2159}}}},
+        {"at": 2160, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-060", "gesture": "rv2-g060", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2160, "upper": 2160}}}},
+        {"at": 2161, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-061", "gesture": "rv2-g061", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2161, "upper": 2161}}}},
+        {"at": 2162, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-062", "gesture": "rv2-g062", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2162, "upper": 2162}}}},
+        {"at": 2163, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-063", "gesture": "rv2-g063", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2163, "upper": 2163}}}},
+        {"at": 2164, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-064", "gesture": "rv2-g064", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2164, "upper": 2164}}}},
+        {"at": 2165, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-065", "gesture": "rv2-g065", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2165, "upper": 2165}}}},
+        {"at": 2166, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-066", "gesture": "rv2-g066", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2166, "upper": 2166}}}},
+        {"at": 2167, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-067", "gesture": "rv2-g067", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2167, "upper": 2167}}}},
+        {"at": 2168, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-068", "gesture": "rv2-g068", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2168, "upper": 2168}}}},
+        {"at": 2169, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-069", "gesture": "rv2-g069", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2169, "upper": 2169}}}},
+        {"at": 2170, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-070", "gesture": "rv2-g070", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2170, "upper": 2170}}}},
+        {"at": 2171, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-071", "gesture": "rv2-g071", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2171, "upper": 2171}}}},
+        {"at": 2172, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-072", "gesture": "rv2-g072", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2172, "upper": 2172}}}},
+        {"at": 2173, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-073", "gesture": "rv2-g073", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2173, "upper": 2173}}}},
+        {"at": 2174, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-074", "gesture": "rv2-g074", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2174, "upper": 2174}}}},
+        {"at": 2175, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-075", "gesture": "rv2-g075", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2175, "upper": 2175}}}},
+        {"at": 2176, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-076", "gesture": "rv2-g076", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2176, "upper": 2176}}}},
+        {"at": 2177, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-077", "gesture": "rv2-g077", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2177, "upper": 2177}}}},
+        {"at": 2178, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-078", "gesture": "rv2-g078", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2178, "upper": 2178}}}},
+        {"at": 2179, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-079", "gesture": "rv2-g079", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2179, "upper": 2179}}}},
+        {"at": 2180, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-080", "gesture": "rv2-g080", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2180, "upper": 2180}}}},
+        {"at": 2181, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-081", "gesture": "rv2-g081", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2181, "upper": 2181}}}},
+        {"at": 2182, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-082", "gesture": "rv2-g082", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2182, "upper": 2182}}}},
+        {"at": 2183, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-083", "gesture": "rv2-g083", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2183, "upper": 2183}}}},
+        {"at": 2184, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-084", "gesture": "rv2-g084", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2184, "upper": 2184}}}},
+        {"at": 2185, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-085", "gesture": "rv2-g085", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2185, "upper": 2185}}}},
+        {"at": 2186, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-086", "gesture": "rv2-g086", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2186, "upper": 2186}}}},
+        {"at": 2187, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-087", "gesture": "rv2-g087", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2187, "upper": 2187}}}},
+        {"at": 2188, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-088", "gesture": "rv2-g088", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2188, "upper": 2188}}}},
+        {"at": 2189, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-089", "gesture": "rv2-g089", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2189, "upper": 2189}}}},
+        {"at": 2190, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-090", "gesture": "rv2-g090", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2190, "upper": 2190}}}},
+        {"at": 2191, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-091", "gesture": "rv2-g091", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2191, "upper": 2191}}}},
+        {"at": 2192, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-092", "gesture": "rv2-g092", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2192, "upper": 2192}}}},
+        {"at": 2193, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-093", "gesture": "rv2-g093", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2193, "upper": 2193}}}},
+        {"at": 2194, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-094", "gesture": "rv2-g094", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2194, "upper": 2194}}}},
+        {"at": 2195, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-095", "gesture": "rv2-g095", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2195, "upper": 2195}}}},
+        {"at": 2196, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-096", "gesture": "rv2-g096", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2196, "upper": 2196}}}},
+        {"at": 2197, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-097", "gesture": "rv2-g097", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2197, "upper": 2197}}}},
+        {"at": 2198, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-098", "gesture": "rv2-g098", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2198, "upper": 2198}}}},
+        {"at": 2199, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-099", "gesture": "rv2-g099", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2199, "upper": 2199}}}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-100", "gesture": "rv2-g100", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2201, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-101", "gesture": "rv2-g101", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2201, "upper": 2201}}}},
+        {"at": 2202, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-102", "gesture": "rv2-g102", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2202, "upper": 2202}}}},
+        {"at": 2203, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-103", "gesture": "rv2-g103", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2203, "upper": 2203}}}},
+        {"at": 2204, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-104", "gesture": "rv2-g104", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2204, "upper": 2204}}}},
+        {"at": 2205, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-105", "gesture": "rv2-g105", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2205, "upper": 2205}}}},
+        {"at": 2206, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-106", "gesture": "rv2-g106", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2206, "upper": 2206}}}},
+        {"at": 2207, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-107", "gesture": "rv2-g107", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2207, "upper": 2207}}}},
+        {"at": 2208, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-108", "gesture": "rv2-g108", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2208, "upper": 2208}}}},
+        {"at": 2209, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-109", "gesture": "rv2-g109", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2209, "upper": 2209}}}},
+        {"at": 2210, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-110", "gesture": "rv2-g110", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2210, "upper": 2210}}}},
+        {"at": 2211, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-111", "gesture": "rv2-g111", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2211, "upper": 2211}}}},
+        {"at": 2212, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-112", "gesture": "rv2-g112", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2212, "upper": 2212}}}},
+        {"at": 2213, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-113", "gesture": "rv2-g113", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2213, "upper": 2213}}}},
+        {"at": 2214, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-114", "gesture": "rv2-g114", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2214, "upper": 2214}}}},
+        {"at": 2215, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-115", "gesture": "rv2-g115", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2215, "upper": 2215}}}},
+        {"at": 2216, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-116", "gesture": "rv2-g116", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2216, "upper": 2216}}}},
+        {"at": 2217, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-117", "gesture": "rv2-g117", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2217, "upper": 2217}}}},
+        {"at": 2218, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-118", "gesture": "rv2-g118", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2218, "upper": 2218}}}},
+        {"at": 2219, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-move-119", "gesture": "rv2-g119", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2219, "upper": 2219}}}},
+        {"at": 2300, "event": {"type": "input_observed", "input": {"$input": {"id": "rv2-down", "gesture": "rv2-held", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2300, "upper": 2300}}}, "expect": {"events": 1}},
+        {"at": 2310, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2400, "event": {"type": "release", "observedAtMs": 99999}, "expect": {"endedAtMs": 2400, "events": 1}},
+        {"at": 2410, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "draining"}},
+        {"at": 4500, "event": {"type": "tick"}, "expect": {"phase": "finalizing", "omissions": ["gesture_outside_acquisition", "observed_cutoff_out_of_range", "gesture_interrupted", "audio_without_samples", "frame_outcome_unknown"], "omissionCount": 124, "effects": ["store_context"]}}
+      ]
+    },
+    {
+      "id": "cap02-revoked-permission-closes-and-regrant-does-not-resume",
+      "denominator": ["CAP-02", "CAP-06"],
+      "requirements": ["CP11", "CP19", "DC23", "V55-13"],
+      "checks": "권한 철회가 gate를 닫고 확보 원본은 유지, 다시 허용해도 같은 세트는 재개하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept-before-revoke", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2400, "event": {"type": "tick"}, "authority": {"revoked": true}, "expect": {"reason": "permission_changed", "collecting": false, "images": 1, "endedAtMs": 2400, "effects": ["stop_acquisition"]}},
+        {"at": 3000, "event": {"type": "tick"}, "expect": {"collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap02-narrowed-scope-closes",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP08", "CP11"],
+      "checks": "마이크 허용이 사라진 snapshot은 permission_changed로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "tick"}, "authority": {"audioAllowed": false}, "expect": {"reason": "permission_changed", "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap02-no-allowed-input-dismisses",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP11"],
+      "checks": "허용 입력이 하나도 없으면 활성화하지 않고 inputs_unavailable",
+      "execution": "core_synthetic",
+      "spec": {"audioAllowed": false, "imagesAllowed": false, "eventsAllowed": false},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "dismissed", "reason": "inputs_unavailable", "effects": [], "missingInputs": ["microphone_unavailable", "screen_unavailable", "input_events_unavailable"]}}
+      ]
+    },
+    {
+      "id": "cap02-picker-cancel-during-arming",
+      "denominator": ["CAP-02", "CAP-03"],
+      "requirements": ["CP01"],
+      "checks": "arming 중 picker 취소/Esc는 무수집 dismissed",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 1500, "event": {"type": "cancel"}, "expect": {"phase": "dismissed", "reason": "cancelled", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap02-microphone-denied-continues-partial",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP10", "CP30"],
+      "checks": "마이크만 거절되면 허용 입력으로 진행하고 누락을 표시",
+      "execution": "core_synthetic",
+      "spec": {"audioAllowed": false},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "partial": true, "missingInputs": ["microphone_unavailable"], "effects": ["start_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap03-release-mid-drag-keeps-only-cleanup",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP04", "CP05", "CP06"],
+      "checks": "down 전에 고정한 영역 선택 중 release: 선택 취소·gesture_interrupted, 같은 gesture up만 정리로 소비, 새 입력은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "set_region_mode", "enabled": true}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-down", "gesture": "g1", "action": "down", "routing": "region_selection", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}, "expect": {"events": 1}},
+        {"at": 2300, "event": {"type": "release"}, "expect": {"reason": "released", "omissions": ["gesture_interrupted"]}},
+        {"at": 2350, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-up", "gesture": "g1", "action": "up", "routing": "region_selection", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2350, "upper": 2350}}}, "expect": {"events": 1, "noOmissions": ["input_after_acquisition"], "effects": ["stop_acquisition"]}},
+        {"at": 2400, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-new", "gesture": "g2", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2400, "upper": 2400}}}, "expect": {"events": 1, "omissions": ["input_after_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap03-new-capture-after-release-rejected",
+      "denominator": ["CAP-03", "CAP-01"],
+      "requirements": ["CP06", "CP15"],
+      "checks": "release 뒤 새 frame 요청은 invalid_state",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2600, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap03-late-frame-inside-interval-accepted",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "release 뒤 도착했어도 가능한 시간 구간 전체가 [active, end) 안이면 수용",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2800, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "late-inside", "lower": 2300, "upper": 2499}}}, "expect": {"images": 1, "noOmissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap03-late-frame-crossing-cutoff-omitted",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "구간이 cutoff에 걸치면 late로 누락하고 trim하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2800, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "late-crossing", "lower": 2499, "upper": 2500}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap03-escape-cancels-active",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP13"],
+      "checks": "활성 중 Esc/취소는 cancelled로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "cancel"}, "expect": {"reason": "cancelled", "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap04-negative-coordinates-preserved",
+      "denominator": ["CAP-04"],
+      "requirements": ["CP04", "CP09"],
+      "checks": "음수 좌표의 영역 선택을 capture pixel 좌표 그대로 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "set_region_mode", "enabled": true}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "neg-down", "gesture": "g-neg", "action": "down", "routing": "region_selection", "target": "window-a", "x": -500, "y": -200, "space": "display-2-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2300, "event": {"type": "input_observed", "input": {"$input": {"id": "neg-up", "gesture": "g-neg", "action": "up", "routing": "region_selection", "target": "window-a", "x": -100, "y": 300, "space": "display-2-px", "lower": 2300, "upper": 2300}}}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "neg-frame", "lower": 2350, "upper": 2350}}}, "expect": {"images": 1, "regions": [{"x": -500, "y": -200, "width": 400, "height": 500, "coordinateSpace": "display-2-px"}]}}
+      ]
+    },
+    {
+      "id": "cap04-target-outside-scope-rejected",
+      "denominator": ["CAP-04", "CAP-02"],
+      "requirements": ["CP08"],
+      "checks": "허용 범위 밖 창 캡처 요청은 거부",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-z"}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap05-one-hold-is-one-context-set",
+      "denominator": ["CAP-05", "SET-01"],
+      "requirements": ["CP14", "CP18", "CP20", "CP22", "CP30", "PR07", "V55-13"],
+      "checks": "같은 hold의 음성·두 창 frame·클릭이 한 ContextSet과 단조 시간축에 들어가 저장됨",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 4000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-1", "lower": 2000, "upper": 4000}}}, "expect": {"audio": 1}},
+        {"at": 4100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 4200, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-a", "lower": 4150, "upper": 4150}}}},
+        {"at": 4300, "event": {"type": "request_frame", "targetId": "window-b"}},
+        {"at": 4400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-b", "lower": 4350, "upper": 4350}}}, "expect": {"images": 2}},
+        {"at": 4500, "event": {"type": "input_observed", "input": {"$input": {"id": "click-down", "gesture": "c1", "action": "down", "routing": "pass_through", "target": "window-b", "x": 10, "y": 10, "space": "window-b-px", "lower": 4450, "upper": 4450}}}},
+        {"at": 4510, "event": {"type": "input_observed", "input": {"$input": {"id": "click-up", "gesture": "c1", "action": "up", "routing": "pass_through", "target": "window-b", "x": 10, "y": 10, "space": "window-b-px", "lower": 4505, "upper": 4505}}}, "expect": {"events": 2}},
+        {"at": 5000, "event": {"type": "release"}},
+        {"at": 5001, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"contextId": "capture-case", "permissionEpoch": 1, "endReason": "released", "images": 2, "audio": 1, "events": 2}}},
+        {"at": 5100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-one"}, "expect": {"phase": "saved", "outcome": "saved", "partial": false}}
+      ]
+    },
+    {
+      "id": "cap05-unknown-time-is-omitted-and-partial",
+      "denominator": ["CAP-05"],
+      "requirements": ["CP10", "CP11", "CP16"],
+      "checks": "검증되지 않은 시각의 frame은 추정 연결하지 않고 누락, 세트는 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-1", "lower": 2000, "upper": 3000}}}},
+        {"at": 3100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3200, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "unverified", "lower": 3150, "upper": 3150, "verified": false}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"], "partial": true}},
+        {"at": 3300, "event": {"type": "release"}},
+        {"at": 3301, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "receipt"}},
+        {"at": 3400, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-p"}, "expect": {"outcome": "partial"}}
+      ]
+    },
+    {
+      "id": "set01-foreign-run-members-rejected",
+      "denominator": ["SET-01"],
+      "requirements": ["CP14", "CP18"],
+      "checks": "다른 세트의 effect ID로 온 frame·음성은 이 세트에 합치지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "frame_received", "effectId": "other-run:3", "asset": {"$image": {"id": "foreign", "lower": 2100, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_state"}},
+        {"at": 2200, "event": {"type": "audio_received", "startEffectId": "other-run:2", "asset": {"$audio": {"id": "foreign-a", "lower": 2000, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap06-locked-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "locked 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "locked", "observedAtMs": 2400}, "expect": {"reason": "locked", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-sleep-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "sleep 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 2400}, "expect": {"reason": "sleep", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-device-disconnected-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP10"],
+      "checks": "device_disconnected 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "device_disconnected", "observedAtMs": 2400}, "expect": {"reason": "device_disconnected", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-device-error-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP10"],
+      "checks": "device_error 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "device_error", "observedAtMs": 2400}, "expect": {"reason": "device_error", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-image-count-cap-closes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP17"],
+      "checks": "20번째 이미지에서 수집을 닫고 자동 reset 없이 stop만 발행",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2110, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-00", "lower": 2105, "upper": 2105}}}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2210, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-01", "lower": 2205, "upper": 2205}}}},
+        {"at": 2300, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2310, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-02", "lower": 2305, "upper": 2305}}}},
+        {"at": 2400, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2410, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-03", "lower": 2405, "upper": 2405}}}},
+        {"at": 2500, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2510, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-04", "lower": 2505, "upper": 2505}}}},
+        {"at": 2600, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-05", "lower": 2605, "upper": 2605}}}},
+        {"at": 2700, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2710, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-06", "lower": 2705, "upper": 2705}}}},
+        {"at": 2800, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2810, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-07", "lower": 2805, "upper": 2805}}}},
+        {"at": 2900, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2910, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-08", "lower": 2905, "upper": 2905}}}},
+        {"at": 3000, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3010, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-09", "lower": 3005, "upper": 3005}}}},
+        {"at": 3100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3110, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-10", "lower": 3105, "upper": 3105}}}},
+        {"at": 3200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3210, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-11", "lower": 3205, "upper": 3205}}}},
+        {"at": 3300, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3310, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-12", "lower": 3305, "upper": 3305}}}},
+        {"at": 3400, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3410, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-13", "lower": 3405, "upper": 3405}}}},
+        {"at": 3500, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3510, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-14", "lower": 3505, "upper": 3505}}}},
+        {"at": 3600, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-15", "lower": 3605, "upper": 3605}}}},
+        {"at": 3700, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3710, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-16", "lower": 3705, "upper": 3705}}}},
+        {"at": 3800, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3810, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-17", "lower": 3805, "upper": 3805}}}},
+        {"at": 3900, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3910, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-18", "lower": 3905, "upper": 3905}}}},
+        {"at": 4000, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 4010, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-19", "lower": 4005, "upper": 4005}}}, "expect": {"images": 20, "reason": "image_count_cap", "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap06-store-failure-keeps-originals-for-explicit-retry",
+      "denominator": ["CAP-06", "CAP-07"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "Store 실패는 save_failed로 원본을 유지하고 명시 retry_save만 같은 intent를 다시 냄",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2600, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing"}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": false, "receiptId": ""}, "expect": {"phase": "save_failed", "outcome": "save_failed", "images": 1, "effects": []}},
+        {"at": 2800, "event": {"type": "retry_save"}, "expect": {"effects": ["store_context"]}},
+        {"at": 2900, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-retry"}, "expect": {"outcome": "partial", "phase": "saved"}}
+      ]
+    },
+    {
+      "id": "cap06-crash-restore-never-resumes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP19", "DC23"],
+      "checks": "충돌 복원은 수집을 재개하지 않고 마지막 보존 시각에 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2300, "upper": 2300}}}},
+        {"op": "restore", "at": 5000, "expect": {"collecting": false, "reason": "crash_recovery", "endedAtMs": 2400, "images": 1, "effects": ["stop_acquisition"]}},
+        {"at": 6000, "event": {"type": "tick"}, "expect": {"collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap06-start-failure-closes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "OS 시작 실패는 start_failed와 host 오류 누락으로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}},
+        {"at": 2001, "event": {"type": "effect_failed", "effectId": "$start", "error": "unavailable"}, "expect": {"reason": "start_failed", "collecting": false, "omissions": ["host_unavailable"]}}
+      ]
+    },
+    {
+      "id": "cap08-view-exposes-recording-state",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21", "Q09"],
+      "checks": "공통 view가 녹음 중·경과 시간·상한 근접을 제공(표시 UI 자체는 host 소유)",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 12000, "event": {"type": "tick"}, "expect": {"collecting": true, "elapsedMs": 10000, "nearLimit": false}},
+        {"at": 112000, "event": {"type": "tick"}, "expect": {"collecting": true, "elapsedMs": 110000, "nearLimit": true}}
+      ]
+    },
+    {
+      "id": "cap01-raw-key-log-is-not-representable",
+      "denominator": ["CAP-01", "CAP-03"],
+      "requirements": ["CP14", "CP18"],
+      "checks": "키 코드·문자 필드나 key 동작은 입력 schema에 없어 거부되고 pointer move는 저장하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "k1", "gesture": "k1", "action": "down", "lower": 2100, "upper": 2100, "extra": {"keyCode": 65, "characters": "a"}}}}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "k2", "gesture": "k2", "action": "key_down", "lower": 2100, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2100, "event": {"type": "abort", "reason": "keyboard_idle"}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "p-down", "gesture": "p1", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2210, "event": {"type": "input_observed", "input": {"$input": {"id": "p-move-1", "gesture": "p1", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2210, "upper": 2210}}}},
+        {"at": 2220, "event": {"type": "input_observed", "input": {"$input": {"id": "p-move-2", "gesture": "p1", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2220, "upper": 2220}}}},
+        {"at": 2230, "event": {"type": "input_observed", "input": {"$input": {"id": "p-up", "gesture": "p1", "action": "up", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2230, "upper": 2230}}}, "expect": {"events": 2}}
+      ]
+    },
+    {
+      "id": "voice01-ten-second-chunk-boundary",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP16"],
+      "checks": "10초 chunk는 수용, 10.001초 chunk는 거부",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 12000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "ten", "lower": 2000, "upper": 12000}}}, "expect": {"audio": 1}},
+        {"at": 22001, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "over", "lower": 12000, "upper": 22001}}}, "expect": {"ok": false, "error": "invalid_field"}}
+      ]
+    },
+    {
+      "id": "voice01-silence-is-marked-partial",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP10"],
+      "checks": "음성 허용인데 sample이 없으면 audio_without_samples로 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 9900, "event": {"type": "release"}},
+        {"at": 9901, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "receipt"}, "expect": {"omissions": ["audio_without_samples"], "partial": true}}
+      ]
+    },
+    {
+      "id": "voice01-cancel-keeps-collected-chunk",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP13"],
+      "checks": "활성 중 취소는 새 수집만 끊고 이미 받은 chunk는 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 9900, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "before-cancel", "lower": 2000, "upper": 9900}}}},
+        {"at": 10100, "event": {"type": "cancel"}, "expect": {"reason": "cancelled", "audio": 1, "collecting": false}}
+      ]
+    },
+    {
+      "id": "voice02-twelve-chunks-close-without-reset",
+      "denominator": ["VOICE-02"],
+      "requirements": ["CP17"],
+      "checks": "12번째 chunk에서 수집을 닫고 13번째는 late 누락, AI 시도·재시작 명령 없음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 11000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-00", "lower": 2000, "upper": 11000}}}},
+        {"at": 20000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-01", "lower": 11000, "upper": 20000}}}},
+        {"at": 29000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-02", "lower": 20000, "upper": 29000}}}},
+        {"at": 38000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-03", "lower": 29000, "upper": 38000}}}},
+        {"at": 47000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-04", "lower": 38000, "upper": 47000}}}},
+        {"at": 56000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-05", "lower": 47000, "upper": 56000}}}},
+        {"at": 65000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-06", "lower": 56000, "upper": 65000}}}},
+        {"at": 74000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-07", "lower": 65000, "upper": 74000}}}},
+        {"at": 83000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-08", "lower": 74000, "upper": 83000}}}},
+        {"at": 92000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-09", "lower": 83000, "upper": 92000}}}},
+        {"at": 101000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-10", "lower": 92000, "upper": 101000}}}},
+        {"at": 110000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-11", "lower": 101000, "upper": 110000}}}, "expect": {"audio": 12, "reason": "audio_chunk_cap", "collecting": false}},
+        {"at": 119000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-13", "lower": 110000, "upper": 119000}}}, "expect": {"audio": 12, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "voice02-stream-error-keeps-received-chunks",
+      "denominator": ["VOICE-02", "CAP-06"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "녹음 스트림 오류는 device_error로 닫고 받은 chunk를 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 11000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-0", "lower": 2000, "upper": 11000}}}},
+        {"at": 20000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-1", "lower": 11000, "upper": 20000}}}},
+        {"at": 20500, "event": {"type": "abort", "reason": "device_error"}, "expect": {"reason": "device_error", "audio": 2}}
+      ]
+    },
+    {
+      "id": "cap01-real-hold-release-trace",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP15", "Q09"],
+      "checks": "실제 hold 버튼·대체 입력의 down/up·오인식·누름 유실 trace",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_os_input",
+      "reason": "실제 기기에서 사람이 누르는 hold가 필요하다. 주입 이벤트는 실제 입력으로 세지 않는다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 데스크톱 Fn/대체키 trace가 여기에 속한다."}
+    },
+    {
+      "id": "cap01-desktop-unsupported-key-fallback",
+      "denominator": ["CAP-01"],
+      "requirements": ["Q09"],
+      "checks": "Fn을 전달하지 않는 데스크톱 장치의 단축키·시작/정지 버튼 대체 경로",
+      "execution": "GTM_DEFERRED",
+      "requires": "host_ui",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. Fn·단축키 대체는 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "cap02-os-permission-prompt-order",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP11", "PR07"],
+      "checks": "권한 없음/거부/재허용·picker 취소의 실제 OS prompt 순서와 숨은 녹음 0",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_os_permission",
+      "reason": "OS 런타임 권한 prompt와 권한 변경은 실제 기기에서만 관측된다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "cap03-desktop-gesture-routing",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP04", "CP05", "CP06"],
+      "checks": "데스크톱 overlay의 gesture routing·재전송 0·focus 복귀",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_os_input",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 영역 선택 overlay와 전역 입력 tap은 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "cap04-desktop-screen-transform",
+      "denominator": ["CAP-04"],
+      "requirements": ["CP04", "CP09"],
+      "checks": "Retina/혼합 DPI·회전·모니터 분리의 실제 screen transform 검산",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_device",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 다중 모니터·배율은 데스크톱 캡처 조건이다."}
+    },
+    {
+      "id": "cap05-desktop-multi-window-hold",
+      "denominator": ["CAP-05"],
+      "requirements": ["CP20", "CP30", "PR07"],
+      "checks": "한 hold 안의 음성·여러 창·클릭 실제 수집",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_os_input",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 여러 창 캡처는 데스크톱 앱의 범위다."}
+    },
+    {
+      "id": "cap06-real-lock-mic-interruption",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "실제 화면 잠금·백그라운드 전환·마이크 중단·원본 일부 저장 실패에서 녹음 정지와 부분 보존",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_device",
+      "reason": "OS 잠금·오디오 세션 중단은 실제 기기에서만 발생한다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 데스크톱 sleep·마이크 제거가 여기에 속한다."}
+    },
+    {
+      "id": "cap07-capture-ai-stages-and-user-edit",
+      "denominator": ["CAP-07"],
+      "requirements": ["CP16"],
+      "checks": "전사·메모 진행/실패, memo-draft 인용 검사, 사용자 편집 중 늦은 AI 도착",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "AI 단계는 수집 Core가 아닌 Capture runtime workflow 소관이며 실제 앱 연결이 필요하다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "cap08-mobile-recording-indicator-accessibility",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21", "Q09"],
+      "checks": "모바일 녹음 표시·경과 시간·중지 접근의 화면읽기·고대비 조작",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "host_ui",
+      "reason": "표시 UI는 각 앱 소유이며 이 PR은 공통 view 상태만 제공한다."
+    },
+    {
+      "id": "cap08-desktop-tray-pin",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21"],
+      "checks": "tray/pin·접기·다시 열기·키보드만 조작",
+      "execution": "GTM_DEFERRED",
+      "requires": "host_ui",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. tray와 pin은 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "set01-search-and-multi-set-view",
+      "denominator": ["SET-01"],
+      "requirements": ["CP22"],
+      "checks": "한 hold 자료의 검색·여러 세트 모아보기에서 원본 구간 반환과 AI 예산 추가 0",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "search_index",
+      "reason": "검색·모아보기는 색인과 앱 화면 연결이 필요하다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "voice01-real-ptt-recording",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP16"],
+      "checks": "9.9·10·10.1·11·30·30초 초과 실제 녹음과 PTT 단일 ASR·전체 AI 3회",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "실제 녹음 bytes와 ASR 시도 수는 runtime과 실제 마이크로 검증한다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "voice02-real-120s-memo-attempts",
+      "denominator": ["VOICE-02"],
+      "requirements": ["CP16", "CP17"],
+      "checks": "120초 메모 12 chunk·부분 실패·OCR 0/1·최종 정리 0/1의 실제 시도 14회 상한",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "CaptureJob의 실제 모델 시도와 chunk 단위 실패는 runtime·실제 기기 경로다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "chrome-capture-scope",
+      "denominator": ["CAP-01", "CAP-02"],
+      "requirements": ["PR07"],
+      "checks": "Chrome 브라우저 표면과 Chrome 확장의 자동 기억 범위",
+      "execution": "NOT_RUN",
+      "hosts": ["chrome", "chrome_extension"],
+      "requires": "host_ui",
+      "reason": "현재 확장 manifest 권한은 activeTab·contextMenus·scripting·storage·sidePanel이고 미디어·탭 캡처 권한이 없다. 읽은 페이지·선택 문장 명시 저장이 역할이며 hold ContextSet 비대상 여부는 각 Acceptance에서 확정한다."
+    }
+  ]
+}

@@ -1188,3 +1188,558 @@ fn a_member_byte_limit_above_the_revision_bound_is_rejected_and_warns_at_ninety_
     }
     assert_eq!(request_frame(&active(), 2200)["view"]["nearLimit"], false);
 }
+
+// M3-01 capture contract: packages/capture/tests/cutoff-cases.json drives the
+// Core, and every observed result is bound to packages/capture/contract.schema.json.
+const CUTOFF_CASES: &str = include_str!("../../../packages/capture/tests/cutoff-cases.json");
+const CAPTURE_SCHEMA: &str = include_str!("../../../packages/capture/contract.schema.json");
+const REQUIREMENTS: &str = include_str!("../../../docs/execution/v5.5/requirements-map.json");
+
+fn schema_enum(schema: &Value, def: &str) -> Vec<String> {
+    schema["$defs"][def]["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("schema enum {def}"))
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+fn schema_keys(schema: &Value, def: &str, field: &str) -> Vec<String> {
+    let mut keys: Vec<String> = match &schema["$defs"][def][field] {
+        Value::Object(m) => m.keys().cloned().collect(),
+        Value::Array(a) => a.iter().map(|v| v.as_str().unwrap().to_owned()).collect(),
+        other => panic!("schema {def}.{field}: {other}"),
+    };
+    keys.sort();
+    keys
+}
+/// The object carries exactly the schema's properties, all of them required.
+fn assert_shape(schema: &Value, def: &str, value: &Value, context: &str) {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: {def} is not an object"))
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        schema_keys(schema, def, "required"),
+        "{context}: {def}"
+    );
+    assert_eq!(
+        keys,
+        schema_keys(schema, def, "properties"),
+        "{context}: {def}"
+    );
+}
+fn case_timing(file: &Value, v: &Value) -> Value {
+    let mut t = file["baseTiming"].clone();
+    t["lowerMs"] = v["lower"].clone();
+    t["upperMs"] = v["upper"].clone();
+    if let Some(verified) = v.get("verified") {
+        t["verified"] = verified.clone();
+    }
+    t
+}
+fn outbox_id(state: &Value, kind: &str) -> Value {
+    state["state"]["outbox"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|c| c["effect"]["kind"] == kind)
+        .map(|c| c["effect"]["id"].clone())
+        .unwrap_or(Value::Null)
+}
+/// Expands `$start`/`$effect`/`$frame` ids and `$image`/`$audio`/`$input` members.
+fn expand_case_value(file: &Value, current: &Value, v: &Value) -> Value {
+    match v {
+        Value::String(s) if s == "$start" => outbox_id(current, "start_acquisition"),
+        Value::String(s) if s == "$frame" => outbox_id(current, "capture_frame"),
+        Value::String(s) if s == "$effect" => current["effect"]["id"].clone(),
+        Value::Object(m) if m.contains_key("$image") || m.contains_key("$audio") => {
+            let (a, mime) = m
+                .get("$image")
+                .map(|a| (a, "image/png"))
+                .unwrap_or_else(|| (&m["$audio"], "audio/wav"));
+            let id = a["id"].as_str().unwrap();
+            json!({"assetId":id,"handle":format!("protected-{id}"),"sha256":"a".repeat(64),
+                "bytes":a.get("bytes").cloned().unwrap_or(json!(1024)),"mimeType":mime,
+                "timing":case_timing(file, a)})
+        }
+        Value::Object(m) if m.contains_key("$input") => {
+            let i = &m["$input"];
+            let or = |k: &str, d: Value| i.get(k).cloned().unwrap_or(d);
+            let mut input = json!({"eventId":i["id"],"gestureId":i["gesture"],"action":i["action"],
+                "routing":or("routing", json!("pass_through")),"targetId":or("target", json!("window-a")),
+                "x":or("x", json!(10)),"y":or("y", json!(10)),
+                "coordinateSpace":or("space", json!("window-a-px")),"timing":case_timing(file, i)});
+            if let Some(Value::Object(extra)) = i.get("extra") {
+                for (k, x) in extra {
+                    input[k] = x.clone();
+                }
+            }
+            input
+        }
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), expand_case_value(file, current, x)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|x| expand_case_value(file, current, x))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+fn case_outcome(result: &Value) -> &'static str {
+    match result["view"]["phase"].as_str().unwrap() {
+        "saved" if result["view"]["partial"] == true => "partial",
+        "saved" => "saved",
+        "dismissed" => "dismissed",
+        "save_failed" => "save_failed",
+        "cleanup_failed" => "cleanup_failed",
+        _ => "in_progress",
+    }
+}
+/// Every value the Core produced must be representable by the contract schema.
+fn bind_result_to_schema(schema: &Value, result: &Value, context: &str) {
+    assert!(
+        schema_enum(schema, "phase").contains(&result["view"]["phase"].as_str().unwrap().into()),
+        "{context}: phase {}",
+        result["view"]["phase"]
+    );
+    if let Some(reason) = result["state"]["reason"].as_str() {
+        assert!(
+            schema_enum(schema, "endReason").contains(&reason.into()),
+            "{context}: end reason {reason}"
+        );
+    }
+    let omission_reasons = schema_enum(schema, "omissionReason");
+    for o in result["view"]["omissions"].as_array().unwrap() {
+        assert_shape(schema, "omission", o, context);
+        assert!(
+            omission_reasons.contains(&o["reason"].as_str().unwrap().into()),
+            "{context}: omission {o}"
+        );
+    }
+    let kinds = schema["$defs"]["caseExpect"]["properties"]["effects"]["items"]["enum"].clone();
+    for effect in result["effects"].as_array().unwrap() {
+        assert!(
+            kinds.as_array().unwrap().contains(&effect["kind"]),
+            "{context}: effect {}",
+            effect["kind"]
+        );
+        if effect["kind"] != "store_context" {
+            continue;
+        }
+        let m = &effect["manifest"];
+        assert_shape(schema, "contextManifest", m, context);
+        assert!(
+            schema_enum(schema, "endReason").contains(&m["endReason"].as_str().unwrap().into()),
+            "{context}: manifest end reason"
+        );
+        for image in m["images"].as_array().unwrap() {
+            assert_shape(schema, "capturedImage", image, context);
+            assert_shape(schema, "asset", &image["asset"], context);
+            assert_shape(schema, "timing", &image["asset"]["timing"], context);
+        }
+        for a in m["audio"].as_array().unwrap() {
+            assert_shape(schema, "asset", a, context);
+        }
+        for e in m["events"].as_array().unwrap() {
+            assert_shape(schema, "observedInput", e, context);
+            assert!(
+                e["action"] == "down" || e["action"] == "up",
+                "{context}: a pointer move was stored"
+            );
+        }
+    }
+}
+fn check_case_expect(expect: &Value, response: &Value, context: &str) {
+    if expect["ok"] == false {
+        assert_eq!(response["ok"], false, "{context}: {response}");
+        assert_eq!(response["error"]["code"], expect["error"], "{context}");
+        return;
+    }
+    assert_eq!(response["ok"], true, "{context}: {response}");
+    let r = &response["result"];
+    let reasons: Vec<Value> = r["view"]["omissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["reason"].clone())
+        .collect();
+    for (key, want) in expect.as_object().unwrap() {
+        let got = match key.as_str() {
+            "phase" | "collecting" | "partial" | "nearLimit" | "elapsedMs" | "holdRemainingMs"
+            | "missingInputs" => r["view"][key].clone(),
+            "outcome" => json!(case_outcome(r)),
+            "reason" | "activeAtMs" | "endedAtMs" => r["state"][key].clone(),
+            "effects" => json!(
+                r["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["kind"].clone())
+                    .collect::<Vec<_>>()
+            ),
+            "images" | "audio" | "events" => json!(r["state"][key].as_array().unwrap().len()),
+            "regions" => json!(
+                r["state"]["images"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["selection"].clone())
+                    .collect::<Vec<_>>()
+            ),
+            "omissions" => {
+                for reason in want.as_array().unwrap() {
+                    assert!(
+                        reasons.contains(reason),
+                        "{context}: missing {reason} in {reasons:?}"
+                    );
+                }
+                continue;
+            }
+            "omissionCount" => {
+                assert_eq!(&json!(reasons.len()), want, "{context}: omission count");
+                assert!(reasons.len() <= 128, "{context}: ledger above 128");
+                continue;
+            }
+            "noOmissions" => {
+                for reason in want.as_array().unwrap() {
+                    assert!(!reasons.contains(reason), "{context}: unexpected {reason}");
+                }
+                continue;
+            }
+            "manifest" => {
+                let store = r["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["kind"] == "store_context")
+                    .unwrap_or_else(|| panic!("{context}: no store_context"));
+                let m = &store["manifest"];
+                for (field, value) in want.as_object().unwrap() {
+                    let actual = match field.as_str() {
+                        "images" | "audio" | "events" => json!(m[field].as_array().unwrap().len()),
+                        _ => m[field].clone(),
+                    };
+                    assert_eq!(&actual, value, "{context}: manifest.{field}");
+                }
+                continue;
+            }
+            other => panic!("{context}: unknown expectation {other}"),
+        };
+        assert_eq!(&got, want, "{context}: {key}");
+    }
+}
+fn run_cutoff_case(file: &Value, schema: &Value, case: &Value) {
+    let id = case["id"].as_str().unwrap();
+    let mut spec = file["baseSpec"].clone();
+    if let Some(Value::Object(overrides)) = case.get("spec") {
+        for (k, v) in overrides {
+            spec[k] = v.clone();
+        }
+    }
+    let begun = call(
+        json!({"schemaVersion":1,"operation":"collection_begin","clockDomain":spec["clockDomain"],"spec":spec}),
+    );
+    assert_eq!(begun["ok"], true, "{id}: {begun}");
+    let mut current = begun["result"].clone();
+    bind_result_to_schema(schema, &current, id);
+    for (n, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+        let context = format!("{id} step {n}");
+        let at = step["at"].as_u64().unwrap();
+        let mut authority = json!({"ownerId":spec["ownerId"],"scopeDigest":spec["scopeDigest"],
+            "permissionEpoch":spec["permissionEpoch"],"targets":spec["targets"],
+            "audioAllowed":spec["audioAllowed"],"imagesAllowed":spec["imagesAllowed"],
+            "eventsAllowed":spec["eventsAllowed"],"observedAtMs":at,"revoked":false});
+        if let Some(Value::Object(overrides)) = step.get("authority") {
+            for (k, v) in overrides {
+                authority[k] = v.clone();
+            }
+        }
+        let operation = match step["op"].as_str().unwrap_or("advance") {
+            "advance" => "collection_advance",
+            "restore" => "collection_restore",
+            "prepare" => "collection_prepare_effect",
+            other => panic!("{context}: op {other}"),
+        };
+        let mut request = json!({"schemaVersion":1,"operation":operation,"state":current["state"],
+            "expectedRevision":current["state"]["revision"],"nowMs":at,
+            "clockDomain":current["state"]["clockDomain"],"authority":authority});
+        if operation == "collection_advance" {
+            request["event"] = expand_case_value(file, &current, &step["event"]);
+        }
+        let response = call(request);
+        if let Some(expect) = step.get("expect") {
+            check_case_expect(expect, &response, &context);
+        } else {
+            assert_eq!(response["ok"], true, "{context}: {response}");
+        }
+        if response["ok"] == true {
+            current = response["result"].clone();
+            bind_result_to_schema(schema, &current, &context);
+        }
+    }
+}
+fn cutoff_contract() -> (Value, Value) {
+    (
+        serde_json::from_str(CUTOFF_CASES).unwrap(),
+        serde_json::from_str(CAPTURE_SCHEMA).unwrap(),
+    )
+}
+#[test]
+fn capture_contract_cutoff_cases_run_against_the_core() {
+    let (file, schema) = cutoff_contract();
+    let synthetic: Vec<&Value> = file["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["execution"] == "core_synthetic")
+        .collect();
+    assert!(!synthetic.is_empty());
+    // Every case runs; the failure lists each case that did not hold.
+    let failed: Vec<String> = synthetic
+        .iter()
+        .filter_map(|case| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_cutoff_case(&file, &schema, case)
+            }))
+            .err()
+            .map(|e| {
+                let message = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                format!("{}: {}", case["id"], message.lines().next().unwrap_or(""))
+            })
+        })
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} of {} synthetic cases failed:\n{}",
+        failed.len(),
+        synthetic.len(),
+        failed.join("\n")
+    );
+}
+#[test]
+fn capture_contract_denominator_and_owned_requirements_are_fully_mapped() {
+    let (file, _) = cutoff_contract();
+    let cases = file["cases"].as_array().unwrap();
+    let mut ids: Vec<&str> = cases.iter().map(|c| c["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cases.len(), "duplicate case id");
+    for denominator in file["denominator"].as_array().unwrap() {
+        assert!(
+            cases.iter().any(|c| c["execution"] == "core_synthetic"
+                && c["denominator"].as_array().unwrap().contains(denominator)),
+            "{denominator} has no synthetic Core case"
+        );
+        // Real OS input is either NOT_RUN on a hackathon host or moved to GTM.
+        assert!(
+            cases.iter().any(|c| c["execution"] != "core_synthetic"
+                && c["denominator"].as_array().unwrap().contains(denominator)),
+            "{denominator} has no real-input disposition"
+        );
+    }
+    let hosts = file["hosts"].as_array().unwrap();
+    let deferred_hosts = file["gtmDeferredHosts"].as_array().unwrap();
+    assert_eq!(
+        hosts,
+        &vec![
+            json!("ios"),
+            json!("android"),
+            json!("chrome"),
+            json!("chrome_extension")
+        ]
+    );
+    assert_eq!(deferred_hosts, &vec![json!("macos"), json!("windows")]);
+    for case in cases {
+        let id = &case["id"];
+        let execution = case["execution"].as_str().unwrap();
+        let not_run = execution == "NOT_RUN";
+        let deferred = execution == "GTM_DEFERRED";
+        assert!(
+            not_run || deferred || execution == "core_synthetic",
+            "{id}: {execution}"
+        );
+        for key in ["hosts", "reason"] {
+            assert_eq!(case.get(key).is_some(), not_run, "{id}: {key}");
+        }
+        assert_eq!(case.get("requires").is_some(), not_run || deferred, "{id}");
+        assert_eq!(case.get("steps").is_none(), not_run || deferred, "{id}");
+        if deferred {
+            assert!(case.get("gtmDeferred").is_some(), "{id}: GTM reason");
+        }
+        if let Some(h) = case.get("hosts") {
+            assert!(
+                h.as_array().unwrap().iter().all(|x| hosts.contains(x)),
+                "{id}: NOT_RUN only on hackathon hosts"
+            );
+        }
+        if let Some(g) = case.get("gtmDeferred") {
+            assert!(
+                g["hosts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|x| deferred_hosts.contains(x))
+                    && !g["reason"].as_str().unwrap().is_empty(),
+                "{id}: GTM rows name only deferred hosts with a reason"
+            );
+        }
+    }
+    let map: Value = serde_json::from_str(REQUIREMENTS).unwrap();
+    let mut owned: Vec<String> = map["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ownerTask"] == "M3-01")
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    owned.sort();
+    let mut referenced: Vec<String> = cases
+        .iter()
+        .flat_map(|c| c["requirements"].as_array().unwrap())
+        .map(|r| r.as_str().unwrap().to_owned())
+        .collect();
+    referenced.sort();
+    referenced.dedup();
+    assert!(!owned.is_empty(), "requirements map assigns rows to M3-01");
+    assert_eq!(referenced, owned, "cases must cover exactly the M3-01 rows");
+}
+#[test]
+fn capture_schema_stop_reasons_are_the_core_abort_reasons() {
+    let (_, schema) = cutoff_contract();
+    let a = request_frame(&active(), 2200);
+    for reason in schema_enum(&schema, "stopReason") {
+        let closed = send(
+            &a,
+            2400,
+            json!({"type":"abort","reason":reason,"observedAtMs":2300}),
+        );
+        assert_eq!(closed["view"]["collecting"], false, "{reason}");
+        assert_eq!(closed["state"]["reason"], reason.as_str());
+        assert_eq!(closed["state"]["endedAtMs"], 2300, "{reason}");
+        assert!(schema_enum(&schema, "endReason").contains(&reason));
+    }
+    let unknown = call(
+        json!({"schemaVersion":1,"operation":"collection_advance","state":a["state"],"expectedRevision":a["state"]["revision"],"nowMs":2400,"clockDomain":"host-monotonic","authority":authority(2400),"event":{"type":"abort","reason":"paused_forever"}}),
+    );
+    assert_eq!(unknown["error"]["code"], "invalid_json");
+    // The other direction: a Core reason missing from the schema fails here.
+    let core = serde_variants::<memoed_core::collection::AcquisitionStop>();
+    let mut documented = schema_enum(&schema, "stopReason");
+    documented.sort();
+    assert_eq!(
+        core, documented,
+        "schema stopReason must equal the Core variants"
+    );
+}
+/// serde names every variant of a unit enum when it rejects an unknown one.
+fn serde_variants<T: serde::de::DeserializeOwned>() -> Vec<String> {
+    let error = serde_json::from_value::<T>(json!("not-a-variant"))
+        .err()
+        .expect("unknown variant must fail")
+        .to_string();
+    let expected = error
+        .split_once("expected one of ")
+        .unwrap_or_else(|| panic!("{error}"))
+        .1;
+    let mut variants: Vec<String> = expected
+        .split(", ")
+        .map(|v| {
+            v.split(" at line")
+                .next()
+                .unwrap()
+                .trim_matches('`')
+                .to_owned()
+        })
+        .collect();
+    variants.sort();
+    variants
+}
+#[test]
+fn capture_schema_reason_and_phase_enums_equal_the_core_catalogues() {
+    let (_, schema) = cutoff_contract();
+    let sorted = |v: &[&str]| {
+        let mut v: Vec<String> = v.iter().map(|s| (*s).to_owned()).collect();
+        v.sort();
+        v
+    };
+    let mut end = schema_enum(&schema, "endReason");
+    end.sort();
+    assert_eq!(
+        end,
+        sorted(&memoed_core::collection::COLLECTION_END_REASONS)
+    );
+    let mut omission = schema_enum(&schema, "omissionReason");
+    omission.sort();
+    assert_eq!(
+        omission,
+        sorted(&memoed_core::collection::COLLECTION_OMISSION_REASONS)
+    );
+    let mut phase = schema_enum(&schema, "phase");
+    phase.sort();
+    assert_eq!(
+        phase,
+        serde_variants::<memoed_core::collection::CollectionPhase>()
+    );
+}
+
+#[test]
+fn an_observed_time_beyond_the_f64_range_is_invalid_json_and_the_stop_must_be_resent_without_it() {
+    let a = active();
+    let prefix = format!(
+        r#"{{"schemaVersion":1,"operation":"collection_advance","state":{},"expectedRevision":{},"nowMs":2500,"clockDomain":"host-monotonic","authority":{},"event":"#,
+        a["state"],
+        a["state"]["revision"],
+        authority(2500)
+    );
+    let raw = format!(r#"{prefix}{{"type":"release","observedAtMs":1e999}}}}"#);
+    let refused: Value = serde_json::from_slice(&process_json(raw.as_bytes())).unwrap();
+    assert_eq!(refused["error"]["code"], "invalid_json", "{refused}");
+    // The documented host recovery: resend the same stop without the field.
+    let resent = format!(r#"{prefix}{{"type":"release"}}}}"#);
+    let closed: Value = serde_json::from_slice(&process_json(resent.as_bytes())).unwrap();
+    assert_eq!(closed["result"]["state"]["reason"], "released", "{closed}");
+    assert_eq!(closed["result"]["state"]["endedAtMs"], 2500);
+    // The largest finite f64 is still a number: discarded, and the stop applies.
+    let finite = format!(r#"{prefix}{{"type":"release","observedAtMs":1.7976931348623157e308}}}}"#);
+    let discarded: Value = serde_json::from_slice(&process_json(finite.as_bytes())).unwrap();
+    assert_eq!(
+        discarded["result"]["state"]["endedAtMs"], 2500,
+        "{discarded}"
+    );
+}
+#[test]
+fn a_restored_state_with_a_forged_or_missing_end_reason_fails_closed() {
+    let restore = |state: &Value| {
+        call(
+            json!({"schemaVersion":1,"operation":"collection_restore","state":state,"expectedRevision":state["revision"],"nowMs":5000,"clockDomain":"host-monotonic","authority":authority(5000)}),
+        )
+    };
+    let closed = send(&active(), 2500, json!({"type":"release"}));
+    assert_eq!(restore(&closed["state"])["ok"], true);
+    let mut forged = closed["state"].clone();
+    forged["reason"] = json!("totally_made_up");
+    assert_eq!(restore(&forged)["error"]["code"], "invalid_state");
+    let mut missing = closed["state"].clone();
+    missing["reason"] = Value::Null;
+    assert_eq!(restore(&missing)["error"]["code"], "invalid_state");
+    let mut open = active()["state"].clone();
+    open["reason"] = json!("released");
+    assert_eq!(restore(&open)["error"]["code"], "invalid_state");
+    let mut dismissed = send(&begin(), 1500, json!({"type":"release"}))["state"].clone();
+    assert_eq!(restore(&dismissed)["ok"], true);
+    dismissed["reason"] = Value::Null;
+    assert_eq!(restore(&dismissed)["error"]["code"], "invalid_state");
+}

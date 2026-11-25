@@ -25,10 +25,63 @@ const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MANIFEST_HEADER_BYTES: usize = 1024;
 /// One omission: ids ≤128/≤149 bytes, reason ≤64 bytes, a u64 and JSON keys.
 const OMISSION_BYTES: usize = 448;
-const MANDATORY_OMISSIONS: [&str; 3] = [
+const MANDATORY_OMISSIONS: [&str; 5] = [
     "frame_outcome_unknown",
     "audio_without_samples",
     "gesture_interrupted",
+    "after_observed_cutoff_overflow",
+    "observed_cutoff_out_of_range",
+];
+/// Every gate end reason the Core records (`state.reason`, manifest
+/// `endReason`). The capture contract schema must list exactly these.
+pub const COLLECTION_END_REASONS: [&str; 22] = [
+    "released",
+    "cancelled",
+    "locked",
+    "sleep",
+    "input_lost",
+    "key_up_lost",
+    "device_disconnected",
+    "device_error",
+    "permission_changed",
+    "inputs_unavailable",
+    "start_failed",
+    "stop_at",
+    "duration_cap",
+    "image_count_cap",
+    "image_bytes_cap",
+    "member_bytes_cap",
+    "audio_chunk_cap",
+    "event_count_cap",
+    "manifest_size_cap",
+    "command_count_cap",
+    "crash_recovery",
+    "stop_failed",
+];
+/// Every omission reason the Core records. The schema must list exactly these.
+pub const COLLECTION_OMISSION_REASONS: [&str; 22] = [
+    "outside_acquisition_interval",
+    "received_after_store_sealed",
+    "input_before_acquisition",
+    "input_after_acquisition",
+    "gesture_outside_acquisition",
+    "gesture_interrupted",
+    "frame_outcome_unknown",
+    "audio_without_samples",
+    "frame_failed",
+    "empty_region_selection",
+    "capture_already_pending",
+    "image_storage_exceeded",
+    "member_storage_exceeded",
+    "audio_chunk_cap",
+    "manifest_size_exceeded",
+    "host_unavailable",
+    "host_permission_denied",
+    "host_conflict",
+    "host_unknown",
+    "after_observed_cutoff",
+    "after_observed_cutoff_overflow",
+    "observed_cutoff_out_of_range",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +222,11 @@ pub struct CollectionState {
     pub input_routing: InputRouting,
     pub gesture: Option<CaptureGesture>,
     pub cleanup_gesture: Option<CaptureGesture>,
+    /// The OS observed the stop before the gate opened (a release or abort
+    /// observed before activation). The OS start is still stopped, but the
+    /// set is a no-collection cancel: it ends `dismissed` without a Store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_collection: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,7 +271,16 @@ pub enum CollectionEvent {
     // Empty struct variants so an internally tagged event without a payload
     // still rejects unknown fields (`{"type":"release","reason":…}`).
     Tick {},
-    Release {},
+    /// `observedAtMs` is the OS time of the key-up in the spec clock domain,
+    /// when the host has it. The gate then closes at that instant instead of
+    /// at the (later) processing time, so samples acquired after the actual
+    /// release are judged late.
+    /// Any JSON number is accepted so that a stop is never refused; a value
+    /// that is not an integer in `[pressedAtMs, nowMs]` is discarded.
+    Release {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_at_ms: Option<serde_json::Number>,
+    },
     Cancel {},
     EffectFailed {
         effect_id: String,
@@ -229,6 +296,9 @@ pub enum CollectionEvent {
     RetryStop {},
     Abort {
         reason: AcquisitionStop,
+        /// OS time of the lock/sleep/loss/error notification, as for release.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_at_ms: Option<serde_json::Number>,
     },
     RequestFrame {
         target_id: String,
@@ -252,9 +322,26 @@ pub enum CollectionEvent {
 pub enum AcquisitionStop {
     Cancelled,
     Locked,
+    /// System sleep, kept distinct from a screen lock (plan G.1).
+    Sleep,
     InputLost,
     KeyUpLost,
     DeviceDisconnected,
+    /// A capture device or stream error that is not a disconnection.
+    DeviceError,
+}
+impl AcquisitionStop {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Locked => "locked",
+            Self::Sleep => "sleep",
+            Self::InputLost => "input_lost",
+            Self::KeyUpLost => "key_up_lost",
+            Self::DeviceDisconnected => "device_disconnected",
+            Self::DeviceError => "device_error",
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -357,6 +444,9 @@ pub struct CaptureRegion {
     pub width: u64,
     pub height: u64,
     pub coordinate_space: String,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 fn id(value: &str) -> bool {
     !value.is_empty()
@@ -478,6 +568,42 @@ impl CollectionState {
         }
         if (self.phase == CollectionPhase::Draining) != self.drain_deadline_ms.is_some()
             || self.drain_deadline_ms.is_some_and(|d| d > MAX_REVISION)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        // An open gate has no end reason; every closed phase has one the Core
+        // can record. A restored state cannot smuggle an arbitrary reason into
+        // the manifest or a re-close.
+        let open = matches!(
+            self.phase,
+            CollectionPhase::Arming | CollectionPhase::Active
+        );
+        if self.reason.is_some() == open
+            || self
+                .reason
+                .as_deref()
+                .is_some_and(|r| !COLLECTION_END_REASONS.contains(&r))
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if self.no_collection
+            && (self.active_at_ms.is_none()
+                || self.ended_at_ms != self.active_at_ms
+                || !self.images.is_empty()
+                || !self.audio.is_empty()
+                || !self.events.is_empty()
+                || matches!(
+                    self.phase,
+                    CollectionPhase::Arming
+                        | CollectionPhase::Active
+                        | CollectionPhase::Finalizing
+                        | CollectionPhase::Saved
+                        | CollectionPhase::SaveFailed
+                )
+                || self
+                    .outbox
+                    .iter()
+                    .any(|c| matches!(c.effect, CollectionEffect::StoreContext { .. })))
         {
             return Err(ErrorCode::InvalidState.into());
         }
@@ -667,6 +793,7 @@ impl CollectionState {
             && self.spec.targets.iter().all(|t| a.targets.contains(t))
     }
     fn close(&mut self, now: u64, reason: &str) {
+        debug_assert!(COLLECTION_END_REASONS.contains(&reason), "{reason}");
         if !matches!(
             self.phase,
             CollectionPhase::Arming | CollectionPhase::Active
@@ -711,6 +838,60 @@ impl CollectionState {
             context_id: self.spec.run_id.clone(),
             start_effect_id: start,
         });
+    }
+    /// Closes the gate at an OS-observed stop time `t` (already checked to lie
+    /// in `[pressedAtMs, now]`). A member admitted before this event whose
+    /// interval ends after `t` was acquired after the actual stop: it is
+    /// removed with an explicit `after_observed_cutoff` omission, so the
+    /// result does not depend on whether it arrived before or after the stop
+    /// event. The cutoff is `max(t, active)`. A stop observed before the
+    /// 1-second threshold is a no-collection cancel: every member is removed
+    /// and the set ends `dismissed` once the OS stop is acknowledged, without a
+    /// Store.
+    fn close_observed(&mut self, t: u64, reason: &str, now: u64) {
+        let Some(active) = self
+            .active_at_ms
+            .filter(|_| self.phase == CollectionPhase::Active)
+        else {
+            self.close(t, reason);
+            return;
+        };
+        let late_assets: Vec<String> = self
+            .images
+            .iter()
+            .map(|i| &i.asset)
+            .chain(self.audio.iter())
+            .filter(|a| a.timing.upper_ms > t)
+            .map(|a| a.asset_id.clone())
+            .collect();
+        let late_events: Vec<(String, String)> = self
+            .events
+            .iter()
+            .filter(|e| e.timing.upper_ms > t)
+            .map(|e| (e.event_id.clone(), e.gesture_id.clone()))
+            .collect();
+        self.images.retain(|i| i.asset.timing.upper_ms <= t);
+        self.audio.retain(|a| a.timing.upper_ms <= t);
+        self.events.retain(|e| e.timing.upper_ms <= t);
+        let mut all_recorded = true;
+        for asset in &late_assets {
+            self.admissions.remove(&format!("asset:{asset}"));
+            all_recorded &= self.omit(asset, "after_observed_cutoff", now);
+        }
+        for (event, gesture) in &late_events {
+            self.admissions.remove(&format!("event:{event}"));
+            all_recorded &= self.omit_once(gesture, "after_observed_cutoff", now);
+        }
+        if !all_recorded {
+            // A full ordinary ledger still keeps one reserved record that
+            // removals happened, so the Store can never look complete.
+            self.omit("observed_cutoff", "after_observed_cutoff_overflow", now);
+        }
+        // Only a stop before the 1-second threshold is a no-collection cancel.
+        // A later stop observed before a delayed activation keeps the empty
+        // interval [active, active] and is stored like any other set.
+        self.no_collection = t < self.spec.pressed_at_ms + 1000;
+        self.close(t.max(active), reason);
     }
     fn frame_requests(&self) -> usize {
         self.outbox
@@ -789,17 +970,23 @@ impl CollectionState {
             && self.retained_interval_valid(&format!("asset:{}", a.asset_id), &a.timing)
     }
     /// Mandatory coverage omissions keep reserved ledger slots. Per run there is
-    /// at most one interrupted gesture, one missing-audio note and one unknown
-    /// frame (frames are requested only while no command is pending), so the
-    /// reserve cannot be exhausted by them; ordinary omissions stop earlier.
-    fn omit(&mut self, input: &str, reason: &str, now: u64) {
+    /// at most one interrupted gesture, one missing-audio note, one unknown
+    /// frame (frames are requested only while no command is pending), one
+    /// discarded observed stop time and one observed-cutoff overflow note (the
+    /// gate closes once), so the 8-slot reserve cannot be exhausted by them;
+    /// ordinary omissions stop earlier.
+    /// Returns whether the omission was recorded (an ordinary one is dropped
+    /// once the unreserved part of the ledger is full).
+    fn omit(&mut self, input: &str, reason: &str, now: u64) -> bool {
+        debug_assert!(COLLECTION_OMISSION_REASONS.contains(&reason), "{reason}");
         let mandatory = MANDATORY_OMISSIONS.contains(&reason);
         let limit = if mandatory {
             MAX_OMISSIONS
         } else {
             MAX_OMISSIONS - RESERVED_OMISSIONS
         };
-        if self.omissions.len() < limit {
+        let recorded = self.omissions.len() < limit;
+        if recorded {
             self.omissions.push(CollectionOmission {
                 observed_clock_domain: self.clock_domain.clone(),
                 input_id: input.into(),
@@ -807,6 +994,7 @@ impl CollectionState {
                 observed_at_ms: now,
             });
         }
+        recorded
     }
     /// Whether admitting `extra` serialized bytes keeps the manifest bound, with
     /// every omission slot counted at its maximum size.
@@ -823,14 +1011,12 @@ impl CollectionState {
     }
     /// Records an omission for an input id only once per reason, so repeated
     /// moves of one ignored gesture cannot fill the ledger.
-    fn omit_once(&mut self, input: &str, reason: &str, now: u64) {
-        if !self
-            .omissions
+    /// Returns false only when a new omission could not be recorded.
+    fn omit_once(&mut self, input: &str, reason: &str, now: u64) -> bool {
+        self.omissions
             .iter()
             .any(|o| o.input_id == input && o.reason == reason)
-        {
-            self.omit(input, reason, now);
-        }
+            || self.omit(input, reason, now)
     }
     fn input_valid(&self, input: &ObservedInput) -> bool {
         id(&input.event_id)
@@ -868,6 +1054,11 @@ impl CollectionState {
         })
     }
     fn store(&mut self) -> CoreResult<()> {
+        if self.no_collection {
+            self.drain_deadline_ms = None;
+            self.phase = CollectionPhase::Dismissed;
+            return Ok(());
+        }
         if !self
             .outbox
             .iter()
@@ -1069,6 +1260,7 @@ pub fn begin_collection(spec: CollectionSpec, clock_domain: &str) -> CoreResult<
         input_routing: InputRouting::PassThrough,
         gesture: None,
         cleanup_gesture: None,
+        no_collection: false,
     }
     .finish())
 }
@@ -1098,19 +1290,52 @@ pub fn advance_collection(
     {
         s.store()?;
     }
-    if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) {
-        if !s.authority_matches(authority, now) {
-            s.close(now, "permission_changed");
-        } else if now >= s.spec.stop_at_ms {
-            s.close(
-                s.spec
-                    .stop_at_ms
-                    .min(s.active_at_ms.map_or(now, |a| a + 120_000)),
-                "stop_at",
-            );
-        } else if s.active_at_ms.is_some_and(|a| now >= a + 120_000) {
-            s.close(s.active_at_ms.unwrap() + 120_000, "duration_cap");
+    let open = matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active);
+    // The automatic close this advance would apply before looking at the event:
+    // the earliest of the reached deadlines and a permission change (observed
+    // now). At the same instant a natural end (stop_at, then the cap) wins.
+    let auto_close = if open {
+        let cap = s.active_at_ms.map(|a| a + 120_000);
+        [
+            (now >= s.spec.stop_at_ms).then_some((s.spec.stop_at_ms, "stop_at")),
+            cap.filter(|c| now >= *c).map(|c| (c, "duration_cap")),
+            (!s.authority_matches(authority, now)).then_some((now, "permission_changed")),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(at, _)| *at)
+    } else {
+        None
+    };
+    // An OS-observed stop on an open gate. A time outside [pressedAtMs, now]
+    // cannot be a real stop time; it is discarded (and recorded) and the stop
+    // still closes the gate at `now`, exactly as without the field. A stop
+    // event that arrives after the gate closed changes nothing.
+    let observed_stop = match &event {
+        CollectionEvent::Release {
+            observed_at_ms: Some(t),
+        } if open => Some((t.as_u64(), "released")),
+        CollectionEvent::Abort {
+            reason,
+            observed_at_ms: Some(t),
+        } if open => Some((t.as_u64(), reason.as_str())),
+        _ => None,
+    }
+    .and_then(|(t, reason)| {
+        // Negative, fractional or out-of-range numbers are not stop times.
+        let valid = t.filter(|t| *t >= s.spec.pressed_at_ms && *t <= now);
+        if valid.is_none() {
+            s.omit("observed_at_ms", "observed_cutoff_out_of_range", now);
         }
+        valid.map(|t| (t, reason))
+    });
+    match (observed_stop, auto_close) {
+        // The earliest close wins; at the same instant the observed stop does.
+        (Some((t, reason)), auto) if auto.is_none_or(|(at, _)| t <= at) => {
+            s.close_observed(t, reason, now)
+        }
+        (_, Some((at, reason))) => s.close(at, reason),
+        _ => {}
     }
     if matches!(
         state.phase,
@@ -1126,6 +1351,7 @@ pub fn advance_collection(
     let event = match event {
         CollectionEvent::Cancel {} => CollectionEvent::Abort {
             reason: AcquisitionStop::Cancelled,
+            observed_at_ms: None,
         },
         CollectionEvent::EffectFailed { effect_id, error } => {
             if !omission_id(&effect_id) {
@@ -1168,24 +1394,17 @@ pub fn advance_collection(
         event => event,
     };
     match event {
-        CollectionEvent::Release {}
+        // A stop without a usable observed time closes at the processing time.
+        // On a closed gate a late duplicate stop is a no-op (`_` below).
+        CollectionEvent::Release { .. }
             if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
             s.close(now, "released")
         }
-        CollectionEvent::Abort { reason }
+        CollectionEvent::Abort { reason, .. }
             if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
-            s.close(
-                now,
-                match reason {
-                    AcquisitionStop::Cancelled => "cancelled",
-                    AcquisitionStop::Locked => "locked",
-                    AcquisitionStop::InputLost => "input_lost",
-                    AcquisitionStop::KeyUpLost => "key_up_lost",
-                    AcquisitionStop::DeviceDisconnected => "device_disconnected",
-                },
-            )
+            s.close(now, reason.as_str())
         }
         CollectionEvent::Tick {}
             if s.phase == CollectionPhase::Arming && now >= s.spec.pressed_at_ms + 1000 =>
@@ -1549,6 +1768,7 @@ pub fn advance_collection(
                             | CollectionPhase::Finalizing
                             | CollectionPhase::Saved
                             | CollectionPhase::SaveFailed
+                            | CollectionPhase::Dismissed
                     ) {
                         return Ok(s.finish());
                     }
