@@ -1,0 +1,1047 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.local/contracts/briefing-v1",
+  "title": "Briefing and timely proposal request, ledger, artifact and model line (briefing@1)",
+  "description": "Synthetic-data contract for M3-02. JSON shape only; Core checks current source and plan revisions, dates, exposure policy and grounding. String lengths are Unicode scalar values. A notification plan carries no card text; no field grants a calendar, booking or send effect.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/ledger"
+    },
+    {
+      "$ref": "#/$defs/artifact"
+    },
+    {
+      "$ref": "#/$defs/lineCandidate"
+    },
+    {
+      "$ref": "#/$defs/line"
+    }
+  ],
+  "$defs": {
+    "opaque": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "positiveRevision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "civilDate": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "localTime": {
+      "type": "string",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "zone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "body": {
+      "description": "Unicode scalar values, as Core counts them",
+      "type": "string",
+      "maxLength": 2048
+    },
+    "lineBody": {
+      "description": "Unicode scalar values, as Core counts them",
+      "type": "string",
+      "maxLength": 512
+    },
+    "kind": {
+      "enum": [
+        "morning",
+        "evening",
+        "proposal"
+      ]
+    },
+    "trigger": {
+      "enum": [
+        "scheduled",
+        "app_resume",
+        "reopen",
+        "new_save",
+        "plan_date"
+      ]
+    },
+    "status": {
+      "enum": [
+        "disabled",
+        "configured",
+        "due",
+        "checkingScope",
+        "preparing",
+        "ready",
+        "empty",
+        "partial",
+        "blocked",
+        "failed",
+        "viewed",
+        "used",
+        "dismissed",
+        "expired",
+        "invalidated",
+        "candidate"
+      ]
+    },
+    "osPermission": {
+      "enum": [
+        "not_determined",
+        "granted",
+        "denied"
+      ]
+    },
+    "prepareKind": {
+      "enum": [
+        "experience",
+        "reference",
+        "plan"
+      ]
+    },
+    "prepareCoverage": {
+      "enum": [
+        "content_excerpt",
+        "metadata_only"
+      ]
+    },
+    "prepareHold": {
+      "enum": [
+        "source_text_unavailable_or_unsafe",
+        "plan_not_completed",
+        "visit_unconfirmed"
+      ]
+    },
+    "hold": {
+      "enum": [
+        "source_text_unavailable_or_unsafe",
+        "plan_not_completed",
+        "visit_unconfirmed",
+        "plan_unconfirmed",
+        "original_unavailable"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "scope_not_fresh",
+        "scope_check_stale"
+      ]
+    },
+    "role": {
+      "enum": [
+        "confirmed_plan",
+        "open_plan",
+        "plan_candidate",
+        "today_record",
+        "recent_save",
+        "prior_record"
+      ]
+    },
+    "exposureResponse": {
+      "enum": [
+        "none",
+        "viewed",
+        "used",
+        "dismissed",
+        "hidden",
+        "withdrawn"
+      ]
+    },
+    "suppression": {
+      "enum": [
+        "already_shown",
+        "weekly_limit"
+      ]
+    },
+    "action": {
+      "enum": [
+        "view",
+        "use",
+        "dismiss",
+        "hide"
+      ]
+    },
+    "sourceRef": {
+      "type": "object",
+      "properties": {
+        "originalId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        }
+      },
+      "required": [
+        "originalId",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "sourceVersion": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "contentRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "rowRevision": {
+          "$ref": "#/$defs/revision"
+        },
+        "contentDigest": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tombstoneGeneration": {
+          "$ref": "#/$defs/revision"
+        },
+        "accessEpoch": {
+          "$ref": "#/$defs/revision"
+        },
+        "judgmentRevision": {
+          "$ref": "#/$defs/revision"
+        }
+      },
+      "required": [
+        "sourceId",
+        "contentRevision",
+        "rowRevision",
+        "contentDigest",
+        "tombstoneGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "prepareItem": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/prepareKind"
+        },
+        "confirmedVisit": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/sourceRef"
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "dependsOn": {
+          "$ref": "#/$defs/sourceVersion"
+        },
+        "coverage": {
+          "$ref": "#/$defs/prepareCoverage"
+        },
+        "holdReason": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/prepareHold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/body"
+        }
+      },
+      "required": [
+        "kind",
+        "source",
+        "evidenceIds",
+        "dependsOn",
+        "coverage",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "slotSetting": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "localTime": {
+          "$ref": "#/$defs/localTime"
+        }
+      },
+      "required": [
+        "enabled",
+        "localTime"
+      ],
+      "additionalProperties": false
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "morning": {
+          "$ref": "#/$defs/slotSetting"
+        },
+        "evening": {
+          "$ref": "#/$defs/slotSetting"
+        },
+        "proposals": {
+          "type": "boolean"
+        },
+        "notifications": {
+          "type": "object",
+          "properties": {
+            "requested": {
+              "type": "boolean"
+            },
+            "osPermission": {
+              "$ref": "#/$defs/osPermission"
+            }
+          },
+          "required": [
+            "requested",
+            "osPermission"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "morning",
+        "evening",
+        "proposals",
+        "notifications"
+      ],
+      "additionalProperties": false
+    },
+    "planVersion": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "revision": {
+          "$ref": "#/$defs/positiveRevision"
+        }
+      },
+      "required": [
+        "sourceId",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "fresh": {
+          "type": "boolean"
+        },
+        "checkedAtMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "versions": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/sourceVersion"
+          }
+        },
+        "plans": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/planVersion"
+          }
+        }
+      },
+      "required": [
+        "fresh",
+        "checkedAtMs",
+        "versions"
+      ],
+      "additionalProperties": false
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "confirmed": {
+          "type": "boolean"
+        },
+        "date": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/civilDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "revision": {
+          "$ref": "#/$defs/positiveRevision"
+        }
+      },
+      "required": [
+        "confirmed",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/prepareItem"
+        },
+        "savedAtMs": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/plan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originalAvailable": {
+          "type": "boolean"
+        },
+        "sensitive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "item",
+        "originalAvailable"
+      ],
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "trigger": {
+          "$ref": "#/$defs/trigger"
+        },
+        "nowMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "zone": {
+          "$ref": "#/$defs/zone"
+        },
+        "settings": {
+          "$ref": "#/$defs/settings"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "trigger",
+        "nowMs",
+        "zone",
+        "settings",
+        "scope",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "perKindCount": {
+      "type": "object",
+      "properties": {
+        "morning": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "evening": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "proposal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "required": [
+        "morning",
+        "evening",
+        "proposal"
+      ],
+      "additionalProperties": false
+    },
+    "perKindFlag": {
+      "type": "object",
+      "properties": {
+        "morning": {
+          "type": "boolean"
+        },
+        "evening": {
+          "type": "boolean"
+        },
+        "proposal": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "morning",
+        "evening",
+        "proposal"
+      ],
+      "additionalProperties": false
+    },
+    "exposure": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "key": {
+          "description": "morning/evening: kind:localDate; proposal: card identity SHA-256",
+          "type": "string",
+          "maxLength": 128
+        },
+        "shownAtMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "expiresAtMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "response": {
+          "$ref": "#/$defs/exposureResponse"
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "notified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "key",
+        "shownAtMs",
+        "expiresAtMs",
+        "response",
+        "settled",
+        "notified"
+      ],
+      "additionalProperties": false
+    },
+    "ledger": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "exposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exposure"
+          }
+        },
+        "ignored": {
+          "$ref": "#/$defs/perKindCount"
+        },
+        "paused": {
+          "$ref": "#/$defs/perKindFlag"
+        },
+        "budgets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "slot": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "textAttempts": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2
+              }
+            },
+            "required": [
+              "slot",
+              "textAttempts"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "exposures",
+        "ignored",
+        "paused",
+        "budgets"
+      ],
+      "additionalProperties": false
+    },
+    "card": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/role"
+        },
+        "kind": {
+          "$ref": "#/$defs/prepareKind"
+        },
+        "source": {
+          "$ref": "#/$defs/sourceRef"
+        },
+        "dependsOn": {
+          "$ref": "#/$defs/sourceVersion"
+        },
+        "planRevision": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/positiveRevision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/prepareCoverage"
+        },
+        "originalAvailable": {
+          "type": "boolean"
+        },
+        "date": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/civilDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "holdReason": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/body"
+        },
+        "sensitive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role",
+        "kind",
+        "source",
+        "dependsOn",
+        "planRevision",
+        "evidenceIds",
+        "coverage",
+        "originalAvailable",
+        "date",
+        "holdReason",
+        "body",
+        "sensitive"
+      ],
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "selected": {
+          "$ref": "#/$defs/count"
+        },
+        "partial": {
+          "$ref": "#/$defs/count"
+        },
+        "held": {
+          "$ref": "#/$defs/count"
+        },
+        "undated": {
+          "$ref": "#/$defs/count"
+        },
+        "outOfRange": {
+          "$ref": "#/$defs/count"
+        },
+        "omitted": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "required": [
+        "selected",
+        "partial",
+        "held",
+        "undated",
+        "outOfRange",
+        "omitted"
+      ],
+      "additionalProperties": false
+    },
+    "nextAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "record_first"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "record_today"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "continue_plan"
+            },
+            "source": {
+              "$ref": "#/$defs/sourceRef"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "confirm_plan"
+            },
+            "source": {
+              "$ref": "#/$defs/sourceRef"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "review_source"
+            },
+            "source": {
+              "$ref": "#/$defs/sourceRef"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "notification": {
+      "type": "object",
+      "properties": {
+        "exposureId": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "deliverAtMs": {
+          "$ref": "#/$defs/ms"
+        }
+      },
+      "required": [
+        "exposureId",
+        "kind",
+        "deliverAtMs"
+      ],
+      "additionalProperties": false
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "trigger": {
+          "$ref": "#/$defs/trigger"
+        },
+        "slot": {
+          "description": "morning/evening: kind:localDate; proposal: proposal:<UTC ISO week> (budget only)",
+          "type": "string",
+          "maxLength": 128
+        },
+        "localDate": {
+          "$ref": "#/$defs/civilDate"
+        },
+        "zone": {
+          "$ref": "#/$defs/zone"
+        },
+        "scheduledAtMs": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preparedAtMs": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checkedAtMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "digest": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cards": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/card"
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/coverage"
+        },
+        "nextAction": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/nextAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exposureId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAtMs": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suppressed": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/suppression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notification": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/notification"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "status",
+        "trigger",
+        "slot",
+        "localDate",
+        "zone",
+        "scheduledAtMs",
+        "preparedAtMs",
+        "checkedAtMs",
+        "digest",
+        "cards",
+        "coverage",
+        "nextAction",
+        "reason",
+        "exposureId",
+        "expiresAtMs",
+        "suppressed",
+        "notification"
+      ],
+      "additionalProperties": false
+    },
+    "lineCandidate": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/lineBody"
+        },
+        "cites": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/sourceRef"
+          }
+        }
+      },
+      "required": [
+        "body",
+        "cites"
+      ],
+      "additionalProperties": false
+    },
+    "line": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/lineBody"
+        },
+        "cites": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/sourceRef"
+          }
+        },
+        "needsReview": {
+          "const": true
+        }
+      },
+      "required": [
+        "body",
+        "cites",
+        "needsReview"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

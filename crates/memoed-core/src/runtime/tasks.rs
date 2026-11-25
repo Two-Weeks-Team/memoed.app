@@ -756,6 +756,43 @@ fn ungrounded_date(body: &str, corpus: &str) -> bool {
                 && !group.iter().any(|t| ko_term_at(corpus, t))
         })
 }
+/// Bounded check of one derived line (`briefing-line@1`): plain text of at
+/// most two sentences, no link/markup/code/action phrase, numbers only when
+/// `numbers` has them and date words only when `dates` has them. Reuses the
+/// `memo-draft@2` helpers (`candidate_text`, `sentence_count`,
+/// `link_or_markup`, the shared action scanner, `numeric_literals`,
+/// `number_values`, `ungrounded_date`) with caller-chosen corpora; unlike a
+/// memo draft, no record timestamp is number evidence. Not semantic proof.
+pub(super) fn check_derived_line(
+    body: &str,
+    numbers: &str,
+    dates: &str,
+    max_bytes: usize,
+) -> Result<(), InferenceError> {
+    use InferenceErrorClass::*;
+    if !candidate_text(body, max_bytes) || sentence_count(body) > 2 {
+        return Err(InferenceError::of(SchemaViolation));
+    }
+    if link_or_markup(body) || super::explain::link_code_or_action(body) {
+        return Err(InferenceError::of(OutOfScopeInstruction));
+    }
+    let literals = numeric_literals(numbers)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let values = number_values(numbers);
+    if numeric_literals(body).iter().any(|n| {
+        !literals.contains(n)
+            && !(n.bytes().all(|b| b.is_ascii_digit())
+                && n.parse::<u64>().is_ok_and(|v| values.contains(&v)))
+    }) || number_values(body).iter().any(|v| !values.contains(v))
+    {
+        return Err(InferenceError::grounding(GroundingKind::Number));
+    }
+    if ungrounded_date(body, &dates.to_lowercase()) {
+        return Err(InferenceError::grounding(GroundingKind::Date));
+    }
+    Ok(())
+}
 fn record_places(record: &Record) -> impl Iterator<Item = &str> {
     record
         .interpretation

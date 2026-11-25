@@ -156,7 +156,7 @@ fn normalize_mapped(body: &str) -> Vec<(char, usize, usize)> {
 /// listed explicitly without a new dependency. They can split a
 /// contact/link/coordinate, so the detectors scan a view without them; the
 /// display keeps them outside masks.
-fn is_format(c: char) -> bool {
+pub(super) fn is_format(c: char) -> bool {
     matches!(c as u32,
         0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891
         | 0x08E2 | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
