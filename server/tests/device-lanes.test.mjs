@@ -100,9 +100,17 @@ test('each lane binds only its own sources, workflows, policies, deadlines and g
   await assert.rejects(approve(ios, opening('ios-b', androidTextPolicies)), { code: 'policy_denied' });
   await assert.rejects(approve(ios, opening('ios-c', webText)), { code: 'policy_denied' });
   await assert.rejects(approve(web, opening('web-c', iosText, { sourceVersions: [original] })), { code: 'policy_denied' });
-  // Deadlines: iOS like Android (50 s), the web goal window 95 s.
-  await assert.rejects(approve(ios, opening('ios-d', iosText, { deadlineMs: 1_000 + 50_001 })), { code: 'expired' });
-  assert.equal((await approve(ios, opening('ios-e', iosText, { deadlineMs: 1_000 + 50_000 }))).verified, true);
+  // Deadlines: the iPhone question window 95 s (90 s plus clock tolerance), the web goal window 95 s.
+  assert.equal((await approve(ios, opening('ios-d', iosText, { deadlineMs: 1_000 + 90_000 }))).verified, true);
+  await assert.rejects(approve(ios, opening('ios-h', iosText, { deadlineMs: 1_000 + 96_000 })), { code: 'expired' });
+  await assert.rejects(approve(ios, opening('ios-i', iosText, { deadlineMs: 1_000 + 95_001 })), { code: 'expired' });
+  assert.equal((await approve(ios, opening('ios-e', iosText, { deadlineMs: 1_000 + 95_000 }))).verified, true);
+  // Android keeps its 50 s window (45 s app window plus clock tolerance).
+  const android = laneHarness('android_requester');
+  const androidOpening = (runId, deadlineMs) => opening(runId, androidTextPolicies, { sourceVersions: [original], deadlineMs });
+  assert.equal((await approve(android, androidOpening('android-a', 1_000 + 50_000))).verified, true);
+  await assert.rejects(approve(android, androidOpening('android-b', 1_000 + 50_001)), { code: 'expired' });
+  await assert.rejects(approve(android, androidOpening('android-c', 1_000 + 90_000)), { code: 'expired' });
   assert.equal((await approve(web, opening('web-d', webText, { sourceVersions: [original], deadlineMs: 1_000 + 95_000 }))).verified, true);
   await assert.rejects(approve(web, opening('web-e', webText, { sourceVersions: [original], deadlineMs: 1_000 + 95_001 })),
     { code: 'expired' });

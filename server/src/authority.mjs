@@ -4,6 +4,7 @@ import { validPttAudioManifest, validSignedFields } from '../authority/capabilit
 const DAY_MS = 86_400_000;
 const WINDOWS_QUESTION_MAX_MS = 95_000; // 90-second app window plus requester clock tolerance.
 const ANDROID_QUESTION_MAX_MS = 50_000; // 45-second app window plus requester clock tolerance.
+const IOS_QUESTION_MAX_MS = 95_000; // 90-second iPhone question window plus requester clock tolerance.
 const WEB_QUESTION_MAX_MS = 95_000; // 90-second Chrome goal window plus requester clock tolerance.
 const EVENT_RETENTION_MS = 30 * DAY_MS;
 
@@ -16,7 +17,7 @@ export const deviceQuestionLanes = Object.freeze(Object.assign(Object.create(nul
   ['android_requester', { platform: 'android', policyFlag: 'androidQuestion', voice: true, textSources: 'required',
     maxMs: ANDROID_QUESTION_MAX_MS }],
   ['ios_requester', { platform: 'ios', policyFlag: 'iosQuestion', voice: true, textSources: 'none',
-    maxMs: ANDROID_QUESTION_MAX_MS }],
+    maxMs: IOS_QUESTION_MAX_MS }],
   ['web_requester', { platform: 'web', policyFlag: 'webQuestion', voice: false, textSources: 'required',
     maxMs: WEB_QUESTION_MAX_MS }],
 ].map(([role, lane]) => [role, Object.freeze({ ...lane, role, sessions: lane.platform + 'DeviceSessions',
