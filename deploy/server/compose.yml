@@ -24,6 +24,16 @@ services:
       MEMOED_POLICY_CATALOG_SHA256: ${MEMOED_POLICY_CATALOG_SHA256:?set MEMOED_POLICY_CATALOG_SHA256}
       MEMOED_ANDROID_APPS: ${MEMOED_ANDROID_APPS:?set MEMOED_ANDROID_APPS}
       MEMOED_SYNC_ORIGINALS_DIR: /var/lib/memoed/originals
+      # Conservative defaults; override in .env.
+      MEMOED_SYNC_MIN_FREE_BYTES: ${MEMOED_SYNC_MIN_FREE_BYTES:-2147483648}
+      MEMOED_SYNC_MAX_UPLOAD_BYTES: ${MEMOED_SYNC_MAX_UPLOAD_BYTES:-99000000}
+      MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: ${MEMOED_SYNC_MAX_CONCURRENT_UPLOADS:-2}
+      MEMOED_SYNC_ACCOUNT_MAX_BYTES: ${MEMOED_SYNC_ACCOUNT_MAX_BYTES:-1073741824}
+      MEMOED_SYNC_ACCOUNT_MAX_SCOPES: ${MEMOED_SYNC_ACCOUNT_MAX_SCOPES:-32}
+      MEMOED_SYNC_ACCOUNT_MAX_DEVICES: ${MEMOED_SYNC_ACCOUNT_MAX_DEVICES:-8}
+      # Relaxations: 0 unless explicitly set; serve.mjs logs a warning at every start when 1.
+      MEMOED_ALLOW_DEBUG_ANDROID_APP: ${MEMOED_ALLOW_DEBUG_ANDROID_APP:-0}
+      MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT: ${MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT:-0}
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
     secrets:
       - firebase_admin
@@ -34,11 +44,16 @@ services:
     init: true
     read_only: true
     tmpfs:
-      - /tmp:size=16m
+      - /tmp:size=16m,noexec,nosuid,nodev
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 512m
+    cpus: 1.0
     pids_limit: 256
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
     restart: unless-stopped
     stop_grace_period: 20s
     healthcheck:
