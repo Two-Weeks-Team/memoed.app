@@ -873,6 +873,9 @@ extension AppServices {
         return try outcome.get()
     }
 
+    /// The Core run ID of the question in flight, if any.
+    nonisolated var questionRunID: String? { cloudQuestion.withLock { $0.runID } }
+
     /// In-app cloud consent withdrawal (D-18) for the question in flight: marks it withdrawn
     /// at once and revokes its server scope. The caller turns consent off first and then
     /// cancels the question task to stop the SDK call. Returns false without a question.

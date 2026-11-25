@@ -37,8 +37,19 @@ final class RouteRehearsalOperator: XCTestCase {
             }
             if action == "ask_text_revoke" {
                 // Shown only while a cloud question runs; without a cloud route it never appears.
+                // Its accessibility value turns from `scope_pending` to `scope_ready` once the
+                // server scope exists, so the press exercises the server revoke.
                 let withdraw = app.buttons["memory.question.withdrawCloudConsent"]
-                if withdraw.waitForExistence(timeout: 5) { withdraw.tap() }
+                if withdraw.waitForExistence(timeout: 5) {
+                    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "scope_ready"),
+                                                          object: withdraw)
+                    let scope = XCTWaiter().wait(for: [ready], timeout: 20) == .completed ? "scope_ready" : "scope_pending"
+                    let attachment = XCTAttachment(string: scope)
+                    attachment.name = "withdraw-scope"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                    if withdraw.exists { withdraw.tap() }
+                }
             }
             let status = app.staticTexts["memory.question.status"]
             XCTAssertTrue(status.waitForExistence(timeout: 60))

@@ -214,6 +214,189 @@ struct IOSCloudQuestionsTests {
         #expect(!missing.isValid)
     }
 
+    // MARK: Snapshot reuse (contract §4)
+
+    /// Core's refreshes reuse the last server snapshot for at most `snapshotReuseMs`; the
+    /// opening snapshot serves the first one.
+    @Test func authorityReusesTheLastSnapshotUntilItAges() async throws {
+        let fixture = try await RunFixture()
+        let run = try await fixture.open()
+        let server = fixture.harness.server
+        let opened = await server.count("snapshot")
+        #expect(opened == 1)
+        _ = try await run.authority()
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == opened)
+        fixture.advance(IOSQuestionRun.snapshotReuseMs - 1)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == opened)
+        fixture.advance(1)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == opened + 1)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == opened + 1)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+    }
+
+    /// Every state-changing command of the run (here `release`, and `revoke` sent by the
+    /// shared withdrawal) drops the cached snapshot; the consent check still runs each time.
+    @Test func stateChangingCommandsDropTheCachedSnapshot() async throws {
+        let fixture = try await RunFixture()
+        let run = try await fixture.open()
+        let server = fixture.harness.server
+        _ = try await run.authority()
+        let warm = await server.count("snapshot")
+        _ = try await run.execute(effect: WireJSON.encode([
+            "id": "release-1", "kind": "release_reservation", "reservationId": "reservation-1",
+            "receiptId": "receipt-1", "disposition": "unused",
+        ]), context: RunFixture.context)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == warm + 1)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == warm + 1)
+
+        // Consent withdrawn locally: the next authority says so even before any refetch.
+        fixture.harness.consent.withLock { $0 = false }
+        let withdrawn = try WireJSON.object(try await run.authority())
+        #expect(withdrawn["cloudAi"] as? Bool == false)
+        #expect(await server.count("revoke") == 1)
+        let revoked = try WireJSON.object(try await run.authority())
+        #expect(await server.count("snapshot") == warm + 2)
+        #expect(revoked["cloudAi"] as? Bool == false)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+    }
+
+    /// The binding pins `serverSequence` and `epoch`, so it always takes a new snapshot even
+    /// while the cache is fresh, and the `reserve` it feeds drops the cache.
+    @Test func bindingAlwaysTakesANewSnapshot() async throws {
+        let fixture = try await RunFixture()
+        let run = try await fixture.open()
+        let server = fixture.harness.server
+        _ = try await run.authority()
+        let warm = await server.count("snapshot")
+        let question = fixture.question
+        let intent: [String: Any] = [
+            "task": "plan", "payloadSha256": WireJSON.sha256(Data("payload".utf8)), "runId": question.runID,
+            "scopeDigest": question.scopeDigest, "epoch": 1, "leaseGeneration": 7, "mode": "only_in_cloud",
+            "stepIndex": 0, "sourceVersions": [Any](),
+        ]
+        let committed = try WireJSON.object(try await run.execute(effect: WireJSON.encode([
+            "id": "reserve-1", "kind": "reserve_attempts", "intent": intent,
+            "permitExpiresAtMs": Int64(Date().timeIntervalSince1970 * 1_000) + 60_000, "attempts": 1, "cloudAttempts": 1,
+        ]), context: RunFixture.context))
+        #expect(committed["type"] as? String == "reservation_committed")
+        #expect(await server.count("snapshot") == warm + 1)
+        #expect(await server.count("reserve") == 1)
+        _ = try await run.authority()
+        #expect(await server.count("snapshot") == warm + 2)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+    }
+
+    /// Whole questions share snapshots across Core's refreshes. Bound steps and the first
+    /// refresh after a state change still fetch one. Before reuse a typed question took 28
+    /// and a voice question 41 on this double.
+    @Test func questionsShareSnapshotsAcrossCoreRefreshes() async throws {
+        let text = try Harness()
+        let textApp = try text.services()
+        #expect(try await textApp.startQuestion(.text("Where is the synthetic lighthouse?"), locale: .en).status == "completed")
+        let textSnapshots = await text.server.count("snapshot")
+        #expect(textSnapshots < 28)
+        try await textApp.close()
+
+        let voice = try Harness()
+        let voiceApp = try voice.services()
+        #expect(try await voiceApp.startQuestion(.voice(Self.wave()), locale: .ko).status == "completed")
+        let voiceSnapshots = await voice.server.count("snapshot")
+        #expect(voiceSnapshots < 41)
+        try await voiceApp.close()
+    }
+
+    // MARK: register_scope and cancellation (contract §5)
+
+    /// The server applied `register_scope`; the question is then withdrawn and cancelled before
+    /// the response arrives. The response is still read, `scope_registered` is recorded and the
+    /// pending withdrawal revokes that scope once.
+    @Test func registerScopeInFlightSurvivesCancelAndIsRevokedAfterItsResponse() async throws {
+        let fixture = try await RunFixture()
+        let opening = OSAllocatedUnfairLock<Task<IOSQuestionRun, any Error>?>(initialState: nil)
+        let consent = fixture.harness.consent, revocation = fixture.revocation
+        await fixture.harness.server.after("register_scope") {
+            // What MemoryModel.withdrawCloudConsent does while the response is on its way.
+            consent.withLock { $0 = false }
+            await revocation.revoke()
+            opening.withLock { $0 }?.cancel()
+        }
+        let gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream { break }
+            return try await fixture.open()
+        }
+        opening.withLock { $0 = task }
+        gate.continuation.yield()
+        await #expect(throws: IOSAuthorityError.client("consent_withdrawn")) { _ = try await task.value }
+
+        let server = fixture.harness.server
+        let operations = await server.operations
+        #expect(operations == ["question_scope_ready", "register_scope", "revoke"])
+        let names = await fixture.events.names
+        let registered = try #require(names.firstIndex(of: "scope_registered"))
+        let revokeRequested = try #require(names.firstIndex(of: "revoke_requested"))
+        #expect(registered < revokeRequested)
+        #expect(names.contains("revoked"))
+        #expect(await MainActor.run { IOSCloudScopeStatus.shared.isRegistered(runID: fixture.question.runID) })
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+        #expect(!(await MainActor.run { IOSCloudScopeStatus.shared.isRegistered(runID: fixture.question.runID) }))
+    }
+
+    /// Consent withdrawn before `register_scope` is sent: no scope, so no new server command.
+    @Test func withdrawalBeforeRegisterScopeSendsNoCommand() async throws {
+        let fixture = try await RunFixture()
+        let consent = fixture.harness.consent
+        await fixture.harness.server.after("question_scope_ready", cutsCancelled: false) {
+            consent.withLock { $0 = false }
+        }
+        await #expect(throws: IOSAuthorityError.client("consent_withdrawn")) { _ = try await fixture.open() }
+        #expect(await fixture.harness.server.operations == ["question_scope_ready"])
+        #expect(!(await fixture.events.names).contains("scope_registered"))
+        #expect(fixture.revocation.requested)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+    }
+
+    /// The question is cancelled while `register_scope` waits for its device challenge: the
+    /// command is never sent.
+    @Test func cancelBeforeRegisterScopeIsSentSendsNothing() async throws {
+        let fixture = try await RunFixture()
+        let opening = OSAllocatedUnfairLock<Task<IOSQuestionRun, any Error>?>(initialState: nil)
+        // The second challenge is the one for `register_scope` (the first is for the grant).
+        await fixture.harness.server.after("issue_device_challenge", skip: 1, cutsCancelled: false) {
+            opening.withLock { $0 }?.cancel()
+        }
+        let gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream { break }
+            return try await fixture.open()
+        }
+        opening.withLock { $0 = task }
+        gate.continuation.yield()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await fixture.harness.server.operations == ["question_scope_ready"])
+        #expect(await fixture.harness.server.hooksFired == 1)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+    }
+
+    /// The withdrawal button tells operator automation whether the server scope exists.
+    @Test func withdrawalButtonValueFollowsTheServerScope() async throws {
+        #expect(MemoryModel.withdrawalScopeValue(scopeReady: false) == "scope_pending")
+        #expect(MemoryModel.withdrawalScopeValue(scopeReady: true) == "scope_ready")
+        let fixture = try await RunFixture()
+        #expect(!(await MainActor.run { IOSCloudScopeStatus.shared.isRegistered(runID: fixture.question.runID) }))
+        _ = try await fixture.open()
+        #expect(await MainActor.run { IOSCloudScopeStatus.shared.isRegistered(runID: fixture.question.runID) })
+        #expect((await fixture.events.names).filter { $0 == "scope_registered" }.count == 1)
+        await IOSQuestionWithdrawals.finish(runID: fixture.question.runID)
+        #expect(!(await MainActor.run { IOSCloudScopeStatus.shared.isRegistered(runID: fixture.question.runID) }))
+    }
+
     static func wave(payloadSize: UInt32 = 320) -> Data {
         var bytes = Data("RIFF".utf8)
         func append<T: FixedWidthInteger>(_ number: T) {
@@ -278,6 +461,51 @@ private struct Harness {
                 send: server.send, consent: { consent.withLock { $0 } })
         }, questionMode: { mode })
     }
+}
+
+/// One question run opened directly against the synthetic authority, with an injected
+/// monotonic clock for snapshot reuse and a recorder for the run ledger events.
+private struct RunFixture {
+    static let context = MemoedExecutionContext(checkInput: { _ in Data() }, confirmWorkflowEffect: {})
+
+    let harness: Harness
+    let client: IOSAuthorityClient
+    let question: IOSQuestionRun.Question
+    let revocation: IOSScopeRevocation
+    let events = EventLog()
+    private let uptime = OSAllocatedUnfairLock(initialState: Int64(1_000_000))
+
+    init() async throws {
+        let harness = try Harness()
+        await harness.server.register(spki: harness.signer.spki, session: Harness.session)
+        self.harness = harness
+        client = try IOSAuthorityClient(ownerID: Harness.owner, workspaceID: Harness.workspace, sessionID: Harness.session,
+                                        signer: harness.signer,
+                                        credentials: { .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check") },
+                                        send: harness.server.send)
+        let text = "Where is the synthetic lighthouse?"
+        question = .init(runID: UUID().uuidString, scopeDigest: WireJSON.sha256(Data("synthetic-scope".utf8)), kind: .text,
+                         inputSHA256: WireJSON.sha256(Data(text.utf8)), pttAudio: nil,
+                         deadlineMs: Int64(Date().timeIntervalSince1970 * 1_000) + 90_000)
+        let events = events
+        revocation = IOSScopeRevocation(client: client, runID: question.runID, events: { name, _ in await events.append(name) })
+        IOSQuestionWithdrawals.register(runID: question.runID, revocation)
+    }
+
+    func open() async throws -> IOSQuestionRun {
+        let consent = harness.consent, uptime = uptime, events = events
+        return try await IOSQuestionRun.open(question: question, client: client, registration: harness.registration,
+                                             consent: { consent.withLock { $0 } }, revocation: revocation,
+                                             monotonic: { uptime.withLock { $0 } },
+                                             events: { name, _ in await events.append(name) })
+    }
+
+    func advance(_ milliseconds: Int64) { uptime.withLock { $0 += milliseconds } }
+}
+
+private actor EventLog {
+    private(set) var names: [String] = []
+    func append(_ name: String) { names.append(name) }
 }
 
 private enum IOSEnrollmentConfigFixture {
@@ -366,6 +594,13 @@ private actor SyntheticAuthority {
     private var scopeDigest = ""
     private var grantInput = ""
     private var admitted: [String: Int64] = [:]
+    private struct Hook {
+        var skip: Int
+        let cutsCancelled: Bool
+        let action: @Sendable () async -> Void
+    }
+    private var hooks: [String: Hook] = [:]
+    private(set) var hooksFired = 0
 
     init(owner: String, rejectAppCheck: Bool) {
         self.owner = owner
@@ -380,8 +615,33 @@ private actor SyntheticAuthority {
     private func ok(_ result: [String: Any]) throws -> Data { try WireJSON.encode(["result": result]) }
     private func fail(_ code: String) throws -> Data { try WireJSON.encode(["error": code]) }
 
+    /// Runs `action` once after the server applied the `skip+1`-th `operation` and before the
+    /// client reads the response. With `cutsCancelled`, a request whose task is cancelled by then
+    /// fails like URLSession's -999, although the server already applied it.
+    func after(_ operation: String, skip: Int = 0, cutsCancelled: Bool = true, _ action: @escaping @Sendable () async -> Void) {
+        hooks[operation] = Hook(skip: skip, cutsCancelled: cutsCancelled, action: action)
+    }
+
+    private func takeHook(_ operation: String) -> Hook? {
+        guard var hook = hooks[operation] else { return nil }
+        if hook.skip > 0 {
+            hook.skip -= 1
+            hooks[operation] = hook
+            return nil
+        }
+        hooks.removeValue(forKey: operation)
+        hooksFired += 1
+        return hook
+    }
+
     nonisolated func send(_ path: String, _ body: Data, _ credentials: IOSAuthorityCredentials, _ proof: String?) async throws -> Data {
-        try await handle(path, body, credentials, proof)
+        let response = try await handle(path, body, credentials, proof)
+        let operation = (try? WireJSON.object(body))?["operation"] as? String ?? ""
+        if let hook = await takeHook(operation) {
+            await hook.action()
+            if hook.cutsCancelled, Task.isCancelled { throw URLError(.cancelled) }
+        }
+        return response
     }
 
     private func handle(_ path: String, _ body: Data, _ credentials: IOSAuthorityCredentials, _ proof: String?) throws -> Data {

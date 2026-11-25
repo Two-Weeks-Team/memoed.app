@@ -65,6 +65,7 @@ struct MemoryQuestionStatusView: View {
             if model.offersCloudWithdrawal {
                 Button("Withdraw cloud consent", role: .destructive, action: model.withdrawCloudConsent)
                     .accessibilityIdentifier("memory.question.withdrawCloudConsent")
+                    .accessibilityValue(Text(verbatim: MemoryModel.withdrawalScopeValue(scopeReady: model.cloudScopeReady)))
             }
         }
         if let status = model.questionMessage {

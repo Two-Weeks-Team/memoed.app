@@ -102,6 +102,7 @@ JSON.stringify(["memoed-pair-proof@1", ownerId, workspaceId, "ios_requester", se
 - `explicitRequest`는 `register_scope`, `acquire_lease`, `question_scope_ready`에서만 `true`다.
 - 서버 `device-proof.mjs`의 `roles`와 `loadSession`에 `ios_requester` → `iosDeviceSessions`를 더한다. `auth.mjs authenticate`의 role 허용 목록에도 더한다.
 - 클라이언트는 challenge 왕복 시간을 더한 서버 시각 상한으로 만료 전에만 보낸다. 서버 시각이 기기보다 5초 넘게 앞서면 거부한다.
+- snapshot 재사용: Core가 권위 값을 다시 읽을 때(`authority()`) host는 마지막 서버 snapshot을 5초(`IOSQuestionRun.snapshotReuseMs`, 단조 시계) 동안 재사용한다. 이 run의 클라이언트가 상태를 바꾸는 명령(`snapshot`을 뺀 모든 proof 명령)을 시작하면 버린다. 로컬 동의 확인은 매번 하고, `reserve`·`claim_measurement`의 binding은 `serverSequence`·`epoch`를 묶으므로 늘 새 snapshot을 받는다.
 
 ## 5. 질문 흐름
 
@@ -124,7 +125,7 @@ JSON.stringify(["memoed-pair-proof@1", ownerId, workspaceId, "ios_requester", se
 - 텍스트 질문의 빈 `sourceVersions` **[차이]**: Android는 텍스트 질문에 원본 1개 이상을 요구한다. iOS 텍스트 grant는 `sourceVersions=[]`를 받아야 한다. `textInputSha256`이 `register_scope`에 들어가는 조건(`actor.role === 'android_requester'`)에 `ios_requester`를 더한다.
 - PTT 질의 등록 **[차이]**: Swift runtime에는 `registerPttQuery` 포트가 없다. iOS host는 plan 단계 binding에 `queryDigest`가 처음 나올 때 `register_ptt_query`(`runId, leaseGeneration, serverSequence, priorQueryDigest:null, queryDigest`)를 먼저 보낸 뒤 새 snapshot으로 binding을 만든다. 서버 규칙(`stale_query`)은 그대로다.
 - 철회: 기기 동의(설정 앱 `Cloud AI questions`)가 꺼지면 host는 다음 서버 명령 전에 `revoke` `{operation, workspaceId, scopeId, runId, idempotencyKey}`를 보내고 그 run을 중단한다. 철회 뒤 claim·permit은 없어야 한다. **[서버 결정]** `revoke`의 `ios_requester` 필드 집합(Android 규칙과 맞춤).
-- 앱 안 철회(D-18): cloud 질문이 진행 중일 때만 질문 화면에 **Withdraw cloud consent**(클라우드 동의 철회) 버튼이 보인다. 누르면 앱이 포그라운드에 있는 동안 (1) 설정 값을 끄고, (2) `revoke`를 바로 보내고(scope가 아직 없으면 `register_scope` 직후에 보낸다), (3) 질문 작업을 취소해 진행 중인 SDK 호출을 멈추고, (4) run을 `consent_withdrawn`으로 끝낸다. 그 뒤 도착한 응답은 표시하지 않는다. `revoke`는 run마다 한 번만 나가고, 질문 취소와 별개의 작업에서 보내므로 취소로 끊기지 않는다. 장부에는 누른 시각이 `consent_withdrawn` 이벤트로 남는다.
+- 앱 안 철회(D-18): cloud 질문이 진행 중일 때만 질문 화면에 **Withdraw cloud consent**(클라우드 동의 철회) 버튼이 보인다. 누르면 앱이 포그라운드에 있는 동안 (1) 설정 값을 끄고, (2) `revoke`를 바로 보내고(scope가 없으면 새 서버 명령을 보내지 않는다. 이미 보낸 `register_scope`가 있으면 그 응답 뒤에 `revoke`한다), (3) 질문 작업을 취소해 진행 중인 SDK 호출을 멈추고, (4) run을 `consent_withdrawn`으로 끝낸다. 그 뒤 도착한 응답은 표시하지 않는다. `revoke`는 run마다 한 번만 나가고, 질문 취소와 별개의 작업에서 보내므로 취소로 끊기지 않는다. 장부에는 누른 시각이 `consent_withdrawn` 이벤트로 남는다. `register_scope`는 질문 작업과 별개의 작업에서 보내므로 질문 취소나 철회가 응답을 끊지 않는다. 아직 보내지 않은 `register_scope`는 동의 확인과 취소 확인에서 멈춘다. 응답을 받으면 장부에 `scope_registered` 이벤트를 남기고, 철회 버튼의 접근성 값이 `scope_pending`에서 `scope_ready`로 바뀐다. 운영 자동화는 서버 철회를 검증할 때 `scope_ready`를 본 뒤 버튼을 누른다.
 - Core가 보는 권위 값: `lease.generation`·`lease.expiresAtMs`는 `acquire_lease` 응답, `deadlineMs`는 grant 값이다(Android `cloudAuthority`와 같음). **[차이]** spec `ownerId`는 로컬 store owner(`device-local`)로 둔다. Swift Store가 journal을 이 owner에 묶기 때문이다. host는 서버 snapshot의 `ownerId`가 등록 uid와 같은지 확인한 뒤 Core에 로컬 owner로 넘긴다. 서버로 가는 명령·proof·영수증은 모두 uid를 쓴다.
 
 ## 6. 기기 서명 영수증 **[대칭]**

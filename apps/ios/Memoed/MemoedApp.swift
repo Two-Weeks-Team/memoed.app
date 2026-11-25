@@ -201,6 +201,19 @@ final class MemoryModel {
     private var questionTask: Task<Void, Never>?
     /// The in-app "Withdraw cloud consent" button (D-18) shows only while a cloud question runs.
     var offersCloudWithdrawal: Bool { questionBusy && cloudQuestionActive && !cloudConsentWithdrawn }
+    /// The server scope of the question in flight exists (its `register_scope` response arrived).
+    var cloudScopeReady: Bool {
+        // Read the observed set first, so the view redraws on registration even when it
+        // rendered before the run ID was assigned.
+        let registered = IOSCloudScopeStatus.shared.registeredRunIDs
+        guard let runID = services?.questionRunID else { return false }
+        return registered.contains(runID)
+    }
+
+    /// The withdrawal button's accessibility value, read by operator automation (IOS-REVOKE).
+    nonisolated static func withdrawalScopeValue(scopeReady: Bool) -> String {
+        scopeReady ? "scope_ready" : "scope_pending"
+    }
 
     /// Whether a new question may take the cloud route (the button's precondition).
     nonisolated static func cloudQuestionPossible(routeConfigured: Bool, consent: Bool,

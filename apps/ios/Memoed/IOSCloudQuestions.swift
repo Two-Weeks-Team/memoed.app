@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import MemoedFirebase
+import Observation
 import os
 import Security
 
@@ -339,10 +340,15 @@ final class IOSAuthorityClient: Sendable {
     private struct ClockState {
         var serverClock: (latestAtReceiptMs: Int64, receivedMonotonicMs: Int64)?
         var sessionGeneration: Int64 = 1
+        var mutations: Int64 = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: ClockState())
     /// The device session generation from the latest challenge (enrollment issues 1).
     var sessionGeneration: Int64 { state.withLock { $0.sessionGeneration } }
+    /// Changes when a state-changing command (every proven command except `snapshot`) starts
+    /// and again when it ends, whatever its outcome. A snapshot taken while this value stayed
+    /// the same saw no command of this client in flight (`IOSQuestionRun.authority`).
+    var mutationGeneration: Int64 { state.withLock { $0.mutations } }
 
     init(ownerID: String, workspaceID: String, sessionID: String, signer: any IOSDeviceSigner,
          credentials: @escaping @Sendable () async throws -> IOSAuthorityCredentials, send: @escaping IOSAuthoritySend,
@@ -386,6 +392,9 @@ final class IOSAuthorityClient: Sendable {
             throw IOSAuthorityError.client("invalid_request")
         }
         let body = try WireJSON.encode(command)
+        let mutating = operation != "snapshot"
+        if mutating { state.withLock { $0.mutations += 1 } }
+        defer { if mutating { state.withLock { $0.mutations += 1 } } }
         try Task.checkCancellation()
         try await requireCurrent()
         let tokens = try await credentials()
@@ -478,13 +487,29 @@ actor IOSQuestionRun: MemoedPorts {
     let registration: IOSRegistration
     let leaseGeneration: Int64
     let leaseExpiresAtMs: Int64
+    private struct CachedSnapshot {
+        let value: [String: Any]
+        let mutationGeneration: Int64
+        let receivedMonotonicMs: Int64
+    }
+
+    /// How long Core's `authority()` may reuse the last server snapshot. Core accepts an
+    /// authority observed up to 30 s earlier (memoed-core runtime/workflow.rs), and each
+    /// snapshot costs a device challenge plus the command (about 1.45 s per round trip on an
+    /// iPhone 16, 2026-11-26). 5 s keeps a reused snapshot well inside Core's window and
+    /// shorter than one Core step, while the 30-plus refreshes of one run share a few fetches.
+    /// Any state-changing command of this run drops the cached snapshot (`mutationGeneration`).
+    static let snapshotReuseMs: Int64 = 5_000
+
     private let epoch: Int64
     private let consent: @Sendable () -> Bool
     private let clock: @Sendable () -> Int64
+    private let monotonic: @Sendable () -> Int64
     private let events: @Sendable (_ name: String, _ detail: [String: String]) async -> Void
     private let revocation: IOSScopeRevocation
     private var admitted: Admission?
     private var registeredQuery: String?
+    private var cachedSnapshot: CachedSnapshot?
 
     private var policies: [String: IOSRegistration.Policy] {
         question.kind == .text ? registration.textPolicies : registration.policies
@@ -493,6 +518,7 @@ actor IOSQuestionRun: MemoedPorts {
     private init(question: Question, client: IOSAuthorityClient, registration: IOSRegistration, leaseGeneration: Int64,
                  leaseExpiresAtMs: Int64, epoch: Int64, consent: @escaping @Sendable () -> Bool,
                  revocation: IOSScopeRevocation, clock: @escaping @Sendable () -> Int64,
+                 monotonic: @escaping @Sendable () -> Int64, cachedSnapshot: CachedSnapshot?,
                  events: @escaping @Sendable (String, [String: String]) async -> Void) {
         self.question = question
         self.client = client
@@ -503,6 +529,8 @@ actor IOSQuestionRun: MemoedPorts {
         self.consent = consent
         self.revocation = revocation
         self.clock = clock
+        self.monotonic = monotonic
+        self.cachedSnapshot = cachedSnapshot
         self.events = events
     }
 
@@ -510,6 +538,7 @@ actor IOSQuestionRun: MemoedPorts {
     static func open(question: Question, client: IOSAuthorityClient, registration: IOSRegistration,
                      consent: @escaping @Sendable () -> Bool, revocation: IOSScopeRevocation? = nil,
                      clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+                     monotonic: @escaping @Sendable () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1_000) },
                      events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in }) async throws -> IOSQuestionRun {
         let tasks = question.kind == .text ? IOSRegistration.textTasks : IOSRegistration.voiceTasks
         let bound = question.kind == .text ? registration.textPolicies : registration.policies
@@ -547,8 +576,32 @@ actor IOSQuestionRun: MemoedPorts {
               ready["scopeDigest"] as? String == question.scopeDigest else { throw IOSAuthorityError.client("question_scope_denied") }
         await events("grant", ["runId": question.runID])
 
-        let registered = try await client.post(IOSAuthorityHTTP.controlPath, register, requireCurrent: requireConsent)
-        await revocation.scopeRegistered()
+        // `register_scope` runs in its own task: cancelling the question (or a withdrawal that
+        // cancels it) cannot cut the request after the server applied it, so the response is
+        // always read and `scopeRegistered()` always runs; a withdrawal requested meanwhile
+        // revokes the new scope there. A request not sent yet still stops at `requireCurrent`
+        // (consent withdrawn, or the question cancelled), so no new command follows a withdrawal.
+        let runID = question.runID
+        let abandoned = OSAllocatedUnfairLock(initialState: false)
+        let registerCurrent: @Sendable () async throws -> Void = {
+            if abandoned.withLock({ $0 }) { throw CancellationError() }
+            try await requireConsent()
+        }
+        let registerBody = try WireJSON.encode(register)
+        try Task.checkCancellation()
+        let registering = Task { () async throws -> Data in
+            let registered = try await client.post(IOSAuthorityHTTP.controlPath, WireJSON.object(registerBody),
+                                                   requireCurrent: registerCurrent)
+            await events("scope_registered", ["runId": runID])
+            await IOSQuestionWithdrawals.scopeRegistered(runID: runID)
+            await revocation.scopeRegistered()
+            return try WireJSON.encode(registered)
+        }
+        let registered = try WireJSON.object(try await withTaskCancellationHandler {
+            try await registering.value
+        } onCancel: {
+            abandoned.withLock { $0 = true }
+        })
         try await requireConsent()
         try requireScope(registered, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: 0, clock: clock)
         let granted = try await client.post(IOSAuthorityHTTP.controlPath, [
@@ -561,17 +614,25 @@ actor IOSQuestionRun: MemoedPorts {
               let generation = (granted["generation"] as? NSNumber)?.int64Value,
               let expires = (granted["expiresAtMs"] as? NSNumber)?.int64Value,
               question.deadlineMs <= expires else { throw IOSAuthorityError.client("question_lease_denied") }
-        let current = try await client.post(IOSAuthorityHTTP.controlPath, [
+        let snapshotGeneration = client.mutationGeneration
+        var current = try await client.post(IOSAuthorityHTTP.controlPath, [
             "operation": "snapshot", "workspaceId": workspace, "scopeId": question.runID, "runId": question.runID,
         ], requireCurrent: requireConsent)
+        let received = monotonic()
         try requireScope(current, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: generation, clock: clock)
         guard let epoch = (current["epoch"] as? NSNumber)?.int64Value,
               epoch == (registered["epoch"] as? NSNumber)?.int64Value,
               ((current["serverSequence"] as? NSNumber)?.int64Value ?? -1) >= ((registered["serverSequence"] as? NSNumber)?.int64Value ?? 0),
               client.beforeExpiry(expires) else { throw IOSAuthorityError.client("question_scope_denied") }
+        // The opening snapshot follows the last opening command, so Core's first authority reuses it.
+        if let observed = (current["observedAtMs"] as? NSNumber)?.int64Value, observed > clock() {
+            current["observedAtMs"] = clock()
+        }
+        let cached = snapshotGeneration == client.mutationGeneration
+            ? CachedSnapshot(value: current, mutationGeneration: snapshotGeneration, receivedMonotonicMs: received) : nil
         return IOSQuestionRun(question: question, client: client, registration: registration, leaseGeneration: generation,
                               leaseExpiresAtMs: expires, epoch: epoch, consent: consent, revocation: revocation,
-                              clock: clock, events: events)
+                              clock: clock, monotonic: monotonic, cachedSnapshot: cached, events: events)
     }
 
     static func requireScope(_ scope: [String: Any], ownerID: String, scopeDigest: String, lease: Int64,
@@ -622,14 +683,36 @@ actor IOSQuestionRun: MemoedPorts {
     // MARK: MemoedPorts
 
     /// Core's authority: the server snapshot with the server owner checked and replaced by
-    /// the local store owner (the Swift Store binds journals to it; contract §5).
+    /// the local store owner (the Swift Store binds journals to it; contract §5). The snapshot
+    /// may be reused for `snapshotReuseMs` (contract §4); the local consent check runs every time.
     func authority() async throws -> Data {
-        var current = try await serverSnapshot()
+        var current = try await authoritySnapshot()
         guard current["ownerId"] as? String == registration.ownerId else { throw IOSAuthorityError.client("question_scope_denied") }
         current["ownerId"] = question.coreOwnerID
         // Core stops at the next refresh without another server command, so revoke here.
         if !(await consentCurrent()) { current["cloudAi"] = false }
         return try WireJSON.encode(current)
+    }
+
+    /// The last server snapshot while it is younger than `snapshotReuseMs` (monotonic clock),
+    /// still well inside Core's 30 s window, and no state-changing command of this client
+    /// started since it was requested. Otherwise a new snapshot.
+    private func authoritySnapshot() async throws -> [String: Any] {
+        if let cached = cachedSnapshot, cached.mutationGeneration == client.mutationGeneration {
+            let age = monotonic() - cached.receivedMonotonicMs, now = clock()
+            if age >= 0, age < Self.snapshotReuseMs, let observed = (cached.value["observedAtMs"] as? NSNumber)?.int64Value,
+               observed <= now, now - observed <= 30_000 - Self.snapshotReuseMs {
+                return cached.value
+            }
+        }
+        cachedSnapshot = nil
+        let generation = client.mutationGeneration
+        let current = try await serverSnapshot()
+        let received = monotonic()
+        if generation == client.mutationGeneration {
+            cachedSnapshot = CachedSnapshot(value: current, mutationGeneration: generation, receivedMonotonicMs: received)
+        }
+        return current
     }
 
     private func serverSnapshot() async throws -> [String: Any] {
@@ -803,6 +886,8 @@ actor IOSQuestionRun: MemoedPorts {
 
     // MARK: Helpers
 
+    /// The binding pins `serverSequence` and `epoch` to the server's current state, so it
+    /// always takes a new snapshot (never the cache `authority()` reuses).
     private func binding(id: String, input: [String: Any], payload: String,
                          policy: IOSRegistration.Policy) async throws -> [String: Any] {
         var current = try await serverSnapshot()
@@ -981,9 +1066,31 @@ enum IOSQuestionWithdrawals {
         return true
     }
 
+    /// The run's server scope exists (its `register_scope` response arrived).
+    static func scopeRegistered(runID: String) async {
+        await MainActor.run { IOSCloudScopeStatus.shared.update(runID: runID, registered: true) }
+    }
+
     /// The question finished: waits for any revoke in flight and forgets the run.
     static func finish(runID: String) async {
         await runs.withLock { $0.removeValue(forKey: runID) }?.settle()
+        await MainActor.run { IOSCloudScopeStatus.shared.update(runID: runID, registered: false) }
+    }
+}
+
+/// Which question runs have a server scope, for the withdrawal button's accessibility value
+/// (`scope_pending` / `scope_ready`). Operator automation presses the button only after the
+/// scope exists when it verifies the server revoke (IOS-REVOKE).
+@MainActor
+@Observable
+final class IOSCloudScopeStatus {
+    static let shared = IOSCloudScopeStatus()
+    private(set) var registeredRunIDs: Set<String> = []
+
+    func isRegistered(runID: String) -> Bool { registeredRunIDs.contains(runID) }
+
+    func update(runID: String, registered: Bool) {
+        if registered { registeredRunIDs.insert(runID) } else { registeredRunIDs.remove(runID) }
     }
 }
 
