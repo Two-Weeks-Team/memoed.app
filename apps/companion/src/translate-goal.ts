@@ -33,13 +33,16 @@ const LABELS: [string, string][] = [
 export const MACHINE_TRANSLATION = '[기계 번역 · 원문 확인 필요]';
 const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
 // Text Core would mask in a display excerpt (links, addresses, numbers): never restored verbatim.
-const MASKABLE = /[a-z][a-z0-9+.-]*:\/\/|www\.|\S+@\S+\.\S+|\d{2,4}[-.\s]\d{3,4}[-.\s]\d{4}|[\w-]+\.(?:com|net|org|io|app|dev|kr|co)\b|\/[\w.-]+\//iu;
+const MASKABLE = /[a-z][a-z0-9+.-]*:\/\/|www\.|[^\s@]+@[^\s@]+\.[a-z]{2,}|\d{2,4}[-.\s)]\s?\d{3,4}[-.\s]?\d{4}|\b0\d{8,10}\b|\b[\w-]{1,63}\.(?:com|net|org|io|app|dev|kr|co)\b|(?:^|\s)(?:~|\.{1,2})\/|[a-z]:\\|\beyJ[\w-]{8,}|\bAIza[\w-]{8,}|\bgh[pous]_[\w]{8,}|`|<\/?[a-z]/iu;
+// A sentence this long is never restored verbatim (bounds the checks above and Core's 96-character excerpt).
+const RESTORE_MAX = 300;
 
 /** Sentences of a Korean text with their offsets. A sentence ends at . ? ! (or their full-width
  * forms) followed by whitespace or the end, or at a line break; a dot inside 3.5 or example.com does not. */
 export function koreanSentenceSpans(text: string): Sentence[] {
   const out: Sentence[] = [];
-  const boundary = /[.?!。？！]+(?=\s|$)|\n/gu;
+  // A closing quote or bracket may follow the mark ("…입니다." 다음).
+  const boundary = /[.?!。？！]+["'”’)\]]*(?=\s|$)|\n/gu;
   let from = 0;
   const push = (start: number, end: number) => {
     const raw = text.slice(start, end);
@@ -101,7 +104,7 @@ function originalFor(excerpt: string, prepared: ReadyKoreanGoal): string | null 
     if (!rest) break;
     const en = collapse(pair.en);
     if (!en || !rest.startsWith(en) || (rest.length > en.length && rest[en.length] !== ' ')) return null;
-    if (MASKABLE.test(pair.ko)) return null;
+    if (pair.ko.length > RESTORE_MAX || MASKABLE.test(pair.ko)) return null;
     rest = rest.slice(en.length).trimStart();
     last = index;
   }
@@ -122,7 +125,9 @@ export async function restoreKoreanLines(lines: string[], prepared: ReadyKoreanG
       if (!translated) continue;
       korean = MACHINE_TRANSLATION + ' ' + translated;
     }
-    out.push(label ? (korean ? label[1] + ': ' + korean : label[1]) : korean);
+    if (!label) out.push(korean);
+    else if (korean) out.push(label[1] + ': ' + korean);
+    else out.push(label[1]);
   }
   return out;
 }

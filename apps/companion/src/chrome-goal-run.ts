@@ -51,7 +51,7 @@ export async function runChromeGoal(offered: ChromeGoal, signal: AbortSignal, ho
   if (offered.locale === 'ko') {
     korean = await prepareKoreanGoal(offered, host.translator, {signal});
     if (korean.status !== 'ready') return {status: 'deferred', reason: 'language'};
-    if (signal.aborted) return {status: 'cancelled', reason: 'cancelled'};
+    if (signal.aborted) { korean.back.destroy?.(); return {status: 'cancelled', reason: 'cancelled'}; }
   }
   const goal = korean?.status === 'ready' ? korean.goal : offered;
   try {

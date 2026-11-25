@@ -342,6 +342,15 @@ async function main() {
         step('availability', {availability});
         if (spec.needs === 'model_not_available' && availability === 'available') ui.precondition = 'model_available';
         if (spec.klass === 'LOCAL' && availability !== 'available') ui.precondition = 'model_' + availability;
+        if (fixture.locale === 'ko') {
+          // The second on-device model of a Korean run: Chrome's Translator, both directions.
+          ui.translatorAvailability = await popup.evaluate(async () => {
+            if (typeof self.Translator?.availability !== 'function') return 'api_missing';
+            const read = (sourceLanguage, targetLanguage) => Translator.availability({sourceLanguage, targetLanguage}).catch(e => 'error:' + e.name);
+            return {koEn: await read('ko', 'en'), enKo: await read('en', 'ko')};
+          });
+          step('translator_availability', ui.translatorAvailability);
+        }
         await popup.locator('#continue').click();
         step('continue_clicked');
         Object.assign(ui, await waitAnswer());
@@ -488,7 +497,8 @@ async function main() {
     extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
     companion_url: o['companion-url'], cloud_url: o['cloud-url'] ?? null, panel_mode: ui.panelMode ?? null,
     availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed,
-      korean_note_shown: ui.koreanNoteShown ?? null, cloud_page_lang: ui.cloudPageLang ?? null,
+      korean_note_shown: ui.koreanNoteShown ?? null, translator_availability: ui.translatorAvailability ?? null,
+      original_excerpt_sha256: sha256(fixture.paragraphs.join('\n')), cloud_page_lang: ui.cloudPageLang ?? null,
       sign_in_error: ui.signInError ?? null, original_reopened: ui.originalReopened ?? null, answer_text: ui.answerText ?? null},
     native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
     attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};
