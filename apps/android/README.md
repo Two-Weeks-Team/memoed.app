@@ -37,3 +37,35 @@ adb -s "$MEMOED_TEST_DEVICE" shell am instrument -w -r \
 See [Acceptance.md](Acceptance.md) for the platform evidence and pending parts of M2-02.
 
 For OS-level media checks on an owned device, place synthetic photo/video files in its media library. Cancel the picker once, then import each file; remove the fixture from the device library and reopen the original from Memories after `adb shell am force-stop co.twoweeks.memoedagent.debug` and a fresh launch. Deny the microphone once, then grant it and record for a few seconds. Repeat, pressing Home during the recording, and verify that captured audio plays after returning. Repeat once more and use `adb shell pm revoke co.twoweeks.memoedagent.debug android.permission.RECORD_AUDIO` after several checkpoints; relaunch and play the recovered original without granting microphone access again. Use a second run with force-stop during recording to verify process-death recovery separately. These checks do not certify the recording cap, real hardware interruption, or cloud/SDK paths.
+
+## Server authority, sign-in and Sync (M4-01, debug entry points)
+
+These paths talk to the Memoed server (`https://api.memoed.app`, contract in the server's `deploy/server/README.md`). They have no UI in the product screens yet; debug builds expose them through two adb-started activities.
+
+- **Production Firebase config (local only).** Copy the submission project's config into the app before a debug build and remove it afterwards. Never commit it (`google-services.json` is ignored); the product APK check rejects packaged Firebase strings.
+
+  ```sh
+  install -m 600 ~/.config/memoed/firebase/memoed-app-20261125/google-services.json apps/android/app/google-services.json
+  bash apps/android/gradlew -p apps/android --no-daemon --dependency-verification strict :app:assembleDebug
+  rm apps/android/app/google-services.json
+  ```
+
+  The build reads it for the debug variant only. A Web OAuth client (`client_type` 3) in the file becomes `default_web_client_id`; Firebase adds that client only after the Google provider is enabled and the app's SHA-1 is registered.
+- **App Check.** Debug builds use the App Check debug provider (`src/debug`, `firebase-appcheck-debug`), release builds Play Integrity (`src/release`). The debug provider logs a debug secret on first use; register it under App Check → the Android debug app → Manage debug tokens, then delete it after judging (ai-boundary §8).
+- **Google sign-in** (`AccountSignIn.kt`): Credential Manager, then Firebase Auth with the Google ID token. Without a Web OAuth client it refuses with `OAUTH_CLIENT_MISSING`; without a Firebase config, `FIREBASE_NOT_CONFIGURED`.
+- **Key Attestation enrollment** (`AndroidEnrollment.kt`): challenge → Keystore EC P-256 key with that attestation challenge → `register_android_device` → registration file (schema version 2, `authorityOrigin` `https://api.memoed.app`).
+- **Signed question receipts** (`AndroidQuestionReceipt.kt`): every `question_verify_*` command carries `deviceReceipt`, signed with the enrolled key; `receiptSha256` is its SHA-256. `AndroidQuestionReceiptTest` and `tests/question-receipt-vector.test.mjs` check the same Kotlin-generated vector on both sides (the Node test imports the server's `android-receipt.mjs`; set `MEMOED_SERVER_SRC` to a server tree that has it).
+- **Sync** (`SyncClient.kt`, `SyncContinuation.kt`): device registration with a Keystore-sealed device secret, Core selected-Sync (`source_transfer_*` with purpose `sync`, `source_sync_receive`) connected to `/v0/sync` and `/v0/sync-original`. Only note originals (`text/plain`) can be attached; the received projection is kept in the component's own files, not yet shown in the product UI.
+
+```sh
+P=co.twoweeks.memoedagent.debug
+adb shell am start -W -f 0x10008000 -n $P/co.twoweeks.memoed.EnrollmentActivity --es workspaceId <id>
+adb shell am start -W -f 0x10008000 -n $P/co.twoweeks.memoed.SyncDebugActivity --es action register
+adb shell am start -W -f 0x10008000 -n $P/co.twoweeks.memoed.SyncDebugActivity --es action send \
+  --es scopeId <id> --es recipientDeviceId <other device>
+adb shell am start -W -f 0x10008000 -n $P/co.twoweeks.memoed.SyncDebugActivity --es action receive \
+  --es scopeId <id> --es senderDeviceId <sending device>
+adb shell run-as $P cat files/m401-debug/<enrollment|sync-ACTION>.json
+```
+
+Before the server is deployed, add `--es mode emulator --ei serverPort 22630 --ei authPort 29099 --es firebaseAppId 1:000000000000:android:0000000000000000` to use the local synthetic authority (`tools/m401-local-authority.mjs`, server modules on the Auth and Firestore emulators, synthetic Google account and App Check token) through `adb reverse tcp:22630 tcp:22630` and `adb reverse tcp:29099 tcp:29099`. Enrollment there still verifies the device's real attestation chain against Google's roots, so it needs the debug package and its signing certificate SHA-256 (`--signing-cert-sha256`).

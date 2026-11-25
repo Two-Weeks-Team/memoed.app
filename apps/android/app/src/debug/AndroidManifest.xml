@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug-only M4-01 entry points, started with adb (`am start`); release builds do not contain them. -->
+    <application android:networkSecurityConfig="@xml/memoed_debug_network">
+        <activity
+            android:name=".EnrollmentActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Memoed" />
+        <activity
+            android:name=".SyncDebugActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Memoed" />
+    </application>
+</manifest>
