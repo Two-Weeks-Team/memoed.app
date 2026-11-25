@@ -49,7 +49,10 @@
           "pattern": "^sb_[0-9a-f]{32}$"
         },
         "consentEpoch": {"type": "integer", "minimum": 1, "maximum": 1000000},
-        "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "seq": {
+          "description": "Per-install journal order, strictly increasing across epochs. Used only to order a subject's events: first save, follow-ups after first value, intent or purchase after the shown scope.",
+          "type": "integer", "minimum": 1, "maximum": 9007199254740991
+        },
         "dataOrigin": {
           "description": "technical: automated or developer run. synthetic: sample or example content. personal: the subject's own record.",
           "enum": ["technical", "synthetic", "personal"]
@@ -58,8 +61,8 @@
           "description": "self: spontaneous. requested: assigned task. notification: reminder, briefing or notification entry. invite: arrival through an invite link.",
           "enum": ["self", "requested", "notification", "invite"]
         },
-        "occurredDay": {"$ref": "#/$defs/day"},
-        "recordedDay": {"$ref": "#/$defs/day"}
+        "occurredDay": {"description": "Calendar day of the occurrence in the device's OS time zone at the moment the journal row is written.", "$ref": "#/$defs/day"},
+        "recordedDay": {"description": "Calendar day the journal row is written, in the same time zone as occurredDay.", "$ref": "#/$defs/day"}
       },
       "required": ["schemaVersion", "eventId", "subjectId", "consentEpoch", "seq", "dataOrigin", "initiation", "kind", "occurredDay", "recordedDay"]
     },
@@ -247,6 +250,7 @@
             "outOfWindowEvents": {"$ref": "#/$defs/count"},
             "technicalEvents": {"$ref": "#/$defs/count"},
             "syntheticEvents": {"$ref": "#/$defs/count"},
+            "subjectsWithoutEntry": {"$ref": "#/$defs/count"},
             "outsideCohortSubjects": {"$ref": "#/$defs/count"},
             "retryAttempts": {"$ref": "#/$defs/count"},
             "itemOpens": {"$ref": "#/$defs/count"},
@@ -262,9 +266,11 @@
             },
             "choiceWithoutExplanation": {"$ref": "#/$defs/count"},
             "paymentClicks": {"$ref": "#/$defs/count"},
-            "paymentIntentWithoutScope": {"$ref": "#/$defs/count"}
+            "paymentIntentWithoutScope": {"$ref": "#/$defs/count"},
+            "paymentPurchaseWithoutScope": {"$ref": "#/$defs/count"},
+            "paymentRefundWithoutPurchase": {"$ref": "#/$defs/count"}
           },
-          "required": ["duplicateEvents", "lateEvents", "outOfWindowEvents", "technicalEvents", "syntheticEvents", "outsideCohortSubjects", "retryAttempts", "itemOpens", "nonSpontaneousFollowups", "choiceWithoutExplanation", "paymentClicks", "paymentIntentWithoutScope"],
+          "required": ["duplicateEvents", "lateEvents", "outOfWindowEvents", "technicalEvents", "syntheticEvents", "subjectsWithoutEntry", "outsideCohortSubjects", "retryAttempts", "itemOpens", "nonSpontaneousFollowups", "choiceWithoutExplanation", "paymentClicks", "paymentIntentWithoutScope", "paymentPurchaseWithoutScope", "paymentRefundWithoutPurchase"],
           "additionalProperties": false
         }
       },
