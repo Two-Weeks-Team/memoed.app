@@ -189,6 +189,10 @@ pub enum TransferEvent {
         payload_sha256: String,
         receipt_id: String,
     },
+    /// The OS share UI was dismissed before any target received the payload.
+    HandoffDeclined {
+        effect_id: String,
+    },
     SyncCommitted {
         effect_id: String,
         payload_sha256: String,
@@ -243,6 +247,10 @@ fn terminal(phase: TransferPhase) -> bool {
             | TransferPhase::Expired
             | TransferPhase::Invalidated
     )
+}
+// A claimed share dispatch reaches `Cancelled` only through `HandoffDeclined`.
+fn declined(s: &TransferState) -> bool {
+    s.dispatched && s.phase == TransferPhase::Cancelled
 }
 fn unresolved_copy(s: &TransferState) -> Option<&TransferEffect> {
     let source = &s
@@ -602,6 +610,11 @@ fn validate(s: &TransferState) -> CoreResult<()> {
     if s.dispatched != dispatch_command(s).is_some_and(|c| c.claimed) {
         return Err(bad());
     }
+    if declined(s)
+        && (s.spec.purpose != TransferPurpose::Share || s.receipt_id.is_some() || cancelled)
+    {
+        return Err(bad());
+    }
     if let Some(p) = &s.pending
         && (!s.outbox.iter().any(|c| c.effect == *p)
             || terminal(s.phase)
@@ -778,6 +791,7 @@ fn cancel_effect(s: &TransferState) -> TransferEffect {
 fn resume_queued_cancel(s: &mut TransferState) {
     if s.pending.is_none()
         && s.receipt_id.is_none()
+        && !declined(s)
         && let Some(command) = s
             .outbox
             .iter()
@@ -994,6 +1008,8 @@ pub fn advance_transfer(
             }
             gate(&mut s, now, clock, &a);
         }
+        // A declined share is closed and owns no remote operation to cancel.
+        TransferEvent::Cancel {} if declined(&s) => {}
         TransferEvent::Cancel {} => {
             let cancellation_requested = s
                 .outbox
@@ -1111,14 +1127,53 @@ pub fn advance_transfer(
             receipt_id,
         } => {
             opaque_id(&receipt_id)?;
+            // One dispatch has one OS handoff fact: an exact replay is
+            // idempotent, a different receipt or a declared decline is not.
             if s.spec.purpose != TransferPurpose::Share
                 || !s.dispatched
                 || dispatch_command(&s).map(|c| c.effect.id()) != Some(effect_id.as_str())
                 || payload_sha256 != s.preview.payload_sha256
+                || s.receipt_id
+                    .as_ref()
+                    .is_some_and(|previous| previous != &receipt_id)
+                || declined(&s)
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
-            s.receipt_id = Some(receipt_id);
+            // An exact replay records nothing new and keeps the current reason.
+            if s.receipt_id.is_none() {
+                s.receipt_id = Some(receipt_id);
+                if !s.pending.as_ref().is_some_and(|p| {
+                    matches!(
+                        p,
+                        TransferEffect::CleanupPreparedCopies { .. }
+                            | TransferEffect::InspectPreparedCopies { .. }
+                    )
+                }) {
+                    s.pending = None;
+                }
+                s.phase = TransferPhase::HandedOff;
+                s.reason = Some("os_handoff_delivery_unconfirmed".into());
+            }
+        }
+        // An exact replay of the recorded decline is idempotent.
+        TransferEvent::HandoffDeclined { effect_id }
+            if declined(&s)
+                && dispatch_command(&s).map(|c| c.effect.id()) == Some(effect_id.as_str()) => {}
+        TransferEvent::HandoffDeclined { effect_id } => {
+            // Only a host-observed dismissal before any target was chosen.
+            // A compose UI already opened is a handoff, not a decline.
+            if s.spec.purpose != TransferPurpose::Share
+                || !s.dispatched
+                || s.receipt_id.is_some()
+                || !matches!(s.phase, TransferPhase::Sending | TransferPhase::Unknown)
+                || dispatch_command(&s).map(|c| c.effect.id()) != Some(effect_id.as_str())
+                || s.outbox
+                    .iter()
+                    .any(|c| matches!(c.effect, TransferEffect::CancelOperation { .. }))
+            {
+                return Err(ErrorCode::OriginalMismatch.into());
+            }
             if !s.pending.as_ref().is_some_and(|p| {
                 matches!(
                     p,
@@ -1128,8 +1183,9 @@ pub fn advance_transfer(
             }) {
                 s.pending = None;
             }
-            s.phase = TransferPhase::HandedOff;
-            s.reason = Some("os_handoff_delivery_unconfirmed".into());
+            s.phase = TransferPhase::Cancelled;
+            s.reason = Some("handoff_declined_before_target".into());
+            enqueue_cleanup(&mut s)?;
         }
         TransferEvent::SyncCommitted {
             effect_id,
@@ -1153,20 +1209,24 @@ pub fn advance_transfer(
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
-            s.receipt_id = Some(receipt_id);
-            if !s.pending.as_ref().is_some_and(|p| {
-                matches!(
-                    p,
-                    TransferEffect::CleanupPreparedCopies { .. }
-                        | TransferEffect::InspectPreparedCopies { .. }
-                )
-            }) {
-                s.pending = None;
+            // An exact replay records nothing new and keeps the current reason;
+            // a legacy journal without its commit sequence regains it.
+            if s.receipt_id.is_none() {
+                s.receipt_id = Some(receipt_id);
+                if !s.pending.as_ref().is_some_and(|p| {
+                    matches!(
+                        p,
+                        TransferEffect::CleanupPreparedCopies { .. }
+                            | TransferEffect::InspectPreparedCopies { .. }
+                    )
+                }) {
+                    s.pending = None;
+                }
+                s.phase = TransferPhase::Synced;
+                s.reason = None;
             }
-            s.phase = TransferPhase::Synced;
-            s.sync_commit_sequence = Some(server_sequence);
+            s.sync_commit_sequence.get_or_insert(server_sequence);
             s.last_server_sequence = s.last_server_sequence.max(server_sequence);
-            s.reason = None;
         }
         TransferEvent::CleanupRequested {} => {
             if !terminal(s.phase) {
@@ -1339,6 +1399,7 @@ pub fn restore_transfer(
     }
     if s.dispatched
         && !matches!(s.phase, TransferPhase::HandedOff | TransferPhase::Synced)
+        && !declined(&s)
         && !matches!(
             s.pending,
             Some(
