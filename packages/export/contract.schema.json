@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://memoed.local/contracts/export-handoff-v1",
   "title": "Reviewed export and OS mail/share handoff",
-  "description": "Shapes only. Core checks the dispatch digest, reviewed body and attachment bytes/hash, route limits and status mapping. An OS callback is a UI/target observation, never SMTP acceptance, recipient delivery or read. Memoed never sends or resends mail.",
+  "description": "Shapes only. Core derives every plan from the claimed, reviewed Share dispatch in the transfer state and re-derives it when checking an observation. An OS callback is a UI/target observation, never SMTP acceptance, recipient delivery or read. Memoed never sends or resends mail.",
   "oneOf": [
     {
       "$ref": "#/$defs/exportPlanRequest"
@@ -102,6 +102,12 @@
         "carriesAttachments": {
           "type": "boolean",
           "description": "Host-verified for this client. Core refuses true for mailto_text and copy_text."
+        },
+        "maxMailtoUriBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Host-verified mailto URI byte limit; mailto_text only. Core never invents a limit."
         }
       },
       "required": [
@@ -110,111 +116,13 @@
       ],
       "additionalProperties": false
     },
-    "preparedCopy": {
-      "type": "object",
-      "properties": {
-        "source": {
-          "$ref": "#/$defs/sourceVersionRef"
-        },
-        "originalSha256": {
-          "$ref": "#/$defs/hash"
-        },
-        "sha256": {
-          "$ref": "#/$defs/hash"
-        },
-        "bytes": {
-          "$ref": "#/$defs/positive"
-        },
-        "mime": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "metadataPolicy": {
-          "const": "memoed-export@1"
-        },
-        "handle": {
-          "$ref": "#/$defs/opaque"
-        }
-      },
-      "required": [
-        "source",
-        "originalSha256",
-        "sha256",
-        "bytes",
-        "mime",
-        "metadataPolicy",
-        "handle"
-      ],
-      "additionalProperties": false
-    },
-    "shareDispatch": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "const": "dispatch_transfer"
-        },
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "idempotencyKey": {
-          "$ref": "#/$defs/hash"
-        },
-        "purpose": {
-          "const": "share"
-        },
-        "payloadJson": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 262144
-        },
-        "payloadSha256": {
-          "$ref": "#/$defs/hash"
-        },
-        "sourceVersions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/sourceVersionRef"
-          },
-          "minItems": 1,
-          "maxItems": 8
-        },
-        "stopAtMs": {
-          "$ref": "#/$defs/timestamp"
-        },
-        "attachments": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/preparedCopy"
-          },
-          "maxItems": 8
-        }
-      },
-      "required": [
-        "kind",
-        "id",
-        "idempotencyKey",
-        "purpose",
-        "payloadJson",
-        "payloadSha256",
-        "sourceVersions",
-        "stopAtMs",
-        "attachments"
-      ],
-      "additionalProperties": false,
-      "description": "The claimed dispatch_transfer effect returned by source_transfer_prepare_effect, unchanged."
-    },
     "exportPlanRequest": {
       "type": "object",
       "properties": {
-        "dispatch": {
-          "$ref": "#/$defs/shareDispatch"
-        },
         "subject": {
           "type": "string",
-          "maxLength": 256
+          "maxLength": 256,
+          "description": "At most 256 Unicode scalar values, no control characters (Core counts characters, as maxLength does)."
         },
         "routes": {
           "type": "array",
@@ -225,11 +133,11 @@
         }
       },
       "required": [
-        "dispatch",
         "subject",
         "routes"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Passed with the claimed Share transfer state; the dispatch, payload and copies come from that state."
     },
     "exportAttachment": {
       "type": "object",
@@ -267,6 +175,10 @@
         "route": {
           "$ref": "#/$defs/route"
         },
+        "usable": {
+          "type": "boolean",
+          "description": "false only for a mailto URI longer than the host-reported limit."
+        },
         "attachments": {
           "type": "array",
           "items": {
@@ -285,13 +197,25 @@
             "null"
           ],
           "pattern": "^mailto:\\?"
+        },
+        "mailtoUriBytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "route",
+        "usable",
         "attachments",
         "missingAttachments",
-        "mailtoUri"
+        "mailtoUri",
+        "mailtoUriBytes"
       ],
       "additionalProperties": false
     },
@@ -317,11 +241,20 @@
         },
         "subject": {
           "type": "string",
-          "maxLength": 256
+          "maxLength": 256,
+          "description": "At most 256 Unicode scalar values, no control characters (Core counts characters, as maxLength does)."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/routeCapability"
+          },
+          "maxItems": 5
         },
         "bodyText": {
           "type": "string",
-          "maxLength": 262144
+          "maxLength": 262144,
+          "description": "LF-normalized; bodySha256, bodyBytes and every mailto URI use exactly this text."
         },
         "bodySha256": {
           "$ref": "#/$defs/hash"
@@ -370,7 +303,8 @@
                 "no_handoff_route",
                 "compose_unavailable_text_fallback",
                 "attachments_unavailable_on_this_client",
-                "attachments_need_separate_file_export"
+                "attachments_need_separate_file_export",
+                "mailto_body_too_long"
               ]
             },
             {
@@ -389,6 +323,7 @@
         "payloadSha256",
         "stopAtMs",
         "subject",
+        "capabilities",
         "bodyText",
         "bodySha256",
         "bodyBytes",
@@ -437,7 +372,7 @@
         },
         "attempt": {
           "const": 1,
-          "description": "Core refuses any other value: no resend of a reviewed export."
+          "description": "Host-reported; Core refuses any other value. The flow's single dispatch claim and single receipt are the actual resend defence."
         },
         "bodySha256": {
           "$ref": "#/$defs/hash"
@@ -503,7 +438,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/opaque"
-          }
+          },
+          "description": "Host-reported handles whose bytes/hash Core matched to the plan."
         },
         "missingAttachments": {
           "type": "array",
@@ -521,8 +457,18 @@
           "const": false
         },
         "reason": {
-          "type": "string",
-          "minLength": 1
+          "enum": [
+            "share_ui_open_target_not_chosen",
+            "compose_ui_opened_user_sends_delivery_unconfirmed",
+            "os_handoff_delivery_unconfirmed",
+            "file_saved_user_attaches",
+            "text_copied_user_pastes",
+            "handoff_cancelled_no_resend",
+            "handoff_failed_no_resend",
+            "handoff_outcome_unknown_no_resend",
+            "earlier_handoff_stands",
+            "flow_no_longer_awaits_outcome"
+          ]
         },
         "flowEvent": {
           "anyOf": [
@@ -614,18 +560,22 @@
           "type": "boolean"
         },
         "copyAccepted": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Only when the host observed the target read the file into its own storage. Never derived from completed/handed_to_target callbacks."
         },
         "activeReaders": {
           "type": "boolean"
         },
+        "clockDomain": {
+          "$ref": "#/$defs/opaque"
+        },
         "nowMs": {
           "$ref": "#/$defs/timestamp"
         },
-        "retainUntilMs": {
+        "retainUntil": {
           "anyOf": [
             {
-              "$ref": "#/$defs/timestamp"
+              "$ref": "#/$defs/retentionDeadline"
             },
             {
               "type": "null"
@@ -638,8 +588,9 @@
         "hasPreparedCopies",
         "copyAccepted",
         "activeReaders",
+        "clockDomain",
         "nowMs",
-        "retainUntilMs"
+        "retainUntil"
       ],
       "additionalProperties": false
     },
@@ -655,8 +606,17 @@
           ]
         },
         "reason": {
-          "type": "string",
-          "minLength": 1
+          "enum": [
+            "no_owned_copy",
+            "owned_copy_has_active_readers",
+            "transfer_in_progress",
+            "never_handed_off",
+            "target_accepted_copy",
+            "protected_copy_retention_expired",
+            "awaiting_target_copy",
+            "retention_deadline_required",
+            "retention_clock_changed"
+          ]
         },
         "externalCopiesRecalled": {
           "const": false
@@ -666,6 +626,22 @@
         "action",
         "reason",
         "externalCopiesRecalled"
+      ],
+      "additionalProperties": false
+    },
+    "retentionDeadline": {
+      "type": "object",
+      "properties": {
+        "clockDomain": {
+          "$ref": "#/$defs/opaque"
+        },
+        "atMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "clockDomain",
+        "atMs"
       ],
       "additionalProperties": false
     }

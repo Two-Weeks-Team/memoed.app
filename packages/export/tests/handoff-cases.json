@@ -244,6 +244,33 @@
       }
     },
     {
+      "id": "mailto-over-host-limit-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "route": "mailto_text",
+      "outcome": "ui_opened",
+      "attachments": "none",
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 16
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
       "id": "duplicate-click-second-handoff-refused",
       "requirements": [
         "EMAIL-02"
@@ -289,6 +316,19 @@
       "outcome": "ui_opened",
       "attachments": "all",
       "body": "tampered",
+      "expect": {
+        "error": "original_mismatch"
+      }
+    },
+    {
+      "id": "body-bytes-only-mismatch-refused",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "body": "bytes_off",
       "expect": {
         "error": "original_mismatch"
       }
@@ -366,7 +406,7 @@
       }
     }
   ],
-  "expectedCoreCombinationCases": 152,
+  "expectedCoreCombinationCases": 168,
   "planCases": [
     {
       "id": "all-routes-mail-compose-complete",
@@ -483,6 +523,100 @@
       }
     },
     {
+      "id": "android-sendto-is-text-only",
+      "requirements": [
+        "EMAIL-02",
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": false
+        },
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": "share_sheet",
+        "fallbackRoutes": [],
+        "reason": null
+      }
+    },
+    {
+      "id": "mailto-over-host-limit-falls-back",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 16
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "copy_text",
+          "file_save"
+        ],
+        "reason": "mailto_body_too_long",
+        "usable": {
+          "mailto_text": false
+        }
+      }
+    },
+    {
+      "id": "mailto-within-host-limit",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 100000
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "mailto_text",
+          "file_save"
+        ],
+        "reason": "attachments_need_separate_file_export",
+        "usable": {
+          "mailto_text": true
+        }
+      }
+    },
+    {
       "id": "no-handoff-route",
       "requirements": [
         "EMAIL-02"
@@ -585,6 +719,38 @@
       "expect": {
         "error": "invalid_field"
       }
+    },
+    {
+      "id": "mailto-limit-on-other-route-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true,
+          "maxMailtoUriBytes": 2000
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "zero-mailto-limit-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 0
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
     }
   ],
   "rejectedObservationPatches": [
@@ -639,8 +805,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "cleanup_now",
@@ -654,8 +824,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "cleanup_now",
@@ -669,8 +843,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "keep",
@@ -684,8 +862,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": true,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "cleanup_now",
@@ -699,8 +881,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 900,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "cleanup_now",
@@ -714,8 +900,9 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": null
+        "retainUntil": null
       },
       "expect": {
         "action": "keep",
@@ -729,8 +916,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": true,
         "activeReaders": true,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "defer",
@@ -744,12 +935,54 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "keep",
         "reason": "awaiting_target_copy"
+      }
+    },
+    {
+      "id": "unknown-outcome-with-observed-target-copy-cleans",
+      "input": {
+        "phase": "unknown",
+        "hasPreparedCopies": true,
+        "copyAccepted": true,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "target_accepted_copy"
+      }
+    },
+    {
+      "id": "deadline-from-another-clock-is-not-compared",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 5000,
+        "retainUntil": {
+          "clockDomain": "clock2",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "retention_clock_changed"
       }
     },
     {
@@ -759,8 +992,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "keep",
@@ -774,8 +1011,12 @@
         "hasPreparedCopies": false,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "action": "nothing_owned",
@@ -789,8 +1030,12 @@
         "hasPreparedCopies": true,
         "copyAccepted": false,
         "activeReaders": false,
+        "clockDomain": "clock1",
         "nowMs": 500,
-        "retainUntilMs": 900
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
       },
       "expect": {
         "error": "invalid_field"
@@ -806,19 +1051,23 @@
         "routes": [
           {
             "route": "mail_compose",
-            "api": "MFMailComposeViewController (canSendMail false -> share/file)"
+            "api": "MFMailComposeViewController (canSendMail false -> share/file)",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "share_sheet",
-            "api": "UIActivityViewController"
+            "api": "UIActivityViewController",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "file_save",
-            "api": "UIDocumentPickerViewController export"
+            "api": "UIDocumentPickerViewController export",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "copy_text",
-            "api": "UIPasteboard"
+            "api": "UIPasteboard",
+            "expectedCarriesAttachments": false
           }
         ],
         "clients": [
@@ -830,19 +1079,23 @@
         "routes": [
           {
             "route": "mail_compose",
-            "api": "ACTION_SENDTO mailto: (text)"
+            "api": "ACTION_SENDTO mailto: (text only; carriesAttachments fixed to false)",
+            "expectedCarriesAttachments": false
           },
           {
             "route": "share_sheet",
-            "api": "ACTION_SEND/SEND_MULTIPLE + EXTRA_STREAM FileProvider + createChooser"
+            "api": "ACTION_SEND/SEND_MULTIPLE + EXTRA_STREAM FileProvider + createChooser",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "file_save",
-            "api": "ACTION_CREATE_DOCUMENT"
+            "api": "ACTION_CREATE_DOCUMENT",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "copy_text",
-            "api": "ClipboardManager"
+            "api": "ClipboardManager",
+            "expectedCarriesAttachments": false
           }
         ],
         "clients": [
@@ -855,15 +1108,18 @@
         "routes": [
           {
             "route": "mailto_text",
-            "api": "mailto: URI (RFC 6068, text only) opened by the registered webmail handler"
+            "api": "mailto: URI (RFC 6068, text only) opened by the registered webmail handler",
+            "expectedCarriesAttachments": false
           },
           {
             "route": "file_save",
-            "api": "anchor download"
+            "api": "anchor download",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "copy_text",
-            "api": "navigator.clipboard"
+            "api": "navigator.clipboard",
+            "expectedCarriesAttachments": false
           }
         ],
         "clients": [
@@ -875,15 +1131,18 @@
         "routes": [
           {
             "route": "mailto_text",
-            "api": "mailto: URI opened via chrome.tabs (text only)"
+            "api": "mailto: URI opened via chrome.tabs (text only)",
+            "expectedCarriesAttachments": false
           },
           {
             "route": "file_save",
-            "api": "chrome.downloads"
+            "api": "chrome.downloads",
+            "expectedCarriesAttachments": true
           },
           {
             "route": "copy_text",
-            "api": "navigator.clipboard (extension page)"
+            "api": "navigator.clipboard (extension page)",
+            "expectedCarriesAttachments": false
           }
         ],
         "clients": [
@@ -914,19 +1173,23 @@
           "routes": [
             {
               "route": "mail_compose",
-              "api": "NSSharingService.composeEmail"
+              "api": "NSSharingService.composeEmail",
+              "expectedCarriesAttachments": true
             },
             {
               "route": "share_sheet",
-              "api": "NSSharingServicePicker"
+              "api": "NSSharingServicePicker",
+              "expectedCarriesAttachments": true
             },
             {
               "route": "file_save",
-              "api": "NSSavePanel"
+              "api": "NSSavePanel",
+              "expectedCarriesAttachments": true
             },
             {
               "route": "copy_text",
-              "api": "NSPasteboard"
+              "api": "NSPasteboard",
+              "expectedCarriesAttachments": false
             }
           ],
           "clients": [
@@ -938,19 +1201,23 @@
           "routes": [
             {
               "route": "mail_compose",
-              "api": "EmailManager.ShowComposeNewEmailAsync (attachments unverified outside Mail)"
+              "api": "EmailManager.ShowComposeNewEmailAsync (attachments unverified outside Mail)",
+              "expectedCarriesAttachments": false
             },
             {
               "route": "share_sheet",
-              "api": "IDataTransferManagerInterop.GetForWindow + DataPackage StorageItems"
+              "api": "IDataTransferManagerInterop.GetForWindow + DataPackage StorageItems",
+              "expectedCarriesAttachments": true
             },
             {
               "route": "file_save",
-              "api": "FileSavePicker"
+              "api": "FileSavePicker",
+              "expectedCarriesAttachments": true
             },
             {
               "route": "copy_text",
-              "api": "Clipboard"
+              "api": "Clipboard",
+              "expectedCarriesAttachments": false
             }
           ],
           "clients": [
@@ -959,6 +1226,7 @@
           ]
         }
       ]
-    }
+    },
+    "expectedCarriesAttachmentsMeaning": "API-documented expectation only; each client must be verified before a host reports carriesAttachments:true. Android ACTION_SENDTO mailto: is fixed to false."
   }
 }

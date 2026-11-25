@@ -115,10 +115,16 @@ fn a_large_text_selection_is_rejected_before_it_can_exhaust_the_state_transport_
 // Reviewed export and OS mail handoff (M3-04). Synthetic sources only; no OS
 // route, mail client or network is exercised by these checks.
 use memoed_core::sources::{
-    ExportPlan, ExportPlanRequest, ExportRetentionInput, HandoffObservation, check_export_handoff,
+    ExportHandoffStatus, ExportPlan, ExportPlanReason, ExportPlanRequest, ExportRetentionAction,
+    ExportRetentionInput, ExportRetentionReason, HandoffObservation, HandoffRoute,
+    HandoffVerdictReason, OsHandoffOutcome, TransferState, check_export_handoff,
     export_copy_retention, export_handoff_plan,
 };
 const COPY_SHA: &str = "abababababababababababababababababababababababababababababababab";
+const SHARE_ONLY: &str = r#"{"sync":false,"cloudAi":false,"share":true}"#;
+fn share_only() -> Value {
+    serde_json::from_str(SHARE_ONLY).unwrap()
+}
 fn cases() -> Value {
     serde_json::from_str(include_str!(
         "../../../packages/export/tests/handoff-cases.json"
@@ -127,6 +133,9 @@ fn cases() -> Value {
 }
 fn raw(request: Value) -> Value {
     serde_json::from_slice(&process_json(&serde_json::to_vec(&request).unwrap())).unwrap()
+}
+fn sha(text: &str) -> String {
+    memoed_core::content::sha256(text.as_bytes())
 }
 fn photo() -> Value {
     json!({"schemaVersion":1,"id":"photo-synthetic","ownerId":"owner-synthetic","kind":"photo","origin":"own_capture","isSample":true,"status":"active","uploadStatus":"pending","rowRevision":1,"contentRevision":1,"sourceEpoch":1,"original":{"sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","bytes":4096,"availability":"local","handle":"photo-original"},"content":null,"correction":null,"sourceDeclaredAt":null,"firstObservedAtMs":1794690000000i64,"recordedAtMs":1794691000000i64})
@@ -150,28 +159,34 @@ fn grant(r: &Value, combo: &Value) -> Value {
     json!({"ownerId":"owner-synthetic","scopeDigest":r["state"]["preview"]["payloadSha256"],"consentEpoch":1,"sourceVersions":r["state"]["preview"]["payload"]["sources"],"sync":combo["sync"],"share":combo["share"],"cloudAi":combo["cloudAi"],"revoked":false,"observedAtMs":20,"serverSequence":0})
 }
 fn step(r: &Value, name: &str, event: Option<Value>, a: &Value, now: u64) -> Value {
+    let out = try_step(r, name, event, a, now);
+    assert_eq!(out["ok"], true, "{name}: {out}");
+    out["result"].clone()
+}
+fn try_step(r: &Value, name: &str, event: Option<Value>, a: &Value, now: u64) -> Value {
     let mut q = json!({"schemaVersion":1,"operation":name,"state":r["state"],"expectedRevision":r["state"]["revision"],"nowMs":now,"clockDomain":"clock1","authority":a});
     if let Some(e) = event {
         q["event"] = e;
     }
-    let out = raw(q);
-    assert_eq!(out["ok"], true, "{name}: {out}");
-    out["result"].clone()
+    raw(q)
 }
 /// preview -> begin -> prepare_effect -> advance until the Share dispatch is claimed.
-fn export_flow(combo: &Value, with_attachment: bool, copy_sha: &str) -> (Value, Value) {
-    let begun = raw(
-        json!({"schemaVersion":1,"operation":"source_transfer_begin","spec":export_spec(export_intent(with_attachment,true),Value::Null)}),
-    );
+fn run_export(spec: Value, combo: &Value, copy_sha: &str) -> (Value, Value) {
+    let begun = raw(json!({"schemaVersion":1,"operation":"source_transfer_begin","spec":spec}));
     assert_eq!(begun["ok"], true, "{begun}");
     let mut r = begun["result"].clone();
-    if with_attachment {
+    while r["state"]["phase"] == "awaiting_original_copy" {
         let a = grant(&r, combo);
         r = step(&r, "source_transfer_prepare_effect", None, &a, 20);
         let e = r["effect"].clone();
         assert_eq!(e["kind"], "prepare_original_copy", "{r}");
         assert_eq!(e["removeMetadata"], true);
-        let copy = json!({"source":e["source"],"originalSha256":e["originalSha256"],"sha256":copy_sha,"bytes":2048,"mime":"image/png","metadataPolicy":"memoed-export@1","handle":"owned-photo-copy"});
+        let photo = e["source"]["sourceId"] == "photo-synthetic";
+        let copy = json!({"source":e["source"],"originalSha256":e["originalSha256"],
+            "sha256":if photo {json!(copy_sha)} else {e["originalSha256"].clone()},
+            "bytes":if photo {json!(2048)} else {e["originalBytes"].clone()},
+            "mime":if photo {"image/png"} else {"text/plain"},"metadataPolicy":"memoed-export@1",
+            "handle":format!("owned-{}-copy", if photo {"photo"} else {"note"})});
         r = step(
             &r,
             "source_transfer_advance",
@@ -187,12 +202,32 @@ fn export_flow(combo: &Value, with_attachment: bool, copy_sha: &str) -> (Value, 
     r = step(&r, "source_transfer_prepare_effect", None, &a, 20);
     (r, a)
 }
-fn plan_for(dispatch: &Value, routes: &Value) -> Result<ExportPlan, Value> {
-    let request: ExportPlanRequest = serde_json::from_value(
-        json!({"dispatch":dispatch,"subject":"준비 메모 공유 & 검토","routes":routes}),
+fn export_flow(combo: &Value, with_attachment: bool, copy_sha: &str) -> (Value, Value) {
+    run_export(
+        export_spec(export_intent(with_attachment, true), Value::Null),
+        combo,
+        copy_sha,
     )
-    .unwrap();
-    export_handoff_plan(request).map_err(|e| serde_json::to_value(e.code).unwrap())
+}
+fn state(r: &Value) -> TransferState {
+    serde_json::from_value(r["state"].clone()).unwrap()
+}
+fn code(e: memoed_core::CoreError) -> Value {
+    serde_json::to_value(e.code).unwrap()
+}
+fn plan_with(r: &Value, subject: &str, routes: &Value) -> Result<ExportPlan, Value> {
+    let request: ExportPlanRequest =
+        serde_json::from_value(json!({"subject":subject,"routes":routes})).unwrap();
+    export_handoff_plan(&state(r), request).map_err(code)
+}
+fn plan_for(r: &Value, routes: &Value) -> Result<ExportPlan, Value> {
+    plan_with(r, "준비 메모 공유 & 검토", routes)
+}
+fn check(r: &Value, plan: &ExportPlan, observation: Value) -> Result<Value, Value> {
+    let observation: HandoffObservation = serde_json::from_value(observation).unwrap();
+    check_export_handoff(&state(r), plan, observation)
+        .map(|v| serde_json::to_value(v).unwrap())
+        .map_err(code)
 }
 fn observation(plan: &Value, case: &Value) -> Value {
     let all: Vec<Value> = plan["attachments"]
@@ -221,8 +256,46 @@ fn observation(plan: &Value, case: &Value) -> Value {
     } else {
         plan["bodySha256"].clone()
     };
+    let bytes = plan["bodyBytes"].as_u64().unwrap() + u64::from(case["body"] == "bytes_off");
     let late = case["observedAt"] == "after_stop";
-    json!({"exportId":plan["exportId"],"payloadSha256":plan["payloadSha256"],"route":case["route"],"attempt":case.get("attempt").cloned().unwrap_or(json!(1)),"bodySha256":body,"bodyBytes":plan["bodyBytes"],"attachments":attachments,"outcome":case["outcome"],"observedAtMs":if late {plan["stopAtMs"].clone()} else {json!(30)}})
+    json!({"exportId":plan["exportId"],"payloadSha256":plan["payloadSha256"],"route":case["route"],"attempt":case.get("attempt").cloned().unwrap_or(json!(1)),"bodySha256":body,"bodyBytes":bytes,"attachments":attachments,"outcome":case["outcome"],"observedAtMs":if late {plan["stopAtMs"].clone()} else {json!(30)}})
+}
+fn obs_for(plan: &ExportPlan, route: &str, outcome: &str, attachments: &str) -> Value {
+    observation(
+        &serde_json::to_value(plan).unwrap(),
+        &json!({"route":route,"outcome":outcome,"attachments":attachments}),
+    )
+}
+fn percent_decode(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap();
+            out.push(u8::from_str_radix(hex, 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+/// Splits `mailto:?subject=…&body=…` and decodes as a host would (CRLF -> LF).
+fn mailto_fields(uri: &str) -> (Option<String>, String) {
+    let query = uri.strip_prefix("mailto:?").unwrap();
+    let mut subject = None;
+    let mut body = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap();
+        match key {
+            "subject" => subject = Some(percent_decode(value)),
+            "body" => body = Some(percent_decode(value).replace("\r\n", "\n")),
+            other => panic!("unexpected mailto field {other}"),
+        }
+    }
+    (subject, body.unwrap())
 }
 
 #[test]
@@ -242,6 +315,11 @@ fn export_handoff_matrix_runs_every_case_under_all_eight_purpose_combinations() 
                 assert!(r["effect"].is_null(), "{id}: {r}");
                 assert_eq!(r["state"]["phase"], "awaiting_consent", "{id}");
                 assert_eq!(r["state"]["dispatched"], false, "{id}");
+                assert_eq!(
+                    plan_for(&r, &cases["defaultRoutes"]).unwrap_err(),
+                    "invalid_state",
+                    "{id}"
+                );
                 exercised += 1;
                 continue;
             }
@@ -255,21 +333,17 @@ fn export_handoff_matrix_runs_every_case_under_all_eight_purpose_combinations() 
                 .get("routes")
                 .cloned()
                 .unwrap_or(cases["defaultRoutes"].clone());
-            let plan = serde_json::to_value(plan_for(&dispatch, &routes).unwrap()).unwrap();
+            let plan = plan_for(&r, &routes).unwrap();
+            let plan_json = serde_json::to_value(&plan).unwrap();
             // EMAIL-01: the reviewed redacted bytes and only the selected copy leave.
-            let body = plan["bodyText"].as_str().unwrap();
             assert!(
-                body.contains("[redacted]") && !body.contains("참고"),
+                plan.body_text.contains("[redacted]") && !plan.body_text.contains("참고"),
                 "{id}"
             );
-            assert_eq!(plan["bodyBytes"].as_u64().unwrap() as usize, body.len());
-            assert_eq!(plan["sendsAutomatically"], false);
-            let handles: Vec<&str> = plan["attachments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a["handle"].as_str().unwrap())
-                .collect();
+            assert_eq!(plan.body_bytes, plan.body_text.len());
+            assert_eq!(plan.body_sha256, sha(&plan.body_text));
+            assert!(!plan.sends_automatically);
+            let handles: Vec<&str> = plan.attachments.iter().map(|a| a.handle.as_str()).collect();
             assert_eq!(
                 handles,
                 if with_attachment {
@@ -280,27 +354,17 @@ fn export_handoff_matrix_runs_every_case_under_all_eight_purpose_combinations() 
                 "{id}"
             );
             if with_attachment {
-                assert_eq!(plan["attachments"][0]["sha256"], COPY_SHA);
-                assert_ne!(
-                    plan["attachments"][0]["sha256"],
-                    photo()["original"]["sha256"]
-                );
+                assert_eq!(plan.attachments[0].sha256, COPY_SHA);
+                assert_ne!(plan.attachments[0].sha256, photo()["original"]["sha256"]);
             }
-            let checked = check_export_handoff(
-                &serde_json::from_value(plan.clone()).unwrap(),
-                serde_json::from_value::<HandoffObservation>(observation(&plan, case)).unwrap(),
-            );
+            let checked = check(&r, &plan, observation(&plan_json, case));
             let expect = &case["expect"];
-            if let Some(code) = expect.get("error") {
-                assert_eq!(
-                    &serde_json::to_value(checked.unwrap_err().code).unwrap(),
-                    code,
-                    "{id}"
-                );
+            if let Some(error) = expect.get("error") {
+                assert_eq!(&checked.unwrap_err(), error, "{id}");
                 exercised += 1;
                 continue;
             }
-            let verdict = serde_json::to_value(checked.unwrap()).unwrap();
+            let verdict = checked.unwrap();
             assert_eq!(verdict["status"], expect["status"], "{id}: {verdict}");
             assert_eq!(
                 verdict["needsFileFallback"], expect["needsFileFallback"],
@@ -362,10 +426,10 @@ fn export_route_plans_keep_mailto_text_only_and_separate_file_fallback() {
             .get("withAttachment")
             .is_none_or(|v| v.as_bool().unwrap());
         let (r, _) = export_flow(&full, with_attachment, COPY_SHA);
-        let planned = plan_for(&r["effect"], &case["routes"]);
+        let planned = plan_for(&r, &case["routes"]);
         let expect = &case["expect"];
-        if let Some(code) = expect.get("error") {
-            assert_eq!(&planned.unwrap_err(), code, "{id}");
+        if let Some(error) = expect.get("error") {
+            assert_eq!(&planned.unwrap_err(), error, "{id}");
             continue;
         }
         let plan = serde_json::to_value(planned.unwrap()).unwrap();
@@ -373,33 +437,244 @@ fn export_route_plans_keep_mailto_text_only_and_separate_file_fallback() {
             assert_eq!(plan[key], expect[key], "{id} {key}: {plan}");
         }
         for route in plan["routes"].as_array().unwrap() {
+            if let Some(usable) = expect
+                .get("usable")
+                .and_then(|u| u.get(route["route"].as_str().unwrap()))
+            {
+                assert_eq!(&route["usable"], usable, "{id}");
+            }
             if route["route"] == "mailto_text" {
                 let uri = route["mailtoUri"].as_str().unwrap();
+                assert_eq!(
+                    route["mailtoUriBytes"].as_u64().unwrap() as usize,
+                    uri.len()
+                );
                 assert!(uri.starts_with("mailto:?subject="), "{uri}");
                 assert!(uri.contains("%26") && uri.contains("%0D%0A"), "{uri}");
                 assert!(!uri.contains("attach"), "{uri}");
                 assert_eq!(route["attachments"], json!([]));
             } else {
-                assert!(route["mailtoUri"].is_null());
+                assert!(route["mailtoUri"].is_null() && route["mailtoUriBytes"].is_null());
+                assert_eq!(route["usable"], true);
             }
         }
     }
 }
 
 #[test]
+fn mailto_round_trip_reproduces_the_hashed_body_and_subject() {
+    let body = "첫 줄\r\n둘째 줄\r셋째 ? = # % + & 😀 끝";
+    for subject in ["", "질문? a=b #1 50% + & 😀", "plain"] {
+        let mut spec = export_spec(export_intent(false, true), Value::Null);
+        spec["intent"]["collections"][0]["body"] = json!(body);
+        let (r, _) = run_export(spec, &share_only(), COPY_SHA);
+        let routes = json!([{"route":"mailto_text","carriesAttachments":false}]);
+        let plan = plan_with(&r, subject, &routes).unwrap();
+        assert!(!plan.body_text.contains('\r'), "{:?}", plan.body_text);
+        assert!(
+            plan.body_text
+                .starts_with("첫 줄\n둘째 줄\n셋째 ? = # % + & 😀 끝")
+        );
+        let uri = plan.routes[0].mailto_uri.as_deref().unwrap();
+        assert_eq!(plan.routes[0].mailto_uri_bytes, Some(uri.len()));
+        assert!(uri.bytes().all(|b| b.is_ascii_graphic()), "{uri}");
+        let (decoded_subject, decoded_body) = mailto_fields(uri);
+        assert_eq!(
+            decoded_subject.as_deref(),
+            (!subject.is_empty()).then_some(subject)
+        );
+        assert_eq!(decoded_body, plan.body_text);
+        assert_eq!(sha(&decoded_body), plan.body_sha256);
+        assert_eq!(decoded_body.len(), plan.body_bytes);
+        // The digest the host computes after decoding is accepted.
+        let mut observed = obs_for(&plan, "mailto_text", "ui_opened", "none");
+        observed["bodySha256"] = json!(sha(&decoded_body));
+        observed["bodyBytes"] = json!(decoded_body.len());
+        assert_eq!(
+            check(&r, &plan, observed).unwrap()["status"],
+            "compose_opened"
+        );
+    }
+}
+
+#[test]
+fn export_plans_and_checks_are_bound_to_the_claimed_reviewed_state() {
+    let defaults = cases()["defaultRoutes"].clone();
+    let (r, _) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &defaults).unwrap();
+    // A dispatch whose payload and digest were replaced together is refused.
+    let mut forged = r.clone();
+    let json = forged["state"]["preview"]["payloadJson"]
+        .as_str()
+        .unwrap()
+        .replace("[redacted]", "참고");
+    let dispatch = &mut forged["state"]["outbox"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["effect"];
+    assert_eq!(dispatch["kind"], "dispatch_transfer");
+    dispatch["payloadSha256"] = json!(sha(&json));
+    dispatch["payloadJson"] = json!(json);
+    assert_eq!(
+        plan_for(&forged, &defaults).unwrap_err(),
+        "original_mismatch"
+    );
+    // So is a preview whose JSON and digest no longer match its payload.
+    let mut forged = r.clone();
+    forged["state"]["preview"]["payloadJson"] = json!(json);
+    forged["state"]["preview"]["payloadSha256"] = json!(sha(&json));
+    forged["state"]["reviewedSha256"] = json!(sha(&json));
+    assert_eq!(
+        plan_for(&forged, &defaults).unwrap_err(),
+        "original_mismatch"
+    );
+    // A plan whose body (and its digest) changed after planning is refused.
+    for with_digest in [false, true] {
+        let mut changed = plan.clone();
+        changed.body_text = "다른 본문".into();
+        if with_digest {
+            changed.body_sha256 = sha(&changed.body_text);
+            changed.body_bytes = changed.body_text.len();
+        }
+        let mut observed = obs_for(&plan, "mail_compose", "ui_opened", "all");
+        observed["bodySha256"] = json!(changed.body_sha256);
+        observed["bodyBytes"] = json!(changed.body_bytes);
+        assert_eq!(
+            check(&r, &changed, observed).unwrap_err(),
+            "original_mismatch"
+        );
+    }
+    let mut duplicated = plan.clone();
+    duplicated.attachments.push(plan.attachments[0].clone());
+    assert_eq!(
+        check(
+            &r,
+            &duplicated,
+            obs_for(&plan, "mail_compose", "ui_opened", "all")
+        )
+        .unwrap_err(),
+        "original_mismatch"
+    );
+    // One prepared copy cannot stand in for two reviewed originals.
+    let mut intent = export_intent(true, true);
+    intent["selections"][0]["includeOriginal"] = json!(true);
+    let (two, _) = run_export(export_spec(intent, Value::Null), &share_only(), COPY_SHA);
+    assert_eq!(plan_for(&two, &defaults).unwrap().attachments.len(), 2);
+    let mut forged = two.clone();
+    let mut copies = forged["state"]["preparedCopies"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut duplicate = copies[0].clone();
+    duplicate["handle"] = json!("owned-duplicate-copy");
+    copies[1] = duplicate;
+    forged["state"]["preparedCopies"] = json!(copies);
+    forged["state"]["outbox"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["effect"]["attachments"] = json!(copies);
+    assert_eq!(
+        plan_for(&forged, &defaults).unwrap_err(),
+        "original_mismatch"
+    );
+    // A Sync dispatch can never become an external export plan.
+    let mut sync_state = r.clone();
+    sync_state["state"]["spec"]["purpose"] = json!("sync");
+    assert_eq!(
+        plan_for(&sync_state, &defaults).unwrap_err(),
+        "invalid_state"
+    );
+}
+
+#[test]
+fn a_fallback_route_after_a_compose_handoff_replays_the_same_receipt() {
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let routes = json!([{"route":"mail_compose","carriesAttachments":false},{"route":"file_save","carriesAttachments":true},{"route":"copy_text","carriesAttachments":false}]);
+    let plan = plan_for(&r, &routes).unwrap();
+    let first = check(
+        &r,
+        &plan,
+        obs_for(&plan, "mail_compose", "ui_opened", "none"),
+    )
+    .unwrap();
+    assert_eq!(first["needsFileFallback"], true);
+    let handed = step(
+        &r,
+        "source_transfer_advance",
+        Some(first["flowEvent"].clone()),
+        &a,
+        30,
+    );
+    assert_eq!(handed["state"]["phase"], "handed_off");
+    let receipt = handed["state"]["receiptId"].clone();
+    // The file export for the attachment is the same handoff fact, replayed.
+    let second = check(
+        &handed,
+        &plan,
+        obs_for(&plan, "file_save", "file_saved", "all"),
+    )
+    .unwrap();
+    assert_eq!(second["flowEvent"], first["flowEvent"]);
+    let replayed = step(
+        &handed,
+        "source_transfer_advance",
+        Some(second["flowEvent"].clone()),
+        &a,
+        31,
+    );
+    assert_eq!(replayed["state"]["phase"], "handed_off");
+    assert_eq!(replayed["state"]["receiptId"], receipt);
+    // A later cancel or failure on another route never undoes it.
+    for outcome in ["cancelled", "failed", "unknown"] {
+        let later = check(
+            &replayed,
+            &plan,
+            obs_for(&plan, "copy_text", outcome, "none"),
+        )
+        .unwrap();
+        assert!(later["flowEvent"].is_null(), "{later}");
+        assert_eq!(later["reason"], "earlier_handoff_stands");
+    }
+}
+
+#[test]
+fn an_outcome_the_flow_no_longer_awaits_produces_no_flow_event() {
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &cases()["defaultRoutes"]).unwrap();
+    // After the deadline the flow already records an unknown outcome.
+    let expired = step(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"tick"})),
+        &a,
+        1000,
+    );
+    assert_eq!(expired["state"]["phase"], "unknown");
+    let direct = try_step(
+        &expired,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":plan.export_id,"error":"unknown"})),
+        &a,
+        1001,
+    );
+    assert_eq!(direct["error"]["code"], "invalid_state", "{direct}");
+    let mut late = obs_for(&plan, "share_sheet", "failed", "all");
+    late["observedAtMs"] = json!(1001);
+    let verdict = check(&expired, &plan, late).unwrap();
+    assert_eq!(verdict["status"], "failed");
+    assert_eq!(verdict["late"], true);
+    assert_eq!(verdict["reason"], "flow_no_longer_awaits_outcome");
+    assert!(verdict["flowEvent"].is_null());
+}
+
+#[test]
 fn delivery_send_and_resend_claims_are_not_representable_in_an_os_observation() {
     let cases = cases();
-    let (r, _) = export_flow(
-        &json!({"sync":false,"cloudAi":false,"share":true}),
-        true,
-        COPY_SHA,
-    );
-    let plan =
-        serde_json::to_value(plan_for(&r["effect"], &cases["defaultRoutes"]).unwrap()).unwrap();
-    let base = observation(
-        &plan,
-        &json!({"route":"mail_compose","outcome":"completed","attachments":"all"}),
-    );
+    let (r, _) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &cases["defaultRoutes"]).unwrap();
+    let base = obs_for(&plan, "mail_compose", "completed", "all");
     assert!(serde_json::from_value::<HandoffObservation>(base.clone()).is_ok());
     for case in cases["rejectedObservationPatches"].as_array().unwrap() {
         let mut patched = base.clone();
@@ -412,24 +687,6 @@ fn delivery_send_and_resend_claims_are_not_representable_in_an_os_observation() 
             case["id"]
         );
     }
-    // A non-Share dispatch can never become an external export plan.
-    let mut sync_dispatch = r["effect"].clone();
-    sync_dispatch["purpose"] = json!("sync");
-    assert_eq!(
-        plan_for(&sync_dispatch, &cases["defaultRoutes"]).unwrap_err(),
-        "original_mismatch"
-    );
-    let mut altered = r["effect"].clone();
-    altered["payloadJson"] = json!(
-        altered["payloadJson"]
-            .as_str()
-            .unwrap()
-            .replace("[redacted]", "참고")
-    );
-    assert_eq!(
-        plan_for(&altered, &cases["defaultRoutes"]).unwrap_err(),
-        "original_mismatch"
-    );
 }
 
 #[test]
@@ -438,12 +695,7 @@ fn protected_copy_retention_never_deletes_before_acceptance_or_deadline() {
         let input: ExportRetentionInput = serde_json::from_value(case["input"].clone()).unwrap();
         let expect = &case["expect"];
         match export_copy_retention(input) {
-            Err(e) => assert_eq!(
-                serde_json::to_value(e.code).unwrap(),
-                expect["error"],
-                "{}",
-                case["id"]
-            ),
+            Err(e) => assert_eq!(code(e), expect["error"], "{}", case["id"]),
             Ok(decision) => {
                 let decision = serde_json::to_value(decision).unwrap();
                 assert_eq!(decision["action"], expect["action"], "{}", case["id"]);
@@ -456,30 +708,29 @@ fn protected_copy_retention_never_deletes_before_acceptance_or_deadline() {
 
 #[test]
 fn handed_off_export_keeps_its_copy_until_deadline_then_cleans_without_recall() {
-    let combo = json!({"sync":false,"cloudAi":false,"share":true});
-    let (r, a) = export_flow(&combo, true, COPY_SHA);
-    let dispatch = r["effect"].clone();
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
     // A second tap on the same reviewed export claims no second dispatch.
     let again = step(&r, "source_transfer_prepare_effect", None, &a, 25);
     assert!(again["effect"].is_null(), "{again}");
-    let plan = plan_for(&dispatch, &cases()["defaultRoutes"]).unwrap();
-    let plan_json = serde_json::to_value(&plan).unwrap();
-    let verdict = check_export_handoff(
+    let plan = plan_for(&again, &cases()["defaultRoutes"]).unwrap();
+    let verdict = check(
+        &again,
         &plan,
-        serde_json::from_value(observation(
-            &plan_json,
-            &json!({"route":"mail_compose","outcome":"ui_opened","attachments":"all"}),
-        ))
-        .unwrap(),
+        obs_for(&plan, "mail_compose", "ui_opened", "all"),
     )
     .unwrap();
-    let event = serde_json::to_value(&verdict.flow_event).unwrap();
-    let mut r = step(&again, "source_transfer_advance", Some(event), &a, 40);
+    let mut r = step(
+        &again,
+        "source_transfer_advance",
+        Some(verdict["flowEvent"].clone()),
+        &a,
+        40,
+    );
     assert_eq!(r["state"]["phase"], "handed_off");
     let retention = |r: &Value, now: u64, readers: bool| {
         serde_json::to_value(
             export_copy_retention(
-                serde_json::from_value(json!({"phase":r["state"]["phase"],"hasPreparedCopies":!r["state"]["preparedCopies"].as_array().unwrap().is_empty(),"copyAccepted":false,"activeReaders":readers,"nowMs":now,"retainUntilMs":900})).unwrap(),
+                serde_json::from_value(json!({"phase":r["state"]["phase"],"hasPreparedCopies":!r["state"]["preparedCopies"].as_array().unwrap().is_empty(),"copyAccepted":false,"activeReaders":readers,"clockDomain":"clock1","nowMs":now,"retainUntil":{"clockDomain":"clock1","atMs":900}})).unwrap(),
             )
             .unwrap(),
         )
@@ -553,10 +804,9 @@ fn changing_redaction_or_attachments_after_review_invalidates_the_reviewed_expor
         );
         assert_eq!(begun["error"]["code"], "original_mismatch", "{begun}");
     }
-    let combo = json!({"sync":false,"cloudAi":false,"share":true});
-    let (first, _) = export_flow(&combo, true, COPY_SHA);
+    let (first, _) = export_flow(&share_only(), true, COPY_SHA);
     let (replaced, _) = export_flow(
-        &combo,
+        &share_only(),
         true,
         "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
     );
@@ -566,59 +816,261 @@ fn changing_redaction_or_attachments_after_review_invalidates_the_reviewed_expor
     );
 }
 
-#[test]
-fn export_contract_schema_names_exactly_the_core_wire_fields() {
-    let schema: Value = serde_json::from_str(include_str!(
+fn schema() -> Value {
+    serde_json::from_str(include_str!(
         "../../../packages/export/contract.schema.json"
     ))
-    .unwrap();
-    let combo = json!({"sync":false,"cloudAi":false,"share":true});
-    let (r, _) = export_flow(&combo, true, COPY_SHA);
-    let plan = plan_for(&r["effect"], &cases()["defaultRoutes"]).unwrap();
+    .unwrap()
+}
+fn key_set(v: &Value) -> std::collections::BTreeSet<String> {
+    v.as_object().unwrap().keys().cloned().collect()
+}
+
+#[test]
+fn export_contract_schema_names_exactly_the_core_wire_fields() {
+    let schema = schema();
+    let (r, _) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &cases()["defaultRoutes"]).unwrap();
     let plan_json = serde_json::to_value(&plan).unwrap();
-    let obs = observation(
-        &plan_json,
-        &json!({"route":"share_sheet","outcome":"target_chosen","attachments":"all"}),
-    );
-    let verdict = serde_json::to_value(
-        check_export_handoff(&plan, serde_json::from_value(obs.clone()).unwrap()).unwrap(),
-    )
-    .unwrap();
+    let obs = obs_for(&plan, "share_sheet", "target_chosen", "all");
+    let verdict = check(&r, &plan, obs.clone()).unwrap();
+    let input = cases()["retentionCases"][0]["input"].clone();
     let retention = serde_json::to_value(
-        export_copy_retention(
-            serde_json::from_value(cases()["retentionCases"][0]["input"].clone()).unwrap(),
-        )
-        .unwrap(),
+        export_copy_retention(serde_json::from_value(input.clone()).unwrap()).unwrap(),
     )
     .unwrap();
-    let keys = |v: &Value| {
-        v.as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    for (name, value) in [
-        ("exportPlan", &plan_json),
-        ("exportRoutePlan", &plan_json["routes"][0]),
-        ("exportAttachment", &plan_json["attachments"][0]),
-        ("handoffObservation", &obs),
-        ("handoffVerdict", &verdict),
-        ("retentionInput", &cases()["retentionCases"][0]["input"]),
-        ("retentionDecision", &retention),
+    let request = json!({"subject":plan.subject,"routes":plan_json["capabilities"]});
+    for (name, value, optional) in [
+        ("exportPlanRequest", &request, &[][..]),
+        ("exportPlan", &plan_json, &[][..]),
+        ("exportRoutePlan", &plan_json["routes"][0], &[][..]),
+        ("exportAttachment", &plan_json["attachments"][0], &[][..]),
+        (
+            "routeCapability",
+            &plan_json["capabilities"][0],
+            &["maxMailtoUriBytes"][..],
+        ),
+        ("handoffObservation", &obs, &[][..]),
+        ("handoffVerdict", &verdict, &[][..]),
+        ("retentionInput", &input, &[][..]),
+        ("retentionDeadline", &input["retainUntil"], &[][..]),
+        ("retentionDecision", &retention, &[][..]),
     ] {
         let def = &schema["$defs"][name];
         assert_eq!(def["additionalProperties"], false, "{name}");
-        let declared = keys(&def["properties"]);
-        let required: std::collections::BTreeSet<_> = def["required"]
+        let declared = key_set(&def["properties"]);
+        let required: std::collections::BTreeSet<String> = def["required"]
             .as_array()
             .unwrap()
             .iter()
             .map(|k| k.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(keys(value), declared, "{name}");
-        assert_eq!(required, declared, "{name}");
+        let mut present = key_set(value);
+        present.extend(optional.iter().map(|k| k.to_string()));
+        assert_eq!(present, declared, "{name}");
+        let mut expected_required = declared.clone();
+        for k in optional {
+            expected_required.remove(*k);
+        }
+        assert_eq!(required, expected_required, "{name}");
     }
+}
+
+fn names<T: serde::Serialize>(values: &[T]) -> std::collections::BTreeSet<String> {
+    values
+        .iter()
+        .map(|v| {
+            serde_json::to_value(v)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+fn schema_enum(pointer: &str) -> std::collections::BTreeSet<String> {
+    let schema = schema();
+    let node = schema
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("{pointer}"));
+    let list = node
+        .get("enum")
+        .or_else(|| node["anyOf"][0].get("enum"))
+        .unwrap();
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn export_contract_schema_enums_equal_the_core_enums() {
+    // Each list is checked exhaustively so a new Rust variant fails to compile here.
+    use ExportHandoffStatus as S;
+    use ExportPlanReason as P;
+    use ExportRetentionAction as A;
+    use ExportRetentionReason as R;
+    use HandoffRoute as Route;
+    use HandoffVerdictReason as V;
+    use OsHandoffOutcome as O;
+    let routes = [
+        Route::MailCompose,
+        Route::ShareSheet,
+        Route::MailtoText,
+        Route::FileSave,
+        Route::CopyText,
+    ];
+    for r in routes {
+        match r {
+            Route::MailCompose
+            | Route::ShareSheet
+            | Route::MailtoText
+            | Route::FileSave
+            | Route::CopyText => {}
+        }
+    }
+    let outcomes = [
+        O::UiOpened,
+        O::TargetChosen,
+        O::Completed,
+        O::FileSaved,
+        O::TextCopied,
+        O::Cancelled,
+        O::Failed,
+        O::Unknown,
+    ];
+    for o in outcomes {
+        match o {
+            O::UiOpened
+            | O::TargetChosen
+            | O::Completed
+            | O::FileSaved
+            | O::TextCopied
+            | O::Cancelled
+            | O::Failed
+            | O::Unknown => {}
+        }
+    }
+    let statuses = [
+        S::ShareUiOpen,
+        S::ComposeOpened,
+        S::HandedToTarget,
+        S::FileSaved,
+        S::TextCopied,
+        S::Cancelled,
+        S::Failed,
+        S::HandoffUnknown,
+    ];
+    for s in statuses {
+        match s {
+            S::ShareUiOpen
+            | S::ComposeOpened
+            | S::HandedToTarget
+            | S::FileSaved
+            | S::TextCopied
+            | S::Cancelled
+            | S::Failed
+            | S::HandoffUnknown => {}
+        }
+    }
+    let plan_reasons = [
+        P::NoHandoffRoute,
+        P::ComposeUnavailableTextFallback,
+        P::AttachmentsUnavailableOnThisClient,
+        P::AttachmentsNeedSeparateFileExport,
+        P::MailtoBodyTooLong,
+    ];
+    for p in plan_reasons {
+        match p {
+            P::NoHandoffRoute
+            | P::ComposeUnavailableTextFallback
+            | P::AttachmentsUnavailableOnThisClient
+            | P::AttachmentsNeedSeparateFileExport
+            | P::MailtoBodyTooLong => {}
+        }
+    }
+    let verdict_reasons = [
+        V::ShareUiOpenTargetNotChosen,
+        V::ComposeUiOpenedUserSendsDeliveryUnconfirmed,
+        V::OsHandoffDeliveryUnconfirmed,
+        V::FileSavedUserAttaches,
+        V::TextCopiedUserPastes,
+        V::HandoffCancelledNoResend,
+        V::HandoffFailedNoResend,
+        V::HandoffOutcomeUnknownNoResend,
+        V::EarlierHandoffStands,
+        V::FlowNoLongerAwaitsOutcome,
+    ];
+    for v in verdict_reasons {
+        match v {
+            V::ShareUiOpenTargetNotChosen
+            | V::ComposeUiOpenedUserSendsDeliveryUnconfirmed
+            | V::OsHandoffDeliveryUnconfirmed
+            | V::FileSavedUserAttaches
+            | V::TextCopiedUserPastes
+            | V::HandoffCancelledNoResend
+            | V::HandoffFailedNoResend
+            | V::HandoffOutcomeUnknownNoResend
+            | V::EarlierHandoffStands
+            | V::FlowNoLongerAwaitsOutcome => {}
+        }
+    }
+    let actions = [A::NothingOwned, A::Keep, A::Defer, A::CleanupNow];
+    for a in actions {
+        match a {
+            A::NothingOwned | A::Keep | A::Defer | A::CleanupNow => {}
+        }
+    }
+    let retention_reasons = [
+        R::NoOwnedCopy,
+        R::OwnedCopyHasActiveReaders,
+        R::TransferInProgress,
+        R::NeverHandedOff,
+        R::TargetAcceptedCopy,
+        R::ProtectedCopyRetentionExpired,
+        R::AwaitingTargetCopy,
+        R::RetentionDeadlineRequired,
+        R::RetentionClockChanged,
+    ];
+    for r in retention_reasons {
+        match r {
+            R::NoOwnedCopy
+            | R::OwnedCopyHasActiveReaders
+            | R::TransferInProgress
+            | R::NeverHandedOff
+            | R::TargetAcceptedCopy
+            | R::ProtectedCopyRetentionExpired
+            | R::AwaitingTargetCopy
+            | R::RetentionDeadlineRequired
+            | R::RetentionClockChanged => {}
+        }
+    }
+    assert_eq!(names(&routes), schema_enum("/$defs/route"));
+    assert_eq!(
+        names(&outcomes),
+        schema_enum("/$defs/handoffObservation/properties/outcome")
+    );
+    assert_eq!(
+        names(&statuses),
+        schema_enum("/$defs/handoffVerdict/properties/status")
+    );
+    assert_eq!(
+        names(&plan_reasons),
+        schema_enum("/$defs/exportPlan/properties/reason")
+    );
+    assert_eq!(
+        names(&verdict_reasons),
+        schema_enum("/$defs/handoffVerdict/properties/reason")
+    );
+    assert_eq!(
+        names(&actions),
+        schema_enum("/$defs/retentionDecision/properties/action")
+    );
+    assert_eq!(
+        names(&retention_reasons),
+        schema_enum("/$defs/retentionDecision/properties/reason")
+    );
 }
 
 #[test]
@@ -635,12 +1087,21 @@ fn real_client_matrix_covers_only_hackathon_surfaces_and_is_not_claimed_as_run()
         hosts,
         ["ios", "android", "chrome_browser", "chrome_extension"]
     );
-    let rows: usize = matrix["hosts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| h["routes"].as_array().unwrap().len() * h["clients"].as_array().unwrap().len())
-        .sum();
+    let mut rows = 0;
+    for host in matrix["hosts"].as_array().unwrap() {
+        for route in host["routes"].as_array().unwrap() {
+            let carries = route["expectedCarriesAttachments"].as_bool().unwrap();
+            if matches!(
+                route["route"].as_str().unwrap(),
+                "mailto_text" | "copy_text"
+            ) || (host["host"] == "android" && route["route"] == "mail_compose")
+            {
+                assert!(!carries, "{host}");
+            }
+        }
+        rows +=
+            host["routes"].as_array().unwrap().len() * host["clients"].as_array().unwrap().len();
+    }
     let cells = rows
         * matrix["attachments"].as_array().unwrap().len()
         * matrix["failures"].as_array().unwrap().len();
