@@ -1,0 +1,4 @@
+"Questions" = "질문";
+"Cloud AI questions" = "Cloud AI 질문";
+"On-device only" = "기기에서만";
+"Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available." = "Cloud AI에는 입력한 질문만 보내고 원본은 보내지 않습니다. 기기에서만을 켜면 질문은 이 iPhone에 남고, 기기 모델을 쓸 수 있을 때까지 기다립니다.";

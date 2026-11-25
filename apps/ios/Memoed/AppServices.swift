@@ -117,13 +117,23 @@ actor AppServices {
     private static let maximumTextBytes = 32_768
     private let store: ProtectedStore
     private let questionRoute: QuestionRouteProvider?
+    private let questionMode: @Sendable () -> QuestionMode
     private var questionRequestInFlight = false
+    /// The question in flight and whether its cloud consent was withdrawn in the app (D-18).
+    private let cloudQuestion = OSAllocatedUnfairLock(initialState: CloudQuestionState())
 
-    init(root: URL, questionRoute: QuestionRouteProvider? = nil) throws {
+    private struct CloudQuestionState: Sendable {
+        var runID: String?
+        var withdrawal: Task<Void, Never>?
+    }
+
+    init(root: URL, questionRoute: QuestionRouteProvider? = nil,
+         questionMode: @escaping @Sendable () -> QuestionMode = { QuestionMode.current }) throws {
         let store = try ProtectedStore(root: root, ownerID: Self.ownerID)
         try store.recover(authority: Self.localAuthority())
         self.store = store
         self.questionRoute = questionRoute
+        self.questionMode = questionMode
     }
 
     private static func localAuthority() throws -> Data {
@@ -248,6 +258,11 @@ actor AppServices {
             guard (try? store.generation()) == generation,
                   (try? noteSaved(id: id, kind: kind, purpose: .record, sha: digest)) == true else { throw error }
         }
+        #if DEBUG
+        if ownRecording || cameraCapture {
+            RouteEvidence.captured(sourceID: id, kind: kind.rawValue, sha256: digest, bytes: original.count)
+        }
+        #endif
         return id
     }
 
@@ -287,9 +302,13 @@ actor AppServices {
 
     func original(_ record: Record) throws -> Data {
         let text = record.kind == .note || record.kind == .web
-        return try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
-                                               expectedVersion: Self.encode(record.version.wire),
-                                               maximumBytes: text ? 4 * 1_024 * 1_024 : CaptureCoordinator.maxOriginalBytes)
+        let data = try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
+                                                  expectedVersion: Self.encode(record.version.wire),
+                                                  maximumBytes: text ? 4 * 1_024 * 1_024 : CaptureCoordinator.maxOriginalBytes)
+        #if DEBUG
+        if !text { RouteEvidence.reopened(sourceID: record.id, original: data) }
+        #endif
+        return data
     }
 
     func correct(_ evidence: Evidence, body: String) async throws {
@@ -653,6 +672,12 @@ extension AppServices {
         let kind: QuestionKind
         let inputSHA256: String?
         let inputBytes: Int?
+        /// Core `spec.runId`. A server authority uses it as its run and scope ID.
+        var runID: String? = nil
+        /// Restore never opens a new server run; a provider returns no route.
+        var restoring = false
+        /// The PTT media manifest bound into the spec (voice questions only).
+        var media: Data? = nil
 
         var cloudScopeDigest: String? {
             guard let inputSHA256, let inputBytes else { return nil }
@@ -662,11 +687,38 @@ extension AppServices {
         }
     }
 
+    /// Server authority values Core binds into the spec: lease and run deadline. The
+    /// spec owner stays the local store owner; the host checks the server owner.
+    struct QuestionCloudAuthority: Sendable {
+        let leaseGeneration: Int64
+        let leaseExpiresAtMs: Int64
+        let deadlineMs: Int64
+    }
+
+    /// Which questions the user allows. Read from the system Settings bundle.
+    enum QuestionMode: String, Sendable {
+        /// Cloud AI may run with the user's Cloud AI consent.
+        case cloudWithConsent
+        /// Remote AI is forbidden. Apple local is disabled, so Core holds the question.
+        case onDeviceOnly
+
+        static let onDeviceOnlyKey = "memoed.onDeviceOnlyQuestions"
+        static var current: Self {
+            UserDefaults.standard.bool(forKey: onDeviceOnlyKey) ? .onDeviceOnly : .cloudWithConsent
+        }
+    }
+
     struct QuestionCloudRoute: Sendable {
         let scope: Data
         let configuration: Data
         let host: any MemoedPorts
         let sdk: MemoedAppleSdkPort
+        /// Server-issued lease and deadline. Absent for fixture hosts.
+        var authority: QuestionCloudAuthority? = nil
+        /// Runs before each model request (server claim). Throwing stops the request.
+        var admit: (@Sendable (Data) async throws -> Void)? = nil
+        /// Runs after each model outcome (signed receipt to the server).
+        var verify: (@Sendable (Data, Data) async throws -> Void)? = nil
     }
 
     typealias QuestionRouteProvider = @Sendable (QuestionIdentity) async throws -> QuestionCloudRoute?
@@ -749,12 +801,20 @@ extension AppServices {
             switch kind {
             case "measure_input":
                 try checkCancellation()
-                return try await route.sdk.measure(effect: effect, mediaResolver: resolveMedia,
-                                                   confirmEffect: confirm)
+                try await route.admit?(effect)
+                try checkCancellation()
+                let outcome = try await route.sdk.measure(effect: effect, mediaResolver: resolveMedia,
+                                                          confirmEffect: confirm)
+                try await route.verify?(effect, outcome)
+                return outcome
             case "invoke_sdk":
                 try checkCancellation()
-                return try await route.sdk.invoke(effect: effect, mediaResolver: resolveMedia,
-                                                  confirmEffect: confirm)
+                try await route.admit?(effect)
+                try checkCancellation()
+                let outcome = try await route.sdk.invoke(effect: effect, mediaResolver: resolveMedia,
+                                                         confirmEffect: confirm)
+                try await route.verify?(effect, outcome)
+                return outcome
             case "reserve_attempts":
                 try checkCancellation()
                 return try await route.host.execute(effect: effect, context: context)
@@ -781,12 +841,65 @@ extension AppServices {
         guard !questionRequestInFlight else { throw MemoedRuntimeError.busy }
         questionRequestInFlight = true
         defer { questionRequestInFlight = false }
+        let runID = UUID().uuidString
+        cloudQuestion.withLock { $0 = CloudQuestionState(runID: runID) }
+        #if DEBUG
+        let mode = questionMode()
+        await RouteEvidence.shared.begin(runID: runID, input: input, mode: mode)
+        #endif
+        var outcome: Result<QuestionRun, any Swift.Error>
+        do {
+            outcome = .success(try await runQuestion(input, locale: locale, expectedGeneration: expectedGeneration, runID: runID))
+        } catch {
+            outcome = .failure(error)
+        }
+        // A withdrawn run ends as withdrawn: a late answer or the cancellation that stopped
+        // the SDK call is never the result. The revoke request finishes before the ledger closes.
+        let withdrawal = cloudQuestion.withLock { state -> Task<Void, Never>? in
+            defer { state = CloudQuestionState() }
+            return state.withdrawal
+        }
+        if let withdrawal {
+            await withdrawal.value
+            outcome = .failure(IOSAuthorityError.client("consent_withdrawn"))
+        }
+        await IOSQuestionWithdrawals.finish(runID: runID)
+        #if DEBUG
+        switch outcome {
+        case .success(let run): await RouteEvidence.shared.finish(runID: runID, run: run, error: nil)
+        case .failure(let error): await RouteEvidence.shared.finish(runID: runID, run: nil, error: error)
+        }
+        #endif
+        return try outcome.get()
+    }
 
+    /// The Core run ID of the question in flight, if any.
+    nonisolated var questionRunID: String? { cloudQuestion.withLock { $0.runID } }
+
+    /// In-app cloud consent withdrawal (D-18) for the question in flight: marks it withdrawn
+    /// at once and revokes its server scope. The caller turns consent off first and then
+    /// cancels the question task to stop the SDK call. Returns false without a question.
+    @discardableResult
+    nonisolated func withdrawCloudQuestion() -> Bool {
+        cloudQuestion.withLock { state in
+            guard let runID = state.runID, state.withdrawal == nil else { return false }
+            state.withdrawal = Task {
+                #if DEBUG
+                await RouteEvidence.shared.event(runID: runID, "consent_withdrawn", ["source": "in_app"])
+                #endif
+                await IOSQuestionWithdrawals.withdraw(runID: runID)
+            }
+            return true
+        }
+    }
+
+    private func runQuestion(_ input: QuestionInput, locale: QuestionLocale,
+                             expectedGeneration: Int64?, runID: String) async throws -> QuestionRun {
         let location = try store.recordingStaging()
         if let expectedGeneration, expectedGeneration != location.generation { throw StoreError.staleGeneration }
         let key = UUID()
-        let runID = UUID().uuidString
         let now = Self.wallTime()
+        let onDeviceOnly = questionMode() == .onDeviceOnly
         var spec = Self.questionSpec(key: key, runID: runID, generation: location.generation,
                                      locale: locale, now: now, permissions: .localOnly)
         let kind: QuestionKind
@@ -826,11 +939,20 @@ extension AppServices {
         }
 
         let request = QuestionRequest(id: key, kind: kind, inputSHA256: inputSHA256, inputBytes: inputBytes)
-        let identity = questionIdentity(request, generation: location.generation)
-        let route = await cloudRoute(for: identity)
+        var identity = questionIdentity(request, generation: location.generation)
+        identity.runID = runID
+        if let media = spec["media"] { identity.media = try Self.encode(media) }
+        // An on-device-only request never asks the cloud provider.
+        let route = onDeviceOnly ? nil : await cloudRoute(for: identity)
         try Task.checkCancellation()
         guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
-        if let route { spec["scope"] = try Self.object(route.scope) }
+        if let route {
+            spec["scope"] = try Self.object(route.scope)
+            if let authority = route.authority {
+                spec["lease"] = ["generation": authority.leaseGeneration, "expiresAtMs": authority.leaseExpiresAtMs] as Object
+                spec["deadlineMs"] = authority.deadlineMs
+            }
+        }
         let path = location.directory.appendingPathComponent("LatestQuestion.json")
         let previous = try? boundQuestion(at: path, generation: location.generation)?.request
         // Write the opaque pointer before starting Core. Recovery falls back to
@@ -842,7 +964,8 @@ extension AppServices {
             if cancellation.withLock({ $0 != nil }) { throw CancellationError() }
             try Task.checkCancellation()
         }
-        _ = try await runtime.start(spec: Self.encode(spec), configuration: route?.configuration ?? Self.questionConfiguration())
+        _ = try await runtime.start(spec: Self.encode(spec),
+                                    configuration: route?.configuration ?? Self.questionConfiguration(onDeviceOnly: onDeviceOnly))
         if route != nil {
             let result = await withTaskCancellationHandler {
                 do { return Result<Data?, any Swift.Error>.success(try await runtime.run()) }
@@ -888,7 +1011,9 @@ extension AppServices {
         let location = try store.recordingStaging()
         let path = location.directory.appendingPathComponent("LatestQuestion.json")
         guard let existing = try boundQuestion(at: path, generation: location.generation) else { return nil }
-        let identity = questionIdentity(existing.request, generation: location.generation)
+        var identity = questionIdentity(existing.request, generation: location.generation)
+        identity.runID = existing.runID
+        identity.restoring = true
         let route = await cloudRoute(for: identity)
         let runtime = try questionRuntime(identity: identity, runID: existing.runID, route: route, audio: nil)
         _ = try await runtime.restore(runID: existing.runID)
@@ -913,8 +1038,10 @@ extension AppServices {
         [
             "runId": runID, "requestKey": key.uuidString, "ownerId": ownerID,
             "scope": questionScope(key, permissions: permissions),
-            "lease": ["generation": generation, "expiresAtMs": now + 90_000],
-            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 45_000, "stopAtMs": now + 90_000,
+            // 90-second question window: a cloud question makes two model calls and, per server command,
+            // a device challenge round trip (measured on a real iPhone: about 60-70 s end to end).
+            "lease": ["generation": generation, "expiresAtMs": now + 120_000],
+            "locale": locale.rawValue, "nowMs": now, "deadlineMs": now + 90_000, "stopAtMs": now + 120_000,
             "inputRef": key.uuidString, "records": [],
         ]
     }
@@ -951,6 +1078,11 @@ extension AppServices {
               let scope = try? Self.object(route.scope), scope["digest"] as? String == digest,
               let sources = scope["sources"] as? [Object], sources.isEmpty,
               let versions = scope["sourceVersions"] as? [Object], versions.isEmpty else { return nil }
+        if let authority = route.authority {
+            let now = Self.wallTime()
+            guard authority.deadlineMs > now, authority.leaseExpiresAtMs > now,
+                  authority.deadlineMs <= authority.leaseExpiresAtMs else { return nil }
+        }
         return route
     }
 
@@ -984,14 +1116,17 @@ extension AppServices {
         return QuestionRun(kind: kind, runID: view.runId, status: view.status, ledger: view.ledger)
     }
 
-    private static func questionConfiguration() throws -> Data {
+    /// The configuration without a cloud route. On-device-only requests ask Core for
+    /// `only_on_device`; Apple local is not enabled (§9.2), so Core holds them.
+    private static func questionConfiguration(onDeviceOnly: Bool = false) throws -> Data {
         try encode([
             "host": [
                 "platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
                 "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
                 "noCloudGuardVerified": false, "cloudApi": false, "appCheckReady": false,
             ] as Object,
-            "mode": "only_in_cloud", "localAllowed": false, "transportId": "ios-questions-unconfigured",
+            "mode": onDeviceOnly ? "only_on_device" : "only_in_cloud", "localAllowed": onDeviceOnly,
+            "transportId": "ios-questions-unconfigured",
             "modelProfile": [
                 "id": "unconfigured", "cloudModel": "gemini-3.5-flash-lite", "localModel": NSNull(),
                 "configDigest": "ios-questions-unconfigured", "evidenceId": "ios-questions-unconfigured",

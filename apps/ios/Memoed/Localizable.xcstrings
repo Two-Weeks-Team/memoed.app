@@ -91,6 +91,26 @@
         }
       }
     },
+    "Cloud consent withdrawn.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 동의를 철회했습니다."
+          }
+        }
+      }
+    },
+    "Withdraw cloud consent": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드 동의 철회"
+          }
+        }
+      }
+    },
     "Choose a photo or video": {
       "localizations": {
         "ko": {

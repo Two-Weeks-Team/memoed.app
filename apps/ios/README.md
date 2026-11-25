@@ -21,6 +21,24 @@ For a physical-device build, use the same Rust command with `aarch64-apple-ios` 
 
 [Acceptance matrix](Acceptance.md) · [Product plan](../../docs/product/plan.md)
 
+## Optional local Firebase configuration (Debug only)
+
+Place an approved `GoogleService-Info.plist` at `apps/ios/LocalFirebase/GoogleService-Info.plist`. Only this file is gitignored; never commit it. The tracked directory exists in clean checkouts. Debug builds optionally copy the file into the app bundle root, where the bootstrap loads it. Release builds never include or configure it, even when the local file exists.
+
+The copy phase declares only `LocalFirebase` as its input directory and the bundled plist as its output, leaving the app's inherited script-sandboxing settings unchanged. It reads only the approved plist and runs every build, removing any stale bundled copy before optionally copying the Debug file. No plist is required for a clean Debug or Release build.
+
+Debug startup configures Firebase once only when the app and plist bundle identifiers both equal `co.2weeks.memoedagent`, the required app ID/API key/project ID/sender ID are non-empty strings, and the plist has valid types and an iOS app ID format. Firebase data collection defaults to disabled. Missing or rejected configuration leaves Firebase unconfigured and preserves the local library and current question fallback: no question cloud route or cloud calls are enabled. Billing must remain disconnected.
+
+## Cloud question route (Debug only)
+
+With Firebase configured, Debug builds install the App Check debug provider before `FirebaseApp.configure`; the token comes from the `FIRAAppCheckDebugToken` launch environment (a personal scheme or `devicectl` launch, never the shared scheme). A question takes the cloud route only when all of these hold: the user turned on **Settings > Memoed > Cloud AI questions** (off by default), **On-device only** is off, the question reads no originals, and the device has a registration file from debug-stage enrollment. The route follows [the iOS question authority contract](../../docs/execution/v5.5/ios-question-authority-contract.md): a Secure Enclave P-256 device key, Firebase ID token (anonymous) and App Check headers, a server grant, permits and claims before each model request, and a signed receipt after it. AI Logic uses limited-use App Check tokens. Withdrawing Cloud AI consent revokes the server scope before the next model request. While a cloud question runs, the question screen also shows **Withdraw cloud consent** (decision D-18): it turns the Settings value off, sends the server `revoke` at once, cancels the question to stop the SDK call, and ends the run as withdrawn without showing a later answer. The route key is in the Secure Enclave; only simulator builds have a software key. Release builds have no cloud route.
+
+The App Check exchange and anonymous sign-in that fill `memoed-route-status.json` are an operator gate for the iPhone run (G1), not a product path. They run only when the launch environment sets `MEMOED_ROUTE_PROBE=1`; any other launch makes no Firebase request, and App Check token auto-refresh is off. A launch with `MEMOED_IOS_RETURN_CLEANUP=1` deletes the question keys and the Firebase anonymous user from the Keychain and removes the registration file (rental return).
+
+Debug builds also keep a per-question ledger (hashes and metadata only) under `Application Support/MemoedRouteEvidence/` for the [iPhone route run](../../tools/device/iphone16/README.md). Google sign-in is deferred (Sync is Android scope).
+
+When hosted by XCTest, startup skips Firebase configuration even if a local plist is bundled. Unit tests use explicit temporary file paths and injected inputs, never a developer's Firebase app state or config.
+
 ## Local media
 
 Audio recording uses the foreground microphone. Taking a photo or recording video opens the system camera on supported hardware. If the camera is unavailable, the user can choose an existing item in Photos. The per-original limit is 16 MiB. Imported files retain their original bytes and their import provenance. Media that has no analysis yet can still be opened from the library.
