@@ -17,6 +17,8 @@ RUN npm ci --ignore-scripts --no-audit --no-fund --include=dev
 COPY server/authority ./authority
 COPY server/src ./src
 COPY server/tests ./tests
+# The snippet generator test runs against the deploy script (test stage only).
+COPY deploy/server/nginx/generate-cloudflare-snippets.sh /deploy/server/nginx/generate-cloudflare-snippets.sh
 RUN npm test
 
 FROM ${NODE_IMAGE} AS runtime

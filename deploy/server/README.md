@@ -157,11 +157,12 @@
 
 ### 삭제 이행과 보존
 
+- **수신 검증 순서**: `sync_receive`는 scopeId 형식, 기기 secret, scope 존재와 수신 기기 일치를 먼저 확인한다. 그다음에만 dirty 표시를 쓴다.
 - **dirty 표시**: 파일을 남길 수 있는 변경(정정·tombstone, scope 철회·원본 중지·발췌 철회, 기기 철회, 수신)은 커밋 전에 Firestore `syncDirty/<요청별 무작위 키>`에 표시를 쓴다. 파일 삭제와 `confirmPurge`가 끝난 뒤 그 요청의 표시만 지운다. 수신은 `purging`이 생길지 미리 알 수 없으므로 매번 표시를 쓰고 지운다(수신 1회에 쓰기 2회 추가).
-- **reconciler**: 시작 후 30초와 이후 10분마다 dirty 표시만 읽어 마무리한다. 5분이 안 된 표시는 아직 진행 중인 요청의 것일 수 있으므로 건너뛴다. 깨끗한 상태라면 문서를 읽지 않는다(목록 조회 1회). 전체 `selectedSync` 훑기는 하루 한 번이다. 한 실행 안에서 소스의 현재 버전은 파일 삭제에 성공한 뒤에만 캐시한다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다. 철회됐고 원본이 없는 scope는 scope 문서와 effect 바인딩(`selectedSyncEffects`)을 지우고 scope 수에서 뺀다. 그래서 approve/revoke를 반복해도 문서가 쌓이지 않는다. 대신 철회된 scope의 발신 영수증 기록은 남지 않는다.
+- **reconciler**: 시작 후 30초와 이후 10분마다 dirty 표시만 읽어 마무리한다. 5분이 안 된 표시는 아직 진행 중인 요청의 것일 수 있으므로 건너뛴다. 깨끗한 상태라면 문서를 읽지 않는다(목록 조회 1회). 전체 `selectedSync` 훑기는 하루 한 번이다. 한 실행 안에서 소스의 현재 버전은 파일 삭제에 성공한 뒤에만 캐시한다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다. 철회됐고 원본이 없는 scope는 최소 철회 기록만 남긴다: `sync:false`, `sources: []`, payload·원본 제어·본문 없음, 30일 뒤 삭제(`deleteAfterMs`와 TTL). effect 바인딩(`selectedSyncEffects`)은 지우고 scope 수에서도 뺀다. 수신 기기는 다음 `sync_receive`에서 403이 아니라 `sync:false`를 받으므로, Core의 `scope_unavailable` 처리가 설치된 projection을 비운다(memoed-cli로 확인). 같은 scopeId는 기록이 남은 30일 동안 다시 승인할 수 없다(`scope_conflict`).
 - **단계 분리**: 정비의 세 단계(임시 파일, 보존 스윕, reconciler)는 각각 실패를 기록하고(`maintenance_stage_failed`) 다음 단계로 넘어간다.
 - **임시 파일**: 시작할 때 포트를 열기 전에, 그리고 주기 작업마다 1시간보다 오래된 `.upload-*`를 지운다. owner 해시 디렉터리(64자 hex)만 순회하고, 읽을 수 없거나 사라진 항목(EACCES·EPERM·ENOENT)은 건너뛴다. 시작 시 정리가 실패해도 로그(`startup_cleanup_failed`)만 남기고 기동을 계속한다.
-- **보존 스윕**: 같은 주기로 `deleteAfterMs`가 지난 임시 제어 문서를 지운다. 대상 collection group은 `androidEnrollmentChallenges`, `androidEnrollmentEvidence`, `androidQuestionEffects`, `androidQuestionScopes`, `androidQuestionEvidence`, `deviceNonces`, `provisioning`이다. relay sweep과는 별개로 돈다. 스윕 쿼리(`deleteAfterMs <=`)에는 collection group 범위의 단일 필드 색인이 필요할 수 있다. 실패하면 `retention_sweep_failed`를 남기고 다음 collection으로 넘어간다.
+- **보존 스윕**: 같은 주기로 `deleteAfterMs`가 지난 임시 제어 문서를 지운다. 대상 collection group은 `androidEnrollmentChallenges`, `androidEnrollmentEvidence`, `androidQuestionEffects`, `androidQuestionScopes`, `androidQuestionEvidence`, `deviceNonces`, `provisioning`, 그리고 철회 기록이 남은 `selectedSync`다(살아 있는 scope에는 `deleteAfterMs`가 없다). relay sweep과는 별개로 돈다. 스윕 쿼리(`deleteAfterMs <=`)에는 collection group 범위의 단일 필드 색인이 필요할 수 있다. 실패하면 `retention_sweep_failed`를 남기고 다음 collection으로 넘어간다.
 - **Firestore TTL**: 서버는 `deleteAfterMs`가 있는 문서에 같은 시각의 Timestamp 필드 `deleteAt`을 함께 쓴다(읽을 때는 제거한다). 위 collection group마다 TTL 정책을 켜면 Firestore도 지운다(배포 순서 참고). TTL 삭제는 무료 한도의 삭제 수에 포함된다. Spark 요금제에서 TTL을 쓸 수 있는지는 확인하지 않았다.
 
 ## 정책 파일
@@ -203,7 +204,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 ```
 
 - 컨테이너는 bridge 네트워크에서 `0.0.0.0`에 listen하고, Docker는 호스트 loopback `127.0.0.1:2630`에만 게시한다.
-- 컨테이너 환경은 compose `environment`에 적은 9개뿐이다. `.env`는 compose 보간에만 쓴다.
+- 컨테이너 환경은 compose `environment`에 나열한 변수뿐이다. `.env`는 compose 보간에만 쓴다.
 - 루트 파일 시스템은 `read_only`다. 쓸 수 있는 곳은 원본 volume과 `/tmp` tmpfs뿐이다. 새 named volume은 이미지의 `/var/lib/memoed/originals`(node:node 0700)를 복사해 시작한다.
 - 설정 오류(exit 78)도 `restart: unless-stopped` 때문에 Docker backoff를 두고 재시작을 반복한다. `docker logs memoed-authority`의 `authority_refused` 줄로 확인한다.
 
@@ -226,7 +227,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 | [config/policies.example.json](config/policies.example.json) | 정책 파일 예시(비밀 아님) |
 | [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 설정. 80→443 redirect, Origin CA, Authenticated Origin Pulls(`ssl_verify_client on`), Cloudflare real IP(직접 설정, recursive), Cloudflare 범위 밖 403, HSTS, IPv6 /64 단위 제한 키, `limit_req`·`limit_conn`, `GET /healthz`. 본문 상한은 경로별로 둔다: 기본 64 KiB, `/v0/sync` 384 KiB, `/v0/sync-original`만 99,000,000 바이트·600초·요청 버퍼링 없음. |
 | [nginx/cloudflare-ips.txt](nginx/cloudflare-ips.txt) | Cloudflare edge 범위 목록(2026-11-25). geo 허용 목록과 `set_real_ip_from`의 단일 출처 |
-| [nginx/generate-cloudflare-snippets.sh](nginx/generate-cloudflare-snippets.sh) | 목록 하나에서 `memoed-cloudflare-ips.geo`와 `memoed-cloudflare-real-ip.conf`를 함께 만든다 |
+| [nginx/generate-cloudflare-snippets.sh](nginx/generate-cloudflare-snippets.sh) | 목록 하나에서 `memoed-cloudflare-ips.geo`와 `memoed-cloudflare-real-ip.conf`를 함께 만든다. IPv4는 /8, IPv6는 /16보다 넓은 범위를 거부한다 |
 | [transport-smoke.mjs](transport-smoke.mjs) | 자격 없이 HTTP 경계만 확인한다(9항목). `--probe <origin>`은 실행 중인 서비스를, `--self`는 운영과 같은 라우팅의 fail-closed 포트를 임시 loopback 포트에 띄워 확인한다. Firebase를 호출하지 않는다. |
 
 ## 배포 직전에 필요한 것
@@ -249,7 +250,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 5. **정책 파일**(`config/policies.json`)과 그 SHA-256: 위 절차를 따른다.
 6. **Firestore**: Native 모드 기본 DB를 확인하고 `server/firestore.rules`(클라이언트 전면 거부)를 배포한다. 예: `firebase deploy --only firestore:rules --project memoed-app-20261125`. 이 작업에서는 배포하지 않았다.
 7. **외부 HTTPS**: 컨테이너가 `android.googleapis.com`(폐기 목록)과 Google 인증 endpoint로 나갈 수 있어야 한다.
-8. **Firestore TTL 정책**(`deleteAt`, 7개 collection group)과, 스윕이 색인 오류를 남기면 `deleteAfterMs` collection group 단일 필드 색인
+8. **Firestore TTL 정책**(`deleteAt`, 8개 collection group)과, 스윕이 색인 오류를 남기면 `deleteAfterMs` collection group 단일 필드 색인
 9. **완화 설정 확인**: `.env`의 `MEMOED_ALLOW_DEBUG_ANDROID_APP`, `MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT`. 시연 기간에 켰다면 심사 종료 뒤 "시연 뒤 debug 항목 폐기" 절차로 끈다.
 10. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule, Rate limiting rule, Authenticated Origin Pulls 활성화와 origin pull CA 설치(아래 순서), nginx용 Cloudflare 범위 파일.
 
@@ -311,7 +312,7 @@ Firestore TTL 정책(배포 전 한 번, 로컬에서 gcloud로 실행. 이 작�
 
 ```bash
 for group in androidEnrollmentChallenges androidEnrollmentEvidence androidQuestionEffects androidQuestionScopes \
-  androidQuestionEvidence deviceNonces provisioning; do
+  androidQuestionEvidence deviceNonces provisioning selectedSync; do
   gcloud firestore fields ttls update deleteAt --collection-group="$group" --enable-ttl --project=memoed-app-20261125
 done
 ```
@@ -343,6 +344,10 @@ volumes:
 이미 named volume을 만든 뒤라면 `docker compose down` 다음 `docker volume rm memoed-authority-originals`로 지우고 다시 올린다(원본이 지워진다). 파일시스템이 가득 차면 업로드는 `MEMOED_SYNC_MIN_FREE_BYTES` 하한 때문에 507로 먼저 거부된다.
 
 ### 업로드 속도 기준
+
+- 진행 중에도 1초마다(또는 idle 값마다) 누적 바이트가 `(경과 시간 − idle 허용) × 최저 속도` 이상인지 확인한다. 그래서 조금씩 흘려보내는 본문은 전체 마감보다 훨씬 먼저 끊긴다.
+- 클라이언트가 첫 바이트 뒤에 연결을 끊으면 본문 스트림을 즉시 끝내고 `upload_aborted`로 정리한다. 계정 슬롯과 전역 슬롯이 바로 풀리고, 이 경우는 냉각 대상이 아니다.
+- 시작할 때 `첫 바이트 + idle + ⌈최대 업로드 ÷ 최저 속도⌉`가 요청 수신 상한 600초 안에 들어가는지 확인하고, 넘으면 시작을 거부한다(`MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND`). 기본값은 5 + 30 + 378 = 413초다. `MEMOED_SYNC_UPLOAD_*` 값의 상한은 2³¹−1이다.
 
 - 서버의 HTTP 요청 수신 상한이 600초이므로, 최대 업로드 99,000,000 바이트가 그 안에 끝나려면 평균 약 165 KB/s가 필요하다. 기본 최저 속도 262,144 B/s(256 KiB/s, 약 2 Mbps)이면 최대 파일이 30초 여유를 더해 약 408초에 끝나야 한다.
 - 기한은 `30초 + 크기 ÷ 최저 속도`라서, 수 MB 파일은 느린 모바일 업링크(1 Mbps 이하)에서도 30초 여유 안에 끝난다. 큰 파일은 2 Mbps보다 느린 링크에서 `upload_too_slow`가 날 수 있다.
@@ -464,7 +469,7 @@ nginx `limit_conn memoed_conn 1`(원본 경로)은 `nginx -t`로 설정만 확�
 - **결제 경계**: [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)은 결제 gate가 닫힌 동안 "서버 제어/relay가 필요한 통합"을 NOT_RUN으로 둔다. 자체 호스트와 Spark 요금제 Auth·Firestore 조합은 결제 계정 연결 없이 가능하다. 다만 이 해석은 제품 결정으로 기록해야 한다.
 - **Spark 한도**: Firestore 일일 무료 한도를 넘으면 그날 요청이 실패한다. 서버는 Firestore 읽기·쓰기 수를 직접 세지 않는다. 주기 작업은 10분마다 dirty 목록 1회와 보존 스윕 7회의 조회(하루 약 1,150회의 조회와 결과 문서 수만큼의 읽기)를 하고, 하루 한 번 전체 `selectedSync`를 읽는다. 동기화 요청은 계정별 속도 상한 안에서 요청당 3–10회를 읽는다.
 - **원본 저장**: 백업이 없다. 상한·속도 제한·업로드 슬롯은 프로세스 안에 있으므로 재시작하면 속도 창이 초기화된다. 인스턴스를 여러 개 띄우면 계정별 직렬화가 깨진다(지금은 1개).
-- **scope 기록**: 끝난 scope는 문서째 지우므로 발신 영수증 이력이 남지 않는다. 소스는 tombstone 뒤에도 누계 상한에 남으므로, 계정이 상한(기본 200)에 닿으면 더 기록할 수 없다.
+- **scope 기록**: 끝난 scope는 30일짜리 최소 철회 기록만 남고 발신 영수증 이력은 남지 않는다. 철회 기록은 scope 수 상한에 세지 않으므로, 쓰기 속도 상한 안에서 30일 동안 쌓일 수 있다. 소스는 tombstone 뒤에도 누계 상한에 남으므로, 계정이 상한(기본 200)에 닿으면 더 기록할 수 없다.
 - **기기 조회 색인**: `sync_revoke_device`는 `scope.senderDeviceId`·`scope.recipientDeviceId` 동등 조회를 쓴다. Firestore 자동 단일 필드 색인으로 충분하지만, 단일 필드 색인 예외를 설정했다면 두 필드를 되살려야 한다. 운영 Firestore에서 실행해 보지는 않았다.
 - **secret 교체**: 기존 secret 없이 교체하려면 5분 안의 Google 로그인이 필요하다. 계정 token을 가진 공격자도 재로그인 없이는 교체할 수 없지만, `sync_revoke_device`로 기기를 지우는 것은 막지 않는다(복구 우선 결정).
 - **같은 계정 안의 위험**: 위협 모델 절을 참고한다(새 기기 등록, 소스 정정으로 다른 scope 중단, `explicitRequest` 미확인, 위조 본문).
