@@ -10,11 +10,15 @@
   },
   "policy": {
     "responseWindowHours": 24,
-    "briefingPerSlot": 1,
+    "briefingPerSlot": "1 per kind and local day",
     "proposalsPerWeek": 2,
     "ignoredToPause": 2,
     "textAttemptsPerSlot": 2,
-    "note": "Product start values from docs/product/plan.md G-REPEAT-CONTROL; not OS delivery or engagement measurements."
+    "note": "Product start values from docs/product/plan.md G-REPEAT-CONTROL; not OS delivery or engagement measurements.",
+    "proposalWindow": "rolling 7 days, zone-independent",
+    "notificationGuardHours": 24,
+    "notificationGraceMinutes": 30,
+    "scopeMaxAgeMinutes": 5
   },
   "materials": {
     "empty": [],
@@ -33,7 +37,7 @@
     ]
   },
   "conditions": {
-    "timeslot": "morning, evening and the same evening in another zone",
+    "timeslot": "morning, evening and the same local evening (2026-11-25) in another zone; one exposure per kind and local day",
     "correction": "a-today revision 1 to 2",
     "rejection": "dismiss, rebuild, OS notification denied",
     "withdrawal": "a-today access epoch changes, then the evening type is turned off"
@@ -128,7 +132,7 @@
         "evening": "partial",
         "laEvening": "ready",
         "nextAction": "continue_plan",
-        "exposures": "3"
+        "exposures": "2"
       }
     },
     {
@@ -325,7 +329,7 @@
       "requirements": [
         "V55-18"
       ],
-      "given": "two unanswered proposal windows, then explicit resume",
+      "given": "two unanswered proposal windows, then explicit resume and a new save after the rolling week",
       "expect": {
         "afterTwoIgnored": "disabled",
         "paused": "true",

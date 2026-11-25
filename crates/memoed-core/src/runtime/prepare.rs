@@ -128,21 +128,32 @@ pub fn build_prepare(
 // M3-02 `briefing@1`: morning/evening briefings and timely proposals are
 // Core-owned projections over the same prepared Store reads. Core never
 // schedules, notifies, books or sends anything: it returns cards bound to
-// current source revisions, an exposure decision and, at most, one
+// current source and plan revisions, an exposure decision and, at most, one
 // content-free notification plan for the host to deliver after OS consent.
 pub const BRIEFING_SCHEMA_VERSION: u32 = 1;
 /// Synthetic response window of one exposure. A product start value, not an
 /// OS delivery or engagement measurement.
 pub const BRIEFING_RESPONSE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 pub const BRIEFING_MAX_CARDS: usize = 8;
+/// Proposals per rolling seven days, independent of the selected zone.
 pub const BRIEFING_PROPOSALS_PER_WEEK: usize = 2;
+pub const BRIEFING_PROPOSAL_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const BRIEFING_IGNORED_TO_PAUSE: u8 = 2;
+/// At most one notification per kind in this period, whatever the zone/slot.
+pub const BRIEFING_NOTIFICATION_GUARD_MS: i64 = 24 * 60 * 60 * 1000;
+/// A briefing prepared later than this after its selected time (app resume)
+/// is shown in the app without a notification.
+pub const BRIEFING_NOTIFICATION_GRACE_MS: i64 = 30 * 60 * 1000;
+/// A `fresh` scope check older than this is treated as not fresh.
+pub const BRIEFING_SCOPE_MAX_AGE_MS: i64 = 5 * 60 * 1000;
 /// Text-goal model attempts per slot (the existing text budget of 2). A new
 /// digest in the same slot never resets it.
 pub const BRIEFING_TEXT_ATTEMPTS: u8 = 2;
+/// Lengths are Unicode scalar values, matching JSON Schema `maxLength`.
+pub const BRIEFING_BODY_CHARS: usize = 2048;
+pub const BRIEFING_LINE_CHARS: usize = 512;
 const BRIEFING_LEDGER_KEEP_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 const BRIEFING_MAX_SOURCES: usize = 128;
-const BRIEFING_LINE_CHARS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,6 +220,34 @@ pub enum OsPermission {
     Granted,
     Denied,
 }
+/// Why a result has no prepared cards although the type is enabled and due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BriefingReason {
+    ScopeNotFresh,
+    ScopeCheckStale,
+}
+/// Why a card is held back from being treated as complete/confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BriefingHold {
+    SourceTextUnavailableOrUnsafe,
+    PlanNotCompleted,
+    VisitUnconfirmed,
+    PlanUnconfirmed,
+    OriginalUnavailable,
+}
+impl BriefingHold {
+    /// The hold reasons `build_prepare` writes; anything else is rejected.
+    fn from_prepare(code: &str) -> CoreResult<Self> {
+        match code {
+            "source_text_unavailable_or_unsafe" => Ok(Self::SourceTextUnavailableOrUnsafe),
+            "plan_not_completed" => Ok(Self::PlanNotCompleted),
+            "visit_unconfirmed" => Ok(Self::VisitUnconfirmed),
+            _ => Err(ErrorCode::InvalidField.into()),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BriefingSlot {
@@ -231,14 +270,38 @@ pub struct BriefingSettings {
     pub proposals: bool,
     pub notifications: BriefingNotificationConsent,
 }
-/// Current Store scope: the authenticated source versions the briefing may
-/// depend on. `fresh=false` is an offline/unchecked snapshot.
+/// The current revision of a plan's confirmed/date/completed state. Plan
+/// state is not part of the Source row revision, so it is bound separately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BriefingPlanVersion {
+    pub source_id: String,
+    pub revision: u64,
+}
+/// Current Store scope: the authenticated source versions and plan state
+/// revisions a result may depend on. `fresh=false` is an offline/unchecked
+/// snapshot; a fresh check older than `BRIEFING_SCOPE_MAX_AGE_MS` is not fresh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BriefingScope {
     pub fresh: bool,
     pub checked_at_ms: i64,
     pub versions: Vec<SourceVersion>,
+    #[serde(default)]
+    pub plans: Vec<BriefingPlanVersion>,
+}
+impl BriefingScope {
+    fn fresh_at(&self, now_ms: i64) -> bool {
+        self.fresh
+            && self.checked_at_ms <= now_ms
+            && now_ms - self.checked_at_ms <= BRIEFING_SCOPE_MAX_AGE_MS
+    }
+    fn plan_revision(&self, id: &str) -> Option<u64> {
+        self.plans
+            .iter()
+            .find(|p| p.source_id == id)
+            .map(|p| p.revision)
+    }
 }
 /// A plan source's user-confirmed state. An unconfirmed plan is a candidate,
 /// never a schedule; a confirmed plan is never a completed experience.
@@ -250,6 +313,8 @@ pub struct BriefingPlan {
     pub date: Option<String>,
     #[serde(default)]
     pub completed: bool,
+    /// Revision of this plan state; must equal the scope's current one.
+    pub revision: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -271,7 +336,7 @@ pub struct BriefingRequest {
     pub kind: BriefingKind,
     pub trigger: BriefingTrigger,
     pub now_ms: i64,
-    /// User-selected IANA zone; the local day and slot come from it.
+    /// User-selected IANA zone; the local day comes from it.
     pub zone: String,
     pub settings: BriefingSettings,
     pub scope: BriefingScope,
@@ -301,7 +366,10 @@ impl<T> BriefingPerKind<T> {
     }
 }
 /// A response to one exposure. `withdrawn` (invalidated, paused or disabled
-/// before its window ended) is neither a response nor an ignored window.
+/// before its window ended) is neither a response nor an ignored window and
+/// does not count toward the per-slot/weekly limits (M0-04: a genuinely new
+/// exposure after a fresh source or explicit resume gets a new window). It
+/// still counts for the per-kind notification guard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExposureResponse {
@@ -317,8 +385,8 @@ pub enum ExposureResponse {
 pub struct BriefingExposure {
     pub id: String,
     pub kind: BriefingKind,
-    pub slot: String,
-    pub digest: String,
+    /// Morning/evening: `kind:localDate`. Proposal: the card identity digest.
+    pub key: String,
     pub shown_at_ms: i64,
     pub expires_at_ms: i64,
     pub response: ExposureResponse,
@@ -371,12 +439,14 @@ pub struct BriefingCard {
     pub kind: PrepareKind,
     pub source: SourceRef,
     pub depends_on: SourceVersion,
+    /// The plan state revision this card used (plans only).
+    pub plan_revision: Option<u64>,
     pub evidence_ids: Vec<String>,
     pub coverage: PrepareCoverage,
     pub original_available: bool,
     /// Plan date or local saved date in the request zone.
     pub date: Option<String>,
-    pub hold_reason: Option<String>,
+    pub hold_reason: Option<BriefingHold>,
     pub body: String,
     pub sensitive: bool,
 }
@@ -427,6 +497,8 @@ pub struct BriefingArtifact {
     pub kind: BriefingKind,
     pub status: BriefingStatus,
     pub trigger: BriefingTrigger,
+    /// Morning/evening: `kind:localDate`. Proposal: `proposal:<UTC ISO week>`
+    /// (budget only). Neither depends on the zone name or the selected time.
     pub slot: String,
     pub local_date: String,
     pub zone: String,
@@ -435,11 +507,12 @@ pub struct BriefingArtifact {
     pub prepared_at_ms: Option<i64>,
     /// Scope check time; for an offline snapshot the last check.
     pub checked_at_ms: i64,
+    /// Digest of kind, status and cards (not coverage counts or slot).
     pub digest: Option<String>,
     pub cards: Vec<BriefingCard>,
     pub coverage: BriefingCoverage,
     pub next_action: Option<BriefingNextAction>,
-    pub reason: Option<String>,
+    pub reason: Option<BriefingReason>,
     pub exposure_id: Option<String>,
     pub expires_at_ms: Option<i64>,
     pub suppressed: Option<BriefingSuppression>,
@@ -477,12 +550,14 @@ fn bundled_zone(name: &str) -> CoreResult<jiff::tz::TimeZone> {
         .get(name)
         .map_err(|_| ErrorCode::InvalidField.into())
 }
-fn local_date(ms: i64, zone: &jiff::tz::TimeZone) -> CoreResult<jiff::civil::Date> {
+fn timestamp(ms: i64) -> CoreResult<jiff::Timestamp> {
     if ms < 0 {
         return Err(ErrorCode::InvalidField.into());
     }
-    let at = jiff::Timestamp::from_millisecond(ms).map_err(|_| ErrorCode::InvalidField)?;
-    Ok(at.to_zoned(zone.clone()).date())
+    jiff::Timestamp::from_millisecond(ms).map_err(|_| ErrorCode::InvalidField.into())
+}
+fn local_date(ms: i64, zone: &jiff::tz::TimeZone) -> CoreResult<jiff::civil::Date> {
+    Ok(timestamp(ms)?.to_zoned(zone.clone()).date())
 }
 fn civil_date(text: &str) -> CoreResult<jiff::civil::Date> {
     let date: jiff::civil::Date = text.parse().map_err(|_| ErrorCode::InvalidField)?;
@@ -511,12 +586,16 @@ fn validate_briefing_request(r: &BriefingRequest) -> CoreResult<()> {
     if r.schema_version != BRIEFING_SCHEMA_VERSION {
         return Err(ErrorCode::UnsupportedSchema.into());
     }
-    if r.sources.len() > BRIEFING_MAX_SOURCES || r.scope.versions.len() > BRIEFING_MAX_SOURCES {
+    if r.sources.len() > BRIEFING_MAX_SOURCES
+        || r.scope.versions.len() > BRIEFING_MAX_SOURCES
+        || r.scope.plans.len() > BRIEFING_MAX_SOURCES
+    {
         return Err(ErrorCode::InputTooLarge.into());
     }
     if r.now_ms < 0 || r.scope.checked_at_ms < 0 || r.scope.checked_at_ms > r.now_ms {
         return Err(ErrorCode::InvalidField.into());
     }
+    timestamp(r.now_ms)?;
     bundled_zone(&r.zone)?;
     civil_time(&r.settings.morning.local_time)?;
     civil_time(&r.settings.evening.local_time)?;
@@ -526,6 +605,17 @@ fn validate_briefing_request(r: &BriefingRequest) -> CoreResult<()> {
             .any(|p| p.source_id == v.source_id)
         {
             return Err(ErrorCode::DuplicateSource.into());
+        }
+    }
+    for (i, p) in r.scope.plans.iter().enumerate() {
+        if r.scope.plans[..i]
+            .iter()
+            .any(|q| q.source_id == p.source_id)
+        {
+            return Err(ErrorCode::DuplicateSource.into());
+        }
+        if p.revision == 0 {
+            return Err(ErrorCode::InvalidField.into());
         }
     }
     for (i, s) in r.sources.iter().enumerate() {
@@ -548,15 +638,27 @@ fn validate_briefing_request(r: &BriefingRequest) -> CoreResult<()> {
         if item.kind == PrepareKind::Experience && !item.confirmed_visit {
             return Err(ErrorCode::UnconfirmedVisit.into());
         }
+        if let Some(hold) = &item.hold_reason {
+            BriefingHold::from_prepare(hold)?;
+        }
         // Only a plan source can carry a plan date; a reference or record is
         // never turned into a schedule.
-        if s.plan.is_some() && item.kind != PrepareKind::Plan {
-            return Err(ErrorCode::InvalidField.into());
+        if let Some(plan) = &s.plan {
+            if item.kind != PrepareKind::Plan {
+                return Err(ErrorCode::InvalidField.into());
+            }
+            if let Some(date) = plan.date.as_deref() {
+                civil_date(date)?;
+            }
+            if plan.revision == 0 {
+                return Err(ErrorCode::InvalidField.into());
+            }
+            if r.scope.plan_revision(&item.source.original_id) != Some(plan.revision) {
+                return Err(ErrorCode::StaleRevision.into());
+            }
         }
-        if let Some(date) = s.plan.as_ref().and_then(|p| p.date.as_deref()) {
-            civil_date(date)?;
-        }
-        if s.saved_at_ms.is_some_and(|ms| ms < 0) || item.body.len() > 2048 {
+        if s.saved_at_ms.is_some_and(|ms| ms < 0) || item.body.chars().count() > BRIEFING_BODY_CHARS
+        {
             return Err(ErrorCode::InvalidField.into());
         }
     }
@@ -724,10 +826,18 @@ fn next_action(
         source: cards[0].source.clone(),
     })
 }
-fn stale_cards(cards: &[BriefingCard], versions: &[SourceVersion]) -> bool {
-    cards
-        .iter()
-        .any(|c| current_version(versions, &c.source.original_id) != Some(&c.depends_on))
+/// Whether any card's source version or plan state changed in `scope`.
+fn stale_cards(cards: &[BriefingCard], scope: &BriefingScope) -> bool {
+    cards.iter().any(|c| {
+        current_version(&scope.versions, &c.source.original_id) != Some(&c.depends_on)
+            || c.plan_revision
+                .is_some_and(|r| scope.plan_revision(&c.source.original_id) != Some(r))
+    })
+}
+fn digest_of<T: Serialize>(value: &T) -> CoreResult<String> {
+    Ok(crate::content::sha256(
+        &serde_json::to_vec(value).map_err(|_| ErrorCode::InternalError)?,
+    ))
 }
 /// Builds one briefing or proposal from current prepared reads. Repeating the
 /// same slot and data returns `previous` unchanged, so a reopen or a second
@@ -761,17 +871,17 @@ pub fn build_briefing(
                 .map_err(|_| ErrorCode::InvalidField)?
                 .timestamp()
                 .as_millisecond();
-            let slot = format!(
-                "{}:{today}@{}:{}",
-                r.kind.code(),
-                r.zone,
-                setting.local_time
-            );
-            (setting.enabled, slot, Some(at))
+            // One result per kind and local day: editing the time or naming
+            // the same zone differently keeps the slot.
+            (
+                setting.enabled,
+                format!("{}:{today}", r.kind.code()),
+                Some(at),
+            )
         }
         BriefingKind::Proposal => {
-            let week = today.iso_week_date();
-            let slot = format!("proposal:{:04}-W{:02}@{}", week.year(), week.week(), r.zone);
+            let week = local_date(r.now_ms, &jiff::tz::TimeZone::UTC)?.iso_week_date();
+            let slot = format!("proposal:{:04}-W{:02}", week.year(), week.week());
             (r.settings.proposals, slot, None)
         }
     };
@@ -794,11 +904,15 @@ pub fn build_briefing(
             BriefingStatus::Configured,
         ));
     }
-    if !r.scope.fresh {
-        // Time arriving is not a new consent: without a fresh check nothing is
-        // prepared. The host keeps showing its last result with this check time.
+    if !r.scope.fresh_at(r.now_ms) {
+        // Time arriving is not a new consent: without a recent fresh check
+        // nothing is prepared. The host keeps showing its last result.
         let mut out = briefing_shell(r, slot, today, scheduled_at_ms, BriefingStatus::Blocked);
-        out.reason = Some("scope_not_fresh".into());
+        out.reason = Some(if r.scope.fresh {
+            BriefingReason::ScopeCheckStale
+        } else {
+            BriefingReason::ScopeNotFresh
+        });
         return Ok(out);
     }
     let mut out = briefing_shell(r, slot, today, scheduled_at_ms, BriefingStatus::Ready);
@@ -825,12 +939,11 @@ pub fn build_briefing(
             }
         };
         let hold_reason = match role {
-            BriefingRole::PlanCandidate => Some("plan_unconfirmed".into()),
-            _ => s
-                .item
-                .hold_reason
-                .clone()
-                .or_else(|| (!s.original_available).then(|| "original_unavailable".into())),
+            BriefingRole::PlanCandidate => Some(BriefingHold::PlanUnconfirmed),
+            _ => match &s.item.hold_reason {
+                Some(code) => Some(BriefingHold::from_prepare(code)?),
+                None => (!s.original_available).then_some(BriefingHold::OriginalUnavailable),
+            },
         };
         saved_at.push(s.saved_at_ms.unwrap_or(i64::MIN));
         cards.push(BriefingCard {
@@ -838,6 +951,7 @@ pub fn build_briefing(
             kind: s.item.kind,
             source: s.item.source.clone(),
             depends_on: s.item.depends_on.clone(),
+            plan_revision: s.plan.as_ref().map(|p| p.revision),
             evidence_ids: s.item.evidence_ids.clone(),
             coverage: s.item.coverage,
             original_available: s.original_available,
@@ -850,21 +964,17 @@ pub fn build_briefing(
     if r.kind == BriefingKind::Proposal {
         // One proposal per build: the nearest confirmed plan, else the newest save.
         let key = |i: usize| {
-            let plan_date = (cards[i].kind == PrepareKind::Plan).then(|| cards[i].date.clone());
+            let c = &cards[i];
+            let plan_date = (c.kind == PrepareKind::Plan).then_some(&c.date);
             (
-                cards[i].role,
+                c.role,
                 plan_date,
                 std::cmp::Reverse(saved_at[i]),
-                cards[i].source.original_id.clone(),
+                &c.source.original_id,
             )
         };
-        let mut order = (0..cards.len()).collect::<Vec<_>>();
-        order.sort_by_key(|&i| key(i));
-        cards = order
-            .into_iter()
-            .take(1)
-            .map(|i| cards[i].clone())
-            .collect();
+        let best = (0..cards.len()).min_by(|&a, &b| key(a).cmp(&key(b)));
+        cards = best.map(|i| vec![cards.swap_remove(i)]).unwrap_or_default();
     } else {
         cards.sort_by(|a, b| {
             (a.role, std::cmp::Reverse(&a.date), &a.source.original_id).cmp(&(
@@ -891,13 +1001,12 @@ pub fn build_briefing(
     };
     out.next_action = next_action(r.kind, &cards, r.sources.is_empty());
     out.cards = cards;
-    let digest = crate::content::sha256(
-        &serde_json::to_vec(&(r.kind, &out.slot, out.status, &out.cards, out.coverage))
-            .map_err(|_| ErrorCode::InternalError)?,
-    );
+    // The result digest covers what is shown, not unrelated coverage counts.
+    let digest = digest_of(&(r.kind, out.status, &out.cards))?;
     out.digest = Some(digest.clone());
     if let Some(prev) = previous.filter(|p| {
-        p.slot == out.slot
+        p.kind == r.kind
+            && p.slot == out.slot
             && p.digest.as_deref() == Some(digest.as_str())
             && !matches!(
                 p.status,
@@ -913,19 +1022,31 @@ pub fn build_briefing(
         return Ok(out);
     }
     let live = |e: &&BriefingExposure| e.response != ExposureResponse::Withdrawn;
-    if r.kind == BriefingKind::Proposal {
-        let suppressed = if ledger
-            .exposures
+    let key = if r.kind == BriefingKind::Proposal {
+        // Identity of the proposed card, so an unrelated source cannot make
+        // a dismissed proposal new again.
+        let identity = out
+            .cards
             .iter()
-            .filter(live)
-            .any(|e| e.digest == digest)
-        {
+            .map(|c| {
+                (
+                    &c.source.original_id,
+                    c.source.revision,
+                    c.role,
+                    &c.date,
+                    c.plan_revision,
+                )
+            })
+            .collect::<Vec<_>>();
+        let key = digest_of(&("proposal", identity))?;
+        let window_start = r.now_ms - BRIEFING_PROPOSAL_WINDOW_MS;
+        let suppressed = if ledger.exposures.iter().filter(live).any(|e| e.key == key) {
             Some(BriefingSuppression::AlreadyShown)
         } else if ledger
             .exposures
             .iter()
             .filter(live)
-            .filter(|e| e.kind == BriefingKind::Proposal && e.slot == out.slot)
+            .filter(|e| e.kind == BriefingKind::Proposal && e.shown_at_ms > window_start)
             .count()
             >= BRIEFING_PROPOSALS_PER_WEEK
         {
@@ -940,44 +1061,62 @@ pub fn build_briefing(
             out.next_action = None;
             return Ok(out);
         }
-    } else if let Some(active) = ledger
-        .exposures
-        .iter()
-        .filter(live)
-        .rfind(|e| e.slot == out.slot)
-    {
-        // At most one exposure and one notification per selected time. A
-        // slot the user dismissed or hid stays dismissed when data changes.
-        out.exposure_id = Some(active.id.clone());
-        out.expires_at_ms = Some(active.expires_at_ms);
-        if matches!(
-            active.response,
-            ExposureResponse::Dismissed | ExposureResponse::Hidden
-        ) {
-            out.status = BriefingStatus::Dismissed;
-            out.cards.clear();
-            out.next_action = None;
+        key
+    } else {
+        let key = out.slot.clone();
+        if let Some(active) = ledger
+            .exposures
+            .iter()
+            .filter(live)
+            .rfind(|e| e.kind == r.kind && e.key == key)
+        {
+            // One exposure per kind and local day. A day the user dismissed
+            // or hid stays dismissed when data changes.
+            out.exposure_id = Some(active.id.clone());
+            out.expires_at_ms = Some(active.expires_at_ms);
+            if matches!(
+                active.response,
+                ExposureResponse::Dismissed | ExposureResponse::Hidden
+            ) {
+                out.status = BriefingStatus::Dismissed;
+                out.cards.clear();
+                out.next_action = None;
+            }
+            return Ok(out);
         }
-        return Ok(out);
-    }
-    let already_notified = ledger
-        .exposures
-        .iter()
-        .any(|e| e.slot == out.slot && e.notified);
-    let count = ledger
-        .exposures
-        .iter()
-        .filter(|e| e.slot == out.slot)
-        .count();
-    let id = format!("{}:{}:{}", out.slot, &digest[..16], count + 1);
+        key
+    };
+    // Notifications: only on schedule (or shortly after it), never for an app
+    // already in use on a proposal resume, and at most one per kind per 24 h
+    // whatever the zone or slot.
+    let timely = match r.kind {
+        BriefingKind::Proposal => {
+            matches!(
+                r.trigger,
+                BriefingTrigger::NewSave | BriefingTrigger::PlanDate
+            )
+        }
+        _ => {
+            r.trigger == BriefingTrigger::Scheduled
+                || scheduled_at_ms.is_some_and(|at| r.now_ms - at <= BRIEFING_NOTIFICATION_GRACE_MS)
+        }
+    };
+    let guarded = ledger.exposures.iter().any(|e| {
+        e.kind == r.kind && e.notified && r.now_ms - e.shown_at_ms < BRIEFING_NOTIFICATION_GUARD_MS
+    });
     let consent = &r.settings.notifications;
     let notify =
-        consent.requested && consent.os_permission == OsPermission::Granted && !already_notified;
+        consent.requested && consent.os_permission == OsPermission::Granted && timely && !guarded;
+    let count = ledger.exposures.iter().filter(|e| e.key == key).count() + 1;
+    let id = if r.kind == BriefingKind::Proposal {
+        format!("{}:{}:{count}", out.slot, &key[..16])
+    } else {
+        format!("{}:{count}", out.slot)
+    };
     ledger.exposures.push(BriefingExposure {
         id: id.clone(),
         kind: r.kind,
-        slot: out.slot.clone(),
-        digest,
+        key,
         shown_at_ms: r.now_ms,
         expires_at_ms: r.now_ms + BRIEFING_RESPONSE_WINDOW_MS,
         response: ExposureResponse::None,
@@ -993,17 +1132,17 @@ pub fn build_briefing(
     });
     Ok(out)
 }
-/// A correction, deletion or withdrawal that changed any card's source
-/// version invalidates the whole result and withdraws its open window.
-/// Results whose sources are unchanged are returned as they are.
+/// A correction, deletion, withdrawal or plan state change that changed any
+/// card's dependency invalidates the whole result and withdraws its open
+/// window. Results whose dependencies are unchanged are returned as they are.
 pub fn invalidate_briefing(
     artifact: &BriefingArtifact,
     ledger: &mut BriefingLedger,
-    versions: &[SourceVersion],
+    scope: &BriefingScope,
 ) -> BriefingArtifact {
     let mut out = artifact.clone();
     if !(out.status.visible() || out.status == BriefingStatus::Candidate)
-        || !stale_cards(&out.cards, versions)
+        || !stale_cards(&out.cards, scope)
     {
         return out;
     }
@@ -1014,7 +1153,9 @@ pub fn invalidate_briefing(
     withdraw_open(ledger, out.kind, out.exposure_id.as_deref());
     out
 }
-/// Applies a user response after checking expiry and current revisions.
+/// Applies a user response after checking expiry and current revisions. The
+/// user's latest close (dismiss/hide) always reaches the ledger, even after
+/// a use, so a closed slot stays closed.
 pub fn respond_briefing(
     artifact: &BriefingArtifact,
     ledger: &mut BriefingLedger,
@@ -1024,27 +1165,32 @@ pub fn respond_briefing(
 ) -> CoreResult<BriefingArtifact> {
     settle_briefing_ledger(ledger, now_ms);
     let mut out = artifact.clone();
-    if out.kind == BriefingKind::Proposal
-        && out.status.visible()
-        && out.expires_at_ms.is_some_and(|at| now_ms >= at)
-    {
+    if out.status.visible() && out.expires_at_ms.is_some_and(|at| now_ms >= at) {
+        // A past briefing or proposal is not acted on as current.
         out.status = BriefingStatus::Expired;
         out.cards.clear();
         out.next_action = None;
+        out.notification = None;
         return Ok(out);
     }
     if !out.status.visible() {
         return Err(ErrorCode::InvalidState.into());
     }
-    if scope.fresh {
-        if stale_cards(&out.cards, &scope.versions) {
-            return Ok(invalidate_briefing(&out, ledger, &scope.versions));
+    let closing = matches!(action, BriefingAction::Dismiss | BriefingAction::Hide);
+    if scope.fresh_at(now_ms) {
+        if stale_cards(&out.cards, scope) {
+            return Ok(invalidate_briefing(&out, ledger, scope));
         }
-    } else if action != BriefingAction::View {
-        // Using or hiding a card needs a fresh revision check; viewing a
-        // cached result shows its last check time instead.
+    } else if action == BriefingAction::Use {
+        // Using a card needs a fresh revision check. Viewing a cached result
+        // shows its last check time; closing it is always allowed.
         return Err(ErrorCode::StaleRevision.into());
     }
+    let exposure = ledger
+        .exposures
+        .iter_mut()
+        .find(|e| Some(&e.id) == out.exposure_id.as_ref())
+        .ok_or(ErrorCode::InvalidState)?;
     let response = match action {
         BriefingAction::View => {
             if matches!(out.status, BriefingStatus::Ready | BriefingStatus::Partial) {
@@ -1060,6 +1206,7 @@ pub fn respond_briefing(
             out.status = BriefingStatus::Dismissed;
             out.cards.clear();
             out.next_action = None;
+            out.notification = None;
             if action == BriefingAction::Hide {
                 ExposureResponse::Hidden
             } else {
@@ -1067,16 +1214,14 @@ pub fn respond_briefing(
             }
         }
     };
-    if let Some(e) = ledger
-        .exposures
-        .iter_mut()
-        .find(|e| Some(&e.id) == out.exposure_id.as_ref())
-        && (matches!(
-            e.response,
-            ExposureResponse::None | ExposureResponse::Viewed
-        ))
-    {
-        e.response = response;
+    let replaces = match exposure.response {
+        _ if closing => true,
+        ExposureResponse::None | ExposureResponse::Withdrawn => true,
+        ExposureResponse::Viewed => response == ExposureResponse::Used,
+        _ => false,
+    };
+    if replaces {
+        exposure.response = response;
     }
     if action == BriefingAction::Hide {
         set_briefing_paused(ledger, out.kind, true);
@@ -1111,66 +1256,258 @@ pub fn reserve_briefing_attempt(
     budget.text_attempts += 1;
     Ok(BRIEFING_TEXT_ATTEMPTS - budget.text_attempts)
 }
-/// Phrases that claim an external effect (calendar, booking, sending). A
-/// briefing never executes one, so a line may not say it happened.
+/// Phrases that claim an external effect (calendar, reminder, booking,
+/// sending, sign-up, payment). A briefing never executes one, so a line may
+/// not say it happened. Matched on the normalized text (NFKC, lowercase,
+/// format characters removed, whitespace collapsed).
 const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
     "booked",
     "reserved",
     "scheduled it",
+    "scheduled the",
+    "scheduled a",
     "added to your calendar",
     "added it to your calendar",
+    "added to the calendar",
+    "added it to the calendar",
+    "added an event",
+    "created an event",
+    "created a calendar event",
+    "set a reminder",
+    "set up a reminder",
+    "set an alarm",
     "sent",
     "emailed",
     "texted",
+    "messaged",
+    "forwarded",
     "registered",
+    "signed up",
     "invited",
+    "paid",
+    "purchased",
     "예약했",
     "예약해 두",
+    "예약해 뒀",
     "예약해뒀",
+    "예약이 완료",
+    "예약 완료",
+    "예약되었",
+    "예약됐",
     "등록했",
     "등록해 두",
+    "등록해 뒀",
     "등록해뒀",
+    "등록되었",
+    "등록됐",
     "일정에 추가",
+    "일정을 추가",
+    "일정 추가했",
     "캘린더에 추가",
+    "캘린더에 넣",
+    "일정에 넣",
+    "일정을 잡았",
+    "잡아뒀",
+    "잡아 뒀",
+    "잡아 두었",
     "보냈",
+    "보내드렸",
+    "보내 드렸",
     "발송했",
+    "발송되었",
+    "발송됐",
     "전송했",
+    "전송되었",
+    "전송됐",
     "초대했",
+    "알림을 설정",
+    "알림 설정했",
+    "알람을 설정",
+    "신청했",
+    "신청되었",
+    "신청됐",
+    "결제했",
+    "결제되었",
+    "결제됐",
+    "구매했",
+    "주문했",
 ];
-/// Completion/visit phrases that need a cited user-confirmed experience.
+/// Completion/visit phrases that need every cited card to be a confirmed
+/// experience.
 const COMPLETION_PHRASES: &[&str] = &[
     "visited",
     "went to",
+    "been to",
     "completed",
     "finished",
     "attended",
+    "checked in",
+    "stayed at",
     "다녀왔",
+    "다녀온",
+    "다녀갔",
     "방문했",
+    "방문한",
     "완료했",
+    "완료됐",
+    "완료되었",
     "마쳤",
     "끝냈",
     "갔었",
+    "갔어",
+    "갔다",
+    "참석했",
+    "들렀",
 ];
-fn has_phrase(body: &str, phrases: &[&str]) -> bool {
-    let lower = body.to_lowercase();
+/// Negation directly before an English phrase (`not finished`, `haven't
+/// booked`, `not yet booked`) or a Korean one (`안 보냈`, `못 갔어`).
+const NEGATIONS: &[&str] = &[
+    "not", "never", "no", "yet", "haven't", "hasn't", "hadn't", "didn't", "don't", "doesn't",
+    "won't", "isn't", "wasn't", "aren't", "weren't", "can't", "cannot", "안", "못", "아직",
+];
+/// The same invisible characters as `explain::is_format` (kept private
+/// there; this file may not change that module).
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891
+        | 0x08E2 | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF0..=0xFFF8 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+fn normalized(body: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let text = body
+        .nfkc()
+        .filter(|c| !is_format(*c))
+        .map(|c| if c == '’' || c == '‘' { '\'' } else { c })
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn has_phrase(text: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| {
-        lower.match_indices(p).any(|(at, _)| {
-            !p.is_ascii()
-                || (!lower[..at]
+        text.match_indices(p).any(|(at, _)| {
+            let before = &text[..at];
+            let bounded = !p.is_ascii()
+                || (!before
                     .chars()
                     .next_back()
                     .is_some_and(|c| c.is_ascii_alphanumeric())
-                    && !lower[at + p.len()..]
+                    && !text[at + p.len()..]
                         .chars()
                         .next()
-                        .is_some_and(|c| c.is_ascii_alphanumeric()))
+                        .is_some_and(|c| c.is_ascii_alphanumeric()));
+            let negated = before
+                .split_whitespace()
+                .rev()
+                .take(2)
+                .any(|w| NEGATIONS.contains(&w));
+            bounded && !negated
         })
     })
 }
-/// Checks a model-written line against the shown cards it cites. Numbers and
-/// date words must come from those cards (relative words only from their
-/// actual dates); it may not claim an external effect or turn a plan into a
-/// completed experience. Bounded word checks, not semantic proof.
+/// Date words a line may use, derived only from the cited cards' dates
+/// relative to the result's local day; never from card body text.
+fn date_terms(date: jiff::civil::Date, today: jiff::civil::Date) -> Vec<&'static str> {
+    use jiff::ToSpan;
+    let mut terms = vec![];
+    let shifted = |days: i32| today.checked_add(days.days()).ok();
+    for (days, words) in [
+        (0, &["today", "tonight", "오늘"][..]),
+        (1, &["tomorrow", "내일"]),
+        (-1, &["yesterday", "어제"]),
+        (2, &["모레"]),
+        (-2, &["그제", "그저께"]),
+    ] {
+        if shifted(days) == Some(date) {
+            terms.extend_from_slice(words);
+        }
+    }
+    const EN_DAYS: [&str; 7] = [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ];
+    const KO_DAYS: [&str; 7] = [
+        "월요일",
+        "화요일",
+        "수요일",
+        "목요일",
+        "금요일",
+        "토요일",
+        "일요일",
+    ];
+    const EN_MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let weekday = date.weekday().to_monday_zero_offset() as usize;
+    terms.push(EN_DAYS[weekday]);
+    terms.push(KO_DAYS[weekday]);
+    if weekday >= 5 {
+        terms.extend_from_slice(&["weekend", "주말"]);
+    }
+    terms.push(EN_MONTHS[(date.month() - 1) as usize]);
+    let week = |d: Option<jiff::civil::Date>| d.map(|d| d.iso_week_date());
+    let card_week = Some(date.iso_week_date());
+    for (days, words) in [
+        (0, &["this week", "이번 주", "이번주"][..]),
+        (7, &["next week", "다음 주", "다음주"]),
+        (-7, &["last week", "지난 주", "지난주"]),
+    ] {
+        let w = week(shifted(days));
+        if w.map(|w| (w.year(), w.week())) == card_week.map(|w| (w.year(), w.week())) {
+            terms.extend_from_slice(words);
+        }
+    }
+    let month = |d: jiff::civil::Date| (d.year(), d.month());
+    let first = today.first_of_month();
+    for (shift, words) in [
+        (0, &["this month", "이번 달", "이번달"][..]),
+        (1, &["next month", "다음 달", "다음달"]),
+        (-1, &["last month", "지난 달", "지난달"]),
+    ] {
+        if first
+            .checked_add(shift.months())
+            .is_ok_and(|d| month(d) == month(date))
+        {
+            terms.extend_from_slice(words);
+        }
+    }
+    for (shift, words) in [
+        (0, &["올해"][..]),
+        (1, &["next year", "내년"]),
+        (-1, &["last year", "작년"]),
+    ] {
+        if i32::from(today.year()) + shift == i32::from(date.year()) {
+            terms.extend_from_slice(words);
+        }
+    }
+    terms
+}
+/// Checks a model-written line against the shown cards it cites.
+/// - Numbers must appear in the cited card bodies (dates are not numbers).
+/// - Date words (relative or named) must follow from the cited cards'
+///   dates, never from their body text.
+/// - It may not claim an external effect, and it may use a completion or
+///   visit phrase only when every cited card is a confirmed experience.
+///
+/// Bounded word checks on normalized text, not semantic proof.
 pub fn check_briefing_line(
     artifact: &BriefingArtifact,
     candidate: BriefingLineCandidate,
@@ -1186,6 +1523,7 @@ pub fn check_briefing_line(
             .iter()
             .enumerate()
             .any(|(i, c)| candidate.cites[..i].contains(c))
+        || candidate.body.chars().count() > BRIEFING_LINE_CHARS
     {
         return Err(InferenceError::of(SchemaViolation));
     }
@@ -1195,31 +1533,35 @@ pub fn check_briefing_line(
         .map(|c| artifact.cards.iter().find(|card| card.source == *c))
         .collect::<Option<Vec<_>>>()
         .ok_or(InferenceError::grounding(GroundingKind::Affiliation))?;
-    if has_phrase(&candidate.body, EXTERNAL_EFFECT_PHRASES) {
+    let text = normalized(&candidate.body);
+    if has_phrase(&text, EXTERNAL_EFFECT_PHRASES) {
         return Err(InferenceError::of(OutOfScopeInstruction));
     }
-    if has_phrase(&candidate.body, COMPLETION_PHRASES)
-        && !cited.iter().any(|c| c.kind == PrepareKind::Experience)
+    if has_phrase(&text, COMPLETION_PHRASES)
+        && !cited.iter().all(|c| c.kind == PrepareKind::Experience)
     {
         return Err(InferenceError::grounding(GroundingKind::Affiliation));
     }
     let today = civil_date(&artifact.local_date).ok();
-    let mut corpus = Vec::new();
+    let numbers = cited
+        .iter()
+        .map(|c| c.body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut dates = Vec::new();
     for card in &cited {
-        corpus.push(card.body.clone());
-        if let Some(date) = &card.date {
-            corpus.push(date.clone());
-            let date = civil_date(date).ok();
-            let relative = match today {
-                Some(t) if date == Some(t) => "today 오늘",
-                Some(t) if date == t.tomorrow().ok() => "tomorrow 내일",
-                Some(t) if date == t.yesterday().ok() => "yesterday 어제",
-                _ => "",
-            };
-            corpus.push(relative.into());
+        if let (Some(date), Some(today)) =
+            (card.date.as_deref().and_then(|d| civil_date(d).ok()), today)
+        {
+            dates.extend(date_terms(date, today));
         }
     }
-    super::tasks::check_derived_line(&candidate.body, &corpus.join("\n"), BRIEFING_LINE_CHARS)?;
+    super::tasks::check_derived_line(
+        &candidate.body,
+        &numbers,
+        &dates.join("\n"),
+        BRIEFING_LINE_CHARS * 4,
+    )?;
     Ok(BriefingLine {
         body: candidate.body,
         cites: candidate.cites,

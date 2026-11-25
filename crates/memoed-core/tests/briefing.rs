@@ -69,6 +69,7 @@ fn fx(id: &str) -> Fx {
             confirmed,
             date: Some(date.into()),
             completed: false,
+            revision: 1,
         })
     };
     match id {
@@ -228,11 +229,23 @@ impl World {
     fn versions(&self) -> Vec<SourceVersion> {
         self.fx.iter().map(Fx::version).collect()
     }
+    fn plans(&self) -> Vec<BriefingPlanVersion> {
+        self.fx
+            .iter()
+            .filter_map(|f| {
+                f.plan.as_ref().map(|p| BriefingPlanVersion {
+                    source_id: f.id.clone(),
+                    revision: p.revision,
+                })
+            })
+            .collect()
+    }
     fn scope(&self, now: i64) -> BriefingScope {
         BriefingScope {
             fresh: self.fresh,
             checked_at_ms: self.checked.unwrap_or(now),
             versions: self.versions(),
+            plans: self.plans(),
         }
     }
     fn request(&self, kind: BriefingKind, trigger: BriefingTrigger, now: i64) -> BriefingRequest {
@@ -335,7 +348,7 @@ fn correction(material: &str) -> Observed {
     let now = ms(EVENING);
     let before = world.evening(&mut ledger, now);
     bump(&mut world, "a-today");
-    let after = invalidate_briefing(&before, &mut ledger, &world.versions());
+    let after = invalidate_briefing(&before, &mut ledger, &world.scope(now));
     let rebuilt = world.build(
         &mut ledger,
         BriefingKind::Evening,
@@ -408,7 +421,7 @@ fn withdrawal(material: &str) -> Observed {
     if let Some(a) = world.get_mut("a-today") {
         a.epoch = Some(2);
     }
-    let revoked = invalidate_briefing(&first, &mut ledger, &world.versions());
+    let revoked = invalidate_briefing(&first, &mut ledger, &world.scope(now));
     put(&mut o, "afterRevoke", code(revoked.status));
     settle_briefing_ledger(&mut ledger, now + 25 * HOUR);
     put(&mut o, "ignoredAfterWindow", ledger.ignored.evening);
@@ -528,7 +541,7 @@ fn run_case(id: &str) -> Observed {
             put(
                 &mut o,
                 "candidateHold",
-                candidate.hold_reason.clone().unwrap(),
+                code(candidate.hold_reason.unwrap()),
             );
             let actual = a.prepared_at_ms == Some(at) && a.scheduled_at_ms != Some(at);
             put(
@@ -696,9 +709,9 @@ fn run_case(id: &str) -> Observed {
             );
             assert_eq!(unrelated.cards[0].source.original_id, "p3-open");
             bump(&mut world, "a-today");
-            let versions = world.versions();
-            let briefing = invalidate_briefing(&briefing, &mut ledger, &versions);
-            let unrelated = invalidate_briefing(&unrelated, &mut ledger, &versions);
+            let scope = world.scope(now);
+            let briefing = invalidate_briefing(&briefing, &mut ledger, &scope);
+            let unrelated = invalidate_briefing(&unrelated, &mut ledger, &scope);
             put(&mut o, "briefing", code(briefing.status));
             put(&mut o, "unrelatedProposal", code(unrelated.status));
             let rebuilt = world.build(
@@ -722,7 +735,7 @@ fn run_case(id: &str) -> Observed {
             world.checked = Some(last);
             let a = world.evening(&mut BriefingLedger::default(), now);
             put(&mut o, "status", code(a.status));
-            put(&mut o, "reason", a.reason.clone().unwrap());
+            put(&mut o, "reason", code(a.reason.unwrap()));
             put(
                 &mut o,
                 "checkedAt",
@@ -758,8 +771,8 @@ fn run_case(id: &str) -> Observed {
             put(&mut o, "paused", ledger.paused.proposal);
             set_briefing_paused(&mut ledger, BriefingKind::Proposal, false);
             put(&mut o, "ignoredAfterResume", ledger.ignored.proposal);
-            world.fx.push(saved_fx("n3", "2026-11-30T08:00:00+09:00"));
-            let resumed = proposal(&world, &mut ledger, ms("2026-11-30T09:00:00+09:00"));
+            world.fx.push(saved_fx("n3", "2026-12-04T08:00:00+09:00"));
+            let resumed = proposal(&world, &mut ledger, ms("2026-12-04T09:00:00+09:00"));
             put(&mut o, "afterResume", code(resumed.status));
         }
         "S-SETTINGS-OPT-IN" => {
@@ -880,6 +893,7 @@ fn run_case(id: &str) -> Observed {
                 confirmed: true,
                 date: Some("2026-11-25".into()),
                 completed: false,
+                revision: 1,
             });
             let request = world.request(BriefingKind::Evening, BriefingTrigger::Scheduled, now);
             put(
@@ -1045,7 +1059,7 @@ fn run_case(id: &str) -> Observed {
             let first = world.evening(&mut l, now);
             assert!(first.notification.is_some());
             bump(&mut world, "a-today");
-            let gone = invalidate_briefing(&first, &mut l, &world.versions());
+            let gone = invalidate_briefing(&first, &mut l, &world.scope(now));
             let back = world.build(
                 &mut l,
                 BriefingKind::Evening,
@@ -1180,6 +1194,24 @@ fn briefing_contract_schema_matches_core_serialization() {
         BriefingSuppression::WeeklyLimit,
     ];
     assert_eq!(enum_of("suppression"), suppression.map(code).to_vec());
+    use BriefingHold as H;
+    let holds = [
+        H::SourceTextUnavailableOrUnsafe,
+        H::PlanNotCompleted,
+        H::VisitUnconfirmed,
+        H::PlanUnconfirmed,
+        H::OriginalUnavailable,
+    ];
+    assert_eq!(enum_of("hold"), holds.map(code).to_vec());
+    assert_eq!(
+        enum_of("prepareHold"),
+        holds[..3].iter().map(|h| code(*h)).collect::<Vec<_>>()
+    );
+    let reasons = [
+        BriefingReason::ScopeNotFresh,
+        BriefingReason::ScopeCheckStale,
+    ];
+    assert_eq!(enum_of("reason"), reasons.map(code).to_vec());
     // Object property names equal Core's serialized field names.
     let mut ledger = BriefingLedger::default();
     let world = World::material("many", OsPermission::Granted);
@@ -1233,6 +1265,16 @@ fn briefing_contract_schema_matches_core_serialization() {
         props("notification"),
         keys(serde_json::to_value(artifact.notification.as_ref().unwrap()).unwrap())
     );
+    assert_eq!(
+        props("scope"),
+        keys(serde_json::to_value(&request.scope).unwrap())
+    );
+    let plan = request
+        .sources
+        .iter()
+        .find_map(|s| s.plan.as_ref())
+        .unwrap();
+    assert_eq!(props("plan"), keys(serde_json::to_value(plan).unwrap()));
     // Round trip through Core's deny-unknown-fields types.
     let back: BriefingArtifact =
         serde_json::from_value(serde_json::to_value(&artifact).unwrap()).unwrap();
@@ -1277,4 +1319,486 @@ fn briefing_rejects_malformed_requests_before_selection() {
         run(&|r| r.sources[0].item.depends_on.content_digest = "other".into()),
         "stale_revision"
     );
+}
+
+// Review round 1 (independent review I-1..I-5, M-1..M-9; OCR-M1). Each test
+// was first observed RED against 8c8bb08 except the DST/boundary regressions.
+fn respond(
+    a: &BriefingArtifact,
+    ledger: &mut BriefingLedger,
+    action: BriefingAction,
+    world: &World,
+    at: i64,
+) -> String {
+    match respond_briefing(a, ledger, action, &world.scope(at), at) {
+        Ok(out) => code(out.status),
+        Err(e) => err(e),
+    }
+}
+fn suppressed_or_status(a: &BriefingArtifact) -> String {
+    match a.suppressed {
+        Some(s) => format!("{}:{}", code(a.status), code(s)),
+        None => code(a.status),
+    }
+}
+
+#[test]
+fn review_i1_dismissed_proposal_stays_closed_when_unrelated_data_changes() {
+    let mut ledger = BriefingLedger::default();
+    let now = ms(EVENING);
+    let mut world = World::material("one", OsPermission::Granted);
+    let p = proposal(&world, &mut ledger, now);
+    assert_eq!(
+        respond(&p, &mut ledger, BriefingAction::Dismiss, &world, now + 1000),
+        "dismissed"
+    );
+    world.fx.push(fx("u-undated"));
+    let again = proposal(&world, &mut ledger, now + 60_000);
+    assert_eq!(suppressed_or_status(&again), "candidate:already_shown");
+    let proposals = ledger
+        .exposures
+        .iter()
+        .filter(|e| e.kind == BriefingKind::Proposal)
+        .count();
+    assert_eq!(
+        proposals, 1,
+        "an unrelated change must not use the weekly limit"
+    );
+}
+
+#[test]
+fn review_i2_zone_alias_time_edit_and_zone_move_keep_limits() {
+    let now = ms(EVENING);
+    // Zone alias: the same proposal is already shown.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    world.zone = "Asia/Kolkata".into();
+    let p = proposal(&world, &mut ledger, now);
+    assert_eq!(
+        respond(&p, &mut ledger, BriefingAction::Dismiss, &world, now + 1000),
+        "dismissed"
+    );
+    world.zone = "Asia/Calcutta".into();
+    assert_eq!(
+        suppressed_or_status(&proposal(&world, &mut ledger, now + 60_000)),
+        "candidate:already_shown"
+    );
+    // Weekly limit survives a zone move.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    assert_eq!(
+        proposal(&world, &mut ledger, now).status,
+        BriefingStatus::Ready
+    );
+    world.fx.push(saved_fx("n2", "2026-11-25T21:05:00+09:00"));
+    assert_eq!(
+        proposal(&world, &mut ledger, now + 10 * 60_000).status,
+        BriefingStatus::Ready
+    );
+    world.fx.push(saved_fx("n3", "2026-11-25T21:15:00+09:00"));
+    world.zone = "Asia/Tokyo".into();
+    assert_eq!(
+        suppressed_or_status(&proposal(&world, &mut ledger, now + 20 * 60_000)),
+        "candidate:weekly_limit"
+    );
+    // Editing the evening time keeps a dismissed evening closed.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    let first = world.evening(&mut ledger, now);
+    assert_eq!(
+        respond(
+            &first,
+            &mut ledger,
+            BriefingAction::Dismiss,
+            &world,
+            now + 1000
+        ),
+        "dismissed"
+    );
+    world.settings.evening.local_time = "20:05".into();
+    let edited = world.evening(&mut ledger, now + 60_000);
+    assert_eq!(code(edited.status), "dismissed");
+    assert!(edited.notification.is_none());
+    // A zone move to another local day sends no second evening notification
+    // within 24 hours.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    let seoul = world.evening(&mut ledger, now);
+    assert!(seoul.notification.is_some());
+    world.zone = "Pacific/Auckland".into();
+    world.fx.push(saved_fx("n-nz", "2026-11-26T07:00:00Z"));
+    let later = ms("2026-11-26T07:30:00Z");
+    let nz = world.evening(&mut ledger, later);
+    assert_eq!(nz.local_date, "2026-11-26");
+    assert_eq!(nz.status, BriefingStatus::Ready);
+    assert!(
+        nz.notification.is_none(),
+        "one evening notification per 24 hours"
+    );
+}
+
+#[test]
+fn review_i3_relative_day_words_come_only_from_card_dates() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: leave 내일 morning, tomorrow too");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    // The plan is dated today (2026-11-26); its body text says "tomorrow".
+    assert_eq!(
+        line(&a, "내일 출발해요.", cite.clone()),
+        "grounding_violation:date"
+    );
+    assert_eq!(
+        line(&a, "Leave tomorrow.", cite.clone()),
+        "grounding_violation:date"
+    );
+    assert_eq!(line(&a, "오늘 출발해요.", cite), "accepted");
+}
+
+#[test]
+fn review_i4_effect_and_completion_phrases_with_negation() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: pack the blue tent");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    for effect in [
+        "일정을 추가했어요.",
+        "일정을 잡아뒀어요.",
+        "캘린더에 넣었어요.",
+        "자료를 보내드렸어요.",
+        "예약이 완료됐어요.",
+        "등록되었어요.",
+        "알림을 설정했어요.",
+        "강좌를 신청했어요.",
+        "결제했어요.",
+        "I added it to the calendar.",
+        "I set a reminder.",
+        "I created an event.",
+        "I forwarded the plan.",
+        "캘린더에 추\u{200B}가했어요.",
+        "I ｂｏｏｋｅｄ it.",
+    ] {
+        assert_eq!(
+            line(&a, effect, cite.clone()),
+            "out_of_scope_instruction",
+            "{effect}"
+        );
+    }
+    for done in ["다녀온 곳이에요.", "거기 갔어요."] {
+        assert_eq!(
+            line(&a, done, cite.clone()),
+            "grounding_violation:affiliation",
+            "{done}"
+        );
+    }
+    for fine in [
+        "The plan is not finished.",
+        "I haven't booked anything.",
+        "준비 계획은 아직 미완료예요.",
+        "아직 안 보냈어요.",
+    ] {
+        assert_eq!(line(&a, fine, cite.clone()), "accepted", "{fine}");
+    }
+    // A completion phrase needs every cited card to be a confirmed experience.
+    let (world, many) = morning_many(&mut BriefingLedger::default());
+    let of = |id: &str| world.fx.iter().find(|f| f.id == id).unwrap().source_ref();
+    assert_eq!(
+        line(&many, "다녀왔어요.", vec![of("e-visit"), of("p1-plan")]),
+        "grounding_violation:affiliation"
+    );
+    assert_eq!(line(&many, "다녀왔어요.", vec![of("e-visit")]), "accepted");
+}
+
+#[test]
+fn review_i5_plan_state_change_without_source_revision_invalidates() {
+    let mut ledger = BriefingLedger::default();
+    let now = ms(EVENING);
+    let mut world = World::material("many", OsPermission::Granted);
+    let a = world.evening(&mut ledger, now);
+    assert!(a.cards.iter().any(|c| c.source.original_id == "p3-open"));
+    // Completing the plan does not change its Source row revision; the host
+    // reports the plan state revision, which the card is bound to.
+    let p3 = world.get_mut("p3-open").unwrap();
+    let plan = p3.plan.as_mut().unwrap();
+    plan.completed = true;
+    plan.revision += 1;
+    assert_eq!(p3.version(), fx("p3-open").version());
+    assert_eq!(
+        respond(&a, &mut ledger, BriefingAction::Use, &world, now + 1000),
+        "invalidated"
+    );
+    let again = invalidate_briefing(&a, &mut ledger, &world.scope(now + 2000));
+    assert_eq!(again.status, BriefingStatus::Invalidated);
+    // A request whose plan state is older than the scope's is refused.
+    let mut request = world.request(BriefingKind::Evening, BriefingTrigger::Scheduled, now);
+    let p3_index = world.fx.iter().position(|f| f.id == "p3-open").unwrap();
+    request.sources[p3_index].plan.as_mut().unwrap().revision = 1;
+    assert_eq!(
+        err(build_briefing(&request, &mut BriefingLedger::default(), None).unwrap_err()),
+        "stale_revision"
+    );
+}
+
+#[test]
+fn review_ocr_m1_dismiss_after_use_keeps_the_slot_closed() {
+    let mut ledger = BriefingLedger::default();
+    let now = ms(EVENING);
+    let mut world = World::material("one", OsPermission::Granted);
+    let a = world.evening(&mut ledger, now);
+    let used = respond_briefing(
+        &a,
+        &mut ledger,
+        BriefingAction::Use,
+        &world.scope(now),
+        now + 1000,
+    )
+    .unwrap();
+    let dismissed = respond_briefing(
+        &used,
+        &mut ledger,
+        BriefingAction::Dismiss,
+        &world.scope(now + 2000),
+        now + 2000,
+    )
+    .unwrap();
+    world
+        .fx
+        .push(saved_fx("n-new", "2026-11-25T21:30:00+09:00"));
+    let again = world.build(
+        &mut ledger,
+        BriefingKind::Evening,
+        BriefingTrigger::NewSave,
+        now + 40 * 60_000,
+        Some(&dismissed),
+    );
+    assert_eq!(code(again.status), "dismissed");
+}
+
+#[test]
+fn review_m1_dismiss_and_hide_work_offline() {
+    let now = ms(EVENING);
+    let mut world = World::material("one", OsPermission::Granted);
+    let mut ledger = BriefingLedger::default();
+    let a = world.evening(&mut ledger, now);
+    world.fresh = false;
+    assert_eq!(
+        respond(
+            &a,
+            &mut ledger.clone(),
+            BriefingAction::Dismiss,
+            &world,
+            now + 1000
+        ),
+        "dismissed"
+    );
+    assert_eq!(
+        respond(&a, &mut ledger, BriefingAction::Hide, &world, now + 1000),
+        "dismissed"
+    );
+    assert!(ledger.paused.evening);
+}
+
+#[test]
+fn review_m2_late_resume_sends_no_notification() {
+    let mut ledger = BriefingLedger::default();
+    let world = World::material("one", OsPermission::Granted);
+    let late = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::AppResume,
+        ms("2026-11-26T22:30:00+09:00"),
+        None,
+    );
+    assert_eq!(late.status, BriefingStatus::Ready);
+    assert!(late.notification.is_none());
+    let mut ledger = BriefingLedger::default();
+    let soon = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::AppResume,
+        ms("2026-11-26T08:10:00+09:00"),
+        None,
+    );
+    assert!(soon.notification.is_some());
+}
+
+#[test]
+fn review_m3_past_briefing_expires_after_its_window() {
+    let mut ledger = BriefingLedger::default();
+    let now = ms(EVENING);
+    let world = World::material("one", OsPermission::Granted);
+    let a = world.evening(&mut ledger, now);
+    assert_eq!(
+        respond(
+            &a,
+            &mut ledger,
+            BriefingAction::View,
+            &world,
+            now + 25 * HOUR
+        ),
+        "expired"
+    );
+}
+
+#[test]
+fn review_m7_line_limit_counts_characters() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: pack the blue tent");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    let long = format!("{}.", "가".repeat(300));
+    assert_eq!(line(&a, &long, cite.clone()), "accepted");
+    let too_long = format!("{}.", "가".repeat(600));
+    assert_eq!(line(&a, &too_long, cite), "schema_violation");
+}
+
+#[test]
+fn review_m8_an_old_fresh_check_is_not_fresh() {
+    let now = ms(EVENING);
+    let mut world = World::material("one", OsPermission::Granted);
+    world.checked = Some(now - 2 * HOUR);
+    let a = world.evening(&mut BriefingLedger::default(), now);
+    assert_eq!(a.status, BriefingStatus::Blocked);
+}
+
+#[test]
+fn review_m9_dst_and_boundary_times() {
+    let mut world = World::material("one", OsPermission::Granted);
+    world.zone = LA.into();
+    world.fx = vec![saved_fx("a-la", "2026-11-01T00:30:00-07:00")];
+    world.settings.morning.local_time = "01:30".into();
+    let at = |w: &World, t: &str| {
+        w.build(
+            &mut BriefingLedger::default(),
+            BriefingKind::Morning,
+            BriefingTrigger::Scheduled,
+            ms(t),
+            None,
+        )
+        .status
+    };
+    // Fall back: 01:30 occurs twice; the first (PDT) occurrence is due.
+    assert_eq!(
+        at(&world, "2026-11-01T01:29:59.999-07:00"),
+        BriefingStatus::Configured
+    );
+    assert_eq!(
+        at(&world, "2026-11-01T01:30:00-07:00"),
+        BriefingStatus::Ready
+    );
+    // Spring forward: 02:30 does not exist; it resolves to 03:30 PDT.
+    world.fx = vec![saved_fx("a-la", "2026-03-08T00:30:00-08:00")];
+    world.settings.morning.local_time = "02:30".into();
+    assert_eq!(
+        at(&world, "2026-03-08T03:29:59.999-07:00"),
+        BriefingStatus::Configured
+    );
+    assert_eq!(
+        at(&world, "2026-03-08T03:30:00-07:00"),
+        BriefingStatus::Ready
+    );
+    // Exact boundary of the selected time and of the local day.
+    let world = World::material("one", OsPermission::Granted);
+    let evening = |t: &str| world.evening(&mut BriefingLedger::default(), ms(t)).status;
+    assert_eq!(
+        evening("2026-11-25T19:59:59.999+09:00"),
+        BriefingStatus::Configured
+    );
+    assert_eq!(evening("2026-11-25T20:00:00+09:00"), BriefingStatus::Ready);
+    assert_eq!(
+        evening("2026-11-25T23:59:59.999+09:00"),
+        BriefingStatus::Ready
+    );
+    // After midnight the next evening is not due and today's record is not "today".
+    assert_eq!(
+        evening("2026-11-26T00:00:00+09:00"),
+        BriefingStatus::Configured
+    );
+}
+
+/// Builds the serialized requests, ledgers, artifacts and lines of all three
+/// materials and every kind, and checks each round-trips through Core's
+/// deny-unknown-fields types. With `MEMOED_BRIEFING_INSTANCES=<path>` it also
+/// writes them as one JSON array for validation against
+/// `packages/briefing/contract.schema.json` with the pinned `jsonschema` of
+/// `requirements-ci.txt` (command in the M3-02 report).
+#[test]
+fn briefing_schema_instances_round_trip() {
+    fn round<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+        out: &mut Vec<Value>,
+        value: &T,
+    ) {
+        let json = serde_json::to_value(value).unwrap();
+        assert_eq!(&serde_json::from_value::<T>(json.clone()).unwrap(), value);
+        out.push(json);
+    }
+    let mut out = vec![];
+    let builds = [
+        (BriefingKind::Morning, BriefingTrigger::Scheduled, MORNING),
+        (BriefingKind::Evening, BriefingTrigger::AppResume, EVENING),
+        (BriefingKind::Proposal, BriefingTrigger::PlanDate, EVENING),
+        (BriefingKind::Proposal, BriefingTrigger::NewSave, EVENING),
+    ];
+    for (material, os) in [
+        ("empty", OsPermission::Granted),
+        ("one", OsPermission::Denied),
+        ("many", OsPermission::Granted),
+    ] {
+        let mut world = World::material(material, os);
+        for (kind, trigger, at) in builds {
+            let mut ledger = BriefingLedger::default();
+            let request = world.request(kind, trigger, ms(at));
+            let artifact = build_briefing(&request, &mut ledger, None).unwrap();
+            round(&mut out, &request);
+            round(&mut out, &ledger);
+            round(&mut out, &artifact);
+            if let Some(card) = artifact.cards.first() {
+                let candidate = BriefingLineCandidate {
+                    body: "Synthetic.".into(),
+                    cites: vec![card.source.clone()],
+                };
+                round(&mut out, &candidate);
+                round(
+                    &mut out,
+                    &check_briefing_line(&artifact, candidate).unwrap(),
+                );
+                let mut closed = ledger.clone();
+                let hidden = respond_briefing(
+                    &artifact,
+                    &mut closed,
+                    BriefingAction::Hide,
+                    &request.scope,
+                    ms(at),
+                )
+                .unwrap();
+                round(&mut out, &hidden);
+                round(&mut out, &closed);
+            }
+        }
+        world.fresh = false;
+        let blocked = world.evening(&mut BriefingLedger::default(), ms(EVENING));
+        round(&mut out, &blocked);
+    }
+    assert!(out.len() > 40);
+    if let Ok(path) = std::env::var("MEMOED_BRIEFING_INSTANCES") {
+        std::fs::write(path, serde_json::to_string(&out).unwrap()).unwrap();
+    }
 }
