@@ -7,6 +7,7 @@ import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { validAndroidApps } from './android-attestation.mjs';
 import { firebaseEmulatorVariables, productionProject, validAppCheckAppIds } from './auth.mjs';
 import { createProductionAuthorityService } from './main.mjs';
 import { loadPolicyCatalog } from './policy-catalog.mjs';
@@ -14,7 +15,7 @@ import { loadRelaySigner } from './relay.mjs';
 
 export const serveVariables = Object.freeze([
   'MEMOED_AUTHORITY_HOST', 'MEMOED_AUTHORITY_PORT', 'MEMOED_FIREBASE_PROJECT_ID', 'MEMOED_APP_CHECK_APP_IDS',
-  'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256',
+  'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256', 'MEMOED_ANDROID_APPS', 'MEMOED_SYNC_ORIGINALS_DIR',
   'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
 ]);
 const knownVariables = new Set(serveVariables);
@@ -58,6 +59,16 @@ export function readServeConfig(env) {
   if (!absolutePath(catalogFile)) throw refuse('MEMOED_POLICY_CATALOG_FILE');
   const catalogSha256 = env.MEMOED_POLICY_CATALOG_SHA256;
   if (typeof catalogSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(catalogSha256)) throw refuse('MEMOED_POLICY_CATALOG_SHA256');
+  // package=firebaseAppId=signingCertSha256, comma-separated (one entry per Android package).
+  const androidApps = typeof env.MEMOED_ANDROID_APPS === 'string' ? env.MEMOED_ANDROID_APPS.split(',').map((entry) => {
+    const [packageName, firebaseAppId, signingCertSha256, extra] = entry.split('=');
+    return extra === undefined ? { packageName, firebaseAppId, signingCertSha256 } : null;
+  }) : [];
+  if (!validAndroidApps(androidApps) || !androidApps.every((app) => appCheckAppIds.includes(app.firebaseAppId))) {
+    throw refuse('MEMOED_ANDROID_APPS');
+  }
+  const originalsRoot = env.MEMOED_SYNC_ORIGINALS_DIR;
+  if (!absolutePath(originalsRoot)) throw refuse('MEMOED_SYNC_ORIGINALS_DIR');
   const keyFile = env.MEMOED_RELAY_SIGNING_KEY_FILE;
   const keyId = env.MEMOED_RELAY_SIGNER_KEY_ID;
   if ((keyFile === undefined) !== (keyId === undefined)) {
@@ -65,7 +76,7 @@ export function readServeConfig(env) {
   }
   if (keyFile !== undefined && !absolutePath(keyFile)) throw refuse('MEMOED_RELAY_SIGNING_KEY_FILE');
   return {
-    host, port: Number(portText), projectId, credentialsFile, appCheckAppIds,
+    host, port: Number(portText), projectId, credentialsFile, appCheckAppIds, androidApps, originalsRoot,
     policyCatalog: { file: catalogFile, sha256: catalogSha256 },
     relaySigner: keyFile === undefined ? null : { keyFile, keyId },
   };
@@ -86,8 +97,10 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
   let service;
   try {
     service = await createProductionAuthorityService({ projectId: config.projectId, credentialsFile: config.credentialsFile,
-      appCheckAppIds: config.appCheckAppIds, policies: catalog.policies });
+      appCheckAppIds: config.appCheckAppIds, policies: catalog.policies, androidApps: config.androidApps,
+      originalsRoot: config.originalsRoot });
   } catch (error) {
+    if (error?.code === 'invalid_original_store') throw refuse('MEMOED_SYNC_ORIGINALS_DIR', error.code);
     if (error?.code === 'invalid_firebase_credentials') throw refuse('GOOGLE_APPLICATION_CREDENTIALS', error.code);
     if (error?.code === 'invalid_firebase_config') throw refuse('MEMOED_FIREBASE_PROJECT_ID', error.code);
     throw error;
@@ -98,17 +111,16 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
   log({
     event: 'authority_listening', origin, projectId: config.projectId, appCheckApps: config.appCheckAppIds.length,
     policyCatalogSha256: catalog.sha256, policies: catalog.policies.length,
-    routes: ['/v0/authority', '/v0/android-question-verification', '/healthz'],
-    closed: {
-      windowsQuestionVerification: 'not_routed', androidQuestionVerification: 'verifier_unavailable',
-      relayProvisioning: 'not_routed', androidEnrollment: 'not_routed',
-    },
+    androidPackages: config.androidApps.map((app) => app.packageName),
+    routes: ['/v0/authority', '/v0/android-question-verification', '/v0/sync', '/v0/sync-original', '/healthz'],
+    closed: { windowsQuestionVerification: 'not_routed', relayProvisioning: 'not_routed' },
+    limits: { androidQuestionObservation: 'device_signed_receipt; provider usage not observed by the server' },
   });
   return { origin, close: () => service.close() };
 }
 
 const configCodes = new Set(['invalid_serve_config', 'invalid_policy_catalog', 'invalid_relay_signer',
-  'invalid_firebase_credentials', 'invalid_firebase_config']);
+  'invalid_firebase_credentials', 'invalid_firebase_config', 'invalid_original_store']);
 
 function publicCode(error) {
   const code = error?.code;

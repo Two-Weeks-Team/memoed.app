@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,12 +51,17 @@ function catalog(name, policies = [plan], extra = {}) {
 
 const credentials = serviceAccount('service-account.json');
 const policies = catalog('policies.json');
+const originalsRoot = join(directory, 'originals');
+mkdirSync(originalsRoot, { mode: 0o700 });
+const signing = 'ab'.repeat(32);
+const androidApps = 'co.twoweeks.memoedagent=' + androidApp + '=' + signing;
 
 function baseEnv(overrides = {}) {
   return {
     MEMOED_AUTHORITY_HOST: '127.0.0.1', MEMOED_AUTHORITY_PORT: '2630', MEMOED_FIREBASE_PROJECT_ID: projectId,
     GOOGLE_APPLICATION_CREDENTIALS: credentials, MEMOED_APP_CHECK_APP_IDS: webApp + ',' + androidApp,
-    MEMOED_POLICY_CATALOG_FILE: policies.file, MEMOED_POLICY_CATALOG_SHA256: policies.sha256, ...overrides,
+    MEMOED_POLICY_CATALOG_FILE: policies.file, MEMOED_POLICY_CATALOG_SHA256: policies.sha256,
+    MEMOED_ANDROID_APPS: androidApps, MEMOED_SYNC_ORIGINALS_DIR: originalsRoot, ...overrides,
   };
 }
 
@@ -70,7 +75,8 @@ test('serve configuration parses a complete production environment', () => {
   const config = readServeConfig(baseEnv());
   assert.deepEqual(config, {
     host: '127.0.0.1', port: 2630, projectId, credentialsFile: credentials, appCheckAppIds: [webApp, androidApp],
-    policyCatalog: { file: policies.file, sha256: policies.sha256 }, relaySigner: null,
+    androidApps: [{ packageName: 'co.twoweeks.memoedagent', firebaseAppId: androidApp, signingCertSha256: signing }],
+    originalsRoot, policyCatalog: { file: policies.file, sha256: policies.sha256 }, relaySigner: null,
   });
   assert.equal(readServeConfig(baseEnv({ MEMOED_AUTHORITY_HOST: '0.0.0.0' })).host, '0.0.0.0');
   assert.equal(readServeConfig(baseEnv({ GOOGLE_CLOUD_PROJECT: projectId })).projectId, projectId);
@@ -78,7 +84,8 @@ test('serve configuration parses a complete production environment', () => {
 
 test('serve configuration refuses missing, malformed, unknown and mixed settings by name', () => {
   const required = ['MEMOED_AUTHORITY_HOST', 'MEMOED_AUTHORITY_PORT', 'MEMOED_FIREBASE_PROJECT_ID',
-    'GOOGLE_APPLICATION_CREDENTIALS', 'MEMOED_APP_CHECK_APP_IDS', 'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256'];
+    'GOOGLE_APPLICATION_CREDENTIALS', 'MEMOED_APP_CHECK_APP_IDS', 'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256',
+    'MEMOED_ANDROID_APPS', 'MEMOED_SYNC_ORIGINALS_DIR'];
   for (const name of required) {
     assert.throws(() => readServeConfig(without(baseEnv(), name)), { code: 'invalid_serve_config', field: name });
   }
@@ -104,6 +111,13 @@ test('serve configuration refuses missing, malformed, unknown and mixed settings
     ['MEMOED_RELAY_SIGNER_KEY_ID', { MEMOED_RELAY_SIGNING_KEY_FILE: '/run/secrets/relay' }],
     ['MEMOED_RELAY_SIGNING_KEY_FILE', { MEMOED_RELAY_SIGNER_KEY_ID: 'relay-1' }],
     ['MEMOED_RELAY_SIGNING_KEY_FILE', { MEMOED_RELAY_SIGNING_KEY_FILE: 'relay.pem', MEMOED_RELAY_SIGNER_KEY_ID: 'relay-1' }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: 'co.example.other=' + androidApp + '=' + signing }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: 'co.twoweeks.memoedagent=1:111:android:999=' + signing }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: 'co.twoweeks.memoedagent=' + webApp + '=' + signing }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: 'co.twoweeks.memoedagent=' + androidApp + '=' + 'AB'.repeat(32) }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: androidApps + ',' + androidApps }],
+    ['MEMOED_ANDROID_APPS', { MEMOED_ANDROID_APPS: androidApps + '=extra' }],
+    ['MEMOED_SYNC_ORIGINALS_DIR', { MEMOED_SYNC_ORIGINALS_DIR: 'originals' }],
     ['MEMOED_APPCHECK_APP_IDS', { MEMOED_APPCHECK_APP_IDS: webApp }],
     ['MEMOED_WINDOWS_QUESTION', { MEMOED_WINDOWS_QUESTION: 'enabled' }],
   ];
@@ -304,7 +318,21 @@ test('serve.mjs starts from the environment, answers health and fail-closed rout
       body: JSON.stringify({ operation: 'snapshot' }) });
     assert.equal(anonymous.status, 401);
     assert.deepEqual(await anonymous.json(), { error: 'authentication_required' });
-    for (const operation of ['begin_provisioning', 'register_android_device', 'issue_device_challenge', 'issue_capability']) {
+    for (const operation of ['register_android_device', 'issue_device_challenge', 'issue_android_enrollment_challenge']) {
+      const routed = await fetch(origin + '/v0/authority', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operation }) });
+      assert.equal(routed.status, 401, operation);
+      await routed.json();
+    }
+    const sync = await fetch(origin + '/v0/sync', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'sync_receive' }) });
+    assert.equal(sync.status, 401);
+    await sync.json();
+    const upload = await fetch(origin + '/v0/sync-original', { method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' }, body: 'x' });
+    assert.equal(upload.status, 401);
+    await upload.json();
+    for (const operation of ['begin_provisioning', 'confirm_provisioning', 'issue_capability', 'consume_capability']) {
       const closed = await fetch(origin + '/v0/authority', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ operation }) });
       assert.equal(closed.status, 400, operation);
@@ -331,6 +359,7 @@ test('serve.mjs refuses to start with exit 78 and names only the failing variabl
     [baseEnv({ MEMOED_FIREBASE_PROJECT_ID: 'demo-memoed-authority' }), 'invalid_serve_config', 'MEMOED_FIREBASE_PROJECT_ID'],
     [baseEnv({ MEMOED_POLICY_CATALOG_SHA256: 'c'.repeat(64) }), 'invalid_policy_catalog', 'MEMOED_POLICY_CATALOG_FILE'],
     [baseEnv({ GOOGLE_APPLICATION_CREDENTIALS: mismatched }), 'invalid_firebase_credentials', 'GOOGLE_APPLICATION_CREDENTIALS'],
+    [baseEnv({ MEMOED_SYNC_ORIGINALS_DIR: join(directory, 'missing-originals') }), 'invalid_original_store', 'MEMOED_SYNC_ORIGINALS_DIR'],
     [baseEnv({ MEMOED_RELAY_SIGNING_KEY_FILE: relayP384, MEMOED_RELAY_SIGNER_KEY_ID: 'relay-1' }),
       'invalid_relay_signer', 'MEMOED_RELAY_SIGNING_KEY_FILE'],
   ];

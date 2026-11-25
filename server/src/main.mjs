@@ -6,7 +6,12 @@ import { createDemoFirebasePorts, createProductionFirebasePorts } from './auth.m
 import { androidQuestionOperations, androidQuestionPath, createAndroidQuestionVerification } from './android-question.mjs';
 import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
+import { createAndroidKeyAttestation, createAttestationStatusList } from './android-attestation.mjs';
+import { createAndroidQuestionVerifier } from './android-receipt.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
+import { createOriginalStore } from './original-store.mjs';
+import { createSyncRoutes, syncMaxBodyBytes, syncOperations, syncOriginalPath, syncPath } from './sync-routes.mjs';
+import { createSelectedSync } from './sync.mjs';
 import { createAndroidDeviceEnrollment, createProvisioning } from './provisioning.mjs';
 import { createCapabilityRelay, checkSigner, exportSigningKeys } from './relay.mjs';
 import { createWindowsQuestionVerification, windowsQuestionOperations, windowsQuestionPath } from './windows-question.mjs';
@@ -30,7 +35,10 @@ const publicErrors = new Map([
   ['claim_closed', 409], ['measurement_required', 409], ['unresolved_run', 409],
   ['explicit_request_required', 403],
   ['question_verifier_unavailable', 503], ['question_observation_unverified', 403], ['invalid_measurement', 409],
+  ['account_required', 403], ['source_conflict', 409], ['sync_commit_conflict', 409], ['sync_original_mismatch', 409],
+  ['sync_original_not_uploaded', 409], ['sync_original_unavailable', 404],
 ]);
+const bodyDeadlineMs = 15_000;
 
 function rejected(code) {
   return Object.assign(new Error(code), { code });
@@ -47,18 +55,22 @@ function reply(response, statusCode, body, allow = 'POST') {
   response.end(json);
 }
 
-async function parseCommand(request, admittedOperations) {
+async function parseCommand(request, admittedOperations, limit = maxBodyBytes) {
   const type = request.headers['content-type'] ?? '';
   if (!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(type)) throw rejected('invalid_content_type');
-  if (Number(request.headers['content-length'] ?? 0) > maxBodyBytes) throw rejected('body_too_large');
+  if (Number(request.headers['content-length'] ?? 0) > limit) throw rejected('body_too_large');
 
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    bytes += chunk.length;
-    if (bytes > maxBodyBytes) throw rejected('body_too_large');
-    chunks.push(chunk);
-  }
+  // JSON bodies keep a 15 s receipt deadline even when the server allows long uploads.
+  const deadline = setTimeout(() => request.destroy(), bodyDeadlineMs);
+  try {
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      bytes += chunk.length;
+      if (bytes > limit) throw rejected('body_too_large');
+      chunks.push(chunk);
+    }
+  } finally { clearTimeout(deadline); }
   const body = Buffer.concat(chunks, bytes);
   let command;
   try {
@@ -72,12 +84,43 @@ async function parseCommand(request, admittedOperations) {
   return { command, bodySha256: createHash('sha256').update(body).digest('hex') };
 }
 
+async function serveSync(request, response, sync) {
+  const credentials = { authorization: request.headers.authorization, appCheckToken: request.headers['x-firebase-appcheck'] };
+  if (request.url === syncPath) {
+    if (request.method !== 'POST') throw rejected('method_not_allowed');
+    const { command } = await parseCommand(request, syncOperations, syncMaxBodyBytes);
+    const account = await sync.authenticateAccount(credentials);
+    reply(response, 200, { result: await sync.routes.execute(account, command) });
+    return;
+  }
+  if (request.method === 'POST') {
+    // Authenticate before reading any of a large body.
+    const account = await sync.authenticateAccount(credentials);
+    reply(response, 200, { result: await sync.routes.upload(account, request) });
+    return;
+  }
+  if (request.method !== 'GET') throw rejected('method_not_allowed');
+  const account = await sync.authenticateAccount(credentials);
+  const original = await sync.routes.download(account, request);
+  response.writeHead(200, {
+    'content-type': 'application/octet-stream', 'content-length': original.size, 'cache-control': 'no-store',
+    'connection': 'close', 'x-content-type-options': 'nosniff', 'x-memoed-sha256': original.sha256,
+    'x-memoed-original-mime': original.mime,
+  });
+  original.stream.on('error', () => response.destroy());
+  original.stream.pipe(response);
+}
+
 // windowsQuestionRoute=false leaves the Windows verifier path unrouted (404).
 // healthPath, when set, answers GET/HEAD with a constant body and no state.
+// sync, when set, routes /v0/sync and /v0/sync-original to account-based Sync.
 export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(),
-  questionVerification, androidQuestionVerification, windowsQuestionRoute = true, healthPath }) {
+  questionVerification, androidQuestionVerification, windowsQuestionRoute = true, healthPath, sync,
+  requestTimeoutMs = 15_000 }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function'
-    || (healthPath !== undefined && (typeof healthPath !== 'string' || !healthPath.startsWith('/')))) {
+    || (healthPath !== undefined && (typeof healthPath !== 'string' || !healthPath.startsWith('/')))
+    || (sync !== undefined && (typeof sync.authenticateAccount !== 'function' || typeof sync.routes?.execute !== 'function'))
+    || !Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < bodyDeadlineMs) {
     throw new TypeError('invalid_authority_service');
   }
   const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
@@ -91,7 +134,7 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
   }
   // These timeouts limit HTTP header and body receipt.
   const server = createServer({
-    requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
+    requestTimeout: requestTimeoutMs, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
   },
     async (request, response) => {
       if (healthPath !== undefined && request.url === healthPath) {
@@ -100,6 +143,10 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
         return;
       }
       try {
+        if (sync && (request.url === syncPath || request.url === syncOriginalPath)) {
+          await serveSync(request, response, sync);
+          return;
+        }
         const question = verificationRoutes.get(request.url);
         if (!question && request.url !== path) throw rejected('route_not_found');
         if (request.method !== 'POST') throw rejected('method_not_allowed');
@@ -116,6 +163,7 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
         reply(response, 200, { result });
       } catch (error) {
         if (response.destroyed) return;
+        if (response.headersSent) { response.destroy(); return; }
         const statusCode = publicErrors.get(error?.code) ?? 500;
         reply(response, statusCode, { error: statusCode === 500 ? 'internal_error' : error.code });
       }
@@ -194,9 +242,14 @@ function createDeviceProof(clock) {
 }
 
 async function assembleAuthorityService(ports, { policies, clock, relay, questionVerification, androidEnrollment,
-  androidQuestionVerification, proofStore, windowsQuestionRoute, healthPath }) {
+  androidQuestionVerification, proofStore, windowsQuestionRoute, healthPath, ownerRoutes = new Map(), originals,
+  requestTimeoutMs }) {
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
+    const sync = originals ? {
+      authenticateAccount: ports.authenticateAccount,
+      routes: createSyncRoutes({ store: ports.store, authority, sync: createSelectedSync({ store: ports.store, clock }), originals }),
+    } : undefined;
     const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, clock }) : new Map();
     if (proofStore && (relay || androidEnrollment)) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: (actor, command) => {
       if ((command.role === 'android_requester' ? !androidEnrollment : !relay)) throw rejected('invalid_proof_scope');
@@ -207,8 +260,10 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
       const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
       relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
     }
+    for (const [operation, route] of ownerRoutes) relayRoutes.set(operation, { ownerOnly: true, execute: route });
     const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
-      windowsQuestionRoute, healthPath, authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
+      windowsQuestionRoute, healthPath, sync, requestTimeoutMs,
+      authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;
     // Expiry is enforced by the access transaction even while the service is
     // down. This sweep physically deletes overdue documents after restart.
@@ -236,27 +291,40 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
 }
 
 export async function createDemoAuthorityService({ policies, clock = Date.now, relay, questionVerification,
-  androidEnrollment, androidQuestionVerification, ...firebase }) {
+  androidEnrollment, androidQuestionVerification, syncOriginalsRoot, ...firebase }) {
   const proof = relay || androidEnrollment ? createDeviceProof(clock) : undefined;
+  const originals = syncOriginalsRoot ? await createOriginalStore({ root: syncOriginalsRoot }) : undefined;
   const ports = await createDemoFirebasePorts({
     ...firebase, clock, ...(proof ? { createDeviceVerifier: proof.createDeviceVerifier } : {}),
   });
   const service = await assembleAuthorityService(ports, { policies, clock, relay, questionVerification, androidEnrollment,
-    androidQuestionVerification, proofStore: proof?.proofStore, windowsQuestionRoute: true });
+    androidQuestionVerification, proofStore: proof?.proofStore, windowsQuestionRoute: true, originals });
   // The demo service stays on the loopback interface.
   return { listen: (port) => service.listen(port, '127.0.0.1'), close: () => service.close() };
 }
 
-// Production composition. Only verifiers with a real implementation are wired:
-// Auth, App Check, Firestore and the P-256 device proof store. Relay provisioning,
-// Android enrollment and both question verifiers have no production evidence
-// source yet, so their routes stay closed (unrouted, or 503 from the Android
-// verification path). The Windows verification path is not routed at all.
+// Production composition. Wired verifiers: Firebase Auth, App Check, Firestore,
+// the P-256 device proof store, Android Key Attestation enrollment, device-signed
+// Android question receipts, and account-based Sync with on-disk originals.
+// Relay provisioning stays unrouted (hackathon scope) and the Windows
+// verification path is not routed at all.
 export async function createProductionAuthorityService({ projectId, credentialsFile, appCheckAppIds, policies,
-  clock = Date.now }) {
+  androidApps, originalsRoot, clock = Date.now, attestationStatus = createAttestationStatusList({ clock }) }) {
+  const originals = await createOriginalStore({ root: originalsRoot });
   const proof = createDeviceProof(clock);
   const ports = await createProductionFirebasePorts({ projectId, credentialsFile, appCheckAppIds, clock,
     createDeviceVerifier: proof.createDeviceVerifier });
+  let attestation;
+  let androidQuestionVerification;
+  try {
+    attestation = createAndroidKeyAttestation({ store: ports.store, apps: androidApps, statusList: attestationStatus, clock });
+    androidQuestionVerification = createAndroidQuestionVerifier({ store: ports.store, apps: androidApps, clock });
+  } catch (error) {
+    await ports.close();
+    throw error;
+  }
   return assembleAuthorityService(ports, { policies, clock, proofStore: proof.proofStore,
-    windowsQuestionRoute: false, healthPath: '/healthz' });
+    androidEnrollment: { verifyEnrollment: attestation.verifyEnrollment }, androidQuestionVerification,
+    ownerRoutes: new Map([['issue_android_enrollment_challenge', (actor, command) => attestation.issueChallenge(actor, command)]]),
+    originals, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: 600_000 });
 }

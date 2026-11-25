@@ -67,6 +67,12 @@ function createAuthenticators({
   }
 
   return {
+    // Account-based routes (selected Sync): a Google sign-in account with App Check.
+    async authenticateAccount(request) {
+      const claims = await identify(request);
+      if (claims.firebase?.sign_in_provider !== 'google.com') throw failure('account_required');
+      return { ownerId: claims.uid };
+    },
     // Only the fixed provisioning and device-challenge operations use this port.
     async authenticateOwner(request) {
       const claims = await identify(request);

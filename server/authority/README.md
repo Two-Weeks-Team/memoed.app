@@ -71,7 +71,13 @@ emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 �
 
 ## 운영 진입점
 
-`src/serve.mjs`는 환경 변수로 설정하는 운영 진입점이다. `createProductionFirebasePorts`는 `demo-*` 프로젝트와 emulator 환경 변수를 거부하고(요청마다 다시 확인), 서비스 계정 JSON으로 실제 Auth ID token(폐기 확인 포함), Firestore, App Check(`firebase-admin/app-check` `verifyToken`과 앱 ID 허용 목록)를 연결한다. demo 포트와 Admin 앱·환경 검사를 공유하지 않는다. 운영 진입점은 실제 구현이 있는 검증기만 연결한다. relay 등록, Android 등록, Android·Windows 질문 검증은 닫혀 있고 Windows 검증 경로는 라우팅하지 않는다. 설정 계약, 닫힌 경로와 결정 사항은 [배포 문서](../../deploy/server/README.md)에 있다. `tests/serve.test.mjs`는 합성 자격으로 설정 거부, fail-closed, `/healthz`, SIGTERM 종료를 확인하고 Google을 호출하지 않는다.
+`src/serve.mjs`는 환경 변수로 설정하는 운영 진입점이다. `createProductionFirebasePorts`는 `demo-*` 프로젝트와 emulator 환경 변수를 거부하고 요청마다 다시 확인한다. 서비스 계정 JSON으로 실제 Auth ID token(폐기 확인 포함), Firestore, App Check(`firebase-admin/app-check` `verifyToken`과 앱 ID 허용 목록)를 연결하고, demo 포트와 Admin 앱·환경 검사를 공유하지 않는다. 운영 진입점은 다음을 연결한다.
+
+- Android 등록: Key Attestation(`src/android-attestation.mjs`, Google 루트 고정, 폐기 목록, challenge·패키지·서명 인증서·보안 수준·키 용도)
+- Android 질문: 서버 grant와 기기 서명 영수증(`src/android-receipt.mjs`). 서버는 공급자 소비량을 독립 관측하지 않으며 응답에 그 한계를 적는다.
+- 동기화: Google 계정 기반 HTTP 경로(`src/sync-routes.mjs`)와 서버 디스크의 원본 저장소(`src/original-store.mjs`)
+
+relay는 닫혀 있고 Windows 검증 경로는 라우팅하지 않는다. 설정 계약, 경로별 거부 조건, 영수증 형식은 [배포 문서](../../deploy/server/README.md)에 있다. 시험은 합성 자격과 합성 attestation 체인을 쓰고 Google을 호출하지 않는다: `tests/serve.test.mjs`, `tests/android-production.test.mjs`, `tests/sync-http.test.mjs`, emulator의 `tests/sync-http.emulator.test.mjs`(Auth emulator Google 로그인).
 
 ## 서명 capability와 등록
 
