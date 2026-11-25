@@ -118,6 +118,9 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       // Runs inside the Send click: sign-in opens its popup within that activation.
       const { auth } = startFirebase();
       try {
+        // initializeAuth restores a kept sign-in asynchronously: wait for it, or a signed-in
+        // user is asked again on every question.
+        await auth.authStateReady();
         if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
       } catch (error) {
         // Firebase error code only (e.g. auth/popup-closed-by-user), for the evidence runner.
@@ -168,6 +171,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     signIn.onclick = async () => {
       const { auth } = startFirebase();
       try {
+        await auth.authStateReady();
         if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
         showAccount(true);
       } catch (error) {

@@ -153,9 +153,9 @@ async function freshNonce({nonces, root, packet}) {
   for (const file of ['submission-evidence.csv', 'proposed-cloud.csv']) {
     const path = join(root, file);
     if (!existsSync(path)) continue;
-    const [header, ...rows] = (await readFile(path, 'utf8')).trim().split('\n');
-    const at = header.split(',').indexOf('nonce_sha256');
-    for (const row of rows) used.add(row.split(',')[at]);
+    // Quoted cells may hold commas or line breaks: take every 64-hex value in the file. A nonce digest
+    // matching any of them counts as used, so a reason text can never hide a used nonce.
+    for (const match of (await readFile(path, 'utf8')).matchAll(/\b[0-9a-f]{64}\b/g)) used.add(match[0]);
   }
   for (const nonce of raw) {
     const digest = sha256(String(nonce));
@@ -175,7 +175,9 @@ async function launchChrome({profile, netlog, lang}) {
   const portFile = join(profile, 'DevToolsActivePort');
   await rm(portFile, {force: true});
   const child = spawn(CHROME, ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
-    '--no-first-run', '--no-default-browser-check', '--lang=' + lang, '--accept-lang=' + lang, '--log-net-log=' + netlog, '--net-log-capture-mode=Default', 'about:blank'],
+    '--no-first-run', '--no-default-browser-check', '--lang=' + lang, '--accept-lang=' + lang, '--log-net-log=' + netlog, '--net-log-capture-mode=Default',
+    // Keep rendering when the window is covered or the screen is locked (input waits on frames).
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', 'about:blank'],
   {stdio: 'ignore'});
   for (let i = 0; i < 300 && !existsSync(portFile); i++) await sleep(100);
   if (!existsSync(portFile)) { child.kill('SIGTERM'); throw new Error('CHROME_DEVTOOLS_NOT_READY'); }

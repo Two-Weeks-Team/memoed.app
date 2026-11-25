@@ -167,6 +167,8 @@ byId<HTMLFormElement>('question-form').onsubmit = async event => {
     run.hidden = !MEMOED_COMPANION_URL || korean;
     // The note points to the cloud option, so it shows only when that option exists.
     localNote.hidden = !(korean && MEMOED_COMPANION_CLOUD_URL);
+    // Without a cloud route a Korean question has no answer path here: say why.
+    if (korean && !MEMOED_COMPANION_CLOUD_URL) answer.textContent = say('languageUnavailable');
     cloud.hidden = !MEMOED_COMPANION_CLOUD_URL;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-input').hidden = false;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-excerpt').textContent = response.excerpt;
