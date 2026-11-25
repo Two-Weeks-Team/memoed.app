@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "taskId": "M3-03",
+  "synthetic": true,
+  "purpose": "Core synthetic reuse and selected cross-device cases; not host app, device, server, personal activity or measurement evidence",
+  "contract": "docs/execution/v5.5/reuse-contract.md",
+  "hosts": [
+    "ios",
+    "android",
+    "chrome",
+    "chrome_extension"
+  ],
+  "gtmDeferred": [
+    {
+      "host": "macos",
+      "status": "GTM_DEFERRED",
+      "reason": "Hackathon scope covers iOS, Android, the Chrome browser surface and the Chrome extension; the separate macOS app moves to the GTM stage and is outside this denominator"
+    },
+    {
+      "host": "windows",
+      "status": "GTM_DEFERRED",
+      "reason": "Hackathon scope covers iOS, Android, the Chrome browser surface and the Chrome extension; the separate Windows app moves to the GTM stage and is outside this denominator"
+    }
+  ],
+  "changes": [
+    "correction",
+    "deletion",
+    "reconnect"
+  ],
+  "pairs": "every ordered pair of distinct hosts, each an explicit selection by the same account",
+  "expectedStandaloneCases": 12,
+  "expectedCrossCases": 36,
+  "expectedCases": 48,
+  "expectedGtmDeferredCases": 60,
+  "sources": {
+    "changed": "source-synthetic",
+    "unrelated": {
+      "id": "source-unrelated",
+      "body": "다른 여행 메모입니다.",
+      "sha256": "78949dd89be42a28f5c1bf626d1a3b3cc89200b03f580da1decb32a96321b4d3",
+      "bytes": 30,
+      "handle": "original-unrelated"
+    },
+    "correction": {
+      "body": "정정한 참고 글입니다.",
+      "revision": 1,
+      "recordedAtMs": 1794690500000
+    }
+  },
+  "queries": {
+    "original": "합성",
+    "corrected": "정정한",
+    "unrelated": "여행"
+  },
+  "oracles": {
+    "standalone": {
+      "syncDenied": "awaiting_consent",
+      "staleTransfer": "invalidated",
+      "correction": {
+        "original": "no_matches",
+        "corrected": "user_correction",
+        "unrelated": "preserved"
+      },
+      "deletion": {
+        "original": "no_matches",
+        "unrelated": "preserved"
+      },
+      "reconnect": {
+        "resumedShare": "dispatch_transfer",
+        "syncAfterConsent": "dispatch_transfer",
+        "unrelated": "preserved"
+      }
+    },
+    "cross": {
+      "initial": "current",
+      "originalOnReceiver": "origin_missing",
+      "forwardOriginalFromReceiver": "original_unavailable",
+      "senderAfterChange": "not_current",
+      "correction": {
+        "staleReceiver": "apply_required",
+        "changedCollection": "withheld",
+        "unrelated": "preserved",
+        "republished": "user_corrected"
+      },
+      "deletion": {
+        "staleReceiver": "apply_required",
+        "changedCollection": "withheld",
+        "unrelated": "preserved",
+        "olderReplay": "stale_revision",
+        "senderReselect": "deleted"
+      },
+      "reconnect": {
+        "whileOffline": "offline",
+        "cachedAuthority": "refreshing_authority",
+        "oldPublication": "publication_rejected",
+        "withoutPublication": "awaiting_publication",
+        "republished": "user_corrected",
+        "unrelated": "preserved"
+      }
+    }
+  },
+  "reuseClassification": {
+    "rule": "Voluntary reuse needs a consented personal record, a self-initiated follow-up with a purpose different from any assigned task, and a completed purposeful retrieval that confirmed the original and used it",
+    "cases": [
+      {
+        "id": "assigned-task-revisit",
+        "initiation": "assigned_task",
+        "purpose": "same_as_assigned",
+        "completedPurposefulRetrieval": true,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
+        "id": "assigned-task-new-purpose",
+        "initiation": "assigned_task",
+        "purpose": "different",
+        "completedPurposefulRetrieval": true,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
+        "id": "notification-open-only",
+        "initiation": "notification_open",
+        "purpose": "none",
+        "completedPurposefulRetrieval": false,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
+        "id": "briefing-open-only",
+        "initiation": "briefing_open",
+        "purpose": "none",
+        "completedPurposefulRetrieval": false,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
+        "id": "self-reopen-same-item",
+        "initiation": "self_initiated",
+        "purpose": "same_as_previous",
+        "completedPurposefulRetrieval": false,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
+        "id": "self-new-purpose-completed",
+        "initiation": "self_initiated",
+        "purpose": "different",
+        "completedPurposefulRetrieval": true,
+        "qualifiesIfPersonalAndConsented": true,
+        "countsAsVoluntaryReuse": false
+      }
+    ]
+  },
+  "syncRefusal": {
+    "rule": "A refused or withdrawn sync closes only that transfer or receiver scope; local records, search and other purposes stay usable",
+    "senderState": "awaiting_consent",
+    "receiverScopeState": "unavailable",
+    "localSearch": "matches",
+    "countsAsProductUnavailable": false
+  }
+}
