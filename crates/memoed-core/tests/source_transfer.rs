@@ -1219,6 +1219,114 @@ fn a_share_sheet_declined_before_any_target_closes_the_export() {
 }
 
 #[test]
+fn a_decline_judged_on_a_state_before_the_compose_ack_cannot_overwrite_the_handoff() {
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &cases()["defaultRoutes"]).unwrap();
+    // Both observations are judged on the same pre-ACK state.
+    let compose = check(
+        &r,
+        &plan,
+        obs_for(&plan, "mail_compose", "ui_opened", "all"),
+    )
+    .unwrap();
+    let share = check(&r, &plan, obs_for(&plan, "share_sheet", "cancelled", "all")).unwrap();
+    assert_eq!(share["flowEvent"]["type"], "handoff_declined", "{share}");
+    let handed = step(
+        &r,
+        "source_transfer_advance",
+        Some(compose["flowEvent"].clone()),
+        &a,
+        30,
+    );
+    assert_eq!(handed["state"]["phase"], "handed_off");
+    // (a) The decline still expects the pre-ACK revision: the journal moved on.
+    let stale = json!({"schemaVersion":1,"operation":"source_transfer_advance","state":handed["state"],
+        "expectedRevision":r["state"]["revision"],"nowMs":31,"clockDomain":"clock1","authority":a,
+        "event":share["flowEvent"]});
+    assert_eq!(raw(stale)["error"]["code"], "stale_revision");
+    // (b) Re-judged on the current state, the cancel cannot undo the handoff.
+    let again = check(
+        &handed,
+        &plan,
+        obs_for(&plan, "share_sheet", "cancelled", "all"),
+    )
+    .unwrap();
+    assert_eq!(again["reason"], "earlier_handoff_stands", "{again}");
+    assert!(again["flowEvent"].is_null());
+}
+
+#[test]
+fn no_new_attachment_plan_once_owned_copies_are_being_or_were_cleaned() {
+    let routes = cases()["defaultRoutes"].clone();
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &routes).unwrap();
+    let opened = check(
+        &r,
+        &plan,
+        obs_for(&plan, "mail_compose", "ui_opened", "all"),
+    )
+    .unwrap();
+    let mut r = step(
+        &r,
+        "source_transfer_advance",
+        Some(opened["flowEvent"].clone()),
+        &a,
+        30,
+    );
+    assert!(plan_for(&r, &routes).is_ok());
+    r = step(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        &a,
+        31,
+    );
+    assert_eq!(
+        plan_for(&r, &routes).unwrap_err(),
+        "invalid_state",
+        "pending cleanup"
+    );
+    r = step(&r, "source_transfer_prepare_effect", None, &a, 32);
+    let cleanup = r["effect"].clone();
+    assert_eq!(cleanup["kind"], "cleanup_prepared_copies");
+    r = step(
+        &r,
+        "source_transfer_advance",
+        Some(
+            json!({"type":"copies_cleaned","effectId":cleanup["id"],"removedHandles":["owned-photo-copy"]}),
+        ),
+        &a,
+        33,
+    );
+    assert_eq!(r["state"]["cleanupComplete"], true, "{r}");
+    assert_eq!(
+        plan_for(&r, &routes).unwrap_err(),
+        "invalid_state",
+        "cleaned"
+    );
+    // The earlier plan still records a late OS callback.
+    let late = check(&r, &plan, obs_for(&plan, "file_save", "file_saved", "all")).unwrap();
+    assert_eq!(late["status"], "file_saved");
+    // A text-only export owns no copy, so cleanup never blocks its plan.
+    let (t, ta) = export_flow(&share_only(), false, COPY_SHA);
+    let text = plan_for(&t, &routes).unwrap();
+    let opened = check(
+        &t,
+        &text,
+        obs_for(&text, "mail_compose", "ui_opened", "none"),
+    )
+    .unwrap();
+    let t = step(
+        &t,
+        "source_transfer_advance",
+        Some(opened["flowEvent"].clone()),
+        &ta,
+        30,
+    );
+    assert!(plan_for(&t, &routes).is_ok());
+}
+
+#[test]
 fn a_lone_carriage_return_at_a_part_boundary_keeps_its_line_break() {
     let mut spec = export_spec(export_intent(false, true), Value::Null);
     spec["intent"]["collections"][0]["body"] = json!("첫 줄\r");

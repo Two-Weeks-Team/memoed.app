@@ -598,8 +598,8 @@ fn claimed_share_dispatch(
 }
 /// Builds the exact reviewed text and attachment list handed to an OS route
 /// from the claimed Share dispatch of `state`. A new plan is issued only while
-/// the export is still current: no revocation/correction/deadline veto, and the
-/// dispatch is in flight or already handed off.
+/// the export is still current: no revocation/correction/deadline veto, the
+/// dispatch is in flight or already handed off, and no owned copy is cleaned.
 pub fn export_handoff_plan(
     state: &super::TransferState,
     request: ExportPlanRequest,
@@ -609,6 +609,19 @@ pub fn export_handoff_plan(
             state.phase,
             super::TransferPhase::Sending | super::TransferPhase::HandedOff
         )
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // Owned copies that are being or were cleaned cannot be attached again.
+    if !state.prepared_copies.is_empty()
+        && (state.cleanup_complete
+            || matches!(
+                state.pending,
+                Some(
+                    super::TransferEffect::CleanupPreparedCopies { .. }
+                        | super::TransferEffect::InspectPreparedCopies { .. }
+                )
+            ))
     {
         return Err(ErrorCode::InvalidState.into());
     }
