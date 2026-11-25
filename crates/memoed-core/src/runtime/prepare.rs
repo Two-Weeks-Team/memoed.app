@@ -1278,16 +1278,19 @@ pub fn reserve_briefing_attempt(
     budget.text_attempts += 1;
     Ok(BRIEFING_TEXT_ATTEMPTS - budget.text_attempts)
 }
-/// Phrases that claim an external effect (calendar, reminder, booking,
-/// sending, sign-up, payment). A briefing never executes one, so a line may
-/// not say it happened. Matched on the normalized text (NFKC, lowercase,
-/// format characters removed, whitespace collapsed).
-const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
+/// Phrases that claim an external effect already happened (calendar,
+/// reminder, booking, sending, sign-up, payment). A briefing never executes
+/// one, so a line may not say it did; a suggestion that asks the user
+/// ("일정에 추가할까요?", "Shall I set a reminder?") is allowed. Matched on the
+/// normalized text (NFKC, lowercase, format characters removed, whitespace
+/// collapsed). English past forms that differ from the base form:
+const EN_EFFECT_PAST: &[&str] = &[
     "booked",
     "reserved",
     "scheduled it",
     "scheduled the",
     "scheduled a",
+    "scheduled your",
     "added to your calendar",
     "added it to your calendar",
     "added to the calendar",
@@ -1295,9 +1298,6 @@ const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
     "added an event",
     "created an event",
     "created a calendar event",
-    "set a reminder",
-    "set up a reminder",
-    "set an alarm",
     "sent",
     "emailed",
     "texted",
@@ -1308,63 +1308,114 @@ const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
     "invited",
     "paid",
     "purchased",
-    "scheduled your",
-    "put it on your calendar",
-    "put it on the calendar",
     "shared it",
     "shared the",
     "confirmed your reservation",
     "confirmed the reservation",
     "confirmed your booking",
-    "예약했",
-    "예약해 두",
-    "예약해 뒀",
-    "예약해뒀",
-    "예약이 완료",
-    "예약 완료",
-    "예약되었",
-    "예약됐",
-    "등록했",
-    "등록해 두",
-    "등록해 뒀",
-    "등록해뒀",
-    "등록되었",
-    "등록됐",
+];
+/// English effects whose past form equals the base form (`set`, `put`): a
+/// claim only after a subject or perfect/adverb marker (`I set`, `we've
+/// set`, `already put`), not in a question (`shall I set`) or an imperative
+/// suggestion (`Set a reminder`).
+const EN_EFFECT_SAME_FORM: &[&str] = &[
+    "set a reminder",
+    "set up a reminder",
+    "set an alarm",
+    "set the alarm",
+    "put it on your calendar",
+    "put it on the calendar",
+];
+const EN_CLAIM_SUBJECTS: &[&str] = &[
+    "i", "we", "i've", "we've", "have", "has", "had", "already", "just",
+];
+/// A modal before the subject makes it a question (`shall i set ...?`).
+const EN_QUESTION_MODALS: &[&str] = &[
+    "shall", "should", "can", "could", "will", "would", "may", "might", "do",
+];
+fn en_same_form_claim(before: &str) -> bool {
+    let clause = before
+        .rsplit(|c: char| ".,!?;:。，、！？".contains(c))
+        .next()
+        .unwrap_or("");
+    let mut words = clause.split_whitespace().rev();
+    words.next().is_some_and(|w| EN_CLAIM_SUBJECTS.contains(&w))
+        && !words
+            .next()
+            .is_some_and(|w| EN_QUESTION_MODALS.contains(&w))
+}
+/// Korean `하다` stems and the completed endings that make them a claim.
+const KO_EFFECT_STEMS: &[&str] = &[
+    "예약",
+    "등록",
     "일정에 추가",
     "일정을 추가",
-    "일정 추가했",
+    "일정 추가",
     "캘린더에 추가",
-    "캘린더에 넣",
-    "일정에 넣",
+    "신청",
+    "결제",
+    "구매",
+    "주문",
+    "발송",
+    "전송",
+    "초대",
+    "알림을 설정",
+    "알림이 설정",
+    "알림 설정",
+    "알람을 설정",
+];
+const KO_DONE_ENDINGS: &[&str] = &[
+    "했",
+    "해 두었",
+    "해두었",
+    "해 뒀",
+    "해뒀",
+    "해 놓았",
+    "해놓았",
+    "해 놨",
+    "해놨",
+    "되었",
+    "됐",
+];
+/// Korean completed forms outside the `하다` pattern. `예약 완료`/`예약이
+/// 완료` stay matched on the noun alone (a bare "예약 완료." claims it), at
+/// the cost of refusing a conditional such as "예약이 완료되면".
+const KO_EFFECT_DONE: &[&str] = &[
+    "예약 완료",
+    "예약이 완료",
     "일정을 잡았",
-    "잡아뒀",
-    "잡아 뒀",
     "잡아 두었",
-    "잡아두",
-    "예약해두",
-    "등록해두",
+    "잡아두었",
+    "잡아 뒀",
+    "잡아뒀",
+    "잡아 놨",
+    "잡아놨",
+    "캘린더에 넣었",
+    "캘린더에 넣어 두었",
+    "캘린더에 넣어두었",
+    "캘린더에 넣어 뒀",
+    "캘린더에 넣어뒀",
+    "일정에 넣었",
+    "일정에 넣어 뒀",
+    "일정에 넣어뒀",
     "보냈",
     "보내드렸",
     "보내 드렸",
-    "발송했",
-    "발송되었",
-    "발송됐",
-    "전송했",
-    "전송되었",
-    "전송됐",
-    "초대했",
-    "알림을 설정",
-    "알림 설정했",
-    "알람을 설정",
-    "신청했",
-    "신청되었",
-    "신청됐",
-    "결제했",
-    "결제되었",
-    "결제됐",
-    "구매했",
-    "주문했",
+    "알람을 맞췄",
+    "알람을 맞춰 뒀",
+    "알람을 맞춰뒀",
 ];
+fn claims_effect(text: &str) -> bool {
+    let ko = KO_EFFECT_STEMS.iter().flat_map(|stem| {
+        KO_DONE_ENDINGS
+            .iter()
+            .map(move |end| format!("{stem}{end}"))
+    });
+    has_phrase_when(text, EN_EFFECT_PAST, |_| true)
+        || has_phrase_when(text, KO_EFFECT_DONE, |_| true)
+        || has_phrase_when(text, ko, |_| true)
+        || has_phrase_when(text, EN_EFFECT_SAME_FORM, en_same_form_claim)
+}
 /// Completion/visit phrases that need every cited card to be a confirmed
 /// experience.
 const COMPLETION_PHRASES: &[&str] = &[
@@ -1413,9 +1464,13 @@ fn negated(before: &str) -> bool {
 }
 /// NFKC without invisible format characters: the text the grounding checks
 /// see. The returned line keeps the original body.
+/// `…`/`‥` become a space first: NFKC would turn them into `...`, which
+/// ends a sentence, while the original ellipsis does not.
 fn weak_normalized(body: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    body.nfkc()
+    body.chars()
+        .map(|c| if matches!(c, '…' | '‥') { ' ' } else { c })
+        .nfkc()
         .filter(|c| !super::explain::is_format(*c))
         .collect()
 }
@@ -1427,8 +1482,15 @@ fn normalized(body: &str) -> String {
         .collect::<String>();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-fn has_phrase(text: &str, phrases: &[&str]) -> bool {
-    phrases.iter().any(|p| {
+/// Whether `text` has a phrase at word boundaries (ASCII phrases) that is not
+/// negated and that `claim(before)` accepts.
+fn has_phrase_when<S: AsRef<str>>(
+    text: &str,
+    phrases: impl IntoIterator<Item = S>,
+    claim: impl Fn(&str) -> bool,
+) -> bool {
+    phrases.into_iter().any(|p| {
+        let p = p.as_ref();
         text.match_indices(p).any(|(at, _)| {
             let before = &text[..at];
             let bounded = !p.is_ascii()
@@ -1440,7 +1502,7 @@ fn has_phrase(text: &str, phrases: &[&str]) -> bool {
                         .chars()
                         .next()
                         .is_some_and(|c| c.is_ascii_alphanumeric()));
-            bounded && !negated(before)
+            bounded && !negated(before) && claim(before)
         })
     })
 }
@@ -1571,20 +1633,24 @@ pub fn check_briefing_line(
         .collect::<Option<Vec<_>>>()
         .ok_or(InferenceError::grounding(GroundingKind::Affiliation))?;
     let text = normalized(&candidate.body);
-    if has_phrase(&text, EXTERNAL_EFFECT_PHRASES) {
+    if claims_effect(&text) {
         return Err(InferenceError::of(OutOfScopeInstruction));
     }
-    if has_phrase(&text, COMPLETION_PHRASES)
+    if has_phrase_when(&text, COMPLETION_PHRASES, |_| true)
         && !cited.iter().all(|c| c.kind == PrepareKind::Experience)
     {
         return Err(InferenceError::grounding(GroundingKind::Affiliation));
     }
     let today = civil_date(&artifact.local_date).ok();
-    let numbers = cited
-        .iter()
-        .map(|c| c.body.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    // The card text is normalized like the line, so `30㎡`, `CO₂`, `①` or a
+    // full-width digit compare as the same characters on both sides.
+    let numbers = weak_normalized(
+        &cited
+            .iter()
+            .map(|c| c.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let mut dates = Vec::new();
     for card in &cited {
         if let (Some(date), Some(today)) =

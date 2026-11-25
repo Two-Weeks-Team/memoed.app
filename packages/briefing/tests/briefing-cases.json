@@ -218,7 +218,7 @@
       "requirements": [
         "V55-15"
       ],
-      "given": "many, evening 20:00 Asia/Seoul at 21:00 on 2026-11-25",
+      "given": "many, evening 20:40 Asia/Seoul at 21:00 on 2026-11-25",
       "expect": {
         "roles": "open_plan,today_record,today_record",
         "undated": "1",

@@ -2070,3 +2070,78 @@ fn review2_m6_resume_and_revision_paths() {
     assert_eq!(corrected.status, BriefingStatus::Ready);
     assert_eq!(corrected.cards[0].source.revision, 2);
 }
+
+// Review round 3 (Minor-1, Minor-3). Observed RED against 75ddc5e.
+fn morning_line_world(body: &str) -> (World, BriefingArtifact, Vec<SourceRef>) {
+    let world = plan_world(body);
+    let a = world.build(
+        &mut BriefingLedger::default(),
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    (world, a, cite)
+}
+
+#[test]
+fn review3_m1_compatibility_forms_are_compared_after_the_same_normalization() {
+    let (_, a, cite) =
+        morning_line_world("Synthetic plan: 30㎡ tent, CO₂ check ①, m² floor, ３인용");
+    for fine in [
+        "30㎡ 텐트예요.",
+        "CO₂ 확인이 남았어요.",
+        "① 확인이 남았어요.",
+        "m² 바닥이에요.",
+        "3인용이에요.",
+        "３인용이에요.",
+        "텐트를 챙기고… 출발해요. 좋아요.",
+    ] {
+        assert_eq!(line(&a, fine, cite.clone()), "accepted", "{fine}");
+    }
+    // A number absent from the card is still refused after normalization.
+    assert_eq!(
+        line(&a, "40㎡ 텐트예요.", cite),
+        "grounding_violation:number"
+    );
+}
+
+#[test]
+fn review3_m3_suggestions_pass_and_completed_effects_are_refused() {
+    let (_, a, cite) = morning_line_world("Synthetic plan: pack the blue tent");
+    for suggestion in [
+        "일정에 추가할까요?",
+        "자리를 잡아두세요.",
+        "예약해 두시겠어요?",
+        "캘린더에 넣을까요?",
+        "알림을 설정할까요?",
+        "Shall I set a reminder?",
+        "Want me to put it on your calendar?",
+        "Set a reminder for the tent.",
+    ] {
+        assert_eq!(
+            line(&a, suggestion, cite.clone()),
+            "accepted",
+            "{suggestion}"
+        );
+    }
+    for claim in [
+        "일정에 추가해뒀어요.",
+        "캘린더에 추가됐어요.",
+        "일정에 추가했어요.",
+        "자리를 잡아두었어요.",
+        "알림을 설정했어요.",
+        "캘린더에 넣었어요.",
+        "I set a reminder.",
+        "We already set an alarm.",
+        "I put it on your calendar.",
+        "예약 완료.",
+    ] {
+        assert_eq!(
+            line(&a, claim, cite.clone()),
+            "out_of_scope_instruction",
+            "{claim}"
+        );
+    }
+}
