@@ -2112,7 +2112,7 @@
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
             "openHandoffs": 0,
-            "ignoredSettlements": 1,
+            "ignoredSettlements": 0,
             "rejectedSettlements": 0
           }
         }
@@ -2152,7 +2152,7 @@
     },
     {
       "id": "C20-handoff-settlement-ordering",
-      "purpose": "Each attempt is keyed by its eventId and closes as exactly one row. A reserved seq survives later records, two open attempts close in reverse order, the first of a tied result and deadline wins, late results after settlement or for another attempt of the same task are ignored, a service worker restart settles nothing, a session start settles by the stored deadline, and a rejected settlement keeps the attempt open.",
+      "purpose": "Each attempt is keyed by its eventId and closes as exactly one row. A reserved seq survives later records, two open attempts close in reverse order, the first of a tied result and deadline wins, late results after settlement or for another attempt of the same task are ignored, a service worker restart settles nothing, a session start settles by the stored deadline, a start that cannot tell whether the Companion stopped and a worker reload settle only expired attempts, a rejected result keeps the attempt open, a deadline or sweep row whose day is before the occurrence is corrected, and a deadline row that is still rejected is forced to failed/other.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["duplicate"]},
       "installs": [
         {
@@ -2180,7 +2180,7 @@
             {"op": "companion_result", "eventId": "ev_020d6061f525adb69f9b149cf52837c5", "at": 160, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
             {"op": "companion_result", "eventId": "ev_f012556317f9ad7a1622b418d45285fd", "at": 170, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
             {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_782e8df9054116eef5fdc43be1650f0b", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 12, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_d5565bc7c6541f35e10d186267006ab9", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 400},
-            {"op": "worker_restart"},
+            {"op": "worker_restart", "at": 340, "day": "2026-12-04"},
             {"op": "companion_result", "eventId": "ev_782e8df9054116eef5fdc43be1650f0b", "at": 350, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
             {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_e8d0697b2b9394784c4066856c517115", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 13, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_07984d6106b96121ffeddd6f2e01b839", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 500},
             {"op": "restart"},
@@ -2192,11 +2192,21 @@
             {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_fab7fe46bec1b844e269483652825117", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 15, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_0e090a6f5fb8d85fa043f63075bcc7d8", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1000},
             {"op": "companion_result", "eventId": "ev_fab7fe46bec1b844e269483652825117", "at": 720, "day": "2026-12-06", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s", "failureClass": "other"},
             {"op": "deadline", "eventId": "ev_fab7fe46bec1b844e269483652825117", "at": 1000, "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_00c29cfee6e81c78d6b13f2b650a18fa", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 16, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_cd7ae489430473a7995f51206bf7fdfe", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1100},
+            {"op": "companion_result", "eventId": "ev_00c29cfee6e81c78d6b13f2b650a18fa", "at": 1050, "day": "2026-12-06", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s", "failureClass": "other"},
+            {"op": "deadline", "eventId": "ev_00c29cfee6e81c78d6b13f2b650a18fa", "at": 1100, "day": "2026-13-01"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_3b075116aaa00829c12d714e87688ad2", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 17, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_05b6948cf596373622fffa0451d73f99", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1200},
+            {"op": "start", "at": 1300, "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_012ef0cfecd78df204cc0b5323facc7b", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 18, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_c518cb6a3ca35e5ae30de0b28c51805c", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1400},
+            {"op": "worker_restart", "at": 1500, "day": "2026-12-07"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_046a4a7fd47d724b2cfe204bb1a8c3c6", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 19, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_1254f4282715b06aa0621228861f09e2", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1600},
+            {"op": "start", "at": 1550, "day": "2026-12-07", "sessionEnded": false},
+            {"op": "companion_result", "eventId": "ev_046a4a7fd47d724b2cfe204bb1a8c3c6", "at": 1560, "day": "2026-12-07", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 15,
-            "delivered": 15,
+            "stored": 19,
+            "delivered": 19,
             "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
@@ -2207,7 +2217,7 @@
             "pendingAtEnd": 0,
             "openHandoffs": 0,
             "ignoredSettlements": 4,
-            "rejectedSettlements": 1
+            "rejectedSettlements": 3
           }
         }
       ],
@@ -2219,7 +2229,7 @@
         "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
         "signals": {
           "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
-          "purposeRetrieval": {"unit": "task", "numerator": 6, "denominator": 10},
+          "purposeRetrieval": {"unit": "task", "numerator": 7, "denominator": 14},
           "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
           "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
           "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
