@@ -13,6 +13,8 @@
 | Android 등록 (`issue_android_enrollment_challenge` → `register_android_device`) | Key Attestation. 아래 "Android 등록" 참고 |
 | 기기 증명 (`issue_device_challenge` → `/v0/authority` 명령) | 등록된 Android 세션의 P-256 키로 요청 본문마다 단발 증명(기존 `createPairProofStore`) |
 | `/v0/android-question-verification` | 서버 grant 발급과 기기 서명 영수증 확인. 아래 "Android 클라우드 질문" 참고 |
+| `/v0/ios-question-verification` | `MEMOED_IOS_APPS`를 설정했을 때만 연다(없으면 404). debug 단계 등록과 기기 서명 영수증. 아래 "iOS 클라우드 질문" 참고 |
+| `/v0/web-question-verification` | `MEMOED_WEB_APPS`·`MEMOED_WEB_ORIGINS`를 설정했을 때만 연다(없으면 404). WebCrypto 키 등록, 영수증, CORS. 아래 "Web 클라우드 질문" 참고 |
 | `/v0/sync`, `/v0/sync-original` | Google 계정 기반 동기화와 원본 파일 저장. 아래 "동기화" 참고 |
 | 정책 목록 | SHA-256으로 고정한 파일. 내용은 [config/policies.example.json](config/policies.example.json) |
 | relay(`begin/confirm_provisioning`, capability, mailbox) | **닫힘**(라우트 없음, `invalid_request` 400). 해커톤 범위 밖 |
@@ -40,6 +42,9 @@
 | `MEMOED_SYNC_ACCOUNT_MAX_DEVICES` | 아니오 | 계정별 동기화 기기 수. 기본 8 |
 | `MEMOED_SYNC_ACCOUNT_MAX_SOURCES` | 아니오 | 계정별로 기록할 수 있는 소스 수(누계). tombstone한 소스도 문서가 남으므로 계속 센다. 기본 200 |
 | `MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS`, `MEMOED_SYNC_UPLOAD_IDLE_MS`, `MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND`, `MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS` | 아니오 | 업로드 속도 기준. 기본 5,000 ms, 30,000 ms, 262,144 B/s, 60,000 ms(아래 "업로드 속도 기준") |
+| `MEMOED_IOS_APPS` | 아니오 | 쉼표로 구분한 iOS Firebase 앱 ID(최대 8개). 각각 `MEMOED_APP_CHECK_APP_IDS`에 있어야 한다. 비어 있거나 없으면 iOS 경로를 열지 않는다. |
+| `MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT` | 아니오 | `0`(기본) 또는 `1`. `MEMOED_IOS_APPS` 없이 `1`이면 거부한다. `1`이면 debug 단계 등록과 그 세션의 질문을 받고, 시작할 때마다 `authority_warning`(`debug_ios_enrollment_allowed`)을 남긴다. `0`으로 돌리면 이미 등록한 debug 세션도 grant·영수증이 거부된다. |
+| `MEMOED_WEB_APPS`, `MEMOED_WEB_ORIGINS` | 아니오 | 둘 다 있거나 둘 다 없어야 한다. 앱 ID는 web 플랫폼이고 App Check 목록에 있어야 한다. origin은 `https://host[:port]` 정확한 값(경로·와일드카드·중복 없음, 최대 4개)이다. |
 | `MEMOED_DEVICE_CHALLENGE_PER_MINUTE`, `MEMOED_DEVICE_CHALLENGE_PER_DAY` | 아니오 | `issue_device_challenge`의 owner별 상한. 기본 분당 60회, 24시간 3,000회 |
 | `MEMOED_SYNC_ORIGINALS_DIR` | 예 | 절대 경로의 기존 디렉터리. 읽기·쓰기가 가능해야 하고 group/other 쓰기 권한은 거부한다. |
 | `MEMOED_POLICY_CATALOG_FILE` | 예 | 절대 경로, ≤256 KiB |
@@ -104,7 +109,44 @@
 
   요청 자체는 ID token, 등록 앱 ID에 묶인 Android App Check, 단발 기기 증명을 이미 통과한 상태다. 권위가 영수증을 단발 evidence로 기록하고 effect를 확정하므로, 같은 영수증이나 같은 effect를 다시 확정할 수 없다.
 - **한계**: 영수증은 기기가 서명한 진술이다. 서버는 공급자 호출과 소비량을 독립적으로 관측하지 않는다. 그래서 모든 확정 응답에 `observation: {"evidence":"device_signed_receipt","providerUsageObservedByServer":false}`를 붙이고 시작 로그에도 같은 내용을 쓴다. 권위에 기록되는 `observedAtMs`는 서버가 영수증을 받은 시각이다.
-- 현재 Android 앱은 `deviceReceipt`를 보내지 않고, `receiptSha256`도 SDK 결과의 digest로 계산한다. 앱이 이 계약을 구현하기 전까지 운영 서버는 Android 질문 확정을 `question_observation_unverified`로 거부한다.
+- Android 앱(`feat/m4-01-android-host`, `88a205e`)은 확정 명령마다 `deviceReceipt`를 보내고, `receiptSha256`을 그 문자열의 SHA-256으로 계산한다. 바이트 호환은 Android 쪽 Kotlin 벡터 시험(`apps/android/tests/question-receipt-vector.test.mjs`)이 이 서버의 `android-receipt.mjs`로 확인한다. `deviceReceipt`가 없거나 검증되지 않은 확정은 계속 `question_observation_unverified`로 거부한다.
+
+## iOS 클라우드 질문 (debug 단계 등록)
+
+계약: iOS 작업트리 `docs/execution/v5.5/ios-question-authority-contract.md`. 구조는 Android와 같다. 제어 명령은 `/v0/authority`, 확인 명령은 `/v0/ios-question-verification`, 기기 역할은 `ios_requester`다.
+
+- **ID token**: iOS는 Firebase 익명 인증의 ID token을 쓴다. `authenticate`·`authenticateOwner`는 provider를 보지 않으므로 받는다. 동기화(`authenticateAccount`)는 `google.com`만 받으므로 iOS는 동기화에 들어오지 못한다.
+- **등록**: owner 전용 `issue_ios_enrollment_challenge` `{operation, workspaceId, sessionId}` → `{challenge, issuedAtMs, expiresAtMs}`(32바이트, 120초, Android 등록 challenge와 같은 owner 한도 분당 5회·하루 20회). 이어 `register_ios_device` `{operation, selection}`. `selection`은 다섯 필드(`workspaceId`, `sessionId`, `firebaseAppId`, `publicKey`, `enrollmentProof`)다. `enrollmentProof`는 base64url(JSON `{"stage":"debug","challenge","keySignature"}`)이고, `keySignature`는 `JSON.stringify(["memoed-ios-enrollment@1", ownerId, workspaceId, sessionId, firebaseAppId, publicKey, challenge, "debug"])`에 대한 raw r‖s 서명이다.
+- **서버 확인**: 앱 ID가 `MEMOED_IOS_APPS`에 있고, 요청 App Check 토큰의 앱이 그 앱 ID와 같고, challenge가 이 owner·workspace·session에 발급된 만료 전 값이고, 서명이 맞아야 한다. `MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT=1`일 때만 받는다. `stage: "app_attest"`는 검증을 구현하지 않았으므로 거부한다(`app_attest_unsupported`). challenge 하나는 한 번만 등록한다. 계정당 iOS 세션은 8개까지다(`device_quota_exceeded` 409).
+- **기록**: `iosDeviceSessions/{sessionId}` = `{publicKey, firebaseAppId, requesterId, generation: 1, revoked: false, attestation: {stage: "debug"}, enrolledAtMs}`, `deviceKeys/{publicKey}` = `{role: "ios_requester", sessionId}`.
+- **질문**: Android와 같은 grant·scope·lease·claim·영수증 순서다. 차이: 텍스트 질문은 원본을 읽지 않으므로 `sourceVersions`가 빈 배열이어야 하고(원본을 보내면 `invalid_request`), 빈 원본으로도 `settle_question`과 완료 snapshot이 된다. 정책은 `iosQuestion: true`인 항목만 쓴다. 기한은 50초 이내다.
+- **영수증**: 서명 대상은 `JSON.stringify(["memoed-ios-question-receipt@1", <Android와 같은 12개 값>])`이다. 응답 `observation`은 `{"evidence":"device_signed_receipt","providerUsageObservedByServer":false,"deviceKeyAttestation":"debug"}`이다.
+- **한계**: debug 단계는 키가 Secure Enclave에 있는지 확인하지 않는다. 서버가 확인하는 것은 계정, 등록된 iOS 앱의 App Check, 등록 때 쓴 같은 키의 소유다.
+
+## Web 클라우드 질문 (WebCrypto 키)
+
+계약: Chrome 작업트리 `docs/execution/v5.5/web-question-authority-contract.md`. 확인 명령은 `/v0/web-question-verification`, 기기 역할은 `web_requester`다. 텍스트 질문만 받는다.
+
+- **등록**: owner 전용 `begin_web_enrollment` `{operation, workspaceId, sessionId}` → `{nonce, issuedAtMs, expiresAtMs}`(32바이트, 30초, 한 번). `register_web_device`의 `enrollmentProof`는 base64url(JSON `{ownerId, workspaceId, sessionId, firebaseAppId, publicKey, nonce, issuedAtMs, expiresAtMs, signature}`)이고 서명 대상은 `JSON.stringify(["memoed-web-enrollment@1", <앞 8개 값>])`다. 두 명령 모두 Google 로그인 계정(`sign_in_provider: google.com`)만 받는다(`account_required` 403). 요청 App Check 토큰의 앱이 `firebaseAppId`와 같고 그 앱이 `MEMOED_WEB_APPS`에 있어야 한다. 계정당 web 세션은 8개까지다.
+- **질문**: 텍스트 grant는 원본(읽기 발췌) 1개 이상을 묶는다. 정책은 `webQuestion: true`인 `text_goal` `plan`·`explain`만 쓴다. 기한은 95초 이내다(Chrome goal 90초 + 시계 허용).
+- **영수증**: `memoed-web-question-receipt@1`, 필드는 Android와 같다. 하드웨어 수준 검사 대신 세션의 폐기 여부와 앱 허용 목록을 본다.
+- **CORS**: `OPTIONS /v0/authority`, `OPTIONS /v0/web-question-verification`은 204다. `Origin`이 `MEMOED_WEB_ORIGINS`와 정확히 같을 때만 `Access-Control-Allow-Origin: <그 origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: authorization, content-type, x-firebase-appcheck, x-memoed-requester-proof`, `Access-Control-Max-Age: 600`을 붙인다. POST 응답에도 같은 `Access-Control-Allow-Origin`과 `Vary`를 붙인다. `Access-Control-Allow-Credentials`는 보내지 않는다. 목록 밖 origin과 `Origin` 없는 앱 요청에는 CORS 헤더가 없다. web 경로를 끄면 `OPTIONS`는 예전처럼 405다.
+- **한계**: WebCrypto의 non-extractable은 브라우저가 지키는 약속이다. 서버는 키가 하드웨어에 있는지 확인할 수 없다.
+
+## 권위 export (route-acceptance)
+
+`memoed-authority-export/v1`(M4-01 `route-acceptance.md`)을 Android·iOS·web 기기 질문 run에 대해 낸다.
+
+- 권위는 `permit`(reserve 승인, 시각은 permit 발급 시각), `claim`(claim_measurement·claim_dispatch의 dispatch 승인), `revoke`(scope 첫 철회)를 그 결정을 내린 트랜잭션 안에서 `authorities/<워크스페이스>/questionEvents`에 쓴다.
+- HTTP 층은 run을 이름에 담은 요청이 거부되면 기록한다. ID token과 App Check는 통과했지만 기기 증명이나 기기 역할의 앱 결속에서 막히면 `reject`, 영수증이 거부되면(`question_observation_unverified`) `reject`, 그 밖의 권위 거부는 `deny`다. 확인된 계정 아래에만 쓰고, 계정당 분당 60건·하루 2,000건, 서버 전체 분당 600건·하루 50,000건을 넘으면 기록하지 않는다. ID token이나 App Check가 없는 요청과 run이 없는 요청(`issue_device_challenge` 등)은 기록하지 않는다. 그래서 App Check 자체가 실패한 회차의 거부는 export에 나오지 않는다.
+- 문서는 30일 뒤 TTL(`deleteAt`)로 지운다. 운영자는 서버 호스트에서 읽기 전용으로 낸다.
+
+  ```bash
+  docker compose exec authority node src/export-authority.mjs --owner <uid> --workspace <workspaceId> \
+    --packet <packet_id> --from 2026-11-25T00:00:00Z --to 2026-11-26T00:00:00Z > authority-export.json
+  ```
+
+  결과는 `{schema, packet_id, window_start, window_end, events: [{run_id, kind, at}]}`이다. 한 계정·워크스페이스만 내므로 다른 계정의 run은 섞이지 않는다.
 
 ## 동기화 (계정 기반)
 
@@ -176,7 +218,7 @@
 | `ptt_goal` | `ptt_asr` / `plan` / `explain` | `asr-policy` / `plan-policy` / `explain-policy` | `1…1` / `2…2` / `3…3` (64자) |
 | `text_goal` | `plan` / `explain` | `text-plan-policy` / `text-explain-policy` | `4…4` / `5…5` |
 
-모든 정책이 `attempts: 1`, `cloudAttempts: 1`, `countTokens: true`, `androidQuestion: true`다. digest는 내용 해시가 아니라, 기기 등록 파일과 서버가 같은 값을 쓰는지 대조하는 식별자다. 바꾸려면 기기 등록 파일의 `policies`·`textPolicies`도 함께 바꿔야 한다.
+모든 정책이 `attempts: 1`, `cloudAttempts: 1`, `countTokens: true`, `androidQuestion: true`다. iOS·web 경로를 열면 같은 파일에 `iosQuestion: true`(`ptt_goal` 3개, `text_goal` 2개) 또는 `webQuestion: true`(`text_goal` `plan`·`explain`) 정책을 더한다. 한 정책은 한 기기 경로에만 속한다(플래그를 둘 이상 켜면 시작 거부). id는 기기 등록 파일(iOS `memoed-ios-registration-v1.json`의 `policies`·`textPolicies`, web IndexedDB 등록의 `policies`)과 같아야 한다. digest는 내용 해시가 아니라, 기기 등록 파일과 서버가 같은 값을 쓰는지 대조하는 식별자다. 바꾸려면 기기 등록 파일의 `policies`·`textPolicies`도 함께 바꿔야 한다.
 
 실제 `config/policies.json`과 SHA-256 만들기(호스트의 `~/memoed-authority` 기준):
 
@@ -194,7 +236,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
                     │ Origin CA 인증서
                     ▼
           49.247.9.193:443 host nginx 1.18 (systemd, 다른 vhost와 공존)
-                    │ /v0/authority, /v0/android-question-verification (64 KiB)
+                    │ /v0/authority, /v0/{android,ios,web}-question-verification (64 KiB)
                     │ /v0/sync (384 KiB), /v0/sync-original (101 MiB, 스트리밍), /healthz
                     ▼
           127.0.0.1:2630 ─ docker publish ─▶ memoed-authority 컨테이너 0.0.0.0:2630 (bridge)
@@ -467,7 +509,21 @@ nginx (generate-cloudflare-snippets.sh로 만든 geo·real-ip snippet, 영역 �
 
 nginx `limit_conn memoed_conn 1`(원본 경로)은 `nginx -t`로 설정만 확인했다. 서비스가 인증 실패에 즉시 응답해 연결이 겹치지 않으므로, 동시 연결 거부 동작은 재현하지 못했다.
 
-운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
+iOS·web 질문 경로 추가 뒤(같은 날, 합성 값):
+
+```console
+unit 154/154 · emulator 90/90(Auth emulator 익명 iOS·Google web 계정, 실제 P-256 등록·증명·영수증) · Repository validation 7단계 exit 0
+docker test 단계: ℹ tests 154 ℹ pass 154 ℹ fail 0 · 기본 CMD exit 78 · --self 9/9
+compose(iOS·web 경로를 켠 합성 .env): Healthy, probe 9/9, authority_warning debug_ios_enrollment_allowed,
+  routes 7개(ios·web 검증 경로 포함), webOrigins 2개
+  OPTIONS /v0/web-question-verification (허용 origin) -> 204 + Allow-Origin·Vary·Methods·Headers·Max-Age 600
+  OPTIONS /v0/authority (목록 밖 origin) -> 204, CORS 헤더 없음 · POST (허용 origin, token 없음) -> 401 + Allow-Origin
+  POST /v0/ios-question-verification (token 없음) -> 401 · OPTIONS /v0/android-question-verification -> 405
+  SIGTERM -> authority_stopped, exit 0
+nginx 1.18.0 -t: 새 경로 정규식과 generate-cloudflare-snippets.sh 결과로 성공
+```
+
+운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, 실제 iOS·Chrome 클라이언트와 이 서버 사이의 왕복, Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
 
 ## 미결 사항과 위험
 

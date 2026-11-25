@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { workspacePaths } from './authority.mjs';
+import { deviceQuestionLanes, workspacePaths } from './authority.mjs';
 
 const fields = [
   'ownerId', 'workspaceId', 'role', 'sessionId', 'generation', 'keyId',
@@ -8,7 +8,7 @@ const fields = [
 const maxAgeMs = 30_000;
 const keepMs = 24 * 60 * 60_000;
 const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
-const roles = new Set(['requester', 'companion', 'android_requester']);
+const roles = new Set(['requester', 'companion', ...Object.keys(deviceQuestionLanes)]);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id = (value) => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9._:-]/u.test(value);
 const digest = (value) => typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/u.test(value);
@@ -29,8 +29,9 @@ export function proofBytes(values) {
 }
 
 async function loadSession(tx, paths, role, sessionId) {
-  if (role === 'android_requester') {
-    const device = await tx.get(paths('androidDeviceSessions', sessionId));
+  const lane = deviceQuestionLanes[role];
+  if (lane) {
+    const device = await tx.get(paths(lane.sessions, sessionId));
     if (device?.revoked !== false || !id(device.requesterId) || !time(device.generation)
       || device.generation === 0 || !decode(device.publicKey, 160)) return null;
     return { keySpki: device.publicKey, keyId: hash(device.publicKey), generation: device.generation,
@@ -111,7 +112,7 @@ export function createPairProofStore({ store, clock = Date.now }) {
         return {
           role, workspaceId, ownerId, requesterId: session.requesterId, generation: proof.generation,
           explicitRequest: proof.explicitRequest,
-          ...(role === 'android_requester' ? { firebaseAppId: session.firebaseAppId } : {}),
+          ...(deviceQuestionLanes[role] ? { firebaseAppId: session.firebaseAppId } : {}),
           ...(role === 'companion' ? { companionSessionId: sessionId } : { requesterSessionId: sessionId }),
         };
       } catch {

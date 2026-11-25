@@ -47,16 +47,37 @@ export function registrationProofBytes(intent, role) {
   ]));
 }
 
+// Enrolled device lanes: session records, single-use evidence and the app ID shape.
+const enrollmentLanes = new Map([
+  ['android_requester', { sessions: 'androidDeviceSessions', evidence: 'androidEnrollmentEvidence',
+    appId: /^1:[0-9]+:android:[a-fA-F0-9]+$/u }],
+  ['ios_requester', { sessions: 'iosDeviceSessions', evidence: 'iosEnrollmentEvidence', appId: /^1:[0-9]+:ios:[0-9a-f]+$/u }],
+  ['web_requester', { sessions: 'webDeviceSessions', evidence: 'webEnrollmentEvidence', appId: /^1:[0-9]+:web:[0-9a-f]+$/u }],
+]);
+
+function deviceQuotaExceeded() {
+  return Object.assign(new Error('device_quota_exceeded'), { code: 'device_quota_exceeded' });
+}
+
 export function createAndroidDeviceEnrollment({ store, verifyEnrollment, clock = Date.now }) {
-  requireProvisioning(typeof verifyEnrollment === 'function');
+  return createDeviceEnrollment({ store, verifyEnrollment, clock, role: 'android_requester' });
+}
+
+// maxSessionsPerOwner (optional) caps the sessions one account enrolls in this lane, across
+// workspaces; enrollment never frees a slot. Android keys are hardware-attested and uncapped.
+export function createDeviceEnrollment({ store, verifyEnrollment, clock = Date.now, role, maxSessionsPerOwner }) {
+  const lane = enrollmentLanes.get(role);
+  requireProvisioning(typeof verifyEnrollment === 'function' && lane
+    && (maxSessionsPerOwner === undefined || (Number.isSafeInteger(maxSessionsPerOwner) && maxSessionsPerOwner > 0)));
   return async (authenticated, input) => {
     const { ownerId } = authenticated;
     const selection = structuredClone(input);
     const fields = ['workspaceId', 'sessionId', 'firebaseAppId', 'publicKey', 'enrollmentProof'];
-    requireProvisioning(selection && Object.keys(selection).length === fields.length
+    requireProvisioning(selection && typeof selection === 'object' && !Array.isArray(selection)
+      && Object.keys(selection).length === fields.length
       && fields.every((field) => Object.hasOwn(selection, field)) && id(selection.workspaceId) && id(selection.sessionId)
       && typeof selection.firebaseAppId === 'string' && selection.firebaseAppId.length <= 128
-      && /^1:[0-9]+:android:[a-fA-F0-9]+$/u.test(selection.firebaseAppId)
+      && lane.appId.test(selection.firebaseAppId)
       && typeof selection.enrollmentProof === 'string' && selection.enrollmentProof.length > 0
       && selection.enrollmentProof.length <= 24_576);
     const { workspaceId, sessionId, firebaseAppId, publicKey: spki } = selection;
@@ -68,21 +89,29 @@ export function createAndroidDeviceEnrollment({ store, verifyEnrollment, clock =
     requireProvisioning(approval && id(approval.evidenceId) && time(approval.expiresAtMs));
 
     const requesterId = 'device-' + randomUUID();
-    const sessionPath = paths('androidDeviceSessions', sessionId);
+    const sessionPath = paths(lane.sessions, sessionId);
     const keyPath = paths('deviceKeys', spki);
-    const evidencePath = paths('androidEnrollmentEvidence', approval.evidenceId);
+    const evidencePath = paths(lane.evidence, approval.evidenceId);
     const principalPath = paths('requesterPrincipals', requesterId);
+    const quotaPath = 'deviceEnrollmentOwners/' + hash([ownerId, role]);
     return store.runTransaction(async (tx) => {
       const prior = await Promise.all([sessionPath, keyPath, evidencePath, principalPath].map((path) => tx.get(path)));
+      const quota = maxSessionsPerOwner === undefined ? null : await tx.get(quotaPath);
       const now = clock();
       requireProvisioning(prior.every((record) => !record) && time(now)
         && now < approval.expiresAtMs && approval.expiresAtMs - now <= lifetimeMs);
+      if (maxSessionsPerOwner !== undefined) {
+        const enrolled = quota?.sessions ?? 0;
+        if (!Number.isSafeInteger(enrolled) || enrolled >= maxSessionsPerOwner) throw deviceQuotaExceeded();
+        tx.set(quotaPath, { sessions: enrolled + 1 });
+      }
       const generation = 1;
-      // A production verifier also returns what the hardware attested (security level, package);
-      // the question verifier requires it before granting a scope.
+      // A production verifier also returns what the hardware attested (security level, package)
+      // or the enrollment stage; the question verifier requires it before granting a scope.
       tx.set(sessionPath, { publicKey: spki, firebaseAppId, requesterId, generation, revoked: false,
-        ...(approval.attestation ? { attestation: structuredClone(approval.attestation) } : {}) });
-      tx.set(keyPath, { role: 'android_requester', sessionId });
+        ...(approval.attestation ? { attestation: structuredClone(approval.attestation) } : {}),
+        ...(role === 'android_requester' ? {} : { enrolledAtMs: now }) });
+      tx.set(keyPath, { role, sessionId });
       tx.set(evidencePath, { deleteAfterMs: approval.expiresAtMs });
       tx.set(principalPath, { requesterSessionId: sessionId });
       return { workspaceId, sessionId, firebaseAppId, requesterId, generation };

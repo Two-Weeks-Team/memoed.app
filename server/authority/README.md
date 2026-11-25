@@ -75,9 +75,11 @@ emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 �
 
 - Android 등록: Key Attestation(`src/android-attestation.mjs`, Google 루트 고정, 폐기 목록, challenge·패키지·서명 인증서·보안 수준·키 용도)
 - Android 질문: 서버 grant와 기기 서명 영수증(`src/android-receipt.mjs`). 서버는 공급자 소비량을 독립 관측하지 않으며 응답에 그 한계를 적는다.
+- iOS·web 질문(설정했을 때만): 같은 grant·영수증 구조를 기기 경로별 기록으로 나눈다(`authority.mjs`의 `deviceQuestionLanes`, `src/device-question.mjs`, `src/device-receipt.mjs`). iOS는 debug 단계 등록(`src/ios-enrollment.mjs`), web은 WebCrypto 키 등록과 CORS(`src/web-enrollment.mjs`)다.
+- 권위 export: 기기 질문 run의 permit·claim·revoke·deny·reject(`src/question-events.mjs`, `src/export-authority.mjs`).
 - 동기화: Google 계정 기반 HTTP 경로(`src/sync-routes.mjs`)와 서버 디스크의 원본 저장소(`src/original-store.mjs`)
 
-relay는 닫혀 있고 Windows 검증 경로는 라우팅하지 않는다. 운영 진입점은 owner별 challenge·기기 등록 속도 제한, 계정별 동기화 상한, 원본 삭제 reconciler와 `deleteAfterMs` 보존 스윕(`src/limits.mjs`, `src/maintenance.mjs`)도 돌린다. 설정 계약, 경로별 거부 조건, 영수증 형식은 [배포 문서](../../deploy/server/README.md)에 있다. 시험은 합성 자격과 합성 attestation 체인을 쓰고 Google을 호출하지 않는다: `tests/serve.test.mjs`, `tests/android-production.test.mjs`, `tests/sync-http.test.mjs`, `tests/security-review.test.mjs`, emulator의 `tests/sync-http.emulator.test.mjs`(Auth emulator Google 로그인)와 `tests/maintenance.emulator.test.mjs`.
+relay는 닫혀 있고 Windows 검증 경로는 라우팅하지 않는다. 운영 진입점은 owner별 challenge·기기 등록 속도 제한, 계정별 동기화 상한, 원본 삭제 reconciler와 `deleteAfterMs` 보존 스윕(`src/limits.mjs`, `src/maintenance.mjs`)도 돌린다. 설정 계약, 경로별 거부 조건, 영수증 형식은 [배포 문서](../../deploy/server/README.md)에 있다. 시험은 합성 자격과 합성 attestation 체인을 쓰고 Google을 호출하지 않는다: `tests/serve.test.mjs`, `tests/android-production.test.mjs`, `tests/sync-http.test.mjs`, `tests/security-review.test.mjs`, emulator의 `tests/sync-http.emulator.test.mjs`(Auth emulator Google 로그인)와 `tests/maintenance.emulator.test.mjs`. iOS·web 경로는 `tests/device-lanes.test.mjs`, emulator의 `tests/device-lanes.emulator.test.mjs`(익명·Google 로그인), 클라이언트 코드가 만든 고정 벡터를 쓰는 `tests/question-vectors.test.mjs`가 시험한다.
 
 ## 서명 capability와 등록
 
