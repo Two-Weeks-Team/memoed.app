@@ -37,12 +37,13 @@
       ]
     },
     "omissionReason": {
-      "description": "Coverage gaps kept in the ledger. outside_acquisition_interval, input_after_acquisition and received_after_store_sealed are the late verdicts for inputs that arrive after the cutoff.",
+      "description": "Coverage gaps kept in the ledger. outside_acquisition_interval, input_after_acquisition and received_after_store_sealed are the late verdicts for inputs that arrive after the cutoff. after_observed_cutoff removes a member admitted before the stop event whose interval ends after the observed OS stop time. observed_cutoff_out_of_range records that an observedAtMs outside [pressedAtMs, nowMs] was discarded and the gate closed at nowMs.",
       "enum": [
         "outside_acquisition_interval", "received_after_store_sealed", "input_before_acquisition", "input_after_acquisition",
         "gesture_outside_acquisition", "gesture_interrupted", "frame_outcome_unknown", "audio_without_samples", "frame_failed",
         "empty_region_selection", "capture_already_pending", "image_storage_exceeded", "member_storage_exceeded",
-        "audio_chunk_cap", "manifest_size_exceeded", "host_unavailable", "host_permission_denied", "host_conflict", "host_unknown"
+        "audio_chunk_cap", "manifest_size_exceeded", "host_unavailable", "host_permission_denied", "host_conflict", "host_unknown",
+        "after_observed_cutoff", "observed_cutoff_out_of_range"
       ]
     },
     "routing": {"enum": ["pass_through", "region_selection"]},

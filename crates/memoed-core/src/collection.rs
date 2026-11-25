@@ -169,6 +169,11 @@ pub struct CollectionState {
     pub input_routing: InputRouting,
     pub gesture: Option<CaptureGesture>,
     pub cleanup_gesture: Option<CaptureGesture>,
+    /// The OS observed the stop before the gate opened (a release or abort
+    /// observed before activation). The OS start is still stopped, but the
+    /// set is a no-collection cancel: it ends `dismissed` without a Store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_collection: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +274,19 @@ pub enum AcquisitionStop {
     DeviceDisconnected,
     /// A capture device or stream error that is not a disconnection.
     DeviceError,
+}
+impl AcquisitionStop {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Locked => "locked",
+            Self::Sleep => "sleep",
+            Self::InputLost => "input_lost",
+            Self::KeyUpLost => "key_up_lost",
+            Self::DeviceDisconnected => "device_disconnected",
+            Self::DeviceError => "device_error",
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -371,6 +389,9 @@ pub struct CaptureRegion {
     pub width: u64,
     pub height: u64,
     pub coordinate_space: String,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 fn id(value: &str) -> bool {
     !value.is_empty()
@@ -492,6 +513,27 @@ impl CollectionState {
         }
         if (self.phase == CollectionPhase::Draining) != self.drain_deadline_ms.is_some()
             || self.drain_deadline_ms.is_some_and(|d| d > MAX_REVISION)
+        {
+            return Err(ErrorCode::InvalidState.into());
+        }
+        if self.no_collection
+            && (self.active_at_ms.is_none()
+                || self.ended_at_ms != self.active_at_ms
+                || !self.images.is_empty()
+                || !self.audio.is_empty()
+                || !self.events.is_empty()
+                || matches!(
+                    self.phase,
+                    CollectionPhase::Arming
+                        | CollectionPhase::Active
+                        | CollectionPhase::Finalizing
+                        | CollectionPhase::Saved
+                        | CollectionPhase::SaveFailed
+                )
+                || self
+                    .outbox
+                    .iter()
+                    .any(|c| matches!(c.effect, CollectionEffect::StoreContext { .. })))
         {
             return Err(ErrorCode::InvalidState.into());
         }
@@ -726,32 +768,49 @@ impl CollectionState {
             start_effect_id: start,
         });
     }
-    /// The cutoff of a host-observed stop. An OS event time earlier than the
-    /// processing time moves the end of the gate back to that instant, so a
-    /// sample acquired after the actual release/lock/sleep is late. The cutoff
-    /// never precedes activation or a member already admitted while the gate
-    /// was open: those admissions stay valid and their interval ends the gate.
-    /// A release observed before the 1-second threshold therefore yields an
-    /// empty interval `[active, active]` that can admit no original.
-    fn cutoff_at(&self, observed: Option<u64>, now: u64) -> CoreResult<u64> {
-        let Some(t) = observed else {
-            return Ok(now);
+    /// Closes the gate at an OS-observed stop time `t` (already checked to lie
+    /// in `[pressedAtMs, now]`). A member admitted before this event whose
+    /// interval ends after `t` was acquired after the actual stop: it is
+    /// removed with an explicit `after_observed_cutoff` omission, so the
+    /// result does not depend on whether it arrived before or after the stop
+    /// event. A stop observed before activation is a no-collection cancel: the
+    /// interval is `[active, active]`, every member is removed and the set ends
+    /// `dismissed` once the OS stop is acknowledged, without a Store.
+    fn close_observed(&mut self, t: u64, reason: &str, now: u64) {
+        let Some(active) = self
+            .active_at_ms
+            .filter(|_| self.phase == CollectionPhase::Active)
+        else {
+            self.close(t, reason);
+            return;
         };
-        if t > now || t < self.spec.pressed_at_ms {
-            return Err(ErrorCode::InvalidField.into());
-        }
-        let admitted = self
+        let late_assets: Vec<String> = self
             .images
             .iter()
-            .map(|i| i.asset.timing.upper_ms)
-            .chain(self.audio.iter().map(|a| a.timing.upper_ms))
-            .chain(self.events.iter().map(|e| e.timing.upper_ms))
-            .max();
-        Ok(self
-            .active_at_ms
-            .into_iter()
-            .chain(admitted)
-            .fold(t, u64::max))
+            .map(|i| &i.asset)
+            .chain(self.audio.iter())
+            .filter(|a| a.timing.upper_ms > t)
+            .map(|a| a.asset_id.clone())
+            .collect();
+        let late_events: Vec<(String, String)> = self
+            .events
+            .iter()
+            .filter(|e| e.timing.upper_ms > t)
+            .map(|e| (e.event_id.clone(), e.gesture_id.clone()))
+            .collect();
+        self.images.retain(|i| i.asset.timing.upper_ms <= t);
+        self.audio.retain(|a| a.timing.upper_ms <= t);
+        self.events.retain(|e| e.timing.upper_ms <= t);
+        for asset in &late_assets {
+            self.admissions.remove(&format!("asset:{asset}"));
+            self.omit(asset, "after_observed_cutoff", now);
+        }
+        for (event, gesture) in &late_events {
+            self.admissions.remove(&format!("event:{event}"));
+            self.omit_once(gesture, "after_observed_cutoff", now);
+        }
+        self.no_collection = t < active;
+        self.close(t.max(active), reason);
     }
     fn frame_requests(&self) -> usize {
         self.outbox
@@ -909,6 +968,11 @@ impl CollectionState {
         })
     }
     fn store(&mut self) -> CoreResult<()> {
+        if self.no_collection {
+            self.drain_deadline_ms = None;
+            self.phase = CollectionPhase::Dismissed;
+            return Ok(());
+        }
         if !self
             .outbox
             .iter()
@@ -1110,6 +1174,7 @@ pub fn begin_collection(spec: CollectionSpec, clock_domain: &str) -> CoreResult<
         input_routing: InputRouting::PassThrough,
         gesture: None,
         cleanup_gesture: None,
+        no_collection: false,
     }
     .finish())
 }
@@ -1139,19 +1204,52 @@ pub fn advance_collection(
     {
         s.store()?;
     }
-    if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) {
-        if !s.authority_matches(authority, now) {
-            s.close(now, "permission_changed");
-        } else if now >= s.spec.stop_at_ms {
-            s.close(
-                s.spec
-                    .stop_at_ms
-                    .min(s.active_at_ms.map_or(now, |a| a + 120_000)),
-                "stop_at",
-            );
-        } else if s.active_at_ms.is_some_and(|a| now >= a + 120_000) {
-            s.close(s.active_at_ms.unwrap() + 120_000, "duration_cap");
+    let open = matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active);
+    // The automatic close this advance would apply before looking at the event.
+    let auto_close = if !open {
+        None
+    } else if !s.authority_matches(authority, now) {
+        Some((now, "permission_changed"))
+    } else if now >= s.spec.stop_at_ms {
+        Some((
+            s.spec
+                .stop_at_ms
+                .min(s.active_at_ms.map_or(now, |a| a + 120_000)),
+            "stop_at",
+        ))
+    } else {
+        s.active_at_ms
+            .filter(|a| now >= a + 120_000)
+            .map(|a| (a + 120_000, "duration_cap"))
+    };
+    // An OS-observed stop on an open gate. A time outside [pressedAtMs, now]
+    // cannot be a real stop time; it is discarded (and recorded) and the stop
+    // still closes the gate at `now`, exactly as without the field. A stop
+    // event that arrives after the gate closed changes nothing.
+    let observed_stop = match &event {
+        CollectionEvent::Release {
+            observed_at_ms: Some(t),
+        } if open => Some((*t, "released")),
+        CollectionEvent::Abort {
+            reason,
+            observed_at_ms: Some(t),
+        } if open => Some((*t, reason.as_str())),
+        _ => None,
+    }
+    .filter(|(t, _)| {
+        let in_range = *t >= s.spec.pressed_at_ms && *t <= now;
+        if !in_range {
+            s.omit("observed_at_ms", "observed_cutoff_out_of_range", now);
         }
+        in_range
+    });
+    match (observed_stop, auto_close) {
+        // The earliest close wins; at the same instant the observed stop does.
+        (Some((t, reason)), auto) if auto.is_none_or(|(at, _)| t <= at) => {
+            s.close_observed(t, reason, now)
+        }
+        (_, Some((at, reason))) => s.close(at, reason),
+        _ => {}
     }
     if matches!(
         state.phase,
@@ -1210,35 +1308,17 @@ pub fn advance_collection(
         event => event,
     };
     match event {
-        CollectionEvent::Release { observed_at_ms }
+        // A stop without a usable observed time closes at the processing time.
+        // On a closed gate a late duplicate stop is a no-op (`_` below).
+        CollectionEvent::Release { .. }
             if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
-            let cutoff = s.cutoff_at(observed_at_ms, now)?;
-            s.close(cutoff, "released")
+            s.close(now, "released")
         }
-        CollectionEvent::Abort {
-            reason,
-            observed_at_ms,
-        } if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) => {
-            let cutoff = s.cutoff_at(observed_at_ms, now)?;
-            s.close(
-                cutoff,
-                match reason {
-                    AcquisitionStop::Cancelled => "cancelled",
-                    AcquisitionStop::Locked => "locked",
-                    AcquisitionStop::Sleep => "sleep",
-                    AcquisitionStop::InputLost => "input_lost",
-                    AcquisitionStop::KeyUpLost => "key_up_lost",
-                    AcquisitionStop::DeviceDisconnected => "device_disconnected",
-                    AcquisitionStop::DeviceError => "device_error",
-                },
-            )
-        }
-        CollectionEvent::Release { observed_at_ms }
-        | CollectionEvent::Abort { observed_at_ms, .. }
-            if observed_at_ms.is_some_and(|t| t > now) =>
+        CollectionEvent::Abort { reason, .. }
+            if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
-            return Err(ErrorCode::InvalidField.into());
+            s.close(now, reason.as_str())
         }
         CollectionEvent::Tick {}
             if s.phase == CollectionPhase::Arming && now >= s.spec.pressed_at_ms + 1000 =>
@@ -1602,6 +1682,7 @@ pub fn advance_collection(
                             | CollectionPhase::Finalizing
                             | CollectionPhase::Saved
                             | CollectionPhase::SaveFailed
+                            | CollectionPhase::Dismissed
                     ) {
                         return Ok(s.finish());
                     }

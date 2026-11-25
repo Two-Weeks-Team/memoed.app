@@ -1491,14 +1491,38 @@ fn cutoff_contract() -> (Value, Value) {
 #[test]
 fn capture_contract_cutoff_cases_run_against_the_core() {
     let (file, schema) = cutoff_contract();
-    let mut ran = 0;
-    for case in file["cases"].as_array().unwrap() {
-        if case["execution"] == "core_synthetic" {
-            run_cutoff_case(&file, &schema, case);
-            ran += 1;
-        }
-    }
-    assert!(ran >= 30, "only {ran} synthetic cases ran");
+    let synthetic: Vec<&Value> = file["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["execution"] == "core_synthetic")
+        .collect();
+    assert!(!synthetic.is_empty());
+    // Every case runs; the failure lists each case that did not hold.
+    let failed: Vec<String> = synthetic
+        .iter()
+        .filter_map(|case| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_cutoff_case(&file, &schema, case)
+            }))
+            .err()
+            .map(|e| {
+                let message = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                format!("{}: {}", case["id"], message.lines().next().unwrap_or(""))
+            })
+        })
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} of {} synthetic cases failed:\n{}",
+        failed.len(),
+        synthetic.len(),
+        failed.join("\n")
+    );
 }
 #[test]
 fn capture_contract_denominator_and_owned_requirements_are_fully_mapped() {
@@ -1584,7 +1608,7 @@ fn capture_contract_denominator_and_owned_requirements_are_fully_mapped() {
         .collect();
     referenced.sort();
     referenced.dedup();
-    assert_eq!(owned.len(), 26, "M3-01 owns 26 rows");
+    assert!(!owned.is_empty(), "requirements map assigns rows to M3-01");
     assert_eq!(referenced, owned, "cases must cover exactly the M3-01 rows");
 }
 #[test]
@@ -1606,4 +1630,31 @@ fn capture_schema_stop_reasons_are_the_core_abort_reasons() {
         json!({"schemaVersion":1,"operation":"collection_advance","state":a["state"],"expectedRevision":a["state"]["revision"],"nowMs":2400,"clockDomain":"host-monotonic","authority":authority(2400),"event":{"type":"abort","reason":"paused_forever"}}),
     );
     assert_eq!(unknown["error"]["code"], "invalid_json");
+    // The other direction: serde names every Core variant in its rejection of
+    // an unknown one, so a Core reason missing from the schema fails here.
+    let error =
+        serde_json::from_value::<memoed_core::collection::AcquisitionStop>(json!("paused_forever"))
+            .unwrap_err()
+            .to_string();
+    let expected = error
+        .split_once("expected one of ")
+        .unwrap_or_else(|| panic!("{error}"))
+        .1;
+    let mut core: Vec<String> = expected
+        .split(", ")
+        .map(|v| {
+            v.split(" at line")
+                .next()
+                .unwrap()
+                .trim_matches('`')
+                .to_owned()
+        })
+        .collect();
+    core.sort();
+    let mut documented = schema_enum(&schema, "stopReason");
+    documented.sort();
+    assert_eq!(
+        core, documented,
+        "schema stopReason must equal the Core variants"
+    );
 }

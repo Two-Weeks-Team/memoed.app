@@ -72,24 +72,167 @@
       "id": "cap01-release-observed-before-threshold-collects-nothing",
       "denominator": ["CAP-01"],
       "requirements": ["CP01", "CP19"],
-      "checks": "1초 전에 놓았지만 활성 처리 뒤 도착한 release는 [active, active] 빈 구간으로 닫혀 원본을 수용하지 않음",
+      "checks": "1초 전에 놓았지만 활성 처리 뒤 도착한 release는 무수집 취소: OS stop만 내고 저장 없이 dismissed",
       "execution": "core_synthetic",
       "steps": [
         {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active"}},
-        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}, "expect": {"reason": "released", "endedAtMs": 2000, "activeAtMs": 2000}},
-        {"at": 2010, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "race-chunk", "lower": 2000, "upper": 2001}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}}
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}, "expect": {"reason": "released", "endedAtMs": 2000, "activeAtMs": 2000, "effects": ["stop_acquisition"]}},
+        {"at": 2010, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "race-chunk", "lower": 2000, "upper": 2001}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}},
+        {"at": 2020, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "outcome": "dismissed", "effects": [], "audio": 0}}
       ]
     },
     {
-      "id": "cap01-release-observed-in-future-rejected",
-      "denominator": ["CAP-01"],
-      "requirements": ["CP11"],
-      "checks": "처리 시각보다 늦은 observedAtMs는 위조된 cutoff로 거부",
+      "id": "cap06-lock-observed-before-threshold-collects-nothing",
+      "denominator": ["CAP-06", "CAP-01"],
+      "requirements": ["CP01", "CP12"],
+      "checks": "활성 처리 전에 관측된 잠금도 무수집 취소이며 이미 받은 chunk는 cutoff 뒤로 누락",
       "execution": "core_synthetic",
       "steps": [
         {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
         {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
-        {"at": 2500, "event": {"type": "release", "observedAtMs": 2501}, "expect": {"ok": false, "error": "invalid_field"}}
+        {"at": 2600, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "after-lock", "lower": 2000, "upper": 2600}}}, "expect": {"audio": 1}},
+        {"at": 2700, "event": {"type": "abort", "reason": "locked", "observedAtMs": 1999}, "expect": {"reason": "locked", "endedAtMs": 2000, "audio": 0, "omissions": ["after_observed_cutoff"]}},
+        {"at": 2710, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "dismissed", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-out-of-range-observed-still-stops",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP11", "CP13"],
+      "checks": "처리 시각보다 늦거나 눌림 전의 observedAtMs는 버리고 처리 시각에 닫으며, 그 사실을 누락으로 남김",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release", "observedAtMs": 2501}, "expect": {"reason": "released", "endedAtMs": 2500, "collecting": false, "effects": ["stop_acquisition"], "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap06-abort-observed-before-press-still-stops",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "눌림 시각보다 이른 observedAtMs도 정지를 막지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 999}, "expect": {"reason": "locked", "endedAtMs": 3000, "collecting": false, "omissions": ["observed_cutoff_out_of_range"]}}
+      ]
+    },
+    {
+      "id": "cap01-late-duplicate-stop-is-a-no-op",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP11", "CP19"],
+      "checks": "수집이 끝난 뒤 온 중복 release·abort는 observed 값과 무관하게 상태를 바꾸지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2600, "event": {"type": "release", "observedAtMs": 2700}, "expect": {"endedAtMs": 2500, "reason": "released", "noOmissions": ["observed_cutoff_out_of_range"]}},
+        {"at": 2600, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 2100}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "locked", "observedAtMs": 10}, "expect": {"endedAtMs": 2500, "reason": "released"}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing"}},
+        {"at": 2800, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"phase": "finalizing", "endedAtMs": 2500}}
+      ]
+    },
+    {
+      "id": "cap01-admitted-member-past-observed-cutoff-is-omitted",
+      "denominator": ["CAP-01", "CAP-05"],
+      "requirements": ["CP06", "CP11", "CP19"],
+      "checks": "release 처리 전에 수용됐던 자료라도 구간이 관측 cutoff를 넘으면 명시 누락하고, 앞선 자료는 유지",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2300, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-kept", "lower": 2000, "upper": 2300}}}, "expect": {"audio": 1}},
+        {"at": 2310, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2330, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-kept", "lower": 2320, "upper": 2320}}}, "expect": {"images": 1}},
+        {"at": 2335, "event": {"type": "input_observed", "input": {"$input": {"id": "kept-down", "gesture": "g1", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2335, "upper": 2335}}}},
+        {"at": 2340, "event": {"type": "input_observed", "input": {"$input": {"id": "kept-up", "gesture": "g1", "action": "up", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2340, "upper": 2340}}}, "expect": {"events": 2}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2430, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-late", "lower": 2420, "upper": 2420}}}, "expect": {"images": 2}},
+        {"at": 2450, "event": {"type": "input_observed", "input": {"$input": {"id": "late-down", "gesture": "g2", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2450, "upper": 2450}}}, "expect": {"events": 3}},
+        {"at": 2500, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-late", "lower": 2300, "upper": 2500}}}, "expect": {"audio": 2}},
+        {"at": 2510, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"reason": "released", "endedAtMs": 2400, "images": 1, "audio": 1, "events": 2, "omissions": ["after_observed_cutoff", "gesture_interrupted"]}},
+        {"at": 2600, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"endedAtMs": 2400, "images": 1, "audio": 1, "events": 2}}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-cut"}, "expect": {"phase": "saved", "outcome": "partial"}}
+      ]
+    },
+    {
+      "id": "cap01-same-member-after-release-is-also-late",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "같은 자료가 release 뒤 도착해도 결과가 같음(도착 순서와 무관하게 비수용)",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2510, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"endedAtMs": 2400}},
+        {"at": 2520, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-late", "lower": 2300, "upper": 2500}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-sleep-observed-before-cap-wins",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "120초 상한이 지난 뒤 처리돼도 더 이른 sleep 관측 시각과 사유로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 5000}, "expect": {"reason": "sleep", "endedAtMs": 5000, "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap06-cap-earlier-than-observed-wins",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "상한 시각이 관측 시각보다 이르면 상한 사유와 시각으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 130000, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 125000}, "expect": {"reason": "duration_cap", "endedAtMs": 122000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-with-revoked-authority-keeps-lock-cutoff",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "잠금과 권한 철회가 겹치면 더 이른 잠금 관측 시각과 사유로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3500, "event": {"type": "abort", "reason": "locked", "observedAtMs": 3000}, "authority": {"revoked": true}, "expect": {"reason": "locked", "endedAtMs": 3000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-with-stale-authority-keeps-lock-cutoff",
+      "denominator": ["CAP-06", "CAP-02"],
+      "requirements": ["CP11", "CP12"],
+      "checks": "30초 지난 권한 snapshot과 잠금이 겹쳐도 잠금 관측 시각으로 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 40000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 3000}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "locked", "endedAtMs": 3000}}
+      ]
+    },
+    {
+      "id": "cap06-lock-at-100s-reported-30s-later",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP17", "DC23"],
+      "checks": "활성 100초의 잠금이 30초 뒤 보고돼도 locked/잠금 시각으로 닫고 잠금 뒤 음성은 저장하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 102000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "before-lock", "lower": 92000, "upper": 102000}}}, "expect": {"audio": 1}},
+        {"at": 112000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "after-lock", "lower": 102000, "upper": 112000}}}, "expect": {"audio": 2}},
+        {"at": 132000, "event": {"type": "abort", "reason": "locked", "observedAtMs": 102000}, "expect": {"reason": "locked", "endedAtMs": 102000, "audio": 1, "omissions": ["after_observed_cutoff"]}},
+        {"at": 132100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"endReason": "locked", "endedAtMs": 102000, "audio": 1}}}
       ]
     },
     {
