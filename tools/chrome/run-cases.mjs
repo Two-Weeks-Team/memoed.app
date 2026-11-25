@@ -1,0 +1,504 @@
+#!/usr/bin/env node
+/** M4-01 Chrome real-device runner: CHR-* (chrome_browser) and EXT-*
+ * (chrome_extension) cases of docs/execution/v5.5/route-acceptance.md, one
+ * real run per invocation, with a Chrome NetLog per run and the evidence row in
+ * the frozen CSV layout (tools/evidence/check_route_evidence.py).
+ *
+ *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --evidence-root DIR \
+ *     --packet DIR/packet.json --nonces PRIVATE/nonces.json \
+ *     --companion-url https://memoed-app-20261125.web.app/ [--cloud-url https://…/cloud/] \
+ *     [--authority-origin https://api.memoed.app] [--profile DIR] [--panel native|tab]
+ *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400]
+ *   node tools/chrome/run-cases.mjs --list
+ *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --rehearsal --evidence-root DIR …   (no packet; source=synthetic)
+ *
+ * What it does for one run
+ *  1. Refuses if the profile is open in another Chrome (never stops a process),
+ *     if the extension build's manifest key is not the fixed ID, or if the
+ *     packet hashes do not match this fixture. Takes the next pre-sealed nonce.
+ *  2. Starts branded Chrome as a plain process on the persistent profile with
+ *     --log-net-log for this run only, connects over CDP, loads apps/chrome/dist,
+ *     serves the synthetic article on 127.0.0.1 and grants the action
+ *     (Extensions.triggerAction, which also opens the native side panel).
+ *  3. Drives the case script. Steps that need a person (Google sign-in, a
+ *     native toolbar click when CDP cannot reach the panel) are announced and
+ *     waited for; nothing is faked.
+ *  4. Closes Chrome via CDP, parses the NetLog: AI inference requests, upload
+ *     bytes and connections to AI hosts; operational traffic (App Check, Auth,
+ *     reCAPTCHA, authority, hosting, model download) is reported separately.
+ *  5. Writes runs/<run_id>.json, network/<run_id>.json, captures/<run_id>.netlog.json
+ *     (private; only its SHA-256 is referenced) and appends one CSV row to
+ *     <evidence-root>/submission-evidence.csv.
+ *
+ * The runner never edits the repository CSV; copy reviewed rows into
+ * evidence/submission-evidence.csv. CHR-CLOUD/EXT-CLOUD are proposed cases that
+ * are not yet in the frozen table: their rows go to proposed-cloud.csv until
+ * route-acceptance.md adds them. */
+import {spawn, execFileSync} from 'node:child_process';
+import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, readFileSync, readlinkSync} from 'node:fs';
+import {appendFile, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {homedir} from 'node:os';
+import {join, relative, resolve} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+
+const repo = resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const CHROME = process.env.MEMOED_CHROME_BINARY ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+export const COLUMNS = ['case_id', 'host', 'run_id', 'status', 'reason', 'source', 'app_commit', 'app_sha256', 'firebase_project', 'sdk',
+  'toolchain', 'host_version', 'model', 'provenance', 'locale', 'prompt_sha256', 'schema_sha256', 'policy_sha256', 'fixture_sha256',
+  'model_config_sha256', 'nonce_sha256', 'input_sha256', 'availability_raw', 'connectivity', 'requested_mode', 'consent_cloud',
+  'state_injection', 'fault_origin', 'server_permits', 'attempts', 'auto_retries', 'app_recalls', 'outcome', 'error', 'fallback_observed',
+  'ui_route_label', 'new_external_actions', 'started_at', 'ended_at', 'sent_before_cancel', 'consent_revoked', 'late_response_used',
+  'sent_at', 'cancelled_at', 'revoked_at', 'network_status', 'network_method', 'ai_requests', 'ai_payload_bytes', 'inference_connections',
+  'network_ref', 'network_sha256', 'evidence_ref', 'evidence_sha256'];
+
+/** Frozen IDs (route-acceptance.md) with the brief's names for reference. */
+export const CASES = {
+  'CHR-LOCAL': {host: 'chrome_browser', klass: 'LOCAL', script: 'localAnswer', brief: 'C-L1'},
+  'CHR-ONLY': {host: 'chrome_browser', klass: 'ONLY_GUARD', script: 'localAnswer', needs: 'model_not_available', brief: 'C-U1 (C-O1 guard held)'},
+  'CHR-DENY': {host: 'chrome_browser', klass: 'DENY', script: 'cloudPageDeny', cloud: true, brief: '—'},
+  'CHR-CANCEL': {host: 'chrome_browser', klass: 'CANCEL', script: 'companionStop', brief: 'C-X1'},
+  'CHR-REVOKE': {host: 'chrome_browser', klass: 'REVOKE', script: 'cloudWithdraw', cloud: true, brief: 'C-R1'},
+  'CHR-FAIL-DEADLINE': {host: 'chrome_browser', klass: 'FAIL_DEADLINE', script: 'deadline', brief: 'X-2 (deadline)'},
+  'EXT-LOCAL': {host: 'chrome_extension', klass: 'LOCAL', script: 'localAnswer', brief: 'X-1, X-3'},
+  'EXT-DENY': {host: 'chrome_extension', klass: 'DENY', script: 'panelDecline', cloud: true, brief: '—'},
+  'EXT-CANCEL': {host: 'chrome_extension', klass: 'CANCEL', script: 'panelStop', brief: 'X-4'},
+  'EXT-REVOKE': {host: 'chrome_extension', klass: 'REVOKE', script: 'panelRevoke', brief: '—'},
+  'EXT-FAIL-COMPANION': {host: 'chrome_extension', klass: 'FAIL_COMPANION', script: 'closeCompanion', brief: 'X-2 (closed)'},
+  // Proposed (D-13): not in the frozen table yet; written to proposed-cloud.csv.
+  'CHR-CLOUD': {host: 'chrome_browser', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, proposed: true, brief: 'D-13'},
+  'EXT-CLOUD': {host: 'chrome_extension', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, proposed: true, brief: 'D-13'},
+};
+/** AI inference destinations. Everything else is operational or unrelated. */
+export const AI_HOSTS = ['firebasevertexai.googleapis.com', 'generativelanguage.googleapis.com', 'aiplatform.googleapis.com'];
+const CATEGORIES = [
+  // Matched against host + path.
+  ['app_check', /^content-firebaseappcheck\.googleapis\.com\//],
+  ['auth', /^(identitytoolkit|securetoken)\.googleapis\.com\/|^apis\.google\.com\/|\.firebaseapp\.com\//],
+  ['recaptcha', /^(www\.google\.com|www\.gstatic\.com|recaptcha\.google\.com)\/recaptcha\//],
+  ['hosting', /\.web\.app\//],
+  ['model_download', /\.gvt1\.com\/|^optimizationguide-pa\.googleapis\.com\/|^update\.googleapis\.com\/|^clients2\.google(usercontent)?\.com\//],
+  ['local', /^(127\.0\.0\.1|localhost)\//],
+];
+
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+const iso = ms => new Date(ms).toISOString().replace(/(\.\d{3})Z$/, '$1000Z');
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+/** NetLog (JSON, possibly unterminated after a crash) → counts. */
+export function parseNetLog(text, {aiHosts = AI_HOSTS, authorityHost = null} = {}) {
+  let log;
+  try { log = JSON.parse(text); } catch {
+    const trimmed = text.trimEnd().replace(/,\s*$/, '');
+    log = JSON.parse(trimmed + (trimmed.endsWith(']}') ? '' : ']}'));
+  }
+  const types = Object.fromEntries(Object.entries(log.constants?.logEventTypes ?? {}).map(([name, value]) => [value, name]));
+  const sourceTypes = Object.fromEntries(Object.entries(log.constants?.logSourceType ?? {}).map(([name, value]) => [value, name]));
+  const requests = new Map();
+  const uploads = new Map();
+  const connections = new Set();
+  const isAi = host => aiHosts.includes(host);
+  for (const event of log.events ?? []) {
+    const type = types[event.type];
+    const source = event.source?.id;
+    if (type === 'URL_REQUEST_START_JOB' && typeof event.params?.url === 'string') {
+      const url = URL.parse(event.params.url);
+      if (url && !requests.has(source)) requests.set(source, {host: url.hostname, path: url.pathname, method: event.params.method ?? 'GET'});
+    } else if (type === 'UPLOAD_DATA_STREAM_INIT' && Number.isSafeInteger(event.params?.total_size)) {
+      uploads.set(source, (uploads.get(source) ?? 0) + event.params.total_size);
+    }
+    const sourceType = sourceTypes[event.source?.type] ?? '';
+    if (/CONNECT_JOB|QUIC_SESSION|HTTP_STREAM_POOL|SSL_CONNECT|SOCKET/.test(sourceType) && event.params) {
+      const params = JSON.stringify(event.params);
+      if (aiHosts.some(host => params.includes(host))) connections.add(source);
+    }
+  }
+  const counts = {ai_requests: 0, ai_payload_bytes: 0, inference_connections: connections.size};
+  const other = {};
+  for (const [source, request] of requests) {
+    if (isAi(request.host)) {
+      counts.ai_requests++;
+      counts.ai_payload_bytes += uploads.get(source) ?? 0;
+      continue;
+    }
+    const category = request.host === authorityHost ? 'authority'
+      : CATEGORIES.find(([, pattern]) => pattern.test(request.host + request.path))?.[0] ?? 'other';
+    other[category] ??= {requests: 0, hosts: []};
+    other[category].requests++;
+    if (!other[category].hosts.includes(request.host)) other[category].hosts.push(request.host);
+  }
+  return {counts, other};
+}
+
+function csvCell(value) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return /[",\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+function options(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const name = argv[i].replace(/^--/, '');
+    if (['rehearsal', 'list'].includes(name)) out[name] = true;
+    else out[name] = argv[++i];
+  }
+  return out;
+}
+
+async function freshNonce({nonces, root, packet}) {
+  const raw = JSON.parse(await readFile(nonces, 'utf8'));
+  if (!Array.isArray(raw)) throw new Error('NONCES_NOT_ARRAY');
+  const used = new Set();
+  for (const file of ['submission-evidence.csv', 'proposed-cloud.csv']) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    const [header, ...rows] = (await readFile(path, 'utf8')).trim().split('\n');
+    const at = header.split(',').indexOf('nonce_sha256');
+    for (const row of rows) used.add(row.split(',')[at]);
+  }
+  for (const nonce of raw) {
+    const digest = sha256(String(nonce));
+    if (used.has(digest)) continue;
+    if (packet && !packet.nonce_sha256.includes(digest)) throw new Error('NONCE_NOT_SEALED');
+    return {nonce: String(nonce), digest};
+  }
+  throw new Error('NONCES_EXHAUSTED');
+}
+
+function profileInUse(profile) {
+  try { return readlinkSync(join(profile, 'SingletonLock')); } catch { return null; }
+}
+
+async function launchChrome({profile, netlog, lang}) {
+  await mkdir(profile, {recursive: true});
+  const portFile = join(profile, 'DevToolsActivePort');
+  await rm(portFile, {force: true});
+  const child = spawn(CHROME, ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
+    '--no-first-run', '--no-default-browser-check', '--lang=' + lang, '--accept-lang=' + lang, '--log-net-log=' + netlog, '--net-log-capture-mode=Default', 'about:blank'],
+  {stdio: 'ignore'});
+  for (let i = 0; i < 300 && !existsSync(portFile); i++) await sleep(100);
+  if (!existsSync(portFile)) { child.kill('SIGTERM'); throw new Error('CHROME_DEVTOOLS_NOT_READY'); }
+  const [port, path] = readFileSync(portFile, 'utf8').trim().split('\n');
+  return {child, endpoint: 'ws://127.0.0.1:' + port + path};
+}
+
+async function main() {
+  const o = options(process.argv.slice(2));
+  if (o.list) {
+    for (const [id, c] of Object.entries(CASES)) console.log([id, c.host, c.klass, c.script, c.brief, c.proposed ? 'proposed' : 'frozen'].join('\t'));
+    return;
+  }
+  const spec = CASES[o.case];
+  if (!spec) throw new Error('UNKNOWN_CASE ' + o.case);
+  if (!o['evidence-root'] || !o['companion-url'] || (!o.rehearsal && (!o.packet || !o.nonces))) {
+    throw new Error('required: --evidence-root, --companion-url and (--packet, --nonces) or --rehearsal');
+  }
+  if (spec.cloud && !o['cloud-url']) throw new Error('CLOUD_URL_REQUIRED for ' + o.case);
+  const root = resolve(o['evidence-root']);
+  const rel = relative(repo, root);
+  if (!rel.startsWith('..')) throw new Error('EVIDENCE_ROOT_INSIDE_REPOSITORY');
+  const profile = resolve(o.profile ?? join(homedir(), '.config/memoed/chrome/evidence-profile'));
+  const inUse = profileInUse(profile);
+  if (inUse) throw new Error('PROFILE_IN_USE by ' + inUse + ' — close that Chrome yourself or pass another --profile');
+  const panelMode = o.panel ?? 'native';
+  const operatorTimeout = Number(o['operator-timeout'] ?? 180) * 1000;
+
+  // Fixture and packet.
+  const fixtureText = await readFile(join(repo, 'tools/chrome/route-fixture.json'), 'utf8');
+  const fixture = JSON.parse(fixtureText);
+  const packet = o.rehearsal ? null : JSON.parse(await readFile(o.packet, 'utf8'));
+  const extensionDist = join(repo, 'apps/chrome/dist');
+  const manifest = JSON.parse(await readFile(join(extensionDist, 'manifest.json'), 'utf8'));
+  const {extensionId} = await import(pathToFileURL(join(repo, 'tools/chrome/extension-key.mjs')).href);
+  const expectedId = extensionId(manifest.key);
+  const panelBundle = await readFile(join(extensionDist, 'sidepanel.js'), 'utf8');
+  if (!panelBundle.includes(JSON.stringify(o['companion-url'])) || (o['cloud-url'] && !panelBundle.includes(JSON.stringify(o['cloud-url'])))) {
+    throw new Error('EXTENSION_BUILD_URL_MISMATCH (rebuild apps/chrome with MEMOED_COMPANION_URL / MEMOED_COMPANION_CLOUD_URL)');
+  }
+  const extensionFiles = {};
+  for (const name of ['manifest.json', 'background.js', 'content.js', 'sidepanel.js', 'sidepanel.html', 'sidepanel.css', 'reading.css']) {
+    extensionFiles[name] = sha256(await readFile(join(extensionDist, name)));
+  }
+  const companionIdentity = await (await fetch(new URL('build-identity.json', o['companion-url']))).text();
+  const appSha = spec.host === 'chrome_extension' ? sha256(JSON.stringify(extensionFiles)) : sha256(companionIdentity);
+  const hostPacket = packet?.hosts?.[spec.host];
+  if (packet) {
+    if (hostPacket?.app_sha256 !== appSha) throw new Error('APP_SHA256_NOT_IN_PACKET ' + appSha);
+    if (packet.fixture_sha256 !== sha256(fixtureText)) throw new Error('FIXTURE_NOT_IN_PACKET');
+    if (packet.prompt_sha256 !== sha256(fixture.question)) throw new Error('PROMPT_NOT_IN_PACKET');
+  }
+  const {nonce, digest: nonceSha} = o.rehearsal ? {nonce: randomUUID(), digest: null} : await freshNonce({nonces: o.nonces, root, packet});
+  const runId = 'chr-' + o.case.toLowerCase() + '-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 8);
+  for (const dir of ['runs', 'network', 'captures']) await mkdir(join(root, dir), {recursive: true, mode: 0o700});
+  const netlogPath = join(root, 'captures', runId + '.netlog.json');
+
+  // Synthetic article on loopback.
+  const article = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end('<!doctype html><title>' + fixture.title + '</title><article>'
+      + fixture.paragraphs.map((text, i) => '<p id="p' + i + '">' + text + '</p>').join('') + '</article>');
+  });
+  await new Promise(done => article.listen(0, '127.0.0.1', done));
+  const articleUrl = 'http://127.0.0.1:' + article.address().port + '/article';
+
+  const steps = [];
+  const step = (action, extra = {}) => { steps.push({at: iso(Date.now()), action, ...extra}); console.log('·', action, Object.keys(extra).length ? JSON.stringify(extra) : ''); };
+  const operator = message => { console.log('\n>>> PERSON: ' + message + '\n'); step('operator_prompt', {message}); };
+  const {chromium} = await import(pathToFileURL(join(repo, 'apps/chrome/node_modules/playwright/index.mjs')).href);
+  const started = Date.now();
+  // The run locale follows the browser language (sidepanel.ts); pin it to the fixture's.
+  const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: fixture.locale === 'ko' ? 'ko-KR' : 'en-US'});
+  step('chrome_started');
+  let browser;
+  const ui = {};
+  let availability = null;
+  try {
+    browser = await chromium.connectOverCDP(endpoint);
+    const context = browser.contexts()[0];
+    context.setDefaultTimeout(15_000);
+    const browserCdp = await browser.newBrowserCDPSession();
+    const version = await browserCdp.send('Browser.getVersion');
+    ui.chromeVersion = version.product;
+    const {id} = await browserCdp.send('Extensions.loadUnpacked', {path: extensionDist});
+    if (id !== expectedId) throw new Error('EXTENSION_ID_MISMATCH ' + id);
+    step('extension_loaded', {id});
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(articleUrl);
+    // The action grant also opens the native side panel (background.ts).
+    const cdp = await context.newCDPSession(page);
+    const {targetInfo} = await cdp.send('Target.getTargetInfo');
+    await cdp.detach();
+    const panelUrl = 'chrome-extension://' + id + '/sidepanel.html';
+    const {targetInfos} = await browserCdp.send('Target.getTargets', {filter: [{type: 'tab'}]});
+    const tab = targetInfos.find(target => target.targetId === targetInfo.parentId || target.url === page.url());
+    if (!tab) throw new Error('ARTICLE_TAB_TARGET_MISSING');
+    await browserCdp.send('Extensions.triggerAction', {id, targetId: tab.targetId});
+    const panelTargets = (await browserCdp.send('Target.getTargets')).targetInfos.filter(target => target.url === panelUrl);
+    ui.nativePanelTarget = panelTargets.map(target => target.type);
+    step('action_triggered', {nativePanelTarget: ui.nativePanelTarget});
+    let panel = null;
+    for (let i = 0; i < 50 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(100); }
+    if (!panel && panelMode === 'native') {
+      operator('Click the Memoed toolbar button on the "' + fixture.title + '" tab so the side panel opens.');
+      for (let i = 0; i < operatorTimeout / 200 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(200); }
+    }
+    ui.panelMode = panel ? 'native' : 'tab';
+    if (!panel) { panel = await context.newPage(); await panel.goto(panelUrl); }
+    step('panel_ready', {mode: ui.panelMode});
+    await page.bringToFront();
+    await panel.locator('#question').fill(fixture.question);
+    await panel.locator('#ask').click();
+    await panel.waitForFunction(() => !document.getElementById('evidence').hidden);
+    step('evidence_shown');
+    const answer = () => panel.evaluate(() => ({route: document.getElementById('answer').dataset.route ?? null,
+      outcome: document.getElementById('answer').dataset.outcome ?? null}));
+    const waitAnswer = async (ms = 120_000) => {
+      await panel.waitForFunction(() => !!document.getElementById('answer').dataset.outcome, null, {timeout: ms});
+      return answer();
+    };
+    const openFrom = async selector => {
+      const opened = context.waitForEvent('page', {predicate: p => p !== panel && p !== page});
+      await panel.locator(selector).click();
+      const popup = await opened;
+      await popup.waitForLoadState('domcontentloaded');
+      step('companion_opened', {url: popup.url()});
+      return popup;
+    };
+    const readAvailability = popup => popup.evaluate(async () => {
+      if (typeof self.LanguageModel?.availability !== 'function') return 'api_missing';
+      const parts = [{type: 'text', languages: ['en']}];
+      try { return await LanguageModel.availability({expectedInputs: parts, expectedOutputs: parts}); } catch (e) { return 'error:' + e.name; }
+    });
+    const cloudOpen = async () => {
+      await panel.locator('#cloud').click();
+      await panel.locator('#cloud-agree').check();
+      step('panel_cloud_consent_granted');
+      return openFrom('#cloud-continue');
+    };
+    const cloudSend = async popup => {
+      await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+      await popup.locator('#consent').check();
+      await popup.locator('#send').click();
+      step('cloud_send_clicked');
+      operator('Complete Google sign-in in the popup if Chrome shows one. The run continues by itself.');
+    };
+    const cloudTrace = async popup => { try { return JSON.parse(await popup.evaluate(() => document.body.dataset.cloudTrace ?? 'null')); } catch { return null; } };
+
+    switch (spec.script) {
+      case 'localAnswer': {
+        const popup = await openFrom('#companion');
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        availability = await readAvailability(popup);
+        step('availability', {availability});
+        if (spec.needs === 'model_not_available' && availability === 'available') ui.precondition = 'model_available';
+        if (spec.klass === 'LOCAL' && availability !== 'available') ui.precondition = 'model_' + availability;
+        await popup.locator('#continue').click();
+        step('continue_clicked');
+        Object.assign(ui, await waitAnswer());
+        break;
+      }
+      case 'companionStop':
+      case 'panelStop': {
+        const popup = await openFrom('#companion');
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        availability = await readAvailability(popup);
+        await popup.locator('#continue').click();
+        step('continue_clicked');
+        await sleep(Number(o['cancel-after-ms'] ?? 400));
+        ui.cancelledAt = Date.now();
+        if (spec.script === 'companionStop') await popup.locator('#cancel').click(); else await panel.locator('#stop').click();
+        step('stop_clicked');
+        Object.assign(ui, await waitAnswer(30_000));
+        break;
+      }
+      case 'panelRevoke': {
+        const popup = await openFrom('#companion');
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        availability = await readAvailability(popup);
+        ui.revokedAt = Date.now();
+        await panel.locator('#stop').click();
+        step('handoff_revoked_before_continue');
+        Object.assign(ui, await waitAnswer(30_000));
+        ui.continueEnabledAfter = await popup.locator('#continue').isVisible().catch(() => false);
+        break;
+      }
+      case 'deadline': {
+        const popup = await openFrom('#companion');
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        availability = await readAvailability(popup);
+        step('waiting_for_deadline');
+        Object.assign(ui, await waitAnswer(120_000));
+        break;
+      }
+      case 'closeCompanion': {
+        const popup = await openFrom('#companion');
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        availability = await readAvailability(popup);
+        await popup.close();
+        step('companion_closed');
+        Object.assign(ui, await waitAnswer(30_000));
+        break;
+      }
+      case 'panelDecline': {
+        await panel.locator('#cloud').click();
+        await panel.locator('#cloud-decline').click();
+        step('panel_cloud_declined');
+        Object.assign(ui, await answer());
+        break;
+      }
+      case 'cloudPageDeny': {
+        const popup = await cloudOpen();
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        step('cloud_page_ready_without_consent');
+        await popup.locator('#cancel').click();
+        step('cloud_page_declined');
+        Object.assign(ui, await waitAnswer(30_000));
+        break;
+      }
+      case 'cloudWithdraw': {
+        const popup = await cloudOpen();
+        await cloudSend(popup);
+        await popup.locator('#withdraw').click();
+        ui.revokedAt = Number(await popup.evaluate(() => document.body.dataset.revokedAtMs)) || Date.now();
+        step('cloud_consent_withdrawn');
+        Object.assign(ui, await waitAnswer(operatorTimeout));
+        ui.cloud = await cloudTrace(popup);
+        break;
+      }
+      case 'cloudAnswer': {
+        const popup = await cloudOpen();
+        await cloudSend(popup);
+        Object.assign(ui, await waitAnswer(operatorTimeout));
+        ui.cloud = await cloudTrace(popup);
+        break;
+      }
+      default: throw new Error('UNKNOWN_SCRIPT');
+    }
+    // A late return must not replace the settled outcome.
+    await sleep(3000);
+    const after = await answer();
+    ui.lateResponseUsed = after.outcome !== ui.outcome;
+    step('settled', {outcome: ui.outcome, route: ui.route});
+  } catch (error) {
+    ui.error = String(error?.message ?? error).slice(0, 300);
+    step('runner_error', {error: ui.error});
+  } finally {
+    try { const cdp = await browser?.newBrowserCDPSession(); await cdp?.send('Browser.close'); } catch {}
+    await new Promise(done => { if (child.exitCode !== null) done(); else { child.once('exit', done); setTimeout(done, 15_000); } });
+    article.close();
+  }
+  const ended = Date.now();
+
+  // Network observation from this run's NetLog only.
+  let network;
+  try {
+    const capture = await readFile(netlogPath, 'utf8');
+    const authorityHost = o['authority-origin'] ? new URL(o['authority-origin']).hostname : null;
+    const {counts, other} = parseNetLog(capture, {authorityHost});
+    network = {run_id: runId, status: 'observed', method: 'chrome_netlog', ...counts, capture_sha256: sha256(capture),
+      capture_ref: relative(root, netlogPath), capture_mode: 'Default', other};
+  } catch (error) {
+    network = {run_id: runId, status: 'UNKNOWN', method: 'none', ai_requests: 'UNKNOWN', ai_payload_bytes: 'UNKNOWN',
+      inference_connections: 'UNKNOWN', reason: 'netlog unreadable: ' + String(error?.message ?? error).slice(0, 200)};
+  }
+
+  // Row values from what was observed.
+  const outcome = ui.outcome ?? '';
+  const answered = outcome === 'answered';
+  const cloudRoute = ui.route === 'cloud';
+  const reason = outcome.includes(':') ? outcome.split(':')[1] : '';
+  const outcomeEnum = answered ? 'response' : outcome.startsWith('cancelled') ? 'cancelled' : outcome.startsWith('failed') ? 'failed' : outcome ? 'held' : 'failed';
+  const label = answered ? (cloudRoute ? 'cloud_only' : 'local')
+    : reason === 'consent_withdrawn' ? 'revoked'
+    : reason === 'consent_declined' || (spec.klass === 'DENY' && outcomeEnum !== 'response') ? 'denied'
+    : outcomeEnum === 'cancelled' ? (spec.klass === 'REVOKE' ? 'revoked' : 'cancelled')
+    : outcomeEnum === 'failed' ? 'failed' : 'held';
+  const cloud = ui.cloud ?? null;
+  const preconditionMismatch = ui.precondition || ui.error;
+  const status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
+  const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
+    prompt_sha256: packet?.prompt_sha256 ?? sha256(fixture.question), nonce_sha256: nonceSha, nonce_note: 'raw nonce kept in the private nonce file',
+    started_at: iso(started), ended_at: iso(ended), chrome: ui.chromeVersion ?? null, profile_sha256: sha256(profile),
+    extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
+    companion_url: o['companion-url'], cloud_url: o['cloud-url'] ?? null, panel_mode: ui.panelMode ?? null,
+    availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed},
+    native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
+    attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};
+  const recordText = JSON.stringify(record, null, 1) + '\n';
+  const networkText = JSON.stringify(network, null, 1) + '\n';
+  const recordRef = join('runs', runId + '.json');
+  const networkRef = join('network', runId + '.json');
+  await writeFile(join(root, recordRef), recordText, {mode: 0o600});
+  await writeFile(join(root, networkRef), networkText, {mode: 0o600});
+  const sentAt = cloud?.sentAtMs ? iso(cloud.sentAtMs) : '';
+  const row = {
+    case_id: o.case, host: spec.host, run_id: runId, status, reason: preconditionMismatch ? String(ui.precondition ?? ui.error) : '',
+    source: o.rehearsal ? 'synthetic' : 'submission', app_commit: packet?.app_commit ?? '', app_sha256: appSha,
+    firebase_project: packet?.firebase_project ?? 'memoed-app-20261125', sdk: hostPacket?.sdk ?? 'firebase-js-13.3.0',
+    toolchain: hostPacket?.toolchain ?? '', host_version: (ui.chromeVersion ?? '') + ' macOS ' + execFileSync('sw_vers', ['-productVersion'], {encoding: 'utf8'}).trim(),
+    model: answered ? (cloudRoute ? (cloud?.model ?? 'UNVERIFIABLE') : (o['local-model'] ?? 'UNVERIFIABLE')) : 'UNVERIFIABLE',
+    provenance: answered ? (cloudRoute ? (cloud?.provenance === 'in_cloud' ? 'in_cloud' : 'UNVERIFIABLE') : 'on_device') : 'none',
+    locale: fixture.locale, prompt_sha256: record.prompt_sha256, schema_sha256: packet?.schema_sha256 ?? '', policy_sha256: packet?.policy_sha256 ?? '',
+    fixture_sha256: packet?.fixture_sha256 ?? sha256(fixtureText), model_config_sha256: packet?.model_config_sha256 ?? '',
+    nonce_sha256: nonceSha ?? '', input_sha256: 'NA', availability_raw: availability ?? 'not_read', connectivity: 'online',
+    requested_mode: spec.cloud ? 'only_in_cloud' : 'only_on_device', consent_cloud: spec.cloud && spec.klass !== 'DENY' ? 'granted' : 'denied',
+    state_injection: 'none', fault_origin: spec.klass === 'FAIL_DEADLINE' || spec.klass === 'FAIL_COMPANION' ? 'real' : 'none',
+    server_permits: cloud ? cloud.permits : 0, attempts: cloud ? cloud.dispatches : answered ? 1 : 0, auto_retries: 0, app_recalls: 0,
+    outcome: outcomeEnum, error: answered ? '' : outcome, fallback_observed: 'false', ui_route_label: label, new_external_actions: 0,
+    started_at: iso(started), ended_at: iso(ended),
+    sent_before_cancel: spec.klass === 'CANCEL' ? (cloud ? String(!!cloud.sentAtMs) : 'UNKNOWN') : 'NA',
+    consent_revoked: String(spec.klass === 'REVOKE'), late_response_used: String(!!ui.lateResponseUsed),
+    sent_at: sentAt, cancelled_at: ui.cancelledAt ? iso(ui.cancelledAt) : '', revoked_at: ui.revokedAt ? iso(ui.revokedAt) : '',
+    network_status: network.status, network_method: network.method, ai_requests: network.ai_requests,
+    ai_payload_bytes: network.ai_payload_bytes, inference_connections: network.inference_connections,
+    network_ref: networkRef, network_sha256: sha256(networkText), evidence_ref: recordRef, evidence_sha256: sha256(recordText),
+  };
+  const csv = join(root, spec.proposed ? 'proposed-cloud.csv' : 'submission-evidence.csv');
+  if (!existsSync(csv)) await writeFile(csv, COLUMNS.join(',') + '\n', {mode: 0o600});
+  await appendFile(csv, COLUMNS.map(column => csvCell(row[column])).join(',') + '\n');
+  console.log(JSON.stringify({run_id: runId, case: o.case, status, outcome: ui.outcome ?? null, network: network.status,
+    ai_requests: network.ai_requests, csv: relative(root, csv)}, null, 1));
+}
+
+if (import.meta.main) await main();

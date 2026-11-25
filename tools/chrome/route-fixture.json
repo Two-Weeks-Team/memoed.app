@@ -1,0 +1,11 @@
+{
+  "schema": "memoed-chrome-route-fixture/v1",
+  "note": "Synthetic article and question for M4-01 Chrome runs. No real person, place or account.",
+  "title": "Coastal reading",
+  "paragraphs": [
+    "North pier. Check the parking sign before dawn. Take the north stairs.",
+    "South café. Look at the tide table before leaving. Walk toward the south café."
+  ],
+  "question": "parking",
+  "locale": "en"
+}
