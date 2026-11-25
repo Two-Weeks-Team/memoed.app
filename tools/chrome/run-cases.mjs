@@ -8,7 +8,7 @@
  *     --packet DIR/packet.json --nonces PRIVATE/nonces.json \
  *     --companion-url https://memoed-app-20261125.web.app/ [--cloud-url https://…/cloud/] \
  *     [--authority-origin https://api.memoed.app] [--profile DIR] [--panel native|tab]
- *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json]
+ *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json] [--ui-lang ko|en]
  *   node tools/chrome/run-cases.mjs --list
  *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --rehearsal --evidence-root DIR …   (no packet; source=synthetic)
  *
@@ -252,7 +252,10 @@ async function main() {
   const started = Date.now();
   // The run locale follows the question text (sidepanel.ts); the browser UI language is pinned to the fixture's
   // so a Korean run also shows the Korean UI.
-  const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: fixture.locale === 'ko' ? 'ko-KR' : 'en-US'});
+  // --ui-lang ko|en overrides the UI language (e.g. an English question on a Korean Chrome).
+  const uiLang = o['ui-lang'] ?? fixture.locale;
+  if (uiLang !== 'ko' && uiLang !== 'en') throw new Error('INVALID_UI_LANG');
+  const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: uiLang === 'ko' ? 'ko-KR' : 'en-US'});
   step('chrome_started');
   let browser;
   const ui = {};
