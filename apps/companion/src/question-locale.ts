@@ -1,0 +1,136 @@
+/** Question language and UI language for the Chrome surfaces (extension side
+ * panel and the cloud page). The run locale comes from the question text, never
+ * from Chrome's UI language: an English question on a Korean Chrome still takes
+ * the on-device route, and a Korean question on an English Chrome is a Korean
+ * run. The UI language only picks the strings below. */
+export type Language = 'en' | 'ko';
+
+// Rule: any Hangul character (Jamo, Compatibility Jamo, Jamo Extended-A/B, Syllables) makes a Korean
+// question; everything else is English, the only on-device input language Chrome's Prompt API offers here.
+// One Korean word in an English question therefore routes it to the consented cloud, by design.
+const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
+
+export function questionLocale(question: string): Language {
+  return HANGUL.test(question) ? 'ko' : 'en';
+}
+
+export function uiLanguage(tag: string | undefined): Language {
+  return typeof tag === 'string' && tag.toLowerCase().startsWith('ko') ? 'ko' : 'en';
+}
+
+type Text = { en: string; ko: string };
+const t = (en: string, ko: string): Text => ({ en, ko });
+
+export const uiText = {
+  // Side panel: library.
+  panelTitle: t('Memoed · Saved reading', 'Memoed · 저장한 읽기 자료'),
+  libraryHeading: t('Saved reading', '저장한 읽기 자료'),
+  readingDistinction: t('Reading references are kept separately from confirmed visits.', '읽기 참고 자료는 확인된 방문 기록과 따로 보관됩니다.'),
+  saveSelection: t('Save selection', '선택 영역 저장'),
+  empty: t('Select a passage and choose Save to Memoed.', '구절을 선택한 뒤 Memoed에 저장을 누르세요.'),
+  openOriginal: t('Open original', '원문 열기'),
+  locatePassage: t('Locate passage', '구절 위치 찾기'),
+  askAboutPassage: t('Ask about passage', '이 구절에 대해 묻기'),
+  remove: t('Remove', '삭제'),
+  // Side panel: question.
+  questionHeading: t('Ask about your reading', '읽은 자료에 대해 묻기'),
+  currentPage: t('Current page', '현재 페이지'),
+  useCurrentPage: t('Use current page', '현재 페이지 사용'),
+  questionLabel: t('Question or keywords', '질문 또는 키워드'),
+  findEvidence: t('Find evidence', '근거 찾기'),
+  findingEvidence: t('Finding evidence…', '근거를 찾는 중…'),
+  matchingEvidence: t('Matching reading evidence', '일치하는 읽기 근거'),
+  noExactMatch: t('No exact reading match.', '정확히 일치하는 읽기 자료가 없습니다.'),
+  readingReference: t('Reading reference', '읽기 참고 자료'),
+  reviewForCompanion: t('Review the reading for Companion', '보낼 읽기 자료 확인'),
+  openCompanion: t('Open companion for an on-device answer', '기기 내 답변을 위해 Companion 열기'),
+  koreanLocalNote: t('On-device answers do not support Korean questions yet. To get an answer, review the cloud option below.',
+    '기기 내 답변은 아직 한국어 질문을 지원하지 않습니다. 답변을 받으려면 아래 클라우드 옵션을 확인하세요.'),
+  askCloud: t('Ask Gemini in the cloud instead…', '대신 클라우드의 Gemini에 묻기…'),
+  cloudConsentBody: t('The cloud route sends this question and the reading above to Google\'s Gemini model through Firebase, signed in with your Google account. Memoed\'s server permits each step but does not receive the text. The on-device route sends nothing.',
+    '클라우드 경로는 이 질문과 위의 읽기 자료를 Google 계정으로 로그인해 Firebase를 거쳐 Google Gemini 모델로 보냅니다. Memoed 서버는 각 단계를 허가하지만 본문은 받지 않습니다. 기기 내 경로는 아무것도 보내지 않습니다.'),
+  cloudAgree: t('Send this question and reading to the cloud', '이 질문과 읽기 자료를 클라우드로 보내기'),
+  cloudContinue: t('Continue to the cloud page', '클라우드 페이지로 계속'),
+  cloudDecline: t('Not now', '지금은 안 함'),
+  stopQuestion: t('Stop question', '질문 중지'),
+  // Side panel: statuses.
+  saved: t('Saved to Memoed.', 'Memoed에 저장했습니다.'),
+  already_saved: t('Already saved in Memoed.', '이미 Memoed에 저장되어 있습니다.'),
+  no_selection: t('Select a short passage within one paragraph.', '한 문단 안의 짧은 구절을 선택하세요.'),
+  permission: t('Click the Memoed toolbar button on an ordinary web page to grant access.', '일반 웹 페이지에서 Memoed 도구 모음 버튼을 눌러 접근을 허용하세요.'),
+  changed: t('The page changed. Select the passage or ask again.', '페이지가 바뀌었습니다. 구절을 다시 선택하거나 다시 질문하세요.'),
+  no_page_text: t('No readable article text was available on this page.', '이 페이지에는 읽을 수 있는 본문이 없습니다.'),
+  invalid_question: t('Enter a shorter question.', '더 짧은 질문을 입력하세요.'),
+  reading_missing: t('This saved reading is no longer available.', '이 저장 자료를 더 이상 사용할 수 없습니다.'),
+  removed: t('Reading removed.', '자료를 삭제했습니다.'),
+  found: t('Original passage highlighted.', '원문 구절을 강조했습니다.'),
+  opened: t('Original page opened. Click the Memoed toolbar button, then Locate passage.', '원문 페이지를 열었습니다. Memoed 도구 모음 버튼을 누른 뒤 구절 위치 찾기를 누르세요.'),
+  wrong_page: t('Open the saved URL before locating the passage.', '구절 위치를 찾기 전에 저장한 URL을 여세요.'),
+  missing: t('The saved passage or its context changed. Your saved copy is still available.', '저장한 구절이나 주변 내용이 바뀌었습니다. 저장한 사본은 그대로 있습니다.'),
+  ambiguous: t('Multiple passages match. Memoed left the page unhighlighted.', '일치하는 구절이 여러 개라 강조하지 않았습니다.'),
+  failed: t('Memoed could not finish this action.', 'Memoed가 이 작업을 끝내지 못했습니다.'),
+  // Side panel: answers.
+  waitingCompanion: t('Waiting for you to continue in the companion…', 'Companion에서 계속하기를 기다리는 중…'),
+  questionStopped: t('Question stopped.', '질문을 중지했습니다.'),
+  companionClosed: t('Companion closed. Your reading evidence is still here.', 'Companion이 닫혔습니다. 읽기 근거는 그대로 있습니다.'),
+  companionTimeout: t('Companion did not finish in time.', 'Companion이 제한 시간 안에 끝나지 않았습니다.'),
+  languageUnavailable: t('On-device answering is unavailable for this language.', '이 언어에서는 기기 내 답변을 쓸 수 없습니다.'),
+  readinessUnavailable: t('Chrome’s on-device model is still unavailable.', 'Chrome의 기기 내 모델을 아직 쓸 수 없습니다.'),
+  localUnavailable: t('On-device answer unavailable. Your reading evidence is still here.', '기기 내 답변을 받을 수 없습니다. 읽기 근거는 그대로 있습니다.'),
+  companionOpenFailed: t('Chrome could not open the companion. Your reading evidence is still here.', 'Chrome이 Companion을 열지 못했습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudDeclined: t('Nothing was sent to the cloud. Your reading evidence is still here.', '클라우드로 아무것도 보내지 않았습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudWaiting: t('Review and send the question on the cloud page…', '클라우드 페이지에서 질문을 확인하고 보내세요…'),
+  cloudWithdrawnPanel: t('Cloud consent withdrawn. Your reading evidence is still here.', '클라우드 동의를 철회했습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudClosed: t('Cloud page closed. Your reading evidence is still here.', '클라우드 페이지가 닫혔습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudTimeout: t('The cloud page did not finish in time.', '클라우드 페이지가 제한 시간 안에 끝나지 않았습니다.'),
+  cloudDeniedPanel: t('Memoed did not permit this cloud question. Your reading evidence is still here.', 'Memoed가 이 클라우드 질문을 허가하지 않았습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudUnavailablePanel: t('Cloud answer unavailable. Your reading evidence is still here.', '클라우드 답변을 받을 수 없습니다. 읽기 근거는 그대로 있습니다.'),
+  cloudOpenFailed: t('Chrome could not open the cloud page. Your reading evidence is still here.', 'Chrome이 클라우드 페이지를 열지 못했습니다. 읽기 근거는 그대로 있습니다.'),
+  // Cloud page.
+  cloudTitle: t('Memoed cloud question', 'Memoed 클라우드 질문'),
+  cloudHeading: t('Ask Gemini in the cloud', '클라우드의 Gemini에 묻기'),
+  checkingBrowser: t('Checking this browser.', '이 브라우저를 확인하는 중입니다.'),
+  cloudConsentText: t('Continuing sends the question and the reading above to Google\'s Gemini model through Firebase AI Logic, using your Google account. Memoed\'s server records the permit, but not the text. Only use readings you are allowed to share.',
+    '계속하면 위의 질문과 읽기 자료를 Google 계정으로 Firebase AI Logic을 거쳐 Google Gemini 모델로 보냅니다. Memoed 서버는 허가 기록만 남기고 본문은 남기지 않습니다. 공유해도 되는 자료만 사용하세요.'),
+  cloudConsentLabel: t('I agree to send this question and reading to the cloud.', '이 질문과 읽기 자료를 클라우드로 보내는 데 동의합니다.'),
+  cloudSend: t('Sign in and send to Gemini', '로그인하고 Gemini로 보내기'),
+  cloudWithdraw: t('Withdraw consent', '동의 철회'),
+  answered: t('Answer returned to Memoed.', '답변을 Memoed로 돌려보냈습니다.'),
+  cancelled: t('Question stopped.', '질문을 중지했습니다.'),
+  consent_withdrawn: t('Consent withdrawn. Nothing more was sent.', '동의를 철회했습니다. 더 이상 아무것도 보내지 않았습니다.'),
+  consent_required: t('Consent is required before anything is sent.', '보내기 전에 동의가 필요합니다.'),
+  sign_in_required: t('Sign-in did not finish. Nothing was sent to Gemini.', '로그인이 끝나지 않았습니다. Gemini로 아무것도 보내지 않았습니다.'),
+  app_check_unavailable: t('This browser could not be verified. Nothing was sent to Gemini.', '이 브라우저를 확인하지 못했습니다. Gemini로 아무것도 보내지 않았습니다.'),
+  enrollment_failed: t('This browser could not be registered with Memoed.', '이 브라우저를 Memoed에 등록하지 못했습니다.'),
+  authority_denied: t('Memoed did not permit this cloud question.', 'Memoed가 이 클라우드 질문을 허가하지 않았습니다.'),
+  offer_timeout: t('No question arrived from Memoed.', 'Memoed에서 질문이 오지 않았습니다.'),
+  notConfigured: t('The cloud route is not configured in this build.', '이 빌드에는 클라우드 경로가 설정되어 있지 않습니다.'),
+  waitingMemoed: t('Waiting for Memoed.', 'Memoed를 기다리는 중입니다.'),
+  reviewDecide: t('Review what will be sent, then decide.', '보낼 내용을 확인한 뒤 결정하세요.'),
+  questionEnded: t('This question ended.', '이 질문은 끝났습니다.'),
+  cloudUnavailable: t('Cloud answer unavailable.', '클라우드 답변을 받을 수 없습니다.'),
+  sending: t('Sending to Gemini…', 'Gemini로 보내는 중…'),
+  openFromMemoed: t('Open this page from Memoed in Chrome.', 'Chrome의 Memoed에서 이 페이지를 여세요.'),
+  cloudFailed: t('Cloud question failed.', '클라우드 질문에 실패했습니다.'),
+  accountIntro: t('You can sign in with Google here ahead of a cloud question. Signing in sends no question or reading.',
+    '클라우드 질문 전에 여기서 Google 계정으로 미리 로그인할 수 있습니다. 로그인은 질문이나 읽기 자료를 보내지 않습니다.'),
+  accountSignIn: t('Sign in with Google', 'Google 계정으로 로그인'),
+  accountSignOut: t('Sign out', '로그아웃'),
+  accountSignedIn: t('Signed in. Cloud questions from Memoed will use this account.', '로그인했습니다. Memoed의 클라우드 질문은 이 계정을 사용합니다.'),
+  accountSignedOut: t('Not signed in.', '로그인하지 않았습니다.'),
+} satisfies Record<string, Text>;
+
+export type TextKey = keyof typeof uiText;
+
+export function text(key: TextKey, language: Language): string {
+  return uiText[key][language];
+}
+
+/** Sets the text of every `[data-i18n]` element whose key is known. */
+export function localizeTree(root: { querySelectorAll(selector: string): Iterable<{ dataset: Record<string, string | undefined>; textContent: string | null }> },
+  language: Language) {
+  for (const node of root.querySelectorAll('[data-i18n]')) {
+    const key = node.dataset.i18n;
+    if (key && Object.hasOwn(uiText, key)) node.textContent = uiText[key as TextKey][language];
+  }
+}

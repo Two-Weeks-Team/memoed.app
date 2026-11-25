@@ -5,3 +5,5 @@ declare module '#memoed-wasm' {
   };
 }
 declare const MEMOED_COMPANION_URL: string | null;
+/** The separate cloud page (D-13), or null when the cloud route is not built. */
+declare const MEMOED_COMPANION_CLOUD_URL: string | null;

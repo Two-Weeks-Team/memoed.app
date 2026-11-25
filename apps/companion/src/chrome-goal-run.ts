@@ -8,28 +8,44 @@ type HostPort = Pick<LocalRunOptions, 'process_bytes' | 'firebaseAi' | 'sdkVersi
 const OWNER = 'chrome-profile-local';
 const DATABASE = 'memoed-chrome-goals-v1';
 
-// All scope is manufactured from the single, explicitly offered reference.
-// The opener cannot provide policies, tools, credentials or a source ID.
-export async function runChromeGoal(goal: ChromeGoal, signal: AbortSignal, host: HostPort): Promise<GoalResult> {
-  if (signal.aborted || Date.now() >= goal.deadline) return {status: 'cancelled', reason: 'cancelled'};
-  const core = createMemoedCore(host);
-  type Ref = {originalId: string; revision: number};
-  type RecordSnapshot = {original: {id: string}; revision: number};
+export type GoalRef = {originalId: string; revision: number};
+export type GoalRecord = {original: {id: string}; revision: number};
+export type GoalSnapshot = {records: GoalRecord[]; sources: GoalRef[]; sourceVersions: unknown[]};
+
+/** The one explicitly offered reading as a Core source (`reading:<goal id>`)
+ * and its inference snapshot. Shared by the local and the cloud route. */
+export function goalSnapshot(core: (request: Record<string, unknown>) => {ok: boolean; result?: unknown}, goal: ChromeGoal,
+  ownerId: string, now: number): GoalSnapshot {
   function compute<T>(operation: string, fields: Record<string, unknown>): T {
     const response = core({schemaVersion: 1, operation, ...fields});
     if (!response.ok) throw new Error('CORE_REJECTED');
     return response.result as T;
   }
-  const now = Date.now();
   const text = compute<{content: {originalSha256: string}; originalBytes: number}>('text_content',
     {sourceKind: 'web', contentRevision: 1, purpose: 'reference', text: goal.excerpt});
   const sourceId = 'reading:' + goal.id;
-  const snapshot = compute<{records: RecordSnapshot[]; sources: Ref[]; sourceVersions: unknown[]}>('source_inference_snapshot', {ownerId: OWNER, sources: [{
-    schemaVersion: 1, id: sourceId, ownerId: OWNER, kind: 'web', origin: 'unknown_import', isSample: false, status: 'active',
+  return compute<GoalSnapshot>('source_inference_snapshot', {ownerId, sources: [{
+    schemaVersion: 1, id: sourceId, ownerId, kind: 'web', origin: 'unknown_import', isSample: false, status: 'active',
     uploadStatus: 'pending', rowRevision: 1, contentRevision: 1, sourceEpoch: 1,
     original: {sha256: text.content.originalSha256, bytes: text.originalBytes, availability: 'local', handle: sourceId},
     content: text.content, correction: null, sourceDeclaredAt: null, firstObservedAtMs: now, recordedAtMs: now,
   }]});
+}
+
+/** Records named by a read_tool command, from the Goal snapshot only. */
+export function goalRecords(snapshot: GoalSnapshot, refs: GoalRef[]) {
+  return snapshot.records.filter(record =>
+    refs.some(ref => ref.originalId === record.original.id && ref.revision === record.revision));
+}
+
+// All scope is manufactured from the single, explicitly offered reference.
+// The opener cannot provide policies, tools, credentials or a source ID.
+export async function runChromeGoal(goal: ChromeGoal, signal: AbortSignal, host: HostPort): Promise<GoalResult> {
+  if (signal.aborted || Date.now() >= goal.deadline) return {status: 'cancelled', reason: 'cancelled'};
+  const core = createMemoedCore(host);
+  type Ref = GoalRef;
+  const now = Date.now();
+  const snapshot = goalSnapshot(core, goal, OWNER, now);
   const digest = await sha256Hex(JSON.stringify([goal.id, goal.deadline, goal.locale, goal.question, snapshot.sourceVersions]));
   const scope = {digest, epoch: 1, sourceRevision: 1, cloudAi: false, sync: false, share: false, serverSequence: 1,
     sources: snapshot.sources, sourceVersions: snapshot.sourceVersions};
@@ -64,9 +80,8 @@ export async function runChromeGoal(goal: ChromeGoal, signal: AbortSignal, host:
             case 'reserve_attempts':
               return {type: 'reservation_committed', effectId: effect.id, receiptId: 'local:' + effect.id};
             case 'read_tool': {
-              const refs = effect.command.sources;
-              const records = snapshot.records.filter(record =>
-                refs.some((ref: Ref) => ref.originalId === record.original.id && ref.revision === record.revision));
+              const refs: Ref[] = effect.command.sources;
+              const records = goalRecords(snapshot, refs);
               return {type: 'host_completed', effectId: effect.id, success: records.length === refs.length,
                 receiptId: 'local:' + effect.id, records};
             }

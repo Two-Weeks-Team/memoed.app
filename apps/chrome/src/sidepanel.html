@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Memoed · Saved reading</title>
+  <title data-i18n="panelTitle">Memoed · Saved reading</title>
   <link rel="stylesheet" href="reading.css">
   <link rel="stylesheet" href="sidepanel.css">
   <script type="module" src="sidepanel.js"></script>
@@ -13,32 +13,40 @@
     <h1 class="sr-only">Memoed</h1>
     <section class="library-section" aria-labelledby="library-heading">
       <div class="library-head">
-        <h2 class="library-heading" id="library-heading">Saved reading</h2>
-        <p class="reading-distinction">Reading references are kept separately from confirmed visits.</p>
-        <button type="button" class="btn-link" id="save">Save selection</button>
+        <h2 class="library-heading" id="library-heading" data-i18n="libraryHeading">Saved reading</h2>
+        <p class="reading-distinction" data-i18n="readingDistinction">Reading references are kept separately from confirmed visits.</p>
+        <button type="button" class="btn-link" id="save" data-i18n="saveSelection">Save selection</button>
       </div>
-      <p id="empty" class="empty-body" hidden>Select a passage and choose Save to Memoed.</p>
+      <p id="empty" class="empty-body" hidden data-i18n="empty">Select a passage and choose Save to Memoed.</p>
       <ol id="readings" class="reading-list"></ol>
     </section>
     <section class="library-section question-section" aria-labelledby="question-heading">
-      <h2 class="library-heading" id="question-heading">Ask about your reading</h2>
-      <p class="reading-distinction"><strong id="scope">Current page</strong>
-        <button type="button" class="btn-link" id="current-page" hidden>Use current page</button></p>
+      <h2 class="library-heading" id="question-heading" data-i18n="questionHeading">Ask about your reading</h2>
+      <p class="reading-distinction"><strong id="scope" data-i18n="currentPage">Current page</strong>
+        <button type="button" class="btn-link" id="current-page" hidden data-i18n="useCurrentPage">Use current page</button></p>
       <form id="question-form">
-        <label for="question">Question or keywords</label>
+        <label for="question" data-i18n="questionLabel">Question or keywords</label>
         <textarea id="question" rows="2" maxlength="1024" required></textarea>
-        <button class="btn-link" id="ask">Find evidence</button>
+        <button class="btn-link" id="ask" data-i18n="findEvidence">Find evidence</button>
       </form>
       <div id="evidence" hidden>
         <h3 id="evidence-title"></h3>
         <div id="matches"></div>
-        <button type="button" class="btn-link" id="evidence-original">Open original</button>
+        <button type="button" class="btn-link" id="evidence-original" data-i18n="openOriginal">Open original</button>
         <details id="companion-input" hidden>
-          <summary>Review the reading for Companion</summary>
+          <summary data-i18n="reviewForCompanion">Review the reading for Companion</summary>
           <blockquote id="companion-excerpt"></blockquote>
         </details>
-        <button type="button" class="btn-link" id="companion" hidden>Open companion for an on-device answer</button>
-        <button type="button" class="btn-link" id="stop" hidden>Stop question</button>
+        <button type="button" class="btn-link" id="companion" hidden data-i18n="openCompanion">Open companion for an on-device answer</button>
+        <p id="local-language-note" hidden data-i18n="koreanLocalNote"></p>
+        <button type="button" class="btn-link" id="cloud" hidden data-i18n="askCloud">Ask Gemini in the cloud instead…</button>
+        <div id="cloud-consent" hidden>
+          <p data-i18n="cloudConsentBody">The cloud route sends this question and the reading above to Google's Gemini model through Firebase, signed in with your Google account. Memoed's server permits each step but does not receive the text. The on-device route sends nothing.</p>
+          <p><label><input type="checkbox" id="cloud-agree"> <span data-i18n="cloudAgree">Send this question and reading to the cloud</span></label></p>
+          <button type="button" class="btn-link" id="cloud-continue" disabled data-i18n="cloudContinue">Continue to the cloud page</button>
+          <button type="button" class="btn-link" id="cloud-decline" data-i18n="cloudDecline">Not now</button>
+        </div>
+        <button type="button" class="btn-link" id="stop" hidden data-i18n="stopQuestion">Stop question</button>
         <p id="answer" aria-live="polite"></p>
       </div>
     </section>

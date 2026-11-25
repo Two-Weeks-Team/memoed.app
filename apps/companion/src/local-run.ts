@@ -98,12 +98,15 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
  * `consumeResume()` reports a claim attempt that ended without a claim but
  * left an outcome to apply (an interrupted claim closed as UNKNOWN, or an
  * outcome recorded meanwhile): the pump should step again. */
-export function companionLocalJournal(store: CompanionStore, ownerId: string, runId: string) {
+export function companionLocalJournal(store: CompanionStore, ownerId: string, runId: string,
+  route: 'companion_local' | 'companion_cloud' = 'companion_local') {
   let resume = false;
-  const binding = (id: string, kind: string) => sha256Hex(canonicalJson({ ownerId, route: 'companion_local', runId, effectId: id, kind }));
+  const binding = (id: string, kind: string) => sha256Hex(canonicalJson({ ownerId, route, runId, effectId: id, kind }));
   // One deterministic nonce per effect, so a claim attempt after a restart is
-  // the same admission and never a nonce replay.
-  const nonce = async (id: string) => (await sha256Hex('companion-local:' + canonicalJson([ownerId, runId, id]))).slice(0, 43);
+  // the same admission and never a nonce replay. The cloud route keeps its own
+  // nonce domain.
+  const prefix = route === 'companion_local' ? 'companion-local:' : 'companion-cloud:';
+  const nonce = async (id: string) => (await sha256Hex(prefix + canonicalJson([ownerId, runId, id]))).slice(0, 43);
   const own = (id: unknown) => typeof id === 'string' && id.startsWith(runId + ':');
   async function recorded(id: string, kind: string): Promise<CoreEvent | null> {
     const outcome = await store.outcome(id, await binding(id, kind));

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="__MEMOED_CLOUD_CSP__">
+<meta name="referrer" content="no-referrer">
+<title data-i18n="cloudTitle">Memoed cloud question</title>
+<script type="module" src="./main.js"></script>
+</head>
+<body>
+<main>
+<h1 data-i18n="cloudTitle">Memoed cloud question</h1>
+<p id="session" aria-live="polite" data-i18n="checkingBrowser">Checking this browser.</p>
+<section id="goal" hidden>
+  <h2 data-i18n="cloudHeading">Ask Gemini in the cloud</h2>
+  <p id="question"></p>
+  <blockquote id="reference"></blockquote>
+  <p id="consent-text" data-i18n="cloudConsentText">Continuing sends the question and the reading above to Google's Gemini model through Firebase AI Logic, using your Google account. Memoed's server records the permit, but not the text. Only use readings you are allowed to share.</p>
+  <p><label><input id="consent" type="checkbox"> <span data-i18n="cloudConsentLabel">I agree to send this question and reading to the cloud.</span></label></p>
+  <button id="send" type="button" disabled data-i18n="cloudSend">Sign in and send to Gemini</button>
+  <button id="withdraw" type="button" hidden data-i18n="cloudWithdraw">Withdraw consent</button>
+  <button id="cancel" type="button" data-i18n="stopQuestion">Stop question</button>
+</section>
+<section id="account" hidden>
+  <p id="account-text" data-i18n="accountIntro"></p>
+  <button id="sign-in" type="button" data-i18n="accountSignIn">Sign in with Google</button>
+  <button id="sign-out" type="button" hidden data-i18n="accountSignOut">Sign out</button>
+</section>
+</main>
+</body>
+</html>
