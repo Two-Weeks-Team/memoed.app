@@ -79,13 +79,21 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
     // Partial, oversized or mismatched bodies leave nothing behind.
     // idleMs: longest pause between body chunks; minBytesPerSecond: the whole body
     // must arrive within idleMs + bytes / minBytesPerSecond. Either ends in upload_too_slow.
-    async write(target, body, { bytes, idleMs = 30_000, minBytesPerSecond = 262_144 }) {
+    // Free-space floor and target directory, done before the body is read.
+    async prepare(target, { bytes }) {
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxOriginalBytes) throw failure('invalid_request');
-      const { directory, path } = file(target);
+      const { directory } = file(target);
       let space;
       try { space = await statfsImpl(root); } catch { throw failure('sync_storage_unavailable'); }
       if (!(Number(space.bavail) * Number(space.bsize) - bytes >= minFreeBytes)) throw failure('sync_storage_unavailable');
       await mkdir(directory, { recursive: true, mode: 0o700 });
+    },
+    // Returns { path, bytes, existed }: existed is true when an identical file (same
+    // content hash, same scope and version) was already in place.
+    async write(target, body, { bytes, idleMs = 30_000, minBytesPerSecond = 262_144 }) {
+      if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxOriginalBytes) throw failure('invalid_request');
+      const { directory, path } = file(target);
+      await this.prepare(target, { bytes });
       const temporary = join(directory, '.upload-' + randomBytes(16).toString('hex'));
       const hash = createHash('sha256');
       let received = 0;
@@ -115,12 +123,16 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
         if (received !== bytes || hash.digest('hex') !== target.sha256) throw failure('sync_original_mismatch');
         // The bytes on disk, not only the bytes seen, must match before the file is published.
         if ((await stat(temporary)).size !== bytes) throw failure('sync_original_mismatch');
+        const existed = await stat(path).then((status) => status.isFile(), () => false);
         await rename(temporary, path);
-        return { path, bytes: received };
+        return { path, bytes: received, existed };
       } catch (error) {
         await rm(temporary, { force: true });
-        if (slow) throw failure('upload_too_slow');
-        throw error.code === 'sync_original_mismatch' ? error : failure(error.code === 'ENOSPC' ? 'sync_storage_unavailable' : 'invalid_request');
+        const code = slow ? 'upload_too_slow'
+          : ['sync_original_mismatch', 'upload_aborted'].includes(error.code) ? error.code
+            : error.code === 'ENOSPC' ? 'sync_storage_unavailable' : 'invalid_request';
+        // received lets the caller tell a near-empty abort from a long one.
+        throw Object.assign(failure(code), { received });
       } finally {
         clearTimeout(idle);
         clearTimeout(deadline);

@@ -185,6 +185,26 @@ function publicCode(error) {
   return typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? code : 'startup_failed';
 }
 
+// Last-resort handlers: a structured log line (error code only), a bounded graceful close,
+// then exit 1 so the container restart policy starts a fresh process.
+export function installCrashHandlers({ log, close, exit = process.exit, register = (event, handler) => process.on(event, handler) }) {
+  let crashing = false;
+  async function onUncaught(error) {
+    if (crashing) return;
+    crashing = true;
+    const code = error?.code;
+    log({ event: 'uncaught_exception', at: new Date().toISOString(),
+      error: typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? code : 'unknown' });
+    try {
+      await Promise.race([close(), new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
+    } catch { /* already failing */ }
+    exit(1);
+  }
+  register('uncaughtException', onUncaught);
+  register('unhandledRejection', onUncaught);
+  return { onUncaught };
+}
+
 async function main() {
   const emit = (stream, record) => stream.write(JSON.stringify(record) + '\n');
   let running;
@@ -195,6 +215,7 @@ async function main() {
       ...(typeof error?.field === 'string' ? { field: error.field } : {}) });
     process.exit(configCodes.has(error?.code) ? exitConfig : 1);
   }
+  installCrashHandlers({ log: (record) => emit(process.stderr, record), close: () => running.close() });
   let stopping = false;
   const stop = (signal) => {
     if (stopping) process.exit(1);

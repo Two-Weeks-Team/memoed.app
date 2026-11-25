@@ -146,10 +146,10 @@ test('M-3 a device revocation removes a secret rotated while its scopes were bei
 });
 
 test('M-4 a failed recordUpload removes the stored file, and marks the scope dirty if that also fails', async () => {
+  // Fifth review (m-5): only the file this upload created is removed, with remove().
   let failRemove = false;
   const s = await syncService({ originalsOverride: (base) => ({ ...base,
-    remove: async () => { throw new Error('remove is not the clean-up path'); },
-    removeScope: async (target) => { if (failRemove) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return base.removeScope(target); } }) });
+    remove: async (target) => { if (failRemove) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return base.remove(target); } }) });
   try {
     await s.scope('alice', 'one');
     s.failRecordUpload = true;

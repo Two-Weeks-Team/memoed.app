@@ -25,6 +25,10 @@ export const syncPath = '/v0/sync';
 export const syncOriginalPath = '/v0/sync-original';
 export const syncMaxBodyBytes = 393_216;
 
+// payloadSha256 of a revocation record: a fixed value instead of the revoked payload's
+// hash (Core requires a well-formed SHA-256 there, so it cannot be empty).
+export const revokedPayloadSha256 = createHash('sha256').update('memoed-sync-revoked@1').digest('hex');
+
 // Sync keeps its Firestore documents apart from the authority (Android question)
 // workspace with the same client-chosen ID.
 export function syncWorkspaceId(workspaceId) {
@@ -53,6 +57,10 @@ export const defaultSyncLimits = Object.freeze({
   uploadFailureCooldownMs: 60_000,
   // Dirty marks younger than this belong to requests that may still be running.
   markGraceMs: 300_000,
+  // This many uploads in a row aborted after under uploadAbortLowBytes start a short cool-down.
+  uploadAbortStreak: 3,
+  uploadAbortLowBytes: 65_536,
+  uploadAbortCooldownMs: 30_000,
   // A revoked scope keeps a minimal sync:false record this long for its recipient.
   revocationRetentionMs: 30 * 86_400_000,
   // Rotating a lost device secret needs a Google sign-in within this many seconds.
@@ -102,21 +110,30 @@ async function afterFirstChunk(request, ms) {
       clearTimeout(timer);
       request.off('readable', onReadable);
       request.off('end', onEnd);
-      request.off('error', onError);
+      request.off('error', onAbort);
+      request.off('close', onClose);
     };
     const onReadable = () => {
       const chunk = request.read();
       if (chunk !== null) { cleanup(); resolve(chunk); }
     };
     const onEnd = () => { cleanup(); resolve(null); };
-    const onError = (error) => { cleanup(); reject(error); };
+    // A disconnect before the first byte is an abort with nothing received.
+    const onAbort = () => { cleanup(); reject(Object.assign(failure('upload_aborted'), { received: 0 })); };
+    const onClose = () => { if (!request.complete) onAbort(); };
     const timer = setTimeout(() => { cleanup(); reject(failure('upload_too_slow')); }, ms);
     request.on('readable', onReadable);
     request.on('end', onEnd);
-    request.on('error', onError);
-    onReadable();
+    request.on('error', onAbort);
+    request.on('close', onClose);
+    if (request.destroyed && !request.complete) onAbort();
+    else onReadable();
   });
   const body = new PassThrough();
+  // The body can be destroyed before anything consumes it (a disconnect while the
+  // caller is still preparing the write); without a listener that 'error' would be
+  // unhandled and stop the process. The consumer sees the error through pipeline.
+  body.on('error', () => {});
   // pipe() does not forward a client disconnect; without this the write would wait for
   // the idle timer while holding the slots.
   const aborted = () => { if (!request.complete) body.destroy(failure('upload_aborted')); };
@@ -142,7 +159,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
   const settings = { ...defaultSyncLimits, ...limits };
   for (const name of ['maxUploadBytes', 'maxConcurrentUploads', 'accountMaxBytes', 'accountMaxScopes', 'accountMaxDevices',
     'accountMaxSources', 'uploadIdleMs', 'uploadMinBytesPerSecond', 'recentLoginSeconds', 'uploadFirstByteMs',
-    'uploadFailureCooldownMs', 'revocationRetentionMs']) {
+    'uploadFailureCooldownMs', 'revocationRetentionMs', 'uploadAbortStreak', 'uploadAbortLowBytes', 'uploadAbortCooldownMs']) {
     if (!Number.isSafeInteger(settings[name]) || settings[name] <= 0) throw new TypeError('invalid_sync_routes');
   }
   if (!Number.isSafeInteger(settings.markGraceMs) || settings.markGraceMs < 0) throw new TypeError('invalid_sync_routes');
@@ -153,6 +170,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
   const uploads = createConcurrencyLimit(settings.maxConcurrentUploads);
   const accountUploads = new Set();
   const uploadCooldowns = new Map();
+  const abortStreaks = new Map();
   const withAccountLock = createKeyedLock();
   const accountPath = (ownerId) => 'syncAccounts/' + sha256(JSON.stringify(['sync-account', ownerId]));
   const emptyUsage = () => ({ devices: [], scopes: [], sources: [] });
@@ -249,7 +267,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       if (!finished) return false;
       const usage = { ...emptyUsage(), ...(await tx.get(accountPath(ownerId)) ?? {}) };
       const now = clock();
-      tx.set(paths('selectedSync', scopeId), { scope: record.scope, payloadSha256: record.payloadSha256,
+      tx.set(paths('selectedSync', scopeId), { scope: record.scope, payloadSha256: revokedPayloadSha256,
         consentEpoch: record.consentEpoch, approvedSequence: record.approvedSequence, sync: false, sources: [],
         effectId: null, commit: null, payloadJson: null, collectionDependencies: null, withdrawnExcerpts: [],
         deliveryCommit: null, deliverySha256: null, revokedAtMs: now, deleteAfterMs: now + settings.revocationRetentionMs });
@@ -271,6 +289,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
   }
 
   async function reconcileScope(record, versions) {
+    if (record.revokedAtMs !== undefined) return 0; // a revocation record holds no files
     const { ownerId, workspaceId, scopeId } = record.scope;
     for (const control of record.sources ?? []) await retainCurrent(ownerId, workspaceId, control.source.sourceId, versions);
     const purged = await purgeRecord(record);
@@ -347,7 +366,8 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
             const page = await store.findScopesByDevice(paths(), field, command.deviceId, 100, after);
             for (const path of page) {
               const record = await store.runTransaction((tx) => tx.get(path));
-              if (record?.scope?.ownerId !== account.ownerId || scopes.has(record.scope.scopeId)) continue;
+              if (record?.scope?.ownerId !== account.ownerId || record.revokedAtMs !== undefined
+                || scopes.has(record.scope.scopeId)) continue;
               const { senderDeviceId, scopeId } = record.scope;
               await withScopeCleanup(account, command.workspaceId, scopeId, async () => {
                 if (record.sync) await sync.revoke({ ownerId: account.ownerId, requesterId: senderDeviceId }, { workspaceId: command.workspaceId, scopeId });
@@ -493,6 +513,14 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     let scanned = 0;
     if (mark.kind === 'source') {
       await retainCurrent(mark.ownerId, mark.workspaceId, mark.sourceId, versions);
+    } else if (mark.kind === 'upload') {
+      // A stored file whose upload was never recorded: remove it while the original is still pending.
+      const record = await store.runTransaction((tx) => tx.get(workspacePaths(mark.ownerId, mark.workspaceId)('selectedSync', mark.scopeId)));
+      const control = record?.sources?.find((item) => item.source?.sourceId === mark.sourceId);
+      if (!control?.original || control.original.phase === 'pending') {
+        await originals.removeScope({ ownerId: mark.ownerId, workspaceId: mark.workspaceId, sourceId: mark.sourceId, scopeId: mark.scopeId });
+      }
+      scanned = 1;
     } else if (mark.kind === 'scope') {
       const record = await store.runTransaction((tx) => tx.get(workspacePaths(mark.ownerId, mark.workspaceId)('selectedSync', mark.scopeId)));
       if (record?.scope?.ownerId) await reconcileScope(record, versions);
@@ -536,36 +564,55 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
         await withAccountLock(account.ownerId, async () => {
           if (await originals.usage(account.ownerId) + length > settings.accountMaxBytes) throw failure('sync_quota_exceeded');
         });
+        // Free-space check and directories before the body, so nothing slow sits between the
+        // first chunk and the pipeline that consumes it.
+        await originals.prepare(location, { bytes: length });
         const { body, detach } = await afterFirstChunk(request, settings.uploadFirstByteMs);
+        let written;
         try {
           release = uploads.try();
-          await originals.write(location, body, { bytes: length, idleMs: settings.uploadIdleMs,
+          written = await originals.write(location, body, { bytes: length, idleMs: settings.uploadIdleMs,
             minBytesPerSecond: settings.uploadMinBytesPerSecond });
         } catch (error) {
           detach();
           throw error;
         }
         try {
-          return await sync.recordUpload(actorFor(account, target), { workspaceId: target.workspaceId, scopeId: target.scopeId,
+          const recorded = await sync.recordUpload(actorFor(account, target), { workspaceId: target.workspaceId, scopeId: target.scopeId,
             sourceId: target.sourceId, sha256: target.sha256, bytes: length });
+          abortStreaks.delete(account.ownerId);
+          return recorded;
         } catch (error) {
-          // The stored file is not recorded: remove this scope's copies, or leave them to the reconciler.
-          try {
-            await originals.removeScope({ ownerId: account.ownerId, workspaceId: target.workspaceId, sourceId: target.sourceId,
-              scopeId: target.scopeId });
-          } catch {
-            await markDirty({ kind: 'scope', ownerId: account.ownerId, workspaceId: target.workspaceId, scopeId: target.scopeId });
+          // The upload was not recorded. A file that existed before (same content, already
+          // uploaded or active) stays; only a file this upload created is removed, and if that
+          // fails the reconciler removes it while the original is still unrecorded (pending).
+          if (!written.existed) {
+            try { await originals.remove(location); }
+            catch {
+              await markDirty({ kind: 'upload', ownerId: account.ownerId, workspaceId: target.workspaceId,
+                scopeId: target.scopeId, sourceId: target.sourceId });
+            }
           }
           throw error;
         }
       } catch (error) {
         if (error?.code === 'upload_too_slow' || error?.code === 'sync_original_mismatch') {
           uploadCooldowns.set(account.ownerId, clock() + settings.uploadFailureCooldownMs);
-          while (uploadCooldowns.size > 100_000) uploadCooldowns.delete(uploadCooldowns.keys().next().value);
+        } else if (error?.code === 'upload_aborted' && (error.received ?? 0) < settings.uploadAbortLowBytes) {
+          // Disconnects are not penalised one by one, but a run of near-empty ones is.
+          const streak = (abortStreaks.get(account.ownerId) ?? 0) + 1;
+          if (streak >= settings.uploadAbortStreak) {
+            uploadCooldowns.set(account.ownerId, clock() + settings.uploadAbortCooldownMs);
+            abortStreaks.delete(account.ownerId);
+          } else abortStreaks.set(account.ownerId, streak);
+        }
+        for (const map of [uploadCooldowns, abortStreaks]) {
+          while (map.size > 100_000) map.delete(map.keys().next().value);
         }
         throw error;
       } finally {
-        release?.();
+        // Releasing must never replace the upload's own error.
+        try { release?.(); } catch (error) { log({ event: 'upload_slot_release_failed', at: at(), error: typeof error?.code === 'string' ? error.code : 'unknown' }); }
         accountUploads.delete(account.ownerId);
       }
     },
