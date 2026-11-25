@@ -494,8 +494,10 @@ async function main() {
     : outcomeEnum === 'cancelled' ? (spec.klass === 'REVOKE' ? 'revoked' : 'cancelled')
     : outcomeEnum === 'failed' ? 'failed' : 'held';
   const cloud = ui.cloud ?? null;
-  // A failed or dismissed sign-in is the operator's environment, not the route: the run did not happen.
-  const preconditionMismatch = ui.precondition || ui.error || (ui.signInError ? `sign-in failed: ${ui.signInError}` : null);
+  // A dismissed or cancelled sign-in popup is the operator's environment, not the route: the run did not
+  // happen. Other sign-in errors (unauthorized domain, configuration) stay product results.
+  const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
+  const preconditionMismatch = ui.precondition || ui.error || (dismissed ? `sign-in dismissed: ${ui.signInError}` : null);
   const status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
     // The id the server authority recorded for this run (cloud page Goal id); null when no cloud run started.
@@ -518,7 +520,7 @@ async function main() {
   await writeFile(join(root, networkRef), networkText, {mode: 0o600});
   const sentAt = cloud?.sentAtMs ? iso(cloud.sentAtMs) : '';
   const row = {
-    case_id: o.case, host: spec.host, run_id: runId, status, reason: preconditionMismatch ? String(ui.precondition ?? ui.error) : '',
+    case_id: o.case, host: spec.host, run_id: runId, status, reason: preconditionMismatch ? String(preconditionMismatch) : '',
     source: o.rehearsal ? 'synthetic' : 'submission', app_commit: packet?.app_commit ?? '', app_sha256: appSha,
     firebase_project: packet?.firebase_project ?? 'memoed-app-20261125', sdk: hostPacket?.sdk ?? 'firebase-js-13.3.0',
     toolchain: hostPacket?.toolchain ?? '', host_version: (ui.chromeVersion ?? '') + ' macOS ' + execFileSync('sw_vers', ['-productVersion'], {encoding: 'utf8'}).trim(),
