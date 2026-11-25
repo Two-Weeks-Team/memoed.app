@@ -349,7 +349,8 @@ async function main() {
         ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
         const reopened = context.waitForEvent('page', {timeout: 10_000}).catch(() => null);
         await panel.locator('#evidence-original').click();
-        ui.originalReopened = !!(await reopened);
+        const opened = await reopened;
+        ui.originalReopened = opened ? opened.url().startsWith(articleUrl.replace(/\/article$/, '')) : false;
         break;
       }
       case 'companionStop':
@@ -421,8 +422,7 @@ async function main() {
         break;
       }
       case 'cloudAnswer': {
-        ui.localHiddenForKorean = await panel.evaluate(() => document.getElementById('companion').hidden
-          && !document.getElementById('local-language-note').hidden);
+        ui.koreanNoteShown = await panel.evaluate(() => !document.getElementById('local-language-note').hidden);
         const popup = await cloudOpen();
         ui.cloudPageLang = await popup.evaluate(() => document.documentElement.lang);
         await cloudSend(popup);
@@ -488,7 +488,7 @@ async function main() {
     extension_id: expectedId, extension_files: extensionFiles, companion_identity_sha256: sha256(companionIdentity),
     companion_url: o['companion-url'], cloud_url: o['cloud-url'] ?? null, panel_mode: ui.panelMode ?? null,
     availability_raw: availability, ui: {route: ui.route ?? null, outcome: ui.outcome ?? null, late_response_used: !!ui.lateResponseUsed,
-      local_hidden_for_korean: ui.localHiddenForKorean ?? null, cloud_page_lang: ui.cloudPageLang ?? null,
+      korean_note_shown: ui.koreanNoteShown ?? null, cloud_page_lang: ui.cloudPageLang ?? null,
       sign_in_error: ui.signInError ?? null, original_reopened: ui.originalReopened ?? null, answer_text: ui.answerText ?? null},
     native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
     attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};

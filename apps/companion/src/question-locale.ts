@@ -6,8 +6,8 @@
 export type Language = 'en' | 'ko';
 
 // Rule: any Hangul character (Jamo, Compatibility Jamo, Jamo Extended-A/B, Syllables) makes a Korean
-// question; everything else is English, the only on-device input language Chrome's Prompt API offers here.
-// One Korean word in an English question therefore routes it to the consented cloud, by design.
+// question; everything else is English. Chrome's Prompt API takes English only here, so a Korean question
+// runs on the device through Chrome's Translator (translate-goal.ts) or, with consent, in the cloud.
 const HANGUL = /[ᄀ-ᇿ㄰-㆏ꥠ-꥿가-힯ힰ-퟿]/u;
 
 export function questionLocale(question: string): Language {

@@ -16,9 +16,10 @@ const translator: TranslatorFactory | undefined = translatorApi && {
     const state = await translatorApi.availability(options);
     return warmed && state !== 'unavailable' ? 'available' : state;
   },
-  create: options => warmed
-    ? warmed.then(([toEnglish, toKorean]) => options.sourceLanguage === 'ko' ? toEnglish : toKorean)
-    : translatorApi.create(options),
+  create: options => {
+    if (!warmed) return translatorApi.create(options);
+    return warmed.then(([toEnglish, toKorean]) => (options.sourceLanguage === 'ko' ? toEnglish : toKorean));
+  },
 };
 
 const output = document.getElementById('session');
