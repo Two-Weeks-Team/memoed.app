@@ -29,6 +29,14 @@ function failure(code) {
   return Object.assign(new Error(code), { code });
 }
 
+// A refusal after the ID token and App Check were verified names the account, so the HTTP
+// layer can record it against that account's run (never in the response).
+function refusedFor(ownerId, code = 'authority_denied') {
+  return Object.assign(failure(code), { ownerId });
+}
+
+const deviceRoles = ['android_requester', 'ios_requester', 'web_requester'];
+
 function requiredString(value, maxLength) {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
@@ -36,8 +44,19 @@ function requiredString(value, maxLength) {
 // requireEnvironment runs before and after every external verification. The demo
 // port requires its exact emulator hosts; the production port requires that none are set.
 function createAuthenticators({
-  adminAuth, projectId, requireEnvironment, verifyDevice, verifyAppCheck, verifyAndroidAppCheck, clock,
+  adminAuth, projectId, requireEnvironment, verifyDevice, verifyAppCheck, verifyAndroidAppCheck, verifyIosAppCheck,
+  verifyWebAppCheck, clock,
 }) {
+  // Each enrolled device role's App Check token must come from the app it enrolled.
+  const deviceAppCheck = new Map([['android_requester', verifyAndroidAppCheck], ['ios_requester', verifyIosAppCheck],
+    ['web_requester', verifyWebAppCheck]]);
+  async function verifyDeviceAppCheck(role, token, binding) {
+    const verify = deviceAppCheck.get(role);
+    try {
+      return typeof verify === 'function' && requiredString(binding?.firebaseAppId, 128)
+        && await verify(token, binding) === true;
+    } catch { return false; }
+  }
   function requireCurrent(claims) {
     requireEnvironment();
     const nowMs = clock();
@@ -61,6 +80,7 @@ function createAuthenticators({
     try {
       verified = requiredString(appCheckToken, 8_192) && await verifyAppCheck(appCheckToken, { ownerId: claims.uid }) === true;
     } catch { throw failure('authority_denied'); }
+    // No account is named here: without a valid App Check token the caller may not even be the app.
     if (!verified) throw failure('authority_denied');
     requireCurrent(claims);
     return claims;
@@ -79,6 +99,9 @@ function createAuthenticators({
       const claims = await identify(request);
       return { ownerId: claims.uid };
     },
+    // Enrollment of an iOS or web device: the request's App Check token must come from
+    // the app the device names.
+    verifyDeviceAppCheck,
     async authenticate(request) {
       const claims = await identify(request);
       let evidence;
@@ -86,21 +109,18 @@ function createAuthenticators({
         if (requiredString(request.proof, 8_192)) {
           evidence = await verifyDevice({ ownerId: claims.uid, bodySha256: request.bodySha256, proof: request.proof });
         }
-      } catch { throw failure('authority_denied'); }
-      if (!requiredString(evidence?.requesterId, 128)) throw failure('authority_denied');
+      } catch { throw refusedFor(claims.uid); }
+      if (!requiredString(evidence?.requesterId, 128)) throw refusedFor(claims.uid);
       requireCurrent(claims);
       const actor = { ownerId: claims.uid, requesterId: evidence.requesterId, explicitRequest: evidence.explicitRequest === true };
       if (evidence.role === undefined) return actor;
-      if (evidence.ownerId !== claims.uid || !['requester', 'companion', 'android_requester'].includes(evidence.role)) {
-        throw failure('authority_denied');
+      if (evidence.ownerId !== claims.uid || !['requester', 'companion', ...deviceRoles].includes(evidence.role)) {
+        throw refusedFor(claims.uid);
       }
-      if (evidence.role === 'android_requester') {
-        let verified;
-        try {
-          verified = requiredString(evidence.firebaseAppId, 128) && await verifyAndroidAppCheck?.(request.appCheckToken,
-            { ownerId: claims.uid, firebaseAppId: evidence.firebaseAppId }) === true;
-        } catch { throw failure('authority_denied'); }
-        if (!verified) throw failure('authority_denied');
+      if (deviceRoles.includes(evidence.role)) {
+        const verified = await verifyDeviceAppCheck(evidence.role, request.appCheckToken,
+          { ownerId: claims.uid, firebaseAppId: evidence.firebaseAppId });
+        if (!verified) throw refusedFor(claims.uid);
         requireCurrent(claims);
       }
       return {
@@ -116,7 +136,7 @@ function createAuthenticators({
 export async function createDemoFirebasePorts({
   projectId, authEmulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST,
   firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST, verifyDevice, createDeviceVerifier, verifyAppCheck,
-  verifyAndroidAppCheck, clock = Date.now,
+  verifyAndroidAppCheck, verifyIosAppCheck, verifyWebAppCheck, clock = Date.now,
 }) {
   if (!demoProject(projectId) || !loopbackEndpoint(authEmulatorHost) || !loopbackEndpoint(firestoreEmulatorHost)
     || !emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)
@@ -140,7 +160,7 @@ export async function createDemoFirebasePorts({
       if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
     };
     const authenticators = createAuthenticators({ adminAuth, projectId, requireEnvironment,
-      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, clock });
+      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, verifyIosAppCheck, verifyWebAppCheck, clock });
     return {
       ...authenticators,
       store,
@@ -198,14 +218,18 @@ export function createAppCheckVerifiers({ appCheck, appIds }) {
     const appId = result?.appId;
     return allowed.has(appId) && result.token?.app_id === appId && result.token?.sub === appId ? appId : null;
   }
+  // The token's app is the one the device enrolled, on the device's platform.
+  async function platformAppCheck(token, { firebaseAppId } = {}, platform) {
+    const appId = await verifiedAppId(token);
+    return appId !== null && appId === firebaseAppId && appIdPattern.exec(appId)[2] === platform;
+  }
   return {
     async verifyAppCheck(token) {
       return await verifiedAppId(token) !== null;
     },
-    async verifyAndroidAppCheck(token, { firebaseAppId } = {}) {
-      const appId = await verifiedAppId(token);
-      return appId !== null && appId === firebaseAppId && appIdPattern.exec(appId)[2] === 'android';
-    },
+    verifyAndroidAppCheck: (token, binding) => platformAppCheck(token, binding, 'android'),
+    verifyIosAppCheck: (token, binding) => platformAppCheck(token, binding, 'ios'),
+    verifyWebAppCheck: (token, binding) => platformAppCheck(token, binding, 'web'),
   };
 }
 
@@ -245,12 +269,13 @@ export async function createProductionFirebasePorts({
     const store = createFirestoreAuthorityStore(database);
     const deviceVerifier = createDeviceVerifier(store);
     if (typeof deviceVerifier !== 'function') throw failure('invalid_firebase_config');
-    const { verifyAppCheck, verifyAndroidAppCheck } = createAppCheckVerifiers({ appCheck: getAppCheck(app), appIds: appCheckAppIds });
+    const { verifyAppCheck, verifyAndroidAppCheck, verifyIosAppCheck, verifyWebAppCheck } = createAppCheckVerifiers({
+      appCheck: getAppCheck(app), appIds: appCheckAppIds });
     const requireEnvironment = () => {
       if (emulatorConfigured(env)) throw failure('invalid_firebase_config');
     };
     const authenticators = createAuthenticators({ adminAuth, projectId, requireEnvironment,
-      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, clock });
+      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, verifyIosAppCheck, verifyWebAppCheck, clock });
     return {
       ...authenticators,
       store,
@@ -264,4 +289,20 @@ export async function createProductionFirebasePorts({
     finally { await deleteApp(app); }
     throw error;
   }
+}
+
+// Read access to the production Firestore for operator tools (the authority export).
+// Same project, credential and emulator checks as the service port; no Auth or App Check.
+export async function openProductionFirestore({ projectId, credentialsFile, env = process.env }) {
+  if (!productionProject(projectId) || emulatorConfigured(env)) throw failure('invalid_firebase_config');
+  const account = readServiceAccount(credentialsFile, projectId);
+  const app = initializeApp({ credential: cert(account), projectId }, 'memoed-export-' + randomUUID());
+  const database = getFirestore(app);
+  return {
+    store: createFirestoreAuthorityStore(database),
+    async close() {
+      try { await database.terminate(); }
+      finally { await deleteApp(app); }
+    },
+  };
 }

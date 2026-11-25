@@ -17,8 +17,12 @@ RUN npm ci --ignore-scripts --no-audit --no-fund --include=dev
 COPY server/authority ./authority
 COPY server/src ./src
 COPY server/tests ./tests
-# The snippet generator test runs against the deploy script (test stage only).
+# Deploy files the tests read: the snippet generator, the vhost with its default-server check and the
+# README, and the Firestore index definitions (test stage only).
 COPY deploy/server/nginx/generate-cloudflare-snippets.sh /deploy/server/nginx/generate-cloudflare-snippets.sh
+COPY deploy/server/nginx/api.memoed.app.conf deploy/server/nginx/check-default-server.sh /deploy/server/nginx/
+COPY deploy/server/README.md /deploy/server/README.md
+COPY server/firebase.json server/firestore.indexes.json ./
 RUN npm test
 
 FROM ${NODE_IMAGE} AS runtime

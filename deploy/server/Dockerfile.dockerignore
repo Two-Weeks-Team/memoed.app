@@ -6,5 +6,10 @@
 !server/tests/
 !deploy/server/transport-smoke.mjs
 !deploy/server/nginx/generate-cloudflare-snippets.sh
+!deploy/server/nginx/api.memoed.app.conf
+!deploy/server/nginx/check-default-server.sh
+!deploy/server/README.md
+!server/firebase.json
+!server/firestore.indexes.json
 server/node_modules
 **/*.log

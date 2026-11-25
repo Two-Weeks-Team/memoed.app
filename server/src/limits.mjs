@@ -30,10 +30,11 @@ export function createRateLimiter({ max, windowMs, dailyMax, clock = Date.now, m
 }
 
 // Wraps an owner-only route so each owner is rate limited before the route runs.
+// Any further arguments (the request's App Check token) reach the route unchanged.
 export function limitOwnerRoute(limiter, execute) {
-  return async (actor, command) => {
+  return async (actor, command, ...rest) => {
     limiter.take(actor.ownerId);
-    return execute(actor, command);
+    return execute(actor, command, ...rest);
   };
 }
 

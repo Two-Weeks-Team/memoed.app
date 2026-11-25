@@ -51,6 +51,12 @@ export function memoryStore() {
       return sorted((path) => path.startsWith(workspacePath + '/selectedSync/') && records.get(path)?.scope?.[field] === deviceId)
         .filter((path) => after === undefined || path > after).slice(0, limit);
     },
+    async listQuestionEvents(workspacePath, limit, after) {
+      counts.listings++;
+      return sorted((path) => path.startsWith(workspacePath + '/questionEvents/'))
+        .filter((path) => after === undefined || path > after).slice(0, limit)
+        .map((path) => ({ ...structuredClone(records.get(path)), path }));
+    },
     async listDirty(limit, after) {
       counts.listings++;
       return sorted((path) => path.startsWith('syncDirty/')).filter((path) => after === undefined || path > after).slice(0, limit);

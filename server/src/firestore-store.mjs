@@ -37,6 +37,15 @@ export function createFirestoreAuthorityStore(database) {
       const page = await query.get();
       return page.docs.map((document) => document.ref.path);
     },
+    // One workspace's question events with their data, in document order (export only).
+    async listQuestionEvents(workspacePath, limit, after) {
+      let query = database.collection(workspacePath + '/questionEvents').orderBy(FieldPath.documentId()).limit(limit);
+      if (after !== undefined) query = query.startAfter(after.split('/').at(-1));
+      return (await query.get()).docs.map((document) => {
+        const { deleteAt: _ttl, ...data } = document.data();
+        return { ...data, path: document.ref.path };
+      });
+    },
     async expiredMailboxes(nowMs, limit) {
       const expired = await database.collectionGroup('relayMailbox').where('expiresAtMs', '<=', nowMs).limit(limit).get();
       return expired.docs.map((document) => document.ref.path);

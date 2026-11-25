@@ -1,0 +1,91 @@
+{
+  "description": "Synthetic iOS question vector produced by the iOS client code (IOSCloudQuestions.swift, IOSCloudHost.swift)",
+  "enrollment": {
+    "body": "{\"operation\":\"register_ios_device\",\"selection\":{\"enrollmentProof\":\"eyJjaGFsbGVuZ2UiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFIiwia2V5U2lnbmF0dXJlIjoieXZSMHZobmZlSnNqbFFQMU5OcFVMUnQ4UWpNWFROY2ljVmYtSUNhd2NzQ2cxOUxTRnVNd2pobkl1SkpPeVNRNVhRRndEcGhvS09JU0ZTY0lSY2xQYXciLCJzdGFnZSI6ImRlYnVnIn0\",\"firebaseAppId\":\"1:000000000000:ios:0123456789abcdef\",\"publicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ\",\"sessionId\":\"synthetic-ios-session\",\"workspaceId\":\"synthetic-workspace-ios\"}}",
+    "challenge": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "expiresAtMs": 1795000120000,
+    "issuedAtMs": 1795000000000,
+    "signedJson": "[\"memoed-ios-enrollment@1\",\"synthetic-owner-ios\",\"synthetic-workspace-ios\",\"synthetic-ios-session\",\"1:000000000000:ios:0123456789abcdef\",\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"debug\"]"
+  },
+  "firebaseAppId": "1:000000000000:ios:0123456789abcdef",
+  "keyStorage": "software_simulator",
+  "nowMs": 1795000000000,
+  "ownerId": "synthetic-owner-ios",
+  "proofs": [
+    {
+      "body": "{\"cloudAi\":true,\"operation\":\"register_scope\",\"policyIds\":[\"ios-text-explain\",\"ios-text-plan\"],\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"share\":false,\"sourceRevision\":1,\"sourceVersions\":[],\"sync\":false,\"textInputSha256\":\"c320ff0945b14f1fe9dbfb362af435e6f6eddaff520c7a4fceb5cbcc355e91bf\",\"workspaceId\":\"synthetic-workspace-ios\"}",
+      "challenge": {
+        "expiresAtMs": 1795000030000,
+        "generation": 1,
+        "issuedAtMs": 1795000000000,
+        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "nonce": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+      },
+      "path": "/v0/authority",
+      "proof": "eyJib2R5U2hhMjU2IjoiMDE4MWNhMDNlMDIzYjczNWYwOTAzZDFjNjA1NDc4MDgxOWU2YWIyOGYxYzM1Y2FiZTQyMGFiNWQ2NjNkN2I1MyIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOnRydWUsImdlbmVyYXRpb24iOjEsImlzc3VlZEF0TXMiOjE3OTUwMDAwMDAwMDAsImtleUlkIjoiOWQ4MmNmMGQ3M2IxYjU1NGQ1YzhlMDVmZWUyYjU3YjIxMDllYzZhZjMxMTcxMmZiYTQ0MmFjODYyN2Y5NWRhNSIsIm5vbmNlIjoiQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TSIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicm9sZSI6Imlvc19yZXF1ZXN0ZXIiLCJzZXNzaW9uSWQiOiJzeW50aGV0aWMtaW9zLXNlc3Npb24iLCJzaWduYXR1cmUiOiJvTW1TUDM3MzIwS2RlQTVySEJYVXhzbTFOVGM1c1NSWUN0YWItLW5hVWJCWmhQblc5YzJmOUxjOXhyUDFDY2JtM0dPS2NEZGVvS3dELWcxN201QmRVZyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ"
+    },
+    {
+      "body": "{\"operation\":\"snapshot\",\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"workspaceId\":\"synthetic-workspace-ios\"}",
+      "challenge": {
+        "expiresAtMs": 1795000030000,
+        "generation": 1,
+        "issuedAtMs": 1795000000000,
+        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "nonce": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"
+      },
+      "path": "/v0/authority",
+      "proof": "eyJib2R5U2hhMjU2IjoiOTIwZWY1ZTQxYTI2MTg5MmZkYTI3NWUxYjMyOGRjMjQzOWZkYmJjNTg3YzE3YzBhZWI2ODk3MmZhYTM0MjczNiIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjlkODJjZjBkNzNiMWI1NTRkNWM4ZTA1ZmVlMmI1N2IyMTA5ZWM2YWYzMTE3MTJmYmE0NDJhYzg2MjdmOTVkYTUiLCJub25jZSI6IkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVUiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoibG85bTBfanNmTUtPTVBEVHc3VlkwYU1peTgxYWxwVlU1Yjd5emlWQ01ORXMzZENDR1ZMcy1WTzNPTmoyZE5oUlQ1Ym1wNjBiVGJaSXpLZDJZTkd6ZWciLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
+    },
+    {
+      "body": "{\"deviceReceipt\":\"eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJKcnJUNnR4bWJzRUp1WlpGLUdxcWo5UkRkUC0wVm9NRWVpTklmdktWNkVsNGZmX3hYTnhvOXpRZDkxRDlCOU96UkgzVUlYT3ZOQnMxcHQzWUNiLWVLdyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ\",\"effectId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1\",\"effectSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"operation\":\"question_verify_invocation\",\"receiptSha256\":\"49b4e08ac642a5bdf5c52a710ec380684d7c8f6ae123b4335937a467f59683b2\",\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"workspaceId\":\"synthetic-workspace-ios\"}",
+      "challenge": {
+        "expiresAtMs": 1795000030000,
+        "generation": 1,
+        "issuedAtMs": 1795000000000,
+        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+      },
+      "path": "/v0/ios-question-verification",
+      "proof": "eyJib2R5U2hhMjU2IjoiMWI2M2IyNjVjZGQzMDE3YzZhNDE2ZWU0YjkyZGI2N2ZiMTc1YTRkMTY5OTdlYmRkNjYzM2NiZTQyN2MyZGIyNiIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjlkODJjZjBkNzNiMWI1NTRkNWM4ZTA1ZmVlMmI1N2IyMTA5ZWM2YWYzMTE3MTJmYmE0NDJhYzg2MjdmOTVkYTUiLCJub25jZSI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoiN0M1RU9iMjFRUm0xaDJxSGZPdkt5dnVjSEJkVjQ5MTI5WE04T3k3SGtBNjcxSkNaSFdfbU15S1hENG5EMmVBczVIOXQ1QVhwaHphZ3g1dkw1M3pGd0EiLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
+    }
+  ],
+  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ",
+  "receipt": {
+    "deviceReceipt": "eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJKcnJUNnR4bWJzRUp1WlpGLUdxcWo5UkRkUC0wVm9NRWVpTklmdktWNkVsNGZmX3hYTnhvOXpRZDkxRDlCOU96UkgzVUlYT3ZOQnMxcHQzWUNiLWVLdyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ",
+    "effectId": "7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1",
+    "effectSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "generation": 1,
+    "inputSha256": "c320ff0945b14f1fe9dbfb362af435e6f6eddaff520c7a4fceb5cbcc355e91bf",
+    "kind": "invoke_sdk",
+    "observedAtMs": 1795000001234,
+    "outcome": "sdk_returned",
+    "ownerId": "synthetic-owner-ios",
+    "receiptSha256": "49b4e08ac642a5bdf5c52a710ec380684d7c8f6ae123b4335937a467f59683b2",
+    "requesterSessionId": "synthetic-ios-session",
+    "runId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "scopeDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "signedJson": "[\"memoed-ios-question-receipt@1\",\"synthetic-owner-ios\",\"synthetic-workspace-ios\",\"synthetic-ios-session\",1,\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"invoke_sdk\",\"c320ff0945b14f1fe9dbfb362af435e6f6eddaff520c7a4fceb5cbcc355e91bf\",\"sdk_returned\",1795000001234]",
+    "textInputSha256": "c320ff0945b14f1fe9dbfb362af435e6f6eddaff520c7a4fceb5cbcc355e91bf",
+    "version": "memoed-ios-question-receipt@1",
+    "workspaceId": "synthetic-workspace-ios"
+  },
+  "requesterId": "device-synthetic-ios",
+  "sessionId": "synthetic-ios-session",
+  "workspaceId": "synthetic-workspace-ios",
+  "client": {
+    "files": {
+      "apps/ios/Memoed/IOSCloudQuestions.swift": "d16f37cbd28b4f3b46e4fd851bdea2c70cc8d6e4f1d53d7b82576d5ee94923f3",
+      "apps/ios/Memoed/IOSCloudHost.swift": "04575c3b4d2d3086284836f0211a03742ebdbb95fa27ae35ee199345544d6051"
+    },
+    "commit": "f3db1d6fe1e88bd3aca3ee181cb5040be42e0c2f",
+    "uncommittedChanges": false,
+    "compiled": [
+      "WireJSON",
+      "IOSRegistration",
+      "SoftwareSigner",
+      "IOSAuthorityClient",
+      "IOSEnrollment.register",
+      "IOSQuestionRun.deviceReceipt"
+    ]
+  }
+}
