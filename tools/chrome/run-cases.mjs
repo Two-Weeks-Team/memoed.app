@@ -494,7 +494,8 @@ async function main() {
     : outcomeEnum === 'cancelled' ? (spec.klass === 'REVOKE' ? 'revoked' : 'cancelled')
     : outcomeEnum === 'failed' ? 'failed' : 'held';
   const cloud = ui.cloud ?? null;
-  const preconditionMismatch = ui.precondition || ui.error;
+  // A failed or dismissed sign-in is the operator's environment, not the route: the run did not happen.
+  const preconditionMismatch = ui.precondition || ui.error || (ui.signInError ? `sign-in failed: ${ui.signInError}` : null);
   const status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
     // The id the server authority recorded for this run (cloud page Goal id); null when no cloud run started.
