@@ -188,7 +188,7 @@ fn settings(os: OsPermission) -> BriefingSettings {
         },
         evening: BriefingSlot {
             enabled: true,
-            local_time: "20:00".into(),
+            local_time: "20:40".into(),
         },
         proposals: true,
         notifications: BriefingNotificationConsent {
@@ -1415,7 +1415,7 @@ fn review_i2_zone_alias_time_edit_and_zone_move_keep_limits() {
         ),
         "dismissed"
     );
-    world.settings.evening.local_time = "20:05".into();
+    world.settings.evening.local_time = "20:45".into();
     let edited = world.evening(&mut ledger, now + 60_000);
     assert_eq!(code(edited.status), "dismissed");
     assert!(edited.notification.is_none());
@@ -1427,7 +1427,7 @@ fn review_i2_zone_alias_time_edit_and_zone_move_keep_limits() {
     assert!(seoul.notification.is_some());
     world.zone = "Pacific/Auckland".into();
     world.fx.push(saved_fx("n-nz", "2026-11-26T07:00:00Z"));
-    let later = ms("2026-11-26T07:30:00Z");
+    let later = ms("2026-11-26T07:45:00Z");
     let nz = world.evening(&mut ledger, later);
     assert_eq!(nz.local_date, "2026-11-26");
     assert_eq!(nz.status, BriefingStatus::Ready);
@@ -1624,10 +1624,11 @@ fn review_m2_late_resume_sends_no_notification() {
     assert_eq!(late.status, BriefingStatus::Ready);
     assert!(late.notification.is_none());
     let mut ledger = BriefingLedger::default();
+    // Round 2 (M-5): a timely schedule notifies; any resume does not.
     let soon = world.build(
         &mut ledger,
         BriefingKind::Morning,
-        BriefingTrigger::AppResume,
+        BriefingTrigger::Scheduled,
         ms("2026-11-26T08:10:00+09:00"),
         None,
     );
@@ -1719,10 +1720,10 @@ fn review_m9_dst_and_boundary_times() {
     let world = World::material("one", OsPermission::Granted);
     let evening = |t: &str| world.evening(&mut BriefingLedger::default(), ms(t)).status;
     assert_eq!(
-        evening("2026-11-25T19:59:59.999+09:00"),
+        evening("2026-11-25T20:39:59.999+09:00"),
         BriefingStatus::Configured
     );
-    assert_eq!(evening("2026-11-25T20:00:00+09:00"), BriefingStatus::Ready);
+    assert_eq!(evening("2026-11-25T20:40:00+09:00"), BriefingStatus::Ready);
     assert_eq!(
         evening("2026-11-25T23:59:59.999+09:00"),
         BriefingStatus::Ready
@@ -1801,4 +1802,271 @@ fn briefing_schema_instances_round_trip() {
     if let Ok(path) = std::env::var("MEMOED_BRIEFING_INSTANCES") {
         std::fs::write(path, serde_json::to_string(&out).unwrap()).unwrap();
     }
+}
+
+// Review round 2 (A, B, C and minors 1-6). Observed RED against 16e733a
+// except where noted in the M3-02 report.
+#[test]
+fn review2_a_next_day_notification_survives_a_one_minute_earlier_run() {
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    let day1 = world.evening(&mut ledger, ms("2026-11-25T20:43:00+09:00"));
+    assert!(day1.notification.is_some());
+    world
+        .fx
+        .push(saved_fx("n-day2", "2026-11-26T10:00:00+09:00"));
+    let day2 = world.evening(&mut ledger, ms("2026-11-26T20:41:00+09:00"));
+    assert_eq!(day2.status, BriefingStatus::Ready);
+    assert!(
+        day2.notification.is_some(),
+        "the next local day gets its notification"
+    );
+    // A zone move that reaches the next local day two hours later stays guarded.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::new(&[], OsPermission::Granted);
+    world.zone = LA.into();
+    world.fx.push(saved_fx("n-la", "2026-11-25T19:00:00-08:00"));
+    let la = world.evening(&mut ledger, ms("2026-11-25T20:40:00-08:00"));
+    assert!(la.notification.is_some());
+    world.zone = "Pacific/Kiritimati".into();
+    world.fx.push(saved_fx("n-ki", "2026-11-26T19:00:00+14:00"));
+    let ki = world.evening(&mut ledger, ms("2026-11-26T20:40:00+14:00"));
+    assert_eq!(ki.local_date, "2026-11-26");
+    assert_eq!(ki.status, BriefingStatus::Ready);
+    assert!(
+        ki.notification.is_none(),
+        "a zone move does not add a second evening notification"
+    );
+}
+
+#[test]
+fn review2_b_fullwidth_digits_and_hidden_characters_are_grounded() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: pack the blue tent");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    assert_eq!(
+        line(&a, "３시에 출발해요.", cite.clone()),
+        "grounding_violation:number"
+    );
+    assert_eq!(
+        line(&a, "Leave tomo\u{200B}rrow.", cite.clone()),
+        "grounding_violation:date"
+    );
+    assert_eq!(
+        line(&a, "내\u{200B}일 출발해요.", cite.clone()),
+        "grounding_violation:date"
+    );
+    let kept = check_briefing_line(
+        &a,
+        BriefingLineCandidate {
+            body: "오\u{200B}늘 출발해요.".into(),
+            cites: cite,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        kept.body, "오\u{200B}늘 출발해요.",
+        "the returned body is the original"
+    );
+}
+
+#[test]
+fn review2_c_closing_a_stale_card_still_reaches_the_ledger() {
+    let now = ms(EVENING);
+    for action in [BriefingAction::Dismiss, BriefingAction::Hide] {
+        let mut ledger = BriefingLedger::default();
+        let mut world = World::material("one", OsPermission::Granted);
+        let a = world.evening(&mut ledger, now);
+        bump(&mut world, "a-today");
+        let out = respond_briefing(
+            &a,
+            &mut ledger,
+            action,
+            &world.scope(now + 1000),
+            now + 1000,
+        )
+        .unwrap();
+        assert_eq!(out.status, BriefingStatus::Invalidated);
+        let exposure = ledger
+            .exposures
+            .iter()
+            .find(|e| Some(&e.id) == a.exposure_id.as_ref())
+            .unwrap();
+        let expected = if action == BriefingAction::Hide {
+            ExposureResponse::Hidden
+        } else {
+            ExposureResponse::Dismissed
+        };
+        assert_eq!(exposure.response, expected);
+        assert_eq!(ledger.paused.evening, action == BriefingAction::Hide);
+        if action == BriefingAction::Dismiss {
+            let again = world.evening(&mut ledger, now + 60_000);
+            assert_eq!(again.status, BriefingStatus::Dismissed);
+        }
+    }
+}
+
+#[test]
+fn review2_m1_negation_counts_only_directly_before_the_phrase() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: pack the blue tent");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    for effect in [
+        "안 하면 보냈어요.",
+        "We not only booked it.",
+        "이건 안 돼요. 보냈어요.",
+        "Never mind, booked it.",
+    ] {
+        assert_eq!(
+            line(&a, effect, cite.clone()),
+            "out_of_scope_instruction",
+            "{effect}"
+        );
+    }
+    for fine in [
+        "We have not yet booked it.",
+        "I haven't booked anything.",
+        "아직 안 보냈어요.",
+        "아직 못 보냈어요.",
+        "The plan is not finished.",
+    ] {
+        assert_eq!(line(&a, fine, cite.clone()), "accepted", "{fine}");
+    }
+}
+
+#[test]
+fn review2_m2_more_effect_forms() {
+    let mut ledger = BriefingLedger::default();
+    let world = plan_world("Synthetic plan: pack the blue tent");
+    let a = world.build(
+        &mut ledger,
+        BriefingKind::Morning,
+        BriefingTrigger::Scheduled,
+        ms(MORNING),
+        None,
+    );
+    let cite = vec![world.fx[0].source_ref()];
+    for effect in [
+        "예약해두었어요.",
+        "등록해두었어요.",
+        "잡아두었어요.",
+        "I scheduled your trip.",
+        "I put it on your calendar.",
+        "I shared it.",
+        "I confirmed your reservation.",
+    ] {
+        assert_eq!(
+            line(&a, effect, cite.clone()),
+            "out_of_scope_instruction",
+            "{effect}"
+        );
+    }
+}
+
+#[test]
+fn review2_m4_a_suppressed_candidate_is_rebuilt_when_the_limit_frees() {
+    let now = ms(EVENING);
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    assert_eq!(
+        proposal(&world, &mut ledger, now).status,
+        BriefingStatus::Ready
+    );
+    world.fx.push(saved_fx("n2", "2026-11-25T21:05:00+09:00"));
+    let second = proposal(&world, &mut ledger, now + 10 * 60_000);
+    assert_eq!(second.status, BriefingStatus::Ready);
+    world.fx.push(saved_fx("n3", "2026-11-25T21:15:00+09:00"));
+    let third = proposal(&world, &mut ledger, now + 20 * 60_000);
+    assert_eq!(suppressed_or_status(&third), "candidate:weekly_limit");
+    // n2 is corrected: its exposure is withdrawn and the limit frees.
+    bump(&mut world, "n2");
+    let at = now + 30 * 60_000;
+    assert_eq!(
+        invalidate_briefing(&second, &mut ledger, &world.scope(at)).status,
+        BriefingStatus::Invalidated
+    );
+    let rebuilt = world.build(
+        &mut ledger,
+        BriefingKind::Proposal,
+        BriefingTrigger::NewSave,
+        at,
+        Some(&third),
+    );
+    assert_eq!(rebuilt.status, BriefingStatus::Ready);
+    assert_eq!(rebuilt.cards[0].source.original_id, "n3");
+}
+
+#[test]
+fn review2_m5_briefing_notifications_need_a_timely_schedule() {
+    let world = World::material("one", OsPermission::Granted);
+    let run = |trigger: BriefingTrigger, at: &str| {
+        world
+            .build(
+                &mut BriefingLedger::default(),
+                BriefingKind::Morning,
+                trigger,
+                ms(at),
+                None,
+            )
+            .notification
+            .is_some()
+    };
+    assert!(run(BriefingTrigger::Scheduled, "2026-11-26T08:10:00+09:00"));
+    assert!(
+        !run(BriefingTrigger::Scheduled, "2026-11-26T10:00:00+09:00"),
+        "late schedule"
+    );
+    assert!(
+        !run(BriefingTrigger::AppResume, "2026-11-26T08:10:00+09:00"),
+        "app in use"
+    );
+}
+
+#[test]
+fn review2_m6_resume_and_revision_paths() {
+    let now = ms(EVENING);
+    // An explicit resume does not reset the rolling proposal limit.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    proposal(&world, &mut ledger, now);
+    world.fx.push(saved_fx("n2", "2026-11-26T20:00:00+09:00"));
+    proposal(&world, &mut ledger, now + 25 * HOUR);
+    assert_eq!(
+        proposal(&world, &mut ledger, now + 50 * HOUR).status,
+        BriefingStatus::Disabled
+    );
+    set_briefing_paused(&mut ledger, BriefingKind::Proposal, false);
+    world.fx.push(saved_fx("n3", "2026-11-27T21:30:00+09:00"));
+    let resumed = proposal(&world, &mut ledger, now + 50 * HOUR + 60_000);
+    assert_eq!(suppressed_or_status(&resumed), "candidate:weekly_limit");
+    // A dismissed proposal becomes a candidate again only with a new revision.
+    let mut ledger = BriefingLedger::default();
+    let mut world = World::material("one", OsPermission::Granted);
+    let p = proposal(&world, &mut ledger, now);
+    assert_eq!(
+        respond(&p, &mut ledger, BriefingAction::Dismiss, &world, now + 1000),
+        "dismissed"
+    );
+    assert_eq!(
+        suppressed_or_status(&proposal(&world, &mut ledger, now + 60_000)),
+        "candidate:already_shown"
+    );
+    bump(&mut world, "a-today");
+    let corrected = proposal(&world, &mut ledger, now + 120_000);
+    assert_eq!(corrected.status, BriefingStatus::Ready);
+    assert_eq!(corrected.cards[0].source.revision, 2);
 }

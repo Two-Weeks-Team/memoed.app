@@ -139,10 +139,15 @@ pub const BRIEFING_MAX_CARDS: usize = 8;
 pub const BRIEFING_PROPOSALS_PER_WEEK: usize = 2;
 pub const BRIEFING_PROPOSAL_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const BRIEFING_IGNORED_TO_PAUSE: u8 = 2;
-/// At most one notification per kind in this period, whatever the zone/slot.
-pub const BRIEFING_NOTIFICATION_GUARD_MS: i64 = 24 * 60 * 60 * 1000;
-/// A briefing prepared later than this after its selected time (app resume)
-/// is shown in the app without a notification.
+/// A morning/evening notification is not sent when the same kind notified a
+/// different local day less than this long before (a zone move); the next
+/// day's notification at the same time (about 24 h later) is not affected.
+/// The same local day never notifies twice.
+pub const BRIEFING_NOTIFICATION_GUARD_MS: i64 = 20 * 60 * 60 * 1000;
+/// At most one proposal notification in this period.
+pub const BRIEFING_PROPOSAL_NOTIFICATION_GUARD_MS: i64 = 24 * 60 * 60 * 1000;
+/// A scheduled briefing prepared later than this after its selected time is
+/// shown in the app without a notification.
 pub const BRIEFING_NOTIFICATION_GRACE_MS: i64 = 30 * 60 * 1000;
 /// A `fresh` scope check older than this is treated as not fresh.
 pub const BRIEFING_SCOPE_MAX_AGE_MS: i64 = 5 * 60 * 1000;
@@ -1010,7 +1015,7 @@ pub fn build_briefing(
             && p.digest.as_deref() == Some(digest.as_str())
             && !matches!(
                 p.status,
-                BriefingStatus::Invalidated | BriefingStatus::Expired
+                BriefingStatus::Invalidated | BriefingStatus::Expired | BriefingStatus::Candidate
             )
     }) {
         // Same slot and data: no regeneration, exposure or second delivery.
@@ -1086,9 +1091,11 @@ pub fn build_briefing(
         }
         key
     };
-    // Notifications: only on schedule (or shortly after it), never for an app
-    // already in use on a proposal resume, and at most one per kind per 24 h
-    // whatever the zone or slot.
+    // Notifications. A briefing notifies only from its schedule within the
+    // grace period; a resume or reopen means the app is already in use (as for
+    // proposals, which notify only for a new save or a plan date). A local day
+    // notifies once, and a zone move to another local day within the guard
+    // does not notify again.
     let timely = match r.kind {
         BriefingKind::Proposal => {
             matches!(
@@ -1098,11 +1105,21 @@ pub fn build_briefing(
         }
         _ => {
             r.trigger == BriefingTrigger::Scheduled
-                || scheduled_at_ms.is_some_and(|at| r.now_ms - at <= BRIEFING_NOTIFICATION_GRACE_MS)
+                && scheduled_at_ms.is_some_and(|at| r.now_ms - at <= BRIEFING_NOTIFICATION_GRACE_MS)
         }
     };
     let guarded = ledger.exposures.iter().any(|e| {
-        e.kind == r.kind && e.notified && r.now_ms - e.shown_at_ms < BRIEFING_NOTIFICATION_GUARD_MS
+        e.kind == r.kind
+            && e.notified
+            && match r.kind {
+                BriefingKind::Proposal => {
+                    r.now_ms - e.shown_at_ms < BRIEFING_PROPOSAL_NOTIFICATION_GUARD_MS
+                }
+                _ => {
+                    e.key == key
+                        || (r.now_ms - e.shown_at_ms).abs() < BRIEFING_NOTIFICATION_GUARD_MS
+                }
+            }
     });
     let consent = &r.settings.notifications;
     let notify =
@@ -1177,14 +1194,15 @@ pub fn respond_briefing(
         return Err(ErrorCode::InvalidState.into());
     }
     let closing = matches!(action, BriefingAction::Dismiss | BriefingAction::Hide);
-    if scope.fresh_at(now_ms) {
-        if stale_cards(&out.cards, scope) {
-            return Ok(invalidate_briefing(&out, ledger, scope));
-        }
-    } else if action == BriefingAction::Use {
+    let fresh = scope.fresh_at(now_ms);
+    let stale = fresh && stale_cards(&out.cards, scope);
+    if !fresh && action == BriefingAction::Use {
         // Using a card needs a fresh revision check. Viewing a cached result
         // shows its last check time; closing it is always allowed.
         return Err(ErrorCode::StaleRevision.into());
+    }
+    if stale && !closing {
+        return Ok(invalidate_briefing(&out, ledger, scope));
     }
     let exposure = ledger
         .exposures
@@ -1225,6 +1243,10 @@ pub fn respond_briefing(
     }
     if action == BriefingAction::Hide {
         set_briefing_paused(ledger, out.kind, true);
+    }
+    if stale {
+        // The close is recorded first; the stale result is still not current.
+        return Ok(invalidate_briefing(artifact, ledger, scope));
     }
     Ok(out)
 }
@@ -1286,6 +1308,14 @@ const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
     "invited",
     "paid",
     "purchased",
+    "scheduled your",
+    "put it on your calendar",
+    "put it on the calendar",
+    "shared it",
+    "shared the",
+    "confirmed your reservation",
+    "confirmed the reservation",
+    "confirmed your booking",
     "예약했",
     "예약해 두",
     "예약해 뒀",
@@ -1310,6 +1340,9 @@ const EXTERNAL_EFFECT_PHRASES: &[&str] = &[
     "잡아뒀",
     "잡아 뒀",
     "잡아 두었",
+    "잡아두",
+    "예약해두",
+    "등록해두",
     "보냈",
     "보내드렸",
     "보내 드렸",
@@ -1359,27 +1392,36 @@ const COMPLETION_PHRASES: &[&str] = &[
     "참석했",
     "들렀",
 ];
-/// Negation directly before an English phrase (`not finished`, `haven't
-/// booked`, `not yet booked`) or a Korean one (`안 보냈`, `못 갔어`).
+/// A negation counts only as the word directly before a phrase (`not
+/// finished`, `haven't booked`, `안 보냈`, `못 갔어`) or as `<negation> yet`
+/// (`not yet booked`); sentence punctuation ends the window.
 const NEGATIONS: &[&str] = &[
-    "not", "never", "no", "yet", "haven't", "hasn't", "hadn't", "didn't", "don't", "doesn't",
-    "won't", "isn't", "wasn't", "aren't", "weren't", "can't", "cannot", "안", "못", "아직",
+    "not", "never", "haven't", "hasn't", "hadn't", "didn't", "don't", "doesn't", "won't", "isn't",
+    "wasn't", "aren't", "weren't", "can't", "cannot", "couldn't", "안", "못",
 ];
-/// The same invisible characters as `explain::is_format` (kept private
-/// there; this file may not change that module).
-fn is_format(c: char) -> bool {
-    matches!(c as u32,
-        0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891
-        | 0x08E2 | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
-        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
-        | 0xFFF0..=0xFFF8 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
-        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+fn negated(before: &str) -> bool {
+    let clause = before
+        .rsplit(|c: char| ".,!?;:。，、！？".contains(c))
+        .next()
+        .unwrap_or("");
+    let mut words = clause.split_whitespace().rev();
+    match words.next() {
+        Some("yet") => words.next().is_some_and(|w| NEGATIONS.contains(&w)),
+        Some(w) => NEGATIONS.contains(&w),
+        None => false,
+    }
+}
+/// NFKC without invisible format characters: the text the grounding checks
+/// see. The returned line keeps the original body.
+fn weak_normalized(body: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    body.nfkc()
+        .filter(|c| !super::explain::is_format(*c))
+        .collect()
 }
 fn normalized(body: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    let text = body
-        .nfkc()
-        .filter(|c| !is_format(*c))
+    let text = weak_normalized(body)
+        .chars()
         .map(|c| if c == '’' || c == '‘' { '\'' } else { c })
         .flat_map(char::to_lowercase)
         .collect::<String>();
@@ -1398,12 +1440,7 @@ fn has_phrase(text: &str, phrases: &[&str]) -> bool {
                         .chars()
                         .next()
                         .is_some_and(|c| c.is_ascii_alphanumeric()));
-            let negated = before
-                .split_whitespace()
-                .rev()
-                .take(2)
-                .any(|w| NEGATIONS.contains(&w));
-            bounded && !negated
+            bounded && !negated(before)
         })
     })
 }
@@ -1557,7 +1594,7 @@ pub fn check_briefing_line(
         }
     }
     super::tasks::check_derived_line(
-        &candidate.body,
+        &weak_normalized(&candidate.body),
         &numbers,
         &dates.join("\n"),
         BRIEFING_LINE_CHARS * 4,

@@ -6,7 +6,11 @@
     "zone": "Asia/Seoul",
     "morning": "2026-11-26T08:30:00+09:00",
     "evening": "2026-11-25T21:00:00+09:00",
-    "altZone": "America/Los_Angeles"
+    "altZone": "America/Los_Angeles",
+    "settings": {
+      "morning": "08:00",
+      "evening": "20:40"
+    }
   },
   "policy": {
     "responseWindowHours": 24,
@@ -16,9 +20,10 @@
     "textAttemptsPerSlot": 2,
     "note": "Product start values from docs/product/plan.md G-REPEAT-CONTROL; not OS delivery or engagement measurements.",
     "proposalWindow": "rolling 7 days, zone-independent",
-    "notificationGuardHours": 24,
     "notificationGraceMinutes": 30,
-    "scopeMaxAgeMinutes": 5
+    "scopeMaxAgeMinutes": 5,
+    "notificationGuard": "briefing: once per kind and local day, and not again for another local day within 20 h of a notification (zone move); proposal: one per 24 h",
+    "notificationTiming": "briefing: scheduled trigger within 30 min of the selected time; proposal: new_save or plan_date; app resume/reopen never notify"
   },
   "materials": {
     "empty": [],
