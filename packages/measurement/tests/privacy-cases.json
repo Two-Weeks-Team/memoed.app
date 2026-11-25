@@ -730,7 +730,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -793,7 +795,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -857,7 +861,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -923,7 +929,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -993,7 +1001,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1060,7 +1070,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1122,7 +1134,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1144,7 +1158,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1209,7 +1225,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1270,7 +1288,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1292,7 +1312,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1361,7 +1383,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1425,7 +1449,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1450,7 +1476,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1473,7 +1501,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1538,7 +1568,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1563,7 +1595,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1588,7 +1622,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1655,7 +1691,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1719,7 +1757,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1782,7 +1822,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1804,7 +1846,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1867,7 +1911,9 @@
             "rejectedConsentChange": 1,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
@@ -1899,7 +1945,9 @@
             "rejectedConsentChange": 2,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -1963,7 +2011,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -2002,7 +2052,7 @@
     },
     {
       "id": "C18-extension-records-question-attempts",
-      "purpose": "The extension records one row per question attempt and the last attempt decides the task: completed when the Companion finished it, cancelled when the Companion was never opened or the user stopped, failed with a class when unsupported, failed/timeout at the Goal deadline. A pending row written at handoff that never returns (panel or browser closed, service worker ended) is settled as cancelled at the next start. Revocation discards an open pending row.",
+      "purpose": "The extension records one row per question attempt and the last attempt decides the task: completed when the Companion finished it, cancelled when the Companion was never opened or the user stopped, failed with a class when unsupported, failed/timeout at the Goal deadline. A pending attempt written at handoff that never returns because the panel or browser session ended is settled at the next session start, as cancelled before its deadline. Revocation discards an open pending attempt and its late result is ignored.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted", "revoked"], "aggregation": []},
       "installs": [
         {
@@ -2015,13 +2065,13 @@
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e07d4879767760c681695f10f7b736f4", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_24597259e0dc1a4975bf00b5ed6747d1", "usefulness": "useful"}},
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_4b12a55279da7b8abe8931660f12a2d1", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_98bb9cd0157553b09753de0d3fcdbbda", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "cancelled", "latencyBucket": "unknown", "originalConfirmed": false}},
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f75a95b5cdb9e7b7ea0b4a497ed7656d", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_55596fa91b579268512d0220ae7e6e50", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "failed", "latencyBucket": "unknown", "originalConfirmed": false, "failureClass": "unsupported"}},
-            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_1a6c3bc62559a0876fa77139eae2ee4c", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_e7965156236a43d28fcc968005fdd0ac", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_1a6c3bc62559a0876fa77139eae2ee4c", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_e7965156236a43d28fcc968005fdd0ac", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 100},
             {"op": "restart"},
-            {"op": "start", "day": "2026-12-06"},
-            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_a3b26ece8f62c7d680c19e52c423e566", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_39ad9975664181c25c37580325525530", "sources": [{"kind": "web_clip", "count": 1}]}},
-            {"op": "deadline", "taskId": "tk_39ad9975664181c25c37580325525530", "day": "2026-12-06"},
-            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_04b9fe4e74e4af7184b5d3264fe4a7c1", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_95fe8382484b9e7c4ee706790460fcee", "sources": [{"kind": "web_clip", "count": 1}]}},
-            {"op": "companion_result", "taskId": "tk_95fe8382484b9e7c4ee706790460fcee", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s", "day": "2026-12-07"},
+            {"op": "start", "at": 50, "day": "2026-12-05"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_a3b26ece8f62c7d680c19e52c423e566", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_39ad9975664181c25c37580325525530", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 200},
+            {"op": "deadline", "eventId": "ev_a3b26ece8f62c7d680c19e52c423e566", "at": 200, "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_04b9fe4e74e4af7184b5d3264fe4a7c1", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_95fe8382484b9e7c4ee706790460fcee", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 400},
+            {"op": "companion_result", "eventId": "ev_04b9fe4e74e4af7184b5d3264fe4a7c1", "at": 310, "day": "2026-12-07", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
             {"op": "flush"}
           ],
           "expectedAdapter": {
@@ -2035,16 +2085,19 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         },
         {
           "label": "REVOKE-WITH-HANDOFF",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_b54533f1d27aac56eb59d19b16cf1a1c"},
-            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_348e6490e36a8d74c4a069ca04383cdf", "subjectId": "sb_b54533f1d27aac56eb59d19b16cf1a1c", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_64b08efb59b3e53372f3a99e4e1924e9", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_348e6490e36a8d74c4a069ca04383cdf", "subjectId": "sb_b54533f1d27aac56eb59d19b16cf1a1c", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_64b08efb59b3e53372f3a99e4e1924e9", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 100},
             {"op": "consent", "state": "revoked"},
-            {"op": "start", "day": "2026-12-04"},
+            {"op": "companion_result", "eventId": "ev_348e6490e36a8d74c4a069ca04383cdf", "at": 20, "day": "2026-12-03", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "start", "at": 30, "day": "2026-12-04"},
             {"op": "flush"}
           ],
           "expectedAdapter": {
@@ -2058,7 +2111,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 1,
+            "rejectedSettlements": 0
           }
         }
       ],
@@ -2096,6 +2151,100 @@
       }
     },
     {
+      "id": "C20-handoff-settlement-ordering",
+      "purpose": "Each attempt is keyed by its eventId and closes as exactly one row. A reserved seq survives later records, two open attempts close in reverse order, the first of a tied result and deadline wins, late results after settlement or for another attempt of the same task are ignored, a service worker restart settles nothing, a session start settles by the stored deadline, and a rejected settlement keeps the attempt open.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["duplicate"]},
+      "installs": [
+        {
+          "label": "EXTENSION",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_66a4e3d2c25bdca92c64c34af3919fb0", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_20181c585a05bee5b081e62aee630d08", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b6858b58a5c7ef09508c8a70208ad9ef", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_20181c585a05bee5b081e62aee630d08", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_42458d34856b729a1e20e2a8bb54ee73", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5f8363d846362ca2069e0ec983c1852e", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_09982f07dade53c0e104edd4eafb0625", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5f8363d846362ca2069e0ec983c1852e", "usefulness": "useful"}},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_16d61e6fb05c9eec7deb9c4a76fef4d0", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_370b58d40c4f4f471d35367b46b29cb1", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 100},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_baa0b0bbb0263e107b782bb09a82c3e6", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_c61d125137bc7ab989b7f2b5da69611a", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "companion_result", "eventId": "ev_16d61e6fb05c9eec7deb9c4a76fef4d0", "at": 10, "day": "2026-12-03", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_77440d52413b38f8a32c6c5dc3072cf7", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_474cda42ba2de9af306e8b65bd5a85cc", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 100},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_cd9895287f078391e1ce9a2db34db8d9", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_19e2fd30c12ba909f83833abfd81fc79", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 100},
+            {"op": "companion_result", "eventId": "ev_cd9895287f078391e1ce9a2db34db8d9", "at": 20, "day": "2026-12-03", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "deadline", "eventId": "ev_77440d52413b38f8a32c6c5dc3072cf7", "at": 100, "day": "2026-12-03"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_d77ca7e48d2508918ccab066c9a43f52", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_4c0b68990db9ead010b7f8cf2ec4431b", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 30},
+            {"op": "companion_result", "eventId": "ev_d77ca7e48d2508918ccab066c9a43f52", "at": 30, "day": "2026-12-03", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "deadline", "eventId": "ev_d77ca7e48d2508918ccab066c9a43f52", "at": 30, "day": "2026-12-03"},
+            {"op": "companion_result", "eventId": "ev_77440d52413b38f8a32c6c5dc3072cf7", "at": 101, "day": "2026-12-03", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_020d6061f525adb69f9b149cf52837c5", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 10, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_b8d93d5eca0535016dfab4b391311a89", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 150},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_f012556317f9ad7a1622b418d45285fd", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 11, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_b8d93d5eca0535016dfab4b391311a89", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 300},
+            {"op": "deadline", "eventId": "ev_020d6061f525adb69f9b149cf52837c5", "at": 150, "day": "2026-12-04"},
+            {"op": "companion_result", "eventId": "ev_020d6061f525adb69f9b149cf52837c5", "at": 160, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "companion_result", "eventId": "ev_f012556317f9ad7a1622b418d45285fd", "at": 170, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_782e8df9054116eef5fdc43be1650f0b", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 12, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_d5565bc7c6541f35e10d186267006ab9", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 400},
+            {"op": "worker_restart"},
+            {"op": "companion_result", "eventId": "ev_782e8df9054116eef5fdc43be1650f0b", "at": 350, "day": "2026-12-04", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_e8d0697b2b9394784c4066856c517115", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 13, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_07984d6106b96121ffeddd6f2e01b839", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 500},
+            {"op": "restart"},
+            {"op": "start", "at": 600, "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_f9bb99076005f25cb2fe9892d1f35ba7", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 14, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_0bf12cfaf8b5facd003c9f4e8f4dddd2", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 900},
+            {"op": "restart"},
+            {"op": "start", "at": 700, "day": "2026-12-06"},
+            {"op": "companion_result", "eventId": "ev_f9bb99076005f25cb2fe9892d1f35ba7", "at": 710, "day": "2026-12-06", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_fab7fe46bec1b844e269483652825117", "subjectId": "sb_550ab0a35ea0387f0e6288ba300a3cee", "consentEpoch": 1, "seq": 15, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_0e090a6f5fb8d85fa043f63075bcc7d8", "sources": [{"kind": "web_clip", "count": 1}]}, "deadlineAt": 1000},
+            {"op": "companion_result", "eventId": "ev_fab7fe46bec1b844e269483652825117", "at": 720, "day": "2026-12-06", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s", "failureClass": "other"},
+            {"op": "deadline", "eventId": "ev_fab7fe46bec1b844e269483652825117", "at": 1000, "day": "2026-12-06"},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 15,
+            "delivered": 15,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0,
+            "openHandoffs": 0,
+            "ignoredSettlements": 4,
+            "rejectedSettlements": 1
+          }
+        }
+      ],
+      "expectedAggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 6, "denominator": 10},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 1,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
       "id": "C19-inclusive-boundary-days",
       "purpose": "Entry on firstDayTo is inside the cohort, an event on endDay is inside the window, a record on closedDay is not late, and first value plus the observation days equal to endDay is a complete observation.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": []},
@@ -2122,7 +2271,9 @@
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0,
-            "openHandoffs": 0
+            "openHandoffs": 0,
+            "ignoredSettlements": 0,
+            "rejectedSettlements": 0
           }
         }
       ],
