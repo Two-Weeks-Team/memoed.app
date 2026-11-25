@@ -94,6 +94,20 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
     )) {
         variant.resValues.put(variant.makeResValueKey("string", name), ResValue(value))
     }
+    // Google sign-in needs the project's Web OAuth client (client_type 3), which Firebase adds to this file
+    // only after the Google provider is enabled. Without one, AccountSignIn refuses with OAUTH_CLIENT_MISSING.
+    val webClients = (entries(config["client"]).flatMap { entries(it["oauth_client"]) } +
+        entries(obj(obj(client["services"])["appinvite_service"])["other_platform_oauth_client"]))
+        .filter { it["client_type"] == 3 }
+        .mapNotNull { it["client_id"] as? String }
+        .toSet()
+    if (webClients.size > 1) throw GradleException("Local Firebase config names more than one Web OAuth client.")
+    webClients.singleOrNull()?.let { webClient ->
+        if (!webClient.matches(Regex("$sender-[0-9a-z]{32}\\.apps\\.googleusercontent\\.com"))) {
+            throw GradleException("Invalid local Web OAuth client ID.")
+        }
+        variant.resValues.put(variant.makeResValueKey("string", "default_web_client_id"), ResValue(webClient))
+    }
 }
 
 dependencies {
@@ -111,6 +125,11 @@ dependencies {
     implementation("com.google.firebase:firebase-auth:25.0.0")
     implementation("com.google.firebase:firebase-appcheck:20.1.0")
     implementation("com.google.firebase:firebase-appcheck-playintegrity:20.1.0")
+    // Debug builds attest with the App Check debug provider (a registered debug token); release keeps Play Integrity.
+    debugImplementation("com.google.firebase:firebase-appcheck-debug:20.1.0")
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
 }
