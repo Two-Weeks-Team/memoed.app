@@ -100,13 +100,16 @@
     }
   },
   "reuseClassification": {
-    "rule": "Voluntary reuse needs a consented personal record, a self-initiated follow-up with a purpose different from any assigned task, and a completed purposeful retrieval that confirmed the original and used it",
+    "rule": "G-MEASURE-01: voluntary reuse is a follow-up task with another purpose that the person performed on their own initiative, separate from assigned tasks and plain notification opens; G-REPEAT-CONTROL: opening a briefing or a notification alone never counts. Only consented personal records count",
+    "source": "docs/product/plan.md appendix G.2 G-REPEAT-CONTROL / V55-18 and G.3 G-MEASURE-01 / V55-19",
+    "dataClass": "synthetic",
+    "analyticsConsent": false,
     "cases": [
       {
         "id": "assigned-task-revisit",
         "initiation": "assigned_task",
         "purpose": "same_as_assigned",
-        "completedPurposefulRetrieval": true,
+        "performedFollowUpTask": true,
         "qualifiesIfPersonalAndConsented": false,
         "countsAsVoluntaryReuse": false
       },
@@ -114,7 +117,7 @@
         "id": "assigned-task-new-purpose",
         "initiation": "assigned_task",
         "purpose": "different",
-        "completedPurposefulRetrieval": true,
+        "performedFollowUpTask": true,
         "qualifiesIfPersonalAndConsented": false,
         "countsAsVoluntaryReuse": false
       },
@@ -122,7 +125,7 @@
         "id": "notification-open-only",
         "initiation": "notification_open",
         "purpose": "none",
-        "completedPurposefulRetrieval": false,
+        "performedFollowUpTask": false,
         "qualifiesIfPersonalAndConsented": false,
         "countsAsVoluntaryReuse": false
       },
@@ -130,7 +133,7 @@
         "id": "briefing-open-only",
         "initiation": "briefing_open",
         "purpose": "none",
-        "completedPurposefulRetrieval": false,
+        "performedFollowUpTask": false,
         "qualifiesIfPersonalAndConsented": false,
         "countsAsVoluntaryReuse": false
       },
@@ -138,7 +141,7 @@
         "id": "self-reopen-same-item",
         "initiation": "self_initiated",
         "purpose": "same_as_previous",
-        "completedPurposefulRetrieval": false,
+        "performedFollowUpTask": false,
         "qualifiesIfPersonalAndConsented": false,
         "countsAsVoluntaryReuse": false
       },
@@ -146,7 +149,7 @@
         "id": "self-new-purpose-completed",
         "initiation": "self_initiated",
         "purpose": "different",
-        "completedPurposefulRetrieval": true,
+        "performedFollowUpTask": true,
         "qualifiesIfPersonalAndConsented": true,
         "countsAsVoluntaryReuse": false
       }

@@ -2440,17 +2440,43 @@ fn card_ids(result: &Value) -> Vec<String> {
         .map(|c| c["sourceId"].as_str().unwrap().to_owned())
         .collect()
 }
-// The receiver holds no original bytes, so it cannot forward that original.
-fn forward_original_from_receiver(expected: &Value, case: &str) {
+// The receiver rebuilds its Source from the applied `source_sync_receive`
+// projection: id, version and original hash come from the projected excerpt,
+// and an `origin_missing` original is held on another device. The projection
+// carries no original size; the fixture size only satisfies descriptor
+// validation and does not take part in the decision.
+fn forward_original_from_receiver(plan: &Value, expected: &Value, case: &str) {
+    let excerpt = &plan["excerpts"][0];
+    let reference = &excerpt["source"];
+    let projected = plan["originals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["sourceId"] == reference["sourceId"])
+        .unwrap();
+    assert_eq!(
+        projected["availability"], "origin_missing",
+        "{case}: {plan}"
+    );
     let mut held = base_source();
-    held["original"]["availability"] = json!("other_device");
-    held["original"]["handle"] = Value::Null;
-    let mut spec = input("share", false);
-    spec["sources"] = json!([held]);
-    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
-    let r = begin(spec);
+    held["id"] = reference["sourceId"].clone();
+    for key in ["rowRevision", "contentRevision", "sourceEpoch"] {
+        held[key] = reference["version"][key].clone();
+    }
+    held["original"] = json!({"sha256":excerpt["originalSha256"],"bytes":base_source()["original"]["bytes"],"availability":"other_device","handle":null});
+    held["content"] = Value::Null;
+    held["correction"] = Value::Null;
+    let intent = json!({"ownerId":"owner-synthetic","purpose":"share","selections":[{"sourceId":held["id"],"version":reference["version"],"excerpt":null,"includeOriginal":true}],"collections":[]});
+    let r = begin(
+        json!({"runId":"forward1","clockDomain":"clock1","startedAtMs":10,"stopAtMs":1000,"consentEpoch":1,"intent":intent,"sources":[held],"reviewedSha256":null}),
+    );
     assert_eq!(r["view"]["phase"], "awaiting_original_copy", "{case}: {r}");
     assert_eq!(r["view"]["reason"], *expected, "{case}: {r}");
+    assert_eq!(
+        r["state"]["preview"]["originalCopies"],
+        json!([]),
+        "{case}: {r}"
+    );
     let a = authority(&r, false, true, false);
     let attempt = prepare(&r, a.clone());
     assert!(attempt["effect"].is_null(), "{case}: {attempt}");
@@ -2464,6 +2490,44 @@ fn forward_original_from_receiver(expected: &Value, case: &str) {
         20,
     );
     assert_eq!(reviewed["ok"], false, "{case}: {reviewed}");
+}
+// Observations compared with the fixture oracles.
+fn observe_changed_collection(plan: &Value) -> &'static str {
+    if plan_ids(plan, "collections")
+        .iter()
+        .any(|id| id == "collection-a")
+    {
+        "shown"
+    } else {
+        "withheld"
+    }
+}
+fn observe_unrelated(plan: &Value, before: &Value, unrelated: &Value) -> &'static str {
+    let collection = plan["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == before);
+    let original = plan_ids(plan, "originals")
+        .iter()
+        .any(|id| id == unrelated["id"].as_str().unwrap());
+    if collection && original {
+        "preserved"
+    } else {
+        "lost"
+    }
+}
+fn observe_republished(plan: &Value, cases: &Value) -> &'static str {
+    let excerpt = &plan["excerpts"][0];
+    let corrected = excerpt["userCorrected"] == true
+        && excerpt["body"].as_str().is_some_and(|body| {
+            cases["sources"]["correction"]["body"]
+                .as_str()
+                .unwrap()
+                .starts_with(body)
+        })
+        && plan["collections"][0]["sources"][0]["version"]["rowRevision"] == 2;
+    if corrected { "user_corrected" } else { "stale" }
 }
 fn assert_withheld_but_unrelated_kept(plan: &Value, unrelated: &Value, case: &str) {
     assert_eq!(
@@ -2536,9 +2600,11 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                     assert_eq!(held["availability"], o["originalOnReceiver"], "{case}");
                     assert!(held["prepared"].is_null(), "{case}");
                 }
+                let unrelated_before = plan["collections"][1].clone();
+                assert_eq!(unrelated_before["id"], "collection-b", "{case}");
                 apply_sync_plan(&mut request, plan);
                 assert_eq!(receive(&request, &case)["state"], o["initial"], "{case}");
-                forward_original_from_receiver(&o["forwardOriginalFromReceiver"], &case);
+                forward_original_from_receiver(plan, &o["forwardOriginalFromReceiver"], &case);
                 let not_current = |changed: &Value| {
                     let r = op(
                         &committed,
@@ -2548,8 +2614,12 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                         20,
                     );
                     assert_eq!(r["ok"], true, "{case}: {r}");
-                    assert_eq!(o["senderAfterChange"], "not_current");
-                    assert_eq!(r["result"]["view"]["current"], false, "{case}: {r}");
+                    let observed = if r["result"]["view"]["current"] == true {
+                        "current"
+                    } else {
+                        "not_current"
+                    };
+                    assert_eq!(o["senderAfterChange"], observed, "{case}: {r}");
                 };
                 match change.as_str() {
                     "correction" => {
@@ -2561,8 +2631,16 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                             version_ref(&corrected);
                         let stale = receive(&request, &case);
                         assert_eq!(stale["state"], oc["staleReceiver"], "{case}: {stale}");
-                        assert_eq!(oc["changedCollection"], "withheld");
-                        assert_eq!(oc["unrelated"], "preserved");
+                        assert_eq!(
+                            oc["changedCollection"],
+                            observe_changed_collection(&stale["plan"]),
+                            "{case}"
+                        );
+                        assert_eq!(
+                            oc["unrelated"],
+                            observe_unrelated(&stale["plan"], &unrelated_before, &unrelated),
+                            "{case}"
+                        );
                         assert_withheld_but_unrelated_kept(&stale["plan"], &unrelated, &case);
                         apply_sync_plan(&mut request, &stale["plan"]);
                         let (recommitted, _) = commit_sync(
@@ -2574,8 +2652,17 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                         republish(&mut request, &recommitted, "commit-2", 6, 7);
                         let fresh = receive(&request, &case);
                         assert_eq!(fresh["state"], "apply_required", "{case}: {fresh}");
-                        assert_eq!(oc["republished"], "user_corrected");
+                        assert_eq!(
+                            oc["republished"],
+                            observe_republished(&fresh["plan"], &cases),
+                            "{case}"
+                        );
                         assert_latest_correction(&fresh["plan"], &cases, &case);
+                        forward_original_from_receiver(
+                            &fresh["plan"],
+                            &o["forwardOriginalFromReceiver"],
+                            &case,
+                        );
                         apply_sync_plan(&mut request, &fresh["plan"]);
                         assert_eq!(receive(&request, &case)["state"], "current", "{case}");
                     }
@@ -2597,8 +2684,16 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                         control["status"] = json!("deleted");
                         let stale = receive(&request, &case);
                         assert_eq!(stale["state"], od["staleReceiver"], "{case}: {stale}");
-                        assert_eq!(od["changedCollection"], "withheld");
-                        assert_eq!(od["unrelated"], "preserved");
+                        assert_eq!(
+                            od["changedCollection"],
+                            observe_changed_collection(&stale["plan"]),
+                            "{case}"
+                        );
+                        assert_eq!(
+                            od["unrelated"],
+                            observe_unrelated(&stale["plan"], &unrelated_before, &unrelated),
+                            "{case}"
+                        );
                         assert_withheld_but_unrelated_kept(&stale["plan"], &unrelated, &case);
                         apply_sync_plan(&mut request, &stale["plan"]);
                         assert_eq!(receive(&request, &case)["state"], "current", "{case}");
@@ -2651,9 +2746,22 @@ fn selected_cross_device_moves_show_only_the_latest_corrected_surface_and_keep_u
                         assert!(waiting["plan"].is_null(), "{case}");
                         let fresh = receive(&request, &case);
                         assert_eq!(fresh["state"], "apply_required", "{case}: {fresh}");
-                        assert_eq!(or["republished"], "user_corrected");
-                        assert_eq!(or["unrelated"], "preserved");
+                        assert_eq!(
+                            or["republished"],
+                            observe_republished(&fresh["plan"], &cases),
+                            "{case}"
+                        );
+                        assert_eq!(
+                            or["unrelated"],
+                            observe_unrelated(&fresh["plan"], &unrelated_before, &unrelated),
+                            "{case}"
+                        );
                         assert_latest_correction(&fresh["plan"], &cases, &case);
+                        forward_original_from_receiver(
+                            &fresh["plan"],
+                            &o["forwardOriginalFromReceiver"],
+                            &case,
+                        );
                         apply_sync_plan(&mut request, &fresh["plan"]);
                         assert_eq!(receive(&request, &case)["state"], "current", "{case}");
                     }
@@ -2699,11 +2807,11 @@ fn standalone_hosts_keep_working_without_sync_and_reflect_local_corrections_and_
             let share_authority = authority(&share, false, true, false);
             let unrelated_hit = |sources: &[&Value]| {
                 let hit = search_cards(sources, &q["unrelated"]);
-                assert_eq!(
-                    card_ids(&hit),
-                    [unrelated["id"].as_str().unwrap()],
-                    "{case}"
-                );
+                if card_ids(&hit) == [unrelated["id"].as_str().unwrap()] {
+                    "preserved"
+                } else {
+                    "lost"
+                }
             };
             match change.as_str() {
                 "correction" => {
@@ -2719,8 +2827,11 @@ fn standalone_hosts_keep_working_without_sync_and_reflect_local_corrections_and_
                     );
                     assert_eq!(latest["cards"][0]["matchOrigin"], oc["corrected"], "{case}");
                     assert_eq!(latest["cards"][0]["correctionRevision"], 1, "{case}");
-                    assert_eq!(oc["unrelated"], "preserved");
-                    unrelated_hit(&[&corrected, &unrelated]);
+                    assert_eq!(
+                        oc["unrelated"],
+                        unrelated_hit(&[&corrected, &unrelated]),
+                        "{case}"
+                    );
                     let stale = prepare(&share, with_version(&share_authority, &corrected));
                     assert!(stale["effect"].is_null(), "{case}: {stale}");
                     assert_eq!(stale["view"]["phase"], o["staleTransfer"], "{case}");
@@ -2730,8 +2841,11 @@ fn standalone_hosts_keep_working_without_sync_and_reflect_local_corrections_and_
                     let deleted = deleted_source();
                     let old = search_cards(&[&deleted, &unrelated], &q["original"]);
                     assert_eq!(old["status"], od["original"], "{case}: {old}");
-                    assert_eq!(od["unrelated"], "preserved");
-                    unrelated_hit(&[&deleted, &unrelated]);
+                    assert_eq!(
+                        od["unrelated"],
+                        unrelated_hit(&[&deleted, &unrelated]),
+                        "{case}"
+                    );
                     let stale = prepare(&share, with_version(&share_authority, &deleted));
                     assert!(stale["effect"].is_null(), "{case}: {stale}");
                     assert_eq!(stale["view"]["phase"], o["staleTransfer"], "{case}");
@@ -2749,8 +2863,11 @@ fn standalone_hosts_keep_working_without_sync_and_reflect_local_corrections_and_
                     assert_eq!(resumed["ok"], true, "{case}: {resumed}");
                     let sent = prepare(&resumed["result"], share_authority.clone());
                     assert_eq!(sent["effect"]["kind"], or["resumedShare"], "{case}: {sent}");
-                    assert_eq!(or["unrelated"], "preserved");
-                    unrelated_hit(&[&original, &unrelated]);
+                    assert_eq!(
+                        or["unrelated"],
+                        unrelated_hit(&[&original, &unrelated]),
+                        "{case}"
+                    );
                     // Opting into sync later releases the same reviewed transfer.
                     let allowed = authority(&waiting, true, false, false);
                     let synced = prepare(&waiting, allowed);
@@ -2804,18 +2921,34 @@ fn reuse_denominator_and_negative_controls_never_count_revisits_or_sync_refusal(
     let manifest: Value =
         serde_json::from_str(include_str!("../../../fixtures/product/dev/manifest.json")).unwrap();
     assert_eq!(manifest["measurement"]["voluntaryReuse"], 0);
-    for row in cases["reuseClassification"]["cases"].as_array().unwrap() {
+    let classification = &cases["reuseClassification"];
+    let personal_consented =
+        classification["dataClass"] == "personal" && classification["analyticsConsent"] == true;
+    let mut counted = 0;
+    for row in classification["cases"].as_array().unwrap() {
+        // G-MEASURE-01: a follow-up task with another purpose, performed on
+        // the person's own initiative; assigned tasks and opens are separate.
         let qualifies = row["initiation"] == "self_initiated"
             && row["purpose"] == "different"
-            && row["completedPurposefulRetrieval"] == true;
+            && row["performedFollowUpTask"] == true;
         assert_eq!(row["qualifiesIfPersonalAndConsented"], qualifies, "{row}");
-        assert_eq!(row["countsAsVoluntaryReuse"], false, "{row}");
+        let counts = qualifies && personal_consented;
+        assert_eq!(row["countsAsVoluntaryReuse"], counts, "{row}");
+        counted += u64::from(counts);
     }
+    assert!(
+        classification["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["qualifiesIfPersonalAndConsented"] == true),
+        "the rule needs one qualifying shape"
+    );
+    assert_eq!(manifest["measurement"]["voluntaryReuse"], counted);
 
     // A refused sync is scope-local: the transfer waits, the receiver scope
     // closes, and local search plus the separate share purpose keep working.
     let refusal = &cases["syncRefusal"];
-    assert_eq!(refusal["countsAsProductUnavailable"], false);
     let original = base_source();
     let unrelated = unrelated_source(&cases);
     let sync = begin(reuse_spec("refused-sync", "sync", &original, &unrelated));
@@ -2846,4 +2979,7 @@ fn reuse_denominator_and_negative_controls_never_count_revisits_or_sync_refusal(
     );
     let local = search_cards(&[&original, &unrelated], &cases["queries"]["original"]);
     assert_eq!(local["status"], refusal["localSearch"], "{local}");
+    let product_unavailable =
+        local["status"] != "matches" && shared["effect"]["kind"] != "dispatch_transfer";
+    assert_eq!(refusal["countsAsProductUnavailable"], product_unavailable);
 }
