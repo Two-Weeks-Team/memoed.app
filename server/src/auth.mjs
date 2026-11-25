@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { createPrivateKey, randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { cert, deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 
@@ -30,11 +33,13 @@ function requiredString(value, maxLength) {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
+// requireEnvironment runs before and after every external verification. The demo
+// port requires its exact emulator hosts; the production port requires that none are set.
 function createAuthenticators({
-  adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost, verifyDevice, verifyAppCheck, verifyAndroidAppCheck, clock,
+  adminAuth, projectId, requireEnvironment, verifyDevice, verifyAppCheck, verifyAndroidAppCheck, clock,
 }) {
   function requireCurrent(claims) {
-    if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
+    requireEnvironment();
     const nowMs = clock();
     if (claims?.aud !== projectId || !requiredString(claims.uid, 128) || !Number.isSafeInteger(claims.exp)
       || !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs >= claims.exp * 1000) {
@@ -43,7 +48,7 @@ function createAuthenticators({
   }
 
   async function identify({ authorization, appCheckToken }) {
-    if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
+    requireEnvironment();
     if (!requiredString(authorization, 8_192) || !/^Bearer [A-Za-z0-9_.-]+$/u.test(authorization)) {
       throw failure('authentication_required');
     }
@@ -62,6 +67,13 @@ function createAuthenticators({
   }
 
   return {
+    // Account-based routes (selected Sync): a Google sign-in account with App Check.
+    async authenticateAccount(request) {
+      const claims = await identify(request);
+      if (claims.firebase?.sign_in_provider !== 'google.com') throw failure('account_required');
+      // auth_time lets a lost Sync device secret be replaced only after a recent sign-in.
+      return { ownerId: claims.uid, ...(Number.isSafeInteger(claims.auth_time) ? { authTimeSec: claims.auth_time } : {}) };
+    },
     // Only the fixed provisioning and device-challenge operations use this port.
     async authenticateOwner(request) {
       const claims = await identify(request);
@@ -124,7 +136,120 @@ export async function createDemoFirebasePorts({
     const store = createFirestoreAuthorityStore(database);
     const deviceVerifier = createDeviceVerifier ? createDeviceVerifier(store) : verifyDevice;
     if (typeof deviceVerifier !== 'function') throw failure('invalid_emulator_config');
-    const authenticators = createAuthenticators({ adminAuth, projectId, authEmulatorHost, firestoreEmulatorHost,
+    const requireEnvironment = () => {
+      if (!emulatorEnvironmentMatches(authEmulatorHost, firestoreEmulatorHost)) throw failure('invalid_emulator_config');
+    };
+    const authenticators = createAuthenticators({ adminAuth, projectId, requireEnvironment,
+      verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, clock });
+    return {
+      ...authenticators,
+      store,
+      async close() {
+        try { await database.terminate(); }
+        finally { await deleteApp(app); }
+      },
+    };
+  } catch (error) {
+    try { await database?.terminate(); }
+    finally { await deleteApp(app); }
+    throw error;
+  }
+}
+
+// Any of these switches firebase-admin (or a Google client it loads) to an
+// emulator. The Auth emulator also disables ID token signature checks, so the
+// production port refuses to start, and refuses every request, while one is set.
+export const firebaseEmulatorVariables = Object.freeze([
+  'FIREBASE_AUTH_EMULATOR_HOST', 'FIRESTORE_EMULATOR_HOST', 'FIREBASE_EMULATOR_HUB',
+  'FIREBASE_STORAGE_EMULATOR_HOST', 'FIREBASE_DATABASE_EMULATOR_HOST', 'STORAGE_EMULATOR_HOST',
+]);
+
+export function productionProject(projectId) {
+  return typeof projectId === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u.test(projectId) && !projectId.startsWith('demo-');
+}
+
+export function emulatorConfigured(env) {
+  return firebaseEmulatorVariables.some((name) => Object.hasOwn(env, name));
+}
+
+const appIdPattern = /^1:([0-9]{1,20}):(android|ios|web):[0-9a-f]{1,64}$/u;
+
+// Accepts the list of registered Firebase app IDs. All IDs must be
+// distinct and belong to one project number.
+export function validAppCheckAppIds(appIds) {
+  if (!Array.isArray(appIds) || appIds.length === 0 || appIds.length > 32 || new Set(appIds).size !== appIds.length) return false;
+  const numbers = new Set();
+  for (const appId of appIds) {
+    const match = typeof appId === 'string' ? appIdPattern.exec(appId) : null;
+    if (!match) return false;
+    numbers.add(match[1]);
+  }
+  return numbers.size === 1;
+}
+
+// The decoded token is already signature-, expiry-, issuer- and audience-checked
+// by firebase-admin for this project. This only narrows it to registered apps.
+export function createAppCheckVerifiers({ appCheck, appIds }) {
+  if (typeof appCheck?.verifyToken !== 'function' || !validAppCheckAppIds(appIds)) throw failure('invalid_firebase_config');
+  const allowed = new Set(appIds);
+  async function verifiedAppId(token) {
+    if (!requiredString(token, 8_192)) return null;
+    const result = await appCheck.verifyToken(token);
+    const appId = result?.appId;
+    return allowed.has(appId) && result.token?.app_id === appId && result.token?.sub === appId ? appId : null;
+  }
+  return {
+    async verifyAppCheck(token) {
+      return await verifiedAppId(token) !== null;
+    },
+    async verifyAndroidAppCheck(token, { firebaseAppId } = {}) {
+      const appId = await verifiedAppId(token);
+      return appId !== null && appId === firebaseAppId && appIdPattern.exec(appId)[2] === 'android';
+    },
+  };
+}
+
+// Reads a service account key without echoing any of its content in errors.
+function readServiceAccount(credentialsFile, projectId) {
+  if (typeof credentialsFile !== 'string' || !isAbsolute(credentialsFile)) throw failure('invalid_firebase_credentials');
+  let account;
+  try {
+    const status = statSync(credentialsFile);
+    if (!status.isFile() || status.size === 0 || status.size > 16_384) throw new Error('size');
+    account = JSON.parse(readFileSync(credentialsFile, 'utf8'));
+    createPrivateKey(account.private_key);
+  } catch { throw failure('invalid_firebase_credentials'); }
+  if (account?.type !== 'service_account' || account.project_id !== projectId
+    || !requiredString(account.client_email, 320) || !requiredString(account.private_key, 8_192)) {
+    throw failure('invalid_firebase_credentials');
+  }
+  return account;
+}
+
+// Production Firebase: real Auth ID token verification with revocation checks,
+// App Check through firebase-admin, and Firestore in the configured project.
+// It never shares an app, a check or an environment with createDemoFirebasePorts.
+export async function createProductionFirebasePorts({
+  projectId, credentialsFile, appCheckAppIds, createDeviceVerifier, clock = Date.now, env = process.env,
+}) {
+  if (!productionProject(projectId) || emulatorConfigured(env) || !validAppCheckAppIds(appCheckAppIds)
+    || typeof createDeviceVerifier !== 'function' || typeof clock !== 'function') {
+    throw failure('invalid_firebase_config');
+  }
+  const account = readServiceAccount(credentialsFile, projectId);
+  const app = initializeApp({ credential: cert(account), projectId }, 'memoed-authority-' + randomUUID());
+  let database;
+  try {
+    const adminAuth = getAuth(app);
+    database = getFirestore(app);
+    const store = createFirestoreAuthorityStore(database);
+    const deviceVerifier = createDeviceVerifier(store);
+    if (typeof deviceVerifier !== 'function') throw failure('invalid_firebase_config');
+    const { verifyAppCheck, verifyAndroidAppCheck } = createAppCheckVerifiers({ appCheck: getAppCheck(app), appIds: appCheckAppIds });
+    const requireEnvironment = () => {
+      if (emulatorConfigured(env)) throw failure('invalid_firebase_config');
+    };
+    const authenticators = createAuthenticators({ adminAuth, projectId, requireEnvironment,
       verifyDevice: deviceVerifier, verifyAppCheck, verifyAndroidAppCheck, clock });
     return {
       ...authenticators,

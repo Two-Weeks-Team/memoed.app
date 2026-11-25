@@ -56,3 +56,13 @@ firebase-debug.log
 /server/firestore-debug.log
 # Original public documentation HTML is retained locally; publish article extracts and hashes.
 docs/research/intake/2026-11-13-sprint1/raw/*.html
+# Host-only deployment secrets and policy files
+/deploy/server/secrets/
+/deploy/server/config/*
+!/deploy/server/config/policies.example.json
+# Credentials and key material anywhere in the tree (review M-7).
+*service-account*.json
+firebase-admin*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.key

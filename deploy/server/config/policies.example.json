@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "policies": [
+    {
+      "id": "asr-policy",
+      "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "ptt_goal",
+      "task": "ptt_asr",
+      "countTokens": true,
+      "androidQuestion": true
+    },
+    {
+      "id": "plan-policy",
+      "digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "ptt_goal",
+      "task": "plan",
+      "countTokens": true,
+      "androidQuestion": true
+    },
+    {
+      "id": "explain-policy",
+      "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "ptt_goal",
+      "task": "explain",
+      "countTokens": true,
+      "androidQuestion": true
+    },
+    {
+      "id": "text-plan-policy",
+      "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "text_goal",
+      "task": "plan",
+      "countTokens": true,
+      "androidQuestion": true
+    },
+    {
+      "id": "text-explain-policy",
+      "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "text_goal",
+      "task": "explain",
+      "countTokens": true,
+      "androidQuestion": true
+    }
+  ]
+}

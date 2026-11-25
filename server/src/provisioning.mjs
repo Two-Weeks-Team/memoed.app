@@ -78,7 +78,10 @@ export function createAndroidDeviceEnrollment({ store, verifyEnrollment, clock =
       requireProvisioning(prior.every((record) => !record) && time(now)
         && now < approval.expiresAtMs && approval.expiresAtMs - now <= lifetimeMs);
       const generation = 1;
-      tx.set(sessionPath, { publicKey: spki, firebaseAppId, requesterId, generation, revoked: false });
+      // A production verifier also returns what the hardware attested (security level, package);
+      // the question verifier requires it before granting a scope.
+      tx.set(sessionPath, { publicKey: spki, firebaseAppId, requesterId, generation, revoked: false,
+        ...(approval.attestation ? { attestation: structuredClone(approval.attestation) } : {}) });
       tx.set(keyPath, { role: 'android_requester', sessionId });
       tx.set(evidencePath, { deleteAfterMs: approval.expiresAtMs });
       tx.set(principalPath, { requesterSessionId: sessionId });

@@ -18,15 +18,29 @@ export function createAndroidQuestionVerification({ authority, verification }) {
   return async (actor, command) => {
     if (actor.role !== 'android_requester' || actor.workspaceId !== command.workspaceId) throw denied('authority_denied');
     const opening = command.operation === 'question_scope_ready';
-    const fields = !opening ? outcomeFields : Object.hasOwn(command, 'textInputSha256') ? textScopeFields : scopeFields;
+    // An outcome may carry the device-signed receipt whose SHA-256 is receiptSha256.
+    const fields = !opening ? (Object.hasOwn(command, 'deviceReceipt') ? [...outcomeFields, 'deviceReceipt'] : outcomeFields)
+      : Object.hasOwn(command, 'textInputSha256') ? textScopeFields : scopeFields;
     if (Object.keys(command).length !== fields.length || !fields.every((field) => Object.hasOwn(command, field))) {
       throw denied('invalid_request');
     }
     if (typeof verification?.approveScope !== 'function' || typeof verification?.readObservation !== 'function') {
       throw denied('question_verifier_unavailable');
     }
-    return opening
-      ? authority.approveAndroidQuestionScope(actor, command, (binding) => verification.approveScope(binding))
-      : authority.verifyAndroidQuestionOutcome(actor, command, (binding) => verification.readObservation(binding));
+    if (opening) {
+      let granted;
+      const result = await authority.approveAndroidQuestionScope(actor, command, (binding) => {
+        granted = binding;
+        return verification.approveScope(binding);
+      });
+      // A verifier that issues grants describes the bound grant in the response.
+      return verification.observationLimits ? { ...result, grant: { runId: granted.runId, scopeDigest: granted.scopeDigest,
+        inputSha256: granted.textInputSha256 ?? granted.pttAudioSha256, deadlineMs: granted.deadlineMs,
+        policyIds: granted.policyIds, policyDigests: granted.policyDigests } } : result;
+    }
+    const result = await authority.verifyAndroidQuestionOutcome(actor, command,
+      (binding) => verification.readObservation(binding, command.deviceReceipt));
+    // State in every response what the server did not observe.
+    return verification.observationLimits ? { ...result, observation: { ...verification.observationLimits } } : result;
   };
 }

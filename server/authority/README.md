@@ -69,6 +69,16 @@ emulator 실행은 loopback과 `demo-*` project에 한정하고 결제 또는 �
 
 실제 Auth Emulator에서 계정 상태를 검증한 뒤 주입된 App Check와 기기 증명 검증기를 통과해야 한다. 증명 확인 뒤 ID token 만료를 다시 검사한다. 합성 사례는 다른 UID와 동일 UID의 다른 requester 거부, 만료·비활성화, 헤더·본문 경계, 오류 응답을 검사한다. Firebase 계정 비활성화 시험의 시점은 각 HTTP 요청의 ID token 확인이다. Demo 시험은 App Check와 기기 증명에 시험 대역을 사용한다. 실제 App Check 증명과 운영 Firebase 검증은 후속 범위다. [Emulator 지원 제품](https://firebase.google.com/docs/emulator-suite#which_firebase_features_and_platforms_are_supported) · [App Check Admin 검증](https://firebase.google.com/docs/app-check/custom-resource-backend)
 
+## 운영 진입점
+
+`src/serve.mjs`는 환경 변수로 설정하는 운영 진입점이다. `createProductionFirebasePorts`는 `demo-*` 프로젝트와 emulator 환경 변수를 거부하고 요청마다 다시 확인한다. 서비스 계정 JSON으로 실제 Auth ID token(폐기 확인 포함), Firestore, App Check(`firebase-admin/app-check` `verifyToken`과 앱 ID 허용 목록)를 연결하고, demo 포트와 Admin 앱·환경 검사를 공유하지 않는다. 운영 진입점은 다음을 연결한다.
+
+- Android 등록: Key Attestation(`src/android-attestation.mjs`, Google 루트 고정, 폐기 목록, challenge·패키지·서명 인증서·보안 수준·키 용도)
+- Android 질문: 서버 grant와 기기 서명 영수증(`src/android-receipt.mjs`). 서버는 공급자 소비량을 독립 관측하지 않으며 응답에 그 한계를 적는다.
+- 동기화: Google 계정 기반 HTTP 경로(`src/sync-routes.mjs`)와 서버 디스크의 원본 저장소(`src/original-store.mjs`)
+
+relay는 닫혀 있고 Windows 검증 경로는 라우팅하지 않는다. 운영 진입점은 owner별 challenge·기기 등록 속도 제한, 계정별 동기화 상한, 원본 삭제 reconciler와 `deleteAfterMs` 보존 스윕(`src/limits.mjs`, `src/maintenance.mjs`)도 돌린다. 설정 계약, 경로별 거부 조건, 영수증 형식은 [배포 문서](../../deploy/server/README.md)에 있다. 시험은 합성 자격과 합성 attestation 체인을 쓰고 Google을 호출하지 않는다: `tests/serve.test.mjs`, `tests/android-production.test.mjs`, `tests/sync-http.test.mjs`, `tests/security-review.test.mjs`, emulator의 `tests/sync-http.emulator.test.mjs`(Auth emulator Google 로그인)와 `tests/maintenance.emulator.test.mjs`.
+
 ## 서명 capability와 등록
 
 Demo 서비스에 P-256 발급 키, public 검증 키들과 사용자 확인 검증기를 구성하면 같은 loopback HTTP 서비스가 등록과 capability 동작을 연다. `begin_provisioning`은 Firebase UID의 workspace 안에 대기 등록을 만든다. `confirm_provisioning`은 요청자와 companion의 별도 공개 키에 대한 서명, 같은 제안 fingerprint의 사용자 확인, 만료와 미사용 여부를 검증해 두 세션을 원자적으로 등록한다. 서버가 발급한 요청자 ID를 새 등록에 결속하고 반환한다. 폐기한 등록의 ID와 등록한 공개 키는 다른 세션에 다시 할당하지 않는다. 응답의 키 정보에는 현재 검증용 공개키만 포함한다.

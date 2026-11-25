@@ -1,0 +1,85 @@
+# Memoed authority service on 49.247.9.193.
+# Copy this file with .env, secrets/ and config/ to ~/memoed-authority/ and run
+#   docker compose up -d --wait
+# The image is built elsewhere and loaded with `docker load` (see README.md).
+# .env is read by compose for ${...} interpolation only. The container receives
+# exactly the variables listed under `environment`; serve.mjs refuses unknown MEMOED_* keys.
+name: memoed-authority
+
+services:
+  authority:
+    image: memoed-authority:${MEMOED_AUTHORITY_IMAGE_TAG:?set MEMOED_AUTHORITY_IMAGE_TAG}
+    pull_policy: never
+    container_name: memoed-authority
+    # serve.mjs listens on all container interfaces; Docker publishes the port on the
+    # host loopback only, where the host nginx proxies api.memoed.app.
+    ports:
+      - "127.0.0.1:${MEMOED_AUTHORITY_PORT:?set MEMOED_AUTHORITY_PORT}:${MEMOED_AUTHORITY_PORT}"
+    environment:
+      MEMOED_AUTHORITY_HOST: 0.0.0.0
+      MEMOED_AUTHORITY_PORT: ${MEMOED_AUTHORITY_PORT}
+      MEMOED_FIREBASE_PROJECT_ID: ${MEMOED_FIREBASE_PROJECT_ID:?set MEMOED_FIREBASE_PROJECT_ID}
+      MEMOED_APP_CHECK_APP_IDS: ${MEMOED_APP_CHECK_APP_IDS:?set MEMOED_APP_CHECK_APP_IDS}
+      MEMOED_POLICY_CATALOG_FILE: /run/config/policies.json
+      MEMOED_POLICY_CATALOG_SHA256: ${MEMOED_POLICY_CATALOG_SHA256:?set MEMOED_POLICY_CATALOG_SHA256}
+      MEMOED_ANDROID_APPS: ${MEMOED_ANDROID_APPS:?set MEMOED_ANDROID_APPS}
+      MEMOED_SYNC_ORIGINALS_DIR: /var/lib/memoed/originals
+      # Conservative defaults; override in .env.
+      MEMOED_SYNC_MIN_FREE_BYTES: ${MEMOED_SYNC_MIN_FREE_BYTES:-2147483648}
+      MEMOED_SYNC_MAX_UPLOAD_BYTES: ${MEMOED_SYNC_MAX_UPLOAD_BYTES:-99000000}
+      MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: ${MEMOED_SYNC_MAX_CONCURRENT_UPLOADS:-4}
+      MEMOED_SYNC_ACCOUNT_MAX_BYTES: ${MEMOED_SYNC_ACCOUNT_MAX_BYTES:-1073741824}
+      MEMOED_SYNC_ACCOUNT_MAX_SCOPES: ${MEMOED_SYNC_ACCOUNT_MAX_SCOPES:-32}
+      MEMOED_SYNC_ACCOUNT_MAX_DEVICES: ${MEMOED_SYNC_ACCOUNT_MAX_DEVICES:-8}
+      MEMOED_SYNC_ACCOUNT_MAX_SOURCES: ${MEMOED_SYNC_ACCOUNT_MAX_SOURCES:-200}
+      MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS: ${MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS:-5000}
+      MEMOED_SYNC_UPLOAD_IDLE_MS: ${MEMOED_SYNC_UPLOAD_IDLE_MS:-30000}
+      MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND: ${MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND:-262144}
+      MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS: ${MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS:-60000}
+      # One device challenge per proven Android command (~25-30 per voice question).
+      MEMOED_DEVICE_CHALLENGE_PER_MINUTE: ${MEMOED_DEVICE_CHALLENGE_PER_MINUTE:-60}
+      MEMOED_DEVICE_CHALLENGE_PER_DAY: ${MEMOED_DEVICE_CHALLENGE_PER_DAY:-3000}
+      # Relaxations: 0 unless explicitly set; serve.mjs logs a warning at every start when 1.
+      MEMOED_ALLOW_DEBUG_ANDROID_APP: ${MEMOED_ALLOW_DEBUG_ANDROID_APP:-0}
+      MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT: ${MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT:-0}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
+    secrets:
+      - firebase_admin
+    volumes:
+      - ./config/policies.json:/run/config/policies.json:ro
+      # Selected Sync originals (account/source-isolated, deleted on purge and tombstone).
+      - originals:/var/lib/memoed/originals
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    restart: unless-stopped
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "deploy/transport-smoke.mjs", "--probe", "http://127.0.0.1:${MEMOED_AUTHORITY_PORT}"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  originals:
+    name: memoed-authority-originals
+
+secrets:
+  firebase_admin:
+    file: ./secrets/firebase-admin.json
