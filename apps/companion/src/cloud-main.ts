@@ -1,0 +1,167 @@
+/** The Chrome cloud page (`/cloud/`, D-13). It is a separate document from the
+ * on-device Companion: the on-device page keeps `connect-src 'none'` and its
+ * no-cloud guard, while this page may reach Firebase and the Memoed authority.
+ * Nothing leaves this page before the user ticks consent and clicks Send; the
+ * Firebase app, App Check and Auth are created only then. The page records no
+ * measurement event (D-12a: the extension owns them). */
+import * as firebaseAi from 'firebase/ai';
+import { SDK_VERSION, initializeApp } from 'firebase/app';
+import type { FirebaseApp } from 'firebase/app';
+import { ReCaptchaV3Provider, getToken, initializeAppCheck } from 'firebase/app-check';
+import type { AppCheck } from 'firebase/app-check';
+import { GoogleAuthProvider, browserPopupRedirectResolver, browserSessionPersistence, initializeAuth, signInWithPopup } from 'firebase/auth';
+import type { Auth } from 'firebase/auth';
+import loadWasm from '#memoed-wasm';
+import { CLOUD_GOAL_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
+import type { GoalResult } from './chrome-goal-channel.ts';
+import { runCloudGoal } from './cloud/cloud-goal-run.ts';
+import type { CloudTrace } from './cloud/cloud-goal-run.ts';
+import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceReceipt } from './cloud/web-authority.ts';
+import { openDeviceStore } from './cloud/web-device-store.ts';
+import type { WebRegistration } from './cloud/web-device-store.ts';
+
+const WORKSPACE = 'chrome-cloud-v1';
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const output = byId('session');
+const goalSection = byId('goal');
+const question = byId('question');
+const reference = byId('reference');
+const consentBox = byId<HTMLInputElement>('consent');
+const send = byId<HTMLButtonElement>('send');
+const withdraw = byId<HTMLButtonElement>('withdraw');
+const cancel = byId<HTMLButtonElement>('cancel');
+
+let consented = false;
+let firebase: { app: FirebaseApp; auth: Auth; appCheck: AppCheck } | null = null;
+
+/** Created on the Send click only, so loading this page contacts nobody. */
+function startFirebase() {
+  if (firebase) return firebase;
+  const options = MEMOED_LOCAL_FIREBASE_CONFIG!;
+  const host = location.hostname;
+  // Hosting serves /__/auth/ on its own domains; keep the auth handler same-origin there.
+  const authDomain = host === options.projectId + '.web.app' || host === options.projectId + '.firebaseapp.com'
+    ? location.host : options.projectId + '.firebaseapp.com';
+  const app = initializeApp({ ...options, authDomain }, 'memoed-chrome-cloud');
+  if (MEMOED_APPCHECK_DEBUG) (globalThis as { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  const appCheck = initializeAppCheck(app, { provider: new ReCaptchaV3Provider(MEMOED_CLOUD_OPTIONS!.appCheckSiteKey), isTokenAutoRefreshEnabled: false });
+  const auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
+  firebase = { app, auth, appCheck };
+  return firebase;
+}
+
+async function credentials() {
+  const { auth, appCheck } = firebase!;
+  const user = auth.currentUser;
+  if (!user) throw Object.assign(new Error('sign_in_required'), { code: 'sign_in_required' });
+  const [idToken, check] = await Promise.all([user.getIdToken(), getToken(appCheck, false)]);
+  return { idToken, appCheck: check.token };
+}
+
+async function registration(ownerId: string) {
+  const store = await openDeviceStore();
+  try {
+    const record = await store.ensureKey();
+    const key = await deviceKey(record.keyPair);
+    const options = MEMOED_CLOUD_OPTIONS!;
+    const current = record.registration;
+    if (current && current.ownerId === ownerId && current.publicKey === key.publicKey
+      && current.authorityOrigin === options.authorityOrigin && current.firebaseAppId === MEMOED_LOCAL_FIREBASE_CONFIG!.appId
+      && current.policies.plan.id === options.policies.plan.id && current.policies.explain.id === options.policies.explain.id) {
+      return { key, registration: current };
+    }
+    const sessionId = 'web-' + crypto.randomUUID();
+    const enrolled = await enrollWebDevice({ ownerId, workspaceId: WORKSPACE, sessionId, firebaseAppId: MEMOED_LOCAL_FIREBASE_CONFIG!.appId,
+      key, credentials: await credentials(), send: httpsSend(options.authorityOrigin) });
+    const saved: WebRegistration = { ownerId, workspaceId: WORKSPACE, sessionId, requesterId: enrolled.requesterId, generation: enrolled.generation,
+      firebaseAppId: enrolled.firebaseAppId, authorityOrigin: options.authorityOrigin, publicKey: key.publicKey, policies: options.policies };
+    await store.saveRegistration(saved);
+    return { key, registration: saved };
+  } finally { store.close(); }
+}
+
+const messages: Record<string, string> = {
+  answered: 'Answer returned to Memoed.', cancelled: 'Question stopped.', consent_withdrawn: 'Consent withdrawn. Nothing more was sent.',
+  consent_required: 'Consent is required before anything is sent.', sign_in_required: 'Sign-in did not finish. Nothing was sent to Gemini.',
+  app_check_unavailable: 'This browser could not be verified. Nothing was sent to Gemini.', enrollment_failed: 'This browser could not be registered with Memoed.',
+  authority_denied: 'Memoed did not permit this cloud question.', offer_timeout: 'No question arrived from Memoed.',
+};
+const failed = (reason: string): GoalResult => ({ status: 'failed', reason });
+
+if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_CLOUD_OPTIONS) {
+  output.textContent = 'The cloud route is not configured in this build.';
+} else {
+  output.textContent = 'Waiting for Memoed.';
+  const channel = listenForChromeGoal({
+    host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN, channel: CLOUD_GOAL_CHANNEL,
+    onReady(goal) {
+      question.textContent = goal.question;
+      reference.textContent = goal.excerpt;
+      goalSection.hidden = false;
+      output.textContent = 'Review what will be sent, then decide.';
+    },
+    onClose(result) {
+      goalSection.hidden = true;
+      question.textContent = '';
+      reference.textContent = '';
+      consented = false;
+      output.textContent = result ? messages[result.status === 'answered' ? 'answered' : result.reason] ?? 'Cloud answer unavailable.' : 'This question ended.';
+    },
+    async run(goal, signal) {
+      // Runs inside the Send click: sign-in opens its popup within that activation.
+      const { auth } = startFirebase();
+      try {
+        if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
+      } catch { return failed('sign_in_required'); }
+      if (!consented || signal.aborted) return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
+      try { await credentials(); } catch { return failed('app_check_unavailable'); }
+      const ownerId = auth.currentUser!.uid;
+      let device;
+      try { device = await registration(ownerId); } catch { return failed('enrollment_failed'); }
+      const { key, registration: reg } = device;
+      output.textContent = 'Sending to Gemini…';
+      const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,
+        send: httpsSend(reg.authorityOrigin),
+        requireCurrent: () => {
+          if (!consented) throw Object.assign(new Error('consent_withdrawn'), { code: 'consent_withdrawn' });
+          if (auth.currentUser?.uid !== ownerId) throw Object.assign(new Error('authority_denied'), { code: 'authority_denied' });
+        } });
+      // Counts and identifiers only (no text, tokens or keys), for the evidence runner.
+      const trace: CloudTrace = { permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null };
+      try {
+        return await runCloudGoal(goal, signal, {
+          process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION, authority, registration: reg,
+          createAi: () => firebaseAi.getAI(firebase!.app, { backend: new firebaseAi.GoogleAIBackend(), useLimitedUseAppCheckTokens: true }),
+          signReceipt: values => signDeviceReceipt(key, values), consented: () => consented,
+        }, trace);
+      } finally {
+        document.body.dataset.cloudTrace = JSON.stringify(trace);
+      }
+    },
+  });
+  if (!channel) output.textContent = 'Open this page from Memoed in Chrome.';
+  consentBox.onchange = () => { send.disabled = !consentBox.checked; };
+  send.onclick = () => {
+    if (!navigator.userActivation.isActive || !consentBox.checked) return;
+    consented = true;
+    send.disabled = true;
+    consentBox.disabled = true;
+    withdraw.hidden = false;
+    void channel?.start().catch(() => { output.textContent = 'Cloud question failed.'; });
+  };
+  withdraw.onclick = () => {
+    consented = false;
+    document.body.dataset.revokedAtMs = String(Date.now());
+    withdraw.disabled = true;
+    // The run sees the withdrawal before its next server write or SDK call, and
+    // the in-flight SDK signal is aborted. Memoed receives the withdrawal, not a Stop.
+    channel?.cancel('consent_withdrawn');
+    output.textContent = messages.consent_withdrawn;
+  };
+  cancel.onclick = () => {
+    send.disabled = true;
+    cancel.disabled = true;
+    channel?.cancel();
+    output.textContent = 'Question stopped.';
+  };
+}

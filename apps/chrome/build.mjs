@@ -21,13 +21,23 @@ if (configured) {
   }
   companionUrl = url.href;
 }
+// The cloud page (D-13) is a separate compiled destination; absent means no cloud route.
+let companionCloudUrl = null;
+if (process.env.MEMOED_COMPANION_CLOUD_URL) {
+  const url = new URL(process.env.MEMOED_COMPANION_CLOUD_URL);
+  if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(process.env.MEMOED_COMPANION_CLOUD_URL)
+    || !companionUrl || url.href === companionUrl) {
+    throw new TypeError('INVALID_CHROME_COMPANION_CLOUD_URL');
+  }
+  companionCloudUrl = url.href;
+}
 execFileSync(process.execPath, [fileURLToPath(new URL('bin/tsc', tsPath)), '-p', dir], {stdio: 'inherit'});
 
 await rm(out, {recursive: true, force: true});
 await mkdir(out, {recursive: true});
 const plugins = [await wasmBuild()];
 const shared = {absWorkingDir: dir, outdir: fileURLToPath(out), bundle: true, platform: 'browser',
-  target: 'chrome157', legalComments: 'eof', define: {MEMOED_COMPANION_URL: JSON.stringify(companionUrl)},
+  target: 'chrome157', legalComments: 'eof', define: {MEMOED_COMPANION_URL: JSON.stringify(companionUrl), MEMOED_COMPANION_CLOUD_URL: JSON.stringify(companionCloudUrl)},
   loader: {'.wasm': 'binary'}};
 await build({...shared, entryPoints: ['src/background.ts', 'src/sidepanel.ts'], format: 'esm', plugins});
 await build({...shared, entryPoints: ['src/content.ts'], format: 'iife'});

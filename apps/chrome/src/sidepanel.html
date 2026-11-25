@@ -38,6 +38,13 @@
           <blockquote id="companion-excerpt"></blockquote>
         </details>
         <button type="button" class="btn-link" id="companion" hidden>Open companion for an on-device answer</button>
+        <button type="button" class="btn-link" id="cloud" hidden>Ask Gemini in the cloud instead…</button>
+        <div id="cloud-consent" hidden>
+          <p>The cloud route sends this question and the reading above to Google's Gemini model through Firebase, signed in with your Google account. Memoed's server permits each step but does not receive the text. The on-device route sends nothing.</p>
+          <p><label><input type="checkbox" id="cloud-agree"> Send this question and reading to the cloud</label></p>
+          <button type="button" class="btn-link" id="cloud-continue" disabled>Continue to the cloud page</button>
+          <button type="button" class="btn-link" id="cloud-decline">Not now</button>
+        </div>
         <button type="button" class="btn-link" id="stop" hidden>Stop question</button>
         <p id="answer" aria-live="polite"></p>
       </div>

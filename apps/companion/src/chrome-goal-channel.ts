@@ -1,6 +1,11 @@
-/** One explicit, CloudAI=false text Goal per verified companion document.
- * This channel has no Firebase credentials, authority capability or cloud route. */
+/** One explicit text Goal per verified companion document. The local channel
+ * carries a CloudAI=false Goal and has no Firebase credentials, authority
+ * capability or cloud route. The cloud channel is a separate name used only by
+ * the separate cloud page (`/cloud/`), so neither page can answer the other's offer. */
 export const GOAL_CHANNEL = 'memoed-chrome-goal-v1';
+/** The cloud page's own channel (D-13): a cloud result can never answer a local offer. */
+export const CLOUD_GOAL_CHANNEL = 'memoed-chrome-cloud-goal-v1';
+export type GoalChannel = typeof GOAL_CHANNEL | typeof CLOUD_GOAL_CHANNEL;
 const EXTENSION = /^chrome-extension:\/\/[a-p]{32}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OFFER = 'challenge,channel,deadline,excerpt,id,locale,nonce,question,type';
@@ -36,8 +41,9 @@ function validOffer(data: Record<string, any>, clock: number): data is typeof da
     && (data.locale === 'en' || data.locale === 'ko');
 }
 
-export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = () => {}, run}: {
+export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = () => {}, run, channel = GOAL_CHANNEL}: {
   host: Window;
+  channel?: GoalChannel;
   extensionOrigin: string;
   onReady: (goal: ChromeGoal) => void;
   onClose?: (result?: GoalResult) => void;
@@ -59,7 +65,7 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
   function publish(result: GoalResult) {
     try {
       if (!closed && current && host.opener === opener && !opener!.closed && Date.now() < current.deadline) {
-        opener!.postMessage({channel: GOAL_CHANNEL, type: 'result', challenge,
+        opener!.postMessage({channel, type: 'result', challenge,
           id: current.id, nonce: current.nonce, result}, extensionOrigin);
       }
     } finally {
@@ -68,7 +74,7 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
   }
   function receive(event: MessageEvent) {
     if (closed || event.origin !== extensionOrigin || event.source !== opener || host.opener !== opener
-      || event.ports?.length || event.data?.channel !== GOAL_CHANNEL || event.data?.challenge !== challenge) return;
+      || event.ports?.length || event.data?.channel !== channel || event.data?.challenge !== challenge) return;
     const body: unknown = event.data;
     const now = Date.now();
     if (!current && now >= offerDeadline) { expireOffer(); return; }
@@ -102,7 +108,7 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
   host.addEventListener('pagehide', pagehide, {once: true});
   expiry = setTimeout(expireOffer, OFFER_WAIT_MS);
   watch = setInterval(() => { if (host.opener !== opener || opener.closed) close(); }, 500);
-  try { opener.postMessage({channel: GOAL_CHANNEL, type: 'ready', challenge}, extensionOrigin); }
+  try { opener.postMessage({channel, type: 'ready', challenge}, extensionOrigin); }
   catch { close(); return null; }
   return {
     close,
@@ -115,6 +121,6 @@ export function listenForChromeGoal({host, extensionOrigin, onReady, onClose = (
       catch { result = {status: 'failed', reason: 'local_run_failed'}; }
       publish(result);
     },
-    cancel() {publish({status: 'cancelled', reason: 'cancelled'});},
+    cancel(reason: 'cancelled' | 'consent_withdrawn' = 'cancelled') {publish({status: 'cancelled', reason});},
   };
 }

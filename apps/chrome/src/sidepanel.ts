@@ -1,6 +1,6 @@
 import {openCompanion} from './companion.ts';
 import type {Reading} from './library.ts';
-import type {ChromeGoal} from '../../companion/src/chrome-goal-channel.ts';
+import type {ChromeGoal, GoalResult} from '../../companion/src/chrome-goal-channel.ts';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const library = byId<HTMLOListElement>('readings');
@@ -8,6 +8,11 @@ const status = byId('status');
 const input = byId<HTMLTextAreaElement>('question');
 const ask = byId<HTMLButtonElement>('ask');
 const run = byId<HTMLButtonElement>('companion');
+const cloud = byId<HTMLButtonElement>('cloud');
+const cloudConsent = byId('cloud-consent');
+const cloudAgree = byId<HTMLInputElement>('cloud-agree');
+const cloudContinue = byId<HTMLButtonElement>('cloud-continue');
+const cloudDecline = byId<HTMLButtonElement>('cloud-decline');
 const stop = byId<HTMLButtonElement>('stop');
 const save = byId<HTMLButtonElement>('save');
 const scope = byId('scope');
@@ -37,6 +42,7 @@ let target: Reading | null = null;
 let goal: Omit<ChromeGoal, 'deadline'> | null = null;
 let active: ReturnType<typeof openCompanion> | null = null;
 let attempted = false;
+let cloudAttempted = false;
 let pending = false;
 let questionVersion = 0;
 let libraryVersion = 0;
@@ -97,7 +103,14 @@ function clearGoal() {
   active = null;
   goal = null;
   attempted = false;
+  cloudAttempted = false;
   run.hidden = true;
+  cloud.hidden = true;
+  cloudConsent.hidden = true;
+  cloudAgree.checked = false;
+  cloudContinue.disabled = true;
+  delete answer.dataset.route;
+  delete answer.dataset.outcome;
   stop.hidden = true;
   evidence.hidden = true;
   delete evidence.dataset.goal;
@@ -155,19 +168,29 @@ byId<HTMLFormElement>('question-form').onsubmit = async event => {
     byId('companion-input').hidden = !MEMOED_COMPANION_URL;
     if (MEMOED_COMPANION_URL) byId('companion-excerpt').textContent = response.excerpt;
     run.hidden = !MEMOED_COMPANION_URL;
+    cloud.hidden = !MEMOED_COMPANION_CLOUD_URL;
+    if (MEMOED_COMPANION_CLOUD_URL) byId('companion-input').hidden = false;
+    if (MEMOED_COMPANION_CLOUD_URL) byId('companion-excerpt').textContent = response.excerpt;
   } catch { show('failed'); }
   finally {pending = false; ask.disabled = false;}
 };
+/** Route and outcome of the last return, for the extension's own records (D-12a). */
+function settle(route: 'local' | 'cloud', result: GoalResult) {
+  answer.dataset.route = route;
+  answer.dataset.outcome = result.status === 'answered' ? 'answered' : result.status + ':' + result.reason;
+}
 run.onclick = () => {
-  if (!goal || attempted) return;
+  if (!goal || attempted || active) return;
   attempted = true;
   run.hidden = true;
+  cloudConsent.hidden = true;
   stop.hidden = false;
   answer.textContent = 'Waiting for you to continue in the companion…';
   try {
     active = openCompanion({...goal, deadline: Date.now() + 90_000}, result => {
       stop.hidden = true;
       active = null;
+      settle('local', result);
       if (result.status === 'answered') answer.textContent = result.lines.join('\n');
       else if (result.status === 'cancelled') answer.textContent = 'Question stopped.';
       else if (result.reason === 'companion_closed') answer.textContent = 'Companion closed. Your reading evidence is still here.';
@@ -178,7 +201,48 @@ run.onclick = () => {
     });
   } catch {
     stop.hidden = true;
+    settle('local', {status: 'failed', reason: 'open_failed'});
     answer.textContent = 'Chrome could not open the companion. Your reading evidence is still here.';
+  }
+};
+cloud.onclick = () => {
+  if (!goal || cloudAttempted || active) return;
+  cloudConsent.hidden = false;
+  cloudAgree.focus();
+};
+cloudAgree.onchange = () => { cloudContinue.disabled = !cloudAgree.checked; };
+cloudDecline.onclick = () => {
+  cloudConsent.hidden = true;
+  cloudAgree.checked = false;
+  cloudContinue.disabled = true;
+  answer.dataset.route = 'cloud';
+  answer.dataset.outcome = 'deferred:consent_declined';
+  answer.textContent = 'Nothing was sent to the cloud. Your reading evidence is still here.';
+};
+cloudContinue.onclick = () => {
+  if (!goal || cloudAttempted || active || !cloudAgree.checked) return;
+  cloudAttempted = true;
+  cloudConsent.hidden = true;
+  cloud.hidden = true;
+  stop.hidden = false;
+  answer.textContent = 'Review and send the question on the cloud page…';
+  try {
+    active = openCompanion({...goal, deadline: Date.now() + 90_000}, result => {
+      stop.hidden = true;
+      active = null;
+      settle('cloud', result);
+      if (result.status === 'answered') answer.textContent = result.lines.join('\n');
+      else if (result.reason === 'consent_withdrawn') answer.textContent = 'Cloud consent withdrawn. Your reading evidence is still here.';
+      else if (result.status === 'cancelled') answer.textContent = 'Question stopped.';
+      else if (result.reason === 'companion_closed') answer.textContent = 'Cloud page closed. Your reading evidence is still here.';
+      else if (result.reason === 'timed_out') answer.textContent = 'The cloud page did not finish in time.';
+      else if (result.reason === 'authority_denied') answer.textContent = 'Memoed did not permit this cloud question. Your reading evidence is still here.';
+      else answer.textContent = 'Cloud answer unavailable. Your reading evidence is still here.';
+    }, 'cloud');
+  } catch {
+    stop.hidden = true;
+    settle('cloud', {status: 'failed', reason: 'open_failed'});
+    answer.textContent = 'Chrome could not open the cloud page. Your reading evidence is still here.';
   }
 };
 stop.onclick = () => active?.cancel();

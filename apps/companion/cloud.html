@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="__MEMOED_CLOUD_CSP__">
+<meta name="referrer" content="no-referrer">
+<title>Memoed cloud question</title>
+<script type="module" src="./main.js"></script>
+</head>
+<body>
+<main>
+<h1>Memoed cloud question</h1>
+<p id="session" aria-live="polite">Checking this browser.</p>
+<section id="goal" hidden>
+  <h2>Ask Gemini in the cloud</h2>
+  <p id="question"></p>
+  <blockquote id="reference"></blockquote>
+  <p id="consent-text">Continuing sends the question and the reading above to Google's Gemini model through Firebase AI Logic, using your Google account. Memoed's server records the permit, but not the text. Only use readings you are allowed to share.</p>
+  <p><label><input id="consent" type="checkbox"> I agree to send this question and reading to the cloud.</label></p>
+  <button id="send" type="button" disabled>Sign in and send to Gemini</button>
+  <button id="withdraw" type="button" hidden>Withdraw consent</button>
+  <button id="cancel" type="button">Stop question</button>
+</section>
+</main>
+</body>
+</html>
