@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
+import { pipeline } from 'node:stream/promises';
 
 import { createDemoFirebasePorts, createProductionFirebasePorts } from './auth.mjs';
 import { androidQuestionOperations, androidQuestionPath, createAndroidQuestionVerification } from './android-question.mjs';
@@ -8,7 +9,9 @@ import { createAuthority } from './authority.mjs';
 import { createPairProofStore } from './device-proof.mjs';
 import { createAndroidKeyAttestation, createAttestationStatusList } from './android-attestation.mjs';
 import { createAndroidQuestionVerifier } from './android-receipt.mjs';
+import { createRateLimiter, limitOwnerRoute } from './limits.mjs';
 import { createMailboxRoutes, purgeMailboxes } from './mailbox.mjs';
+import { sweepRetention } from './maintenance.mjs';
 import { createOriginalStore } from './original-store.mjs';
 import { createSyncRoutes, syncMaxBodyBytes, syncOperations, syncOriginalPath, syncPath } from './sync-routes.mjs';
 import { createSelectedSync } from './sync.mjs';
@@ -36,8 +39,12 @@ const publicErrors = new Map([
   ['explicit_request_required', 403],
   ['question_verifier_unavailable', 503], ['question_observation_unverified', 403], ['invalid_measurement', 409],
   ['account_required', 403], ['source_conflict', 409], ['sync_commit_conflict', 409], ['sync_original_mismatch', 409],
-  ['sync_original_not_uploaded', 409], ['sync_original_unavailable', 404],
+  ['sync_original_not_uploaded', 409], ['sync_original_unavailable', 404], ['rate_limited', 429],
+  ['sync_quota_exceeded', 409], ['sync_storage_unavailable', 507], ['device_exists', 409],
 ]);
+// Paths that appear in request logs; anything else is logged as "unrouted".
+const loggedPaths = new Set(['/v0/authority', '/v0/android-question-verification', '/v0/windows-question-verification',
+  '/v0/sync', '/v0/sync-original', '/healthz']);
 const bodyDeadlineMs = 15_000;
 
 function rejected(code) {
@@ -46,6 +53,7 @@ function rejected(code) {
 
 function reply(response, statusCode, body, allow = 'POST') {
   const json = JSON.stringify(body);
+  if (typeof body?.error === 'string') response.memoedError = body.error;
   response.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -88,9 +96,10 @@ async function serveSync(request, response, sync) {
   const credentials = { authorization: request.headers.authorization, appCheckToken: request.headers['x-firebase-appcheck'] };
   if (request.url === syncPath) {
     if (request.method !== 'POST') throw rejected('method_not_allowed');
-    const { command } = await parseCommand(request, syncOperations, syncMaxBodyBytes);
+    // Authenticate before reading the body.
     const account = await sync.authenticateAccount(credentials);
-    reply(response, 200, { result: await sync.routes.execute(account, command) });
+    const { command } = await parseCommand(request, syncOperations, syncMaxBodyBytes);
+    reply(response, 200, { result: await sync.routes.execute(account, command, request.headers) });
     return;
   }
   if (request.method === 'POST') {
@@ -99,7 +108,7 @@ async function serveSync(request, response, sync) {
     reply(response, 200, { result: await sync.routes.upload(account, request) });
     return;
   }
-  if (request.method !== 'GET') throw rejected('method_not_allowed');
+  if (request.method !== 'GET') throw Object.assign(rejected('method_not_allowed'), { allow: 'GET, POST' });
   const account = await sync.authenticateAccount(credentials);
   const original = await sync.routes.download(account, request);
   response.writeHead(200, {
@@ -107,8 +116,9 @@ async function serveSync(request, response, sync) {
     'connection': 'close', 'x-content-type-options': 'nosniff', 'x-memoed-sha256': original.sha256,
     'x-memoed-original-mime': original.mime,
   });
-  original.stream.on('error', () => response.destroy());
-  original.stream.pipe(response);
+  // pipeline destroys the file stream when the client disconnects.
+  try { await pipeline(original.stream, response); }
+  catch { response.memoedError = 'download_aborted'; }
 }
 
 // windowsQuestionRoute=false leaves the Windows verifier path unrouted (404).
@@ -116,7 +126,7 @@ async function serveSync(request, response, sync) {
 // sync, when set, routes /v0/sync and /v0/sync-original to account-based Sync.
 export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, relayRoutes = new Map(),
   questionVerification, androidQuestionVerification, windowsQuestionRoute = true, healthPath, sync,
-  requestTimeoutMs = 15_000 }) {
+  requestTimeoutMs = 15_000, log }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function'
     || (healthPath !== undefined && (typeof healthPath !== 'string' || !healthPath.startsWith('/')))
     || (sync !== undefined && (typeof sync.authenticateAccount !== 'function' || typeof sync.routes?.execute !== 'function'))
@@ -137,6 +147,18 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
     requestTimeout: requestTimeoutMs, headersTimeout: 5_000, connectionsCheckingInterval: 1_000, maxHeaderSize: 16_384,
   },
     async (request, response) => {
+      if (log) {
+        // Structured request log: route, method, status, error code and timing only.
+        const started = Date.now();
+        response.once('close', () => {
+          try {
+            log({ event: 'request', at: new Date(started).toISOString(), method: request.method,
+              path: loggedPaths.has(request.url) ? request.url : 'unrouted', status: response.statusCode,
+              ...(response.memoedError ? { error: response.memoedError } : {}), durationMs: Date.now() - started,
+              ...(response.writableFinished ? {} : { aborted: true }) });
+          } catch { /* logging never fails a request */ }
+        });
+      }
       if (healthPath !== undefined && request.url === healthPath) {
         if (request.method === 'GET' || request.method === 'HEAD') reply(response, 200, { status: 'ok' });
         else reply(response, 405, { error: 'method_not_allowed' }, 'GET, HEAD');
@@ -165,7 +187,11 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
         if (response.destroyed) return;
         if (response.headersSent) { response.destroy(); return; }
         const statusCode = publicErrors.get(error?.code) ?? 500;
-        reply(response, statusCode, { error: statusCode === 500 ? 'internal_error' : error.code });
+        if (statusCode === 500 && log) {
+          log({ event: 'internal_error', at: new Date().toISOString(), path: loggedPaths.has(request.url) ? request.url : 'unrouted',
+            code: typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(error.code) ? error.code : 'unknown' });
+        }
+        reply(response, statusCode, { error: statusCode === 500 ? 'internal_error' : error.code }, error?.allow);
       }
     });
   let starting;
@@ -241,28 +267,32 @@ function createDeviceProof(clock) {
   return holder;
 }
 
+// maintenance: { intervalMs, run(context) } runs at listen and then periodically (production).
+// challengeLimiter rate-limits the owner-only challenge routes per owner.
 async function assembleAuthorityService(ports, { policies, clock, relay, questionVerification, androidEnrollment,
   androidQuestionVerification, proofStore, windowsQuestionRoute, healthPath, ownerRoutes = new Map(), originals,
-  requestTimeoutMs }) {
+  requestTimeoutMs, syncLimits, challengeLimiter, maintenance, log }) {
   try {
     const authority = createAuthority({ store: ports.store, policies, clock });
     const sync = originals ? {
       authenticateAccount: ports.authenticateAccount,
-      routes: createSyncRoutes({ store: ports.store, authority, sync: createSelectedSync({ store: ports.store, clock }), originals }),
+      routes: createSyncRoutes({ store: ports.store, authority, sync: createSelectedSync({ store: ports.store, clock }), originals,
+        limits: syncLimits, clock, log }),
     } : undefined;
+    const limited = (execute) => (challengeLimiter ? limitOwnerRoute(challengeLimiter, execute) : execute);
     const relayRoutes = relay ? await relayOperations({ config: relay, authority, store: ports.store, clock }) : new Map();
-    if (proofStore && (relay || androidEnrollment)) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: (actor, command) => {
+    if (proofStore && (relay || androidEnrollment)) relayRoutes.set('issue_device_challenge', { ownerOnly: true, execute: limited((actor, command) => {
       if ((command.role === 'android_requester' ? !androidEnrollment : !relay)) throw rejected('invalid_proof_scope');
       return proofStore.challenge({ ownerId: actor.ownerId, workspaceId: command.workspaceId,
         sessionId: command.sessionId, role: command.role });
-    } });
+    }) });
     if (androidEnrollment) {
       const enroll = createAndroidDeviceEnrollment({ store: ports.store, clock, verifyEnrollment: androidEnrollment.verifyEnrollment });
       relayRoutes.set('register_android_device', { ownerOnly: true, execute: (actor, command) => enroll(actor, command.selection) });
     }
-    for (const [operation, route] of ownerRoutes) relayRoutes.set(operation, { ownerOnly: true, execute: route });
+    for (const [operation, route] of ownerRoutes) relayRoutes.set(operation, { ownerOnly: true, execute: limited(route) });
     const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
-      windowsQuestionRoute, healthPath, sync, requestTimeoutMs,
+      windowsQuestionRoute, healthPath, sync, requestTimeoutMs, log,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner });
     let sweeping;
     // Expiry is enforced by the access transaction even while the service is
@@ -272,16 +302,32 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
       sweeping = purgeMailboxes(ports.store, clock).catch(() => {}).finally(() => { sweeping = undefined; });
     };
     const timer = relay ? setInterval(sweep, 10_000).unref() : undefined;
+    let maintaining;
+    const maintain = () => {
+      if (maintaining || !maintenance) return;
+      maintaining = maintenance.run({ store: ports.store, sync }).catch((error) => {
+        log?.({ event: 'maintenance_failed', at: new Date(clock()).toISOString(),
+          error: typeof error?.code === 'string' ? error.code : 'unknown' });
+      }).finally(() => { maintaining = undefined; });
+    };
+    const maintenanceTimer = maintenance ? setInterval(maintain, maintenance.intervalMs).unref() : undefined;
+    let firstPass;
     let closing;
     return {
       async listen(port, host) {
+        // Local clean-up (upload temporaries) finishes before the port opens; the
+        // Firestore passes follow shortly after start and then periodically.
+        await maintenance?.startup?.();
         const origin = await http.listen(port, host);
         if (timer) sweep();
+        if (maintenance) firstPass = setTimeout(maintain, maintenance.firstDelayMs ?? 0).unref();
         return origin;
       },
       close() {
         clearInterval(timer);
-        return closing ??= http.close().finally(async () => { await sweeping; await ports.close(); });
+        clearInterval(maintenanceTimer);
+        clearTimeout(firstPass);
+        return closing ??= http.close().finally(async () => { await sweeping; await maintaining; await ports.close(); });
       },
     };
   } catch (error) {
@@ -309,22 +355,42 @@ export async function createDemoAuthorityService({ policies, clock = Date.now, r
 // Relay provisioning stays unrouted (hackathon scope) and the Windows
 // verification path is not routed at all.
 export async function createProductionAuthorityService({ projectId, credentialsFile, appCheckAppIds, policies,
-  androidApps, originalsRoot, clock = Date.now, attestationStatus = createAttestationStatusList({ clock }) }) {
-  const originals = await createOriginalStore({ root: originalsRoot });
+  androidApps, originalsRoot, clock = Date.now, log = () => {}, syncLimits = {}, minFreeBytes = 2 * 1024 ** 3,
+  allowDebugPackage = false, allowUnverifiedBoot = false,
+  attestationStatus = createAttestationStatusList({ clock, log }) }) {
+  const originals = await createOriginalStore({ root: originalsRoot, minFreeBytes });
   const proof = createDeviceProof(clock);
   const ports = await createProductionFirebasePorts({ projectId, credentialsFile, appCheckAppIds, clock,
     createDeviceVerifier: proof.createDeviceVerifier });
   let attestation;
   let androidQuestionVerification;
   try {
-    attestation = createAndroidKeyAttestation({ store: ports.store, apps: androidApps, statusList: attestationStatus, clock });
+    attestation = createAndroidKeyAttestation({ store: ports.store, apps: androidApps, statusList: attestationStatus, clock,
+      allowDebugPackage, allowUnverifiedBoot });
     androidQuestionVerification = createAndroidQuestionVerifier({ store: ports.store, apps: androidApps, clock });
   } catch (error) {
     await ports.close();
     throw error;
   }
-  return assembleAuthorityService(ports, { policies, clock, proofStore: proof.proofStore,
+  // Retention sweep, stale upload temporaries and the Sync deletion reconciler,
+  // at start and every 10 minutes.
+  const maintenance = {
+    intervalMs: 600_000,
+    firstDelayMs: 30_000,
+    async startup() {
+      const temporaries = await originals.cleanTemporary(60 * 60_000, clock());
+      log({ event: 'startup_cleanup', at: new Date(clock()).toISOString(), temporaries });
+    },
+    async run({ store, sync }) {
+      const temporaries = await originals.cleanTemporary(60 * 60_000, clock());
+      const swept = await sweepRetention(store, clock, { log });
+      const reconciled = await sync.routes.reconcile();
+      log({ event: 'maintenance', at: new Date(clock()).toISOString(), temporaries, swept, ...reconciled });
+    },
+  };
+  return assembleAuthorityService(ports, { policies, clock, proofStore: proof.proofStore, log,
     androidEnrollment: { verifyEnrollment: attestation.verifyEnrollment }, androidQuestionVerification,
     ownerRoutes: new Map([['issue_android_enrollment_challenge', (actor, command) => attestation.issueChallenge(actor, command)]]),
-    originals, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: 600_000 });
+    challengeLimiter: createRateLimiter({ max: 10, windowMs: 60_000, dailyMax: 100, clock }),
+    originals, syncLimits, maintenance, windowsQuestionRoute: false, healthPath: '/healthz', requestTimeoutMs: 600_000 });
 }

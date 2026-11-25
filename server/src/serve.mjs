@@ -17,7 +17,17 @@ export const serveVariables = Object.freeze([
   'MEMOED_AUTHORITY_HOST', 'MEMOED_AUTHORITY_PORT', 'MEMOED_FIREBASE_PROJECT_ID', 'MEMOED_APP_CHECK_APP_IDS',
   'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256', 'MEMOED_ANDROID_APPS', 'MEMOED_SYNC_ORIGINALS_DIR',
   'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
+  'MEMOED_ALLOW_DEBUG_ANDROID_APP', 'MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT',
+  ...Object.keys({ MEMOED_SYNC_MIN_FREE_BYTES: 0, MEMOED_SYNC_MAX_UPLOAD_BYTES: 0, MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: 0,
+    MEMOED_SYNC_ACCOUNT_MAX_BYTES: 0, MEMOED_SYNC_ACCOUNT_MAX_SCOPES: 0, MEMOED_SYNC_ACCOUNT_MAX_DEVICES: 0 }),
 ]);
+// Optional numeric limits (positive integers); defaults in sync-routes.mjs and below.
+const syncLimitVariables = Object.freeze({
+  MEMOED_SYNC_MAX_UPLOAD_BYTES: 'maxUploadBytes', MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: 'maxConcurrentUploads',
+  MEMOED_SYNC_ACCOUNT_MAX_BYTES: 'accountMaxBytes', MEMOED_SYNC_ACCOUNT_MAX_SCOPES: 'accountMaxScopes',
+  MEMOED_SYNC_ACCOUNT_MAX_DEVICES: 'accountMaxDevices',
+});
+const defaultMinFreeBytes = 2 * 1024 ** 3;
 const knownVariables = new Set(serveVariables);
 const shutdownTimeoutMs = 15_000;
 export const exitConfig = 78;
@@ -59,12 +69,32 @@ export function readServeConfig(env) {
   if (!absolutePath(catalogFile)) throw refuse('MEMOED_POLICY_CATALOG_FILE');
   const catalogSha256 = env.MEMOED_POLICY_CATALOG_SHA256;
   if (typeof catalogSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(catalogSha256)) throw refuse('MEMOED_POLICY_CATALOG_SHA256');
+  const flag = (name) => {
+    if (env[name] === undefined || env[name] === '0') return false;
+    if (env[name] === '1') return true;
+    throw refuse(name);
+  };
+  const allowDebugPackage = flag('MEMOED_ALLOW_DEBUG_ANDROID_APP');
+  const allowUnverifiedBoot = flag('MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT');
+  const positive = (name, max = Number.MAX_SAFE_INTEGER) => {
+    const text = env[name];
+    if (text === undefined) return undefined;
+    if (!/^[1-9][0-9]{0,15}$/u.test(text) || Number(text) > max) throw refuse(name);
+    return Number(text);
+  };
+  const syncLimits = {};
+  for (const [name, key] of Object.entries(syncLimitVariables)) {
+    const parsed = positive(name, name === 'MEMOED_SYNC_MAX_UPLOAD_BYTES' ? 100 * 1024 * 1024 : Number.MAX_SAFE_INTEGER);
+    if (parsed !== undefined) syncLimits[key] = parsed;
+  }
+  const minFreeBytes = env.MEMOED_SYNC_MIN_FREE_BYTES === undefined ? defaultMinFreeBytes : positive('MEMOED_SYNC_MIN_FREE_BYTES');
   // package=firebaseAppId=signingCertSha256, comma-separated (one entry per Android package).
   const androidApps = typeof env.MEMOED_ANDROID_APPS === 'string' ? env.MEMOED_ANDROID_APPS.split(',').map((entry) => {
     const [packageName, firebaseAppId, signingCertSha256, extra] = entry.split('=');
     return extra === undefined ? { packageName, firebaseAppId, signingCertSha256 } : null;
   }) : [];
-  if (!validAndroidApps(androidApps) || !androidApps.every((app) => appCheckAppIds.includes(app.firebaseAppId))) {
+  if (!validAndroidApps(androidApps, { allowDebugPackage })
+    || !androidApps.every((app) => appCheckAppIds.includes(app.firebaseAppId))) {
     throw refuse('MEMOED_ANDROID_APPS');
   }
   const originalsRoot = env.MEMOED_SYNC_ORIGINALS_DIR;
@@ -77,6 +107,7 @@ export function readServeConfig(env) {
   if (keyFile !== undefined && !absolutePath(keyFile)) throw refuse('MEMOED_RELAY_SIGNING_KEY_FILE');
   return {
     host, port: Number(portText), projectId, credentialsFile, appCheckAppIds, androidApps, originalsRoot,
+    allowDebugPackage, allowUnverifiedBoot, syncLimits, minFreeBytes,
     policyCatalog: { file: catalogFile, sha256: catalogSha256 },
     relaySigner: keyFile === undefined ? null : { keyFile, keyId },
   };
@@ -98,7 +129,8 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
   try {
     service = await createProductionAuthorityService({ projectId: config.projectId, credentialsFile: config.credentialsFile,
       appCheckAppIds: config.appCheckAppIds, policies: catalog.policies, androidApps: config.androidApps,
-      originalsRoot: config.originalsRoot });
+      originalsRoot: config.originalsRoot, log, syncLimits: config.syncLimits, minFreeBytes: config.minFreeBytes,
+      allowDebugPackage: config.allowDebugPackage, allowUnverifiedBoot: config.allowUnverifiedBoot });
   } catch (error) {
     if (error?.code === 'invalid_original_store') throw refuse('MEMOED_SYNC_ORIGINALS_DIR', error.code);
     if (error?.code === 'invalid_firebase_credentials') throw refuse('GOOGLE_APPLICATION_CREDENTIALS', error.code);
@@ -108,8 +140,15 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
   let origin;
   try { origin = await service.listen(config.port, config.host); }
   catch (error) { await service.close(); throw error; }
+  // Relaxations are stated at every start so they are not left on unnoticed.
+  const warnings = [
+    ...(config.allowDebugPackage ? ['debug_android_app_allowed'] : []),
+    ...(config.allowUnverifiedBoot ? ['android_unverified_boot_allowed'] : []),
+  ];
+  for (const warning of warnings) log({ event: 'authority_warning', warning, at: new Date().toISOString() });
   log({
     event: 'authority_listening', origin, projectId: config.projectId, appCheckApps: config.appCheckAppIds.length,
+    warnings, syncLimits: config.syncLimits, minFreeBytes: config.minFreeBytes,
     policyCatalogSha256: catalog.sha256, policies: catalog.policies.length,
     androidPackages: config.androidApps.map((app) => app.packageName),
     routes: ['/v0/authority', '/v0/android-question-verification', '/v0/sync', '/v0/sync-original', '/healthz'],

@@ -77,9 +77,30 @@ test('serve configuration parses a complete production environment', () => {
     host: '127.0.0.1', port: 2630, projectId, credentialsFile: credentials, appCheckAppIds: [webApp, androidApp],
     androidApps: [{ packageName: 'co.twoweeks.memoedagent', firebaseAppId: androidApp, signingCertSha256: signing }],
     originalsRoot, policyCatalog: { file: policies.file, sha256: policies.sha256 }, relaySigner: null,
+    allowDebugPackage: false, allowUnverifiedBoot: false, syncLimits: {}, minFreeBytes: 2 * 1024 ** 3,
   });
   assert.equal(readServeConfig(baseEnv({ MEMOED_AUTHORITY_HOST: '0.0.0.0' })).host, '0.0.0.0');
   assert.equal(readServeConfig(baseEnv({ GOOGLE_CLOUD_PROJECT: projectId })).projectId, projectId);
+});
+
+test('I-2 / I-3 / I-4 serve configuration: explicit relaxation flags, debug package gate and Sync limits', () => {
+  const debugEntry = 'co.twoweeks.memoedagent.debug=' + androidApp + '=' + signing;
+  assert.throws(() => readServeConfig(baseEnv({ MEMOED_ANDROID_APPS: debugEntry })), { field: 'MEMOED_ANDROID_APPS' });
+  const debug = readServeConfig(baseEnv({ MEMOED_ANDROID_APPS: debugEntry, MEMOED_ALLOW_DEBUG_ANDROID_APP: '1' }));
+  assert.equal(debug.allowDebugPackage, true);
+  assert.equal(readServeConfig(baseEnv({ MEMOED_ALLOW_DEBUG_ANDROID_APP: '0' })).allowDebugPackage, false);
+  assert.equal(readServeConfig(baseEnv({ MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT: '1' })).allowUnverifiedBoot, true);
+  for (const [name, value] of [['MEMOED_ALLOW_DEBUG_ANDROID_APP', 'true'], ['MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT', '2'],
+    ['MEMOED_SYNC_ACCOUNT_MAX_BYTES', '0'], ['MEMOED_SYNC_MAX_UPLOAD_BYTES', String(100 * 1024 * 1024 + 1)],
+    ['MEMOED_SYNC_MAX_CONCURRENT_UPLOADS', '-1'], ['MEMOED_SYNC_MIN_FREE_BYTES', '1e9']]) {
+    assert.throws(() => readServeConfig(baseEnv({ [name]: value })), { code: 'invalid_serve_config', field: name }, name);
+  }
+  const limited = readServeConfig(baseEnv({ MEMOED_SYNC_ACCOUNT_MAX_BYTES: '1048576', MEMOED_SYNC_ACCOUNT_MAX_SCOPES: '4',
+    MEMOED_SYNC_ACCOUNT_MAX_DEVICES: '3', MEMOED_SYNC_MAX_CONCURRENT_UPLOADS: '1', MEMOED_SYNC_MAX_UPLOAD_BYTES: '1000',
+    MEMOED_SYNC_MIN_FREE_BYTES: '5000' }));
+  assert.deepEqual(limited.syncLimits, { accountMaxBytes: 1048576, accountMaxScopes: 4, accountMaxDevices: 3,
+    maxConcurrentUploads: 1, maxUploadBytes: 1000 });
+  assert.equal(limited.minFreeBytes, 5000);
 });
 
 test('serve configuration refuses missing, malformed, unknown and mixed settings by name', () => {
@@ -306,7 +327,8 @@ test('serve.mjs starts from the environment, answers health and fail-closed rout
   const { child, output, exited } = launch(baseEnv({ MEMOED_AUTHORITY_PORT: String(port) }));
   try {
     await waitFor(() => output.stdout.includes('"authority_listening"'), exited);
-    const started = JSON.parse(output.stdout.split('\n')[0]);
+    const started = JSON.parse(output.stdout.split('\n').find((line) => line.includes('"authority_listening"')));
+    assert.deepEqual(started.warnings, []);
     assert.equal(started.origin, 'http://127.0.0.1:' + port);
     assert.equal(started.policyCatalogSha256, policies.sha256);
     assert.equal(output.stdout.includes('PRIVATE KEY'), false);
@@ -369,4 +391,19 @@ test('serve.mjs refuses to start with exit 78 and names only the failing variabl
     assert.deepEqual(JSON.parse(output.stderr.trim()), { event: 'authority_refused', error, field });
     assert.equal(output.stdout, '');
   }));
+});
+
+test('I-3 / I-4 serve.mjs logs every relaxation at start', async () => {
+  const port = await freePort();
+  const { child, output, exited } = launch(baseEnv({ MEMOED_AUTHORITY_PORT: String(port), MEMOED_ALLOW_DEBUG_ANDROID_APP: '1',
+    MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT: '1', MEMOED_ANDROID_APPS: 'co.twoweeks.memoedagent.debug=' + androidApp + '=' + signing }));
+  try {
+    await waitFor(() => output.stdout.includes('"authority_listening"'), exited);
+    const lines = output.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(lines.filter((line) => line.event === 'authority_warning').map((line) => line.warning),
+      ['debug_android_app_allowed', 'android_unverified_boot_allowed']);
+    assert.deepEqual(lines.find((line) => line.event === 'authority_listening').warnings,
+      ['debug_android_app_allowed', 'android_unverified_boot_allowed']);
+  } finally { child.kill('SIGTERM'); }
+  assert.equal((await exited).code, 0);
 });

@@ -4,9 +4,11 @@
 // so files are isolated by account and source, no client text reaches a path,
 // and a source correction or tombstone removes every other version at once.
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { constants, access, lstat, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { constants, access, lstat, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export const maxOriginalBytes = 100 * 1024 * 1024;
 const hex = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -25,7 +27,9 @@ export function versionKey(version) {
   return [rowRevision, contentRevision, sourceEpoch].join('.');
 }
 
-export async function createOriginalStore({ root }) {
+// minFreeBytes: uploads are refused when the filesystem would keep less than this free.
+export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl = statfs }) {
+  if (!Number.isSafeInteger(minFreeBytes) || minFreeBytes < 0) throw failure('invalid_original_store');
   if (typeof root !== 'string' || !isAbsolute(root)) throw failure('invalid_original_store');
   try {
     const status = await lstat(root);
@@ -62,28 +66,64 @@ export async function createOriginalStore({ root }) {
     async write(target, body, { bytes }) {
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxOriginalBytes) throw failure('invalid_request');
       const { directory, path } = file(target);
+      let space;
+      try { space = await statfsImpl(root); } catch { throw failure('sync_storage_unavailable'); }
+      if (!(Number(space.bavail) * Number(space.bsize) - bytes >= minFreeBytes)) throw failure('sync_storage_unavailable');
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const temporary = join(directory, '.upload-' + randomBytes(16).toString('hex'));
       const hash = createHash('sha256');
       let received = 0;
-      const handle = await open(temporary, 'wx', 0o600);
-      try {
-        for await (const chunk of body) {
+      const meter = new Transform({
+        transform(chunk, _encoding, callback) {
           received += chunk.length;
-          if (received > bytes) throw failure('sync_original_mismatch');
+          if (received > bytes) { callback(failure('sync_original_mismatch')); return; }
           hash.update(chunk);
-          await handle.write(chunk);
-        }
+          callback(null, chunk);
+        },
+      });
+      try {
+        await pipeline(body, meter, createWriteStream(temporary, { flags: 'wx', mode: 0o600, flush: true }));
         if (received !== bytes || hash.digest('hex') !== target.sha256) throw failure('sync_original_mismatch');
-        await handle.sync();
-        await handle.close();
+        // The bytes on disk, not only the bytes seen, must match before the file is published.
+        if ((await stat(temporary)).size !== bytes) throw failure('sync_original_mismatch');
         await rename(temporary, path);
         return { path, bytes: received };
       } catch (error) {
-        await handle.close().catch(() => {});
         await rm(temporary, { force: true });
-        throw error;
+        throw error.code === 'sync_original_mismatch' ? error : failure(error.code === 'ENOSPC' ? 'sync_storage_unavailable' : 'invalid_request');
       }
+    },
+    // Total bytes stored for one account (all workspaces).
+    async usage(ownerId) {
+      if (!id(ownerId)) throw failure('invalid_request');
+      let total = 0;
+      const walk = async (directory) => {
+        for (const entry of await children(directory)) {
+          const path = join(directory, entry);
+          const status = await lstat(path);
+          if (status.isDirectory()) await walk(path);
+          else total += status.size;
+        }
+      };
+      await walk(inside(hex(['owner', ownerId])));
+      return total;
+    },
+    // Removes upload temporaries older than olderThanMs left by a crashed process.
+    async cleanTemporary(olderThanMs, nowMs = Date.now()) {
+      let removed = 0;
+      const walk = async (directory) => {
+        for (const entry of await children(directory)) {
+          const path = join(directory, entry);
+          const status = await lstat(path);
+          if (status.isDirectory()) await walk(path);
+          else if (entry.startsWith('.upload-') && status.mtimeMs < nowMs - olderThanMs) {
+            await rm(path, { force: true });
+            removed++;
+          }
+        }
+      };
+      await walk(root);
+      return removed;
     },
     async read(target, { bytes }) {
       const { path } = file(target);

@@ -17,14 +17,19 @@ import { X509Certificate, createHash, randomBytes } from 'node:crypto';
 
 import { googleAttestationRootPems } from './android-attestation-roots.mjs';
 import { workspacePaths } from './authority.mjs';
-import { children, expect, readSmallInteger, readTlv, sequence, tags, value } from './der.mjs';
+import { children, expect, readBoolean, readSmallInteger, readTlv, sequence, tags, value } from './der.mjs';
 
-export const androidPackages = Object.freeze(['co.twoweeks.memoedagent', 'co.twoweeks.memoedagent.debug']);
+export const releasePackage = 'co.twoweeks.memoedagent';
+export const debugPackage = 'co.twoweeks.memoedagent.debug';
+export const androidPackages = Object.freeze([releasePackage, debugPackage]);
 export const attestationStatusUrl = 'https://android.googleapis.com/attestation/status';
 
 const challengeLifetimeMs = 120_000;
 const keepMs = 24 * 60 * 60_000;
 const keyDescriptionOid = Buffer.from([0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x01, 0x11]);
+const basicConstraintsOid = Buffer.from([0x55, 0x1d, 0x13]);
+const keyUsageOid = Buffer.from([0x55, 0x1d, 0x0f]);
+const bootStates = new Map([[0, 'verified'], [1, 'self_signed'], [2, 'unverified'], [3, 'failed']]);
 const securityLevels = new Map([[1, 'trusted_environment'], [2, 'strongbox']]);
 const purposeSign = 2;
 const purposeVerify = 3;
@@ -63,22 +68,48 @@ function decodeChain(proof) {
   });
 }
 
-function extensionValue(der, oid) {
-  const certificate = sequence(der, readTlv(der));
-  const tbs = sequence(der, certificate[0]);
-  const wrapper = tbs.find((item) => item.tagClass === 2 && item.tagNumber === 3 && item.constructed);
-  if (!wrapper) return null;
-  const [extensions] = children(der, wrapper);
-  let found = null;
-  for (const extension of sequence(der, extensions)) {
-    const fields = sequence(der, extension);
-    const extensionId = value(der, expect(fields[0], 0, tags.oid, false));
-    if (!Buffer.from(extensionId).equals(oid)) continue;
-    if (found) throw denied('duplicate_extension');
-    const octets = expect(fields.at(-1), 0, tags.octetString, false);
-    found = value(der, octets);
-  }
-  return found;
+// Returns the certificate's extensions as { oid, value } (value is the extnValue octets).
+function extensions(der) {
+  try {
+    const certificate = sequence(der, readTlv(der));
+    const tbs = sequence(der, certificate[0]);
+    const wrapper = tbs.find((item) => item.tagClass === 2 && item.tagNumber === 3 && item.constructed);
+    if (!wrapper) return [];
+    const [list] = children(der, wrapper);
+    return sequence(der, list).map((extension) => {
+      const fields = sequence(der, extension);
+      return { oid: Buffer.from(value(der, expect(fields[0], 0, tags.oid, false))),
+        value: value(der, expect(fields.at(-1), 0, tags.octetString, false)) };
+    });
+  } catch { throw denied('chain_encoding'); }
+}
+
+function only(list, oid) {
+  const found = list.filter((extension) => extension.oid.equals(oid));
+  return found.length === 0 ? null : found.length === 1 ? found[0].value : (() => { throw denied('duplicate_extension'); })();
+}
+
+function basicConstraints(list) {
+  const encoded = only(list, basicConstraintsOid);
+  if (!encoded) return { ca: false, pathLen: null };
+  try {
+    const fields = sequence(encoded, readTlv(encoded));
+    let index = 0;
+    const ca = fields[index]?.tagNumber === tags.boolean ? readBoolean(encoded, fields[index++]) : false;
+    const pathLen = fields[index] ? readSmallInteger(encoded, fields[index++]) : null;
+    if (index !== fields.length) throw new Error('fields');
+    return { ca, pathLen };
+  } catch { throw denied('chain_encoding'); }
+}
+
+function keyCertSign(list) {
+  const encoded = only(list, keyUsageOid);
+  if (!encoded) return true;
+  try {
+    const bits = readTlv(encoded);
+    if (bits.tagClass !== 0 || bits.tagNumber !== 3 || bits.constructed || bits.length < 2) throw new Error('bits');
+    return (encoded[bits.start + 1] & 0x04) !== 0;
+  } catch { throw denied('chain_encoding'); }
 }
 
 function authorizationList(bytes, tlv) {
@@ -90,6 +121,16 @@ function authorizationList(bytes, tlv) {
     entries.set(item.tagNumber, inner[0]);
   }
   return entries;
+}
+
+function rootOfTrust(bytes, tlv) {
+  try {
+    const fields = sequence(bytes, tlv);
+    if (fields.length < 3) throw new Error('fields');
+    expect(fields[0], 0, tags.octetString, false);
+    return { deviceLocked: readBoolean(bytes, fields[1]),
+      verifiedBootState: readSmallInteger(bytes, expect(fields[2], 0, tags.enumerated, false)) };
+  } catch { throw denied('root_of_trust'); }
 }
 
 function integerSet(bytes, tlv) {
@@ -137,7 +178,7 @@ function serialKey(hex) {
 // Fetches Google's attestation status list, honoring Cache-Control max-age.
 // Enrollment fails closed while no list newer than maxStaleMs is available.
 export function createAttestationStatusList({ fetchImpl = fetch, clock = Date.now, url = attestationStatusUrl,
-  maxStaleMs = 7 * 24 * 60 * 60_000 } = {}) {
+  maxStaleMs = 7 * 24 * 60 * 60_000, log = () => {} } = {}) {
   let cached = null;
   let pending = null;
   async function refresh() {
@@ -156,7 +197,11 @@ export function createAttestationStatusList({ fetchImpl = fetch, clock = Date.no
     async revokedSerials() {
       const now = clock();
       if (!cached || now >= cached.freshUntilMs) {
-        pending ??= refresh().catch(() => {}).finally(() => { pending = null; });
+        pending ??= refresh().catch((error) => {
+          log({ event: 'attestation_status_refresh_failed', at: new Date(clock()).toISOString(),
+            error: /^[a-z_]{1,40}$/u.test(error?.message ?? '') ? error.message : 'fetch_failed',
+            cachedAgeMs: cached ? clock() - cached.fetchedAtMs : null });
+        }).finally(() => { pending = null; });
         await pending;
       }
       if (!cached || clock() - cached.fetchedAtMs > maxStaleMs) throw denied('status_list_unavailable');
@@ -166,8 +211,10 @@ export function createAttestationStatusList({ fetchImpl = fetch, clock = Date.no
 }
 
 // apps: [{ packageName, firebaseAppId, signingCertSha256 }] (lowercase hex).
-export function validAndroidApps(apps) {
+// The debug package is admitted only with allowDebugPackage (MEMOED_ALLOW_DEBUG_ANDROID_APP=1).
+export function validAndroidApps(apps, { allowDebugPackage = false } = {}) {
   if (!Array.isArray(apps) || apps.length === 0 || apps.length > androidPackages.length) return false;
+  if (!allowDebugPackage && apps.some((app) => app?.packageName === debugPackage)) return false;
   const packages = new Set();
   const appIds = new Set();
   for (const app of apps) {
@@ -181,21 +228,42 @@ export function validAndroidApps(apps) {
   return true;
 }
 
-export function createAndroidKeyAttestation({ store, apps, statusList, clock = Date.now, rootPems = googleAttestationRootPems }) {
-  if (typeof store?.runTransaction !== 'function' || !validAndroidApps(apps) || typeof statusList?.revokedSerials !== 'function'
+// allowUnverifiedBoot (MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT=1) admits an unlocked bootloader or a
+// self-signed/unverified boot; a Failed boot state or a missing rootOfTrust is always refused.
+export function createAndroidKeyAttestation({ store, apps, statusList, clock = Date.now, rootPems = googleAttestationRootPems,
+  allowDebugPackage = false, allowUnverifiedBoot = false }) {
+  if (typeof store?.runTransaction !== 'function' || !validAndroidApps(apps, { allowDebugPackage })
+    || typeof statusList?.revokedSerials !== 'function'
     || !Array.isArray(rootPems) || rootPems.length === 0) throw new TypeError('invalid_android_attestation');
   const anchors = new Set(rootPems.map((pem) => sha256(new X509Certificate(pem).publicKey.export({ type: 'spki', format: 'der' }))));
   const appsById = new Map(apps.map((app) => [app.firebaseAppId, app]));
 
   async function verifyChain(chain) {
     const revoked = await statusList.revokedSerials();
+    // Structure first, so a malformed CA is named as such rather than as a signature failure.
+    chain.forEach(({ der, certificate }, index) => {
+      const list = extensions(der);
+      const constraints = basicConstraints(list);
+      const attestationCount = list.filter((extension) => extension.oid.equals(keyDescriptionOid)).length;
+      if (index === 0) {
+        if (constraints.ca) throw denied('leaf_ca');
+        if (attestationCount > 1) throw denied('duplicate_extension');
+        return;
+      }
+      // The attestation extension belongs to the leaf only.
+      if (attestationCount > 0) throw denied('extension_position');
+      if (!constraints.ca) throw denied('chain_ca');
+      if (!keyCertSign(list)) throw denied('chain_key_usage');
+      if (!certificate.ca) throw denied('chain_ca');
+      // CA certificates below this one (the leaf is not counted).
+      if (constraints.pathLen !== null && index - 1 > constraints.pathLen) throw denied('chain_path_length');
+    });
     for (let index = 0; index < chain.length; index++) {
       const { certificate } = chain[index];
       const issuer = chain[index + 1]?.certificate ?? certificate;
       let signed = false;
       try { signed = certificate.checkIssued(issuer) && certificate.verify(issuer.publicKey); } catch { signed = false; }
       if (!signed) throw denied('chain_signature');
-      if (index > 0 && !certificate.ca) throw denied('chain_ca');
       if (revoked.has(serialKey(certificate.serialNumber))) throw denied('revoked');
     }
     const root = chain.at(-1).certificate;
@@ -220,7 +288,13 @@ export function createAndroidKeyAttestation({ store, apps, statusList, clock = D
       || readSmallInteger(bytes, hardware.get(tag.ecCurve)) !== curveP256
       || (hardware.has(tag.keySize) && readSmallInteger(bytes, hardware.get(tag.keySize)) !== 256)
       || readSmallInteger(bytes, hardware.get(tag.origin)) !== originGenerated) throw denied('key_properties');
-    return level;
+    if (!hardware.has(tag.rootOfTrust)) throw denied('root_of_trust');
+    const trust = rootOfTrust(bytes, hardware.get(tag.rootOfTrust));
+    const state = bootStates.get(trust.verifiedBootState);
+    if (!state || state === 'failed' || (!allowUnverifiedBoot && (!trust.deviceLocked || state !== 'verified'))) {
+      throw denied('root_of_trust');
+    }
+    return { level, deviceLocked: trust.deviceLocked, verifiedBootState: state };
   }
 
   function checkApplication(description, firebaseAppId) {
@@ -263,10 +337,10 @@ export function createAndroidKeyAttestation({ store, apps, statusList, clock = D
       if (!spki) throw denied('public_key');
       const chain = decodeChain(enrollmentProof);
       await verifyChain(chain);
-      const extension = extensionValue(chain[0].der, keyDescriptionOid);
+      const extension = only(extensions(chain[0].der), keyDescriptionOid);
       if (!extension) throw denied('key_description');
       const description = parseKeyDescription(extension);
-      const securityLevel = checkKey(description, chain[0].certificate, spki);
+      const { level: securityLevel, deviceLocked, verifiedBootState } = checkKey(description, chain[0].certificate, spki);
       const packageName = checkApplication(description, firebaseAppId);
       if (description.challenge.length !== 32) throw denied('challenge');
       const challenge = description.challenge.toString('base64url');
@@ -276,7 +350,7 @@ export function createAndroidKeyAttestation({ store, apps, statusList, clock = D
       return {
         evidenceId: 'android-attestation:' + sha256(challenge),
         expiresAtMs: record.expiresAtMs,
-        attestation: { securityLevel, packageName, attestationVersion: description.attestationVersion },
+        attestation: { securityLevel, packageName, attestationVersion: description.attestationVersion, deviceLocked, verifiedBootState },
       };
     },
   };

@@ -77,3 +77,10 @@ export function readSmallInteger(bytes, tlv) {
 export function sequence(bytes, tlv) {
   return children(bytes, expect(tlv, 0, tags.sequence, true));
 }
+
+export function readBoolean(bytes, tlv) {
+  if (tlv.tagClass !== 0 || tlv.tagNumber !== tags.boolean || tlv.constructed || tlv.length !== 1) throw invalid();
+  const flag = bytes[tlv.start];
+  if (flag !== 0 && flag !== 0xff) throw invalid();
+  return flag === 0xff;
+}

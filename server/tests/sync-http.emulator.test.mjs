@@ -48,10 +48,14 @@ test('a Google account syncs a selected original between its devices and a tombs
     const origin = await service.listen();
     const workspaceId = 'workspace-' + randomUUID();
     const headers = (token = googleToken) => ({ authorization: 'Bearer ' + token, 'x-firebase-appcheck': 'synthetic-app-check' });
+    const secrets = new Map();
+    const secret = (deviceId) => secrets.has(deviceId) ? { 'x-memoed-device-secret': secrets.get(deviceId) } : {};
     const call = async (operation, deviceId, fields = {}, token) => {
-      const response = await fetch(origin + '/v0/sync', { method: 'POST', headers: { ...headers(token), 'content-type': 'application/json' },
-        body: JSON.stringify({ operation, workspaceId, deviceId, ...fields }) });
-      return { status: response.status, body: await response.json() };
+      const response = await fetch(origin + '/v0/sync', { method: 'POST', headers: { ...headers(token), ...secret(deviceId),
+        'content-type': 'application/json' }, body: JSON.stringify({ operation, workspaceId, deviceId, ...fields }) });
+      const body = await response.json();
+      if (operation === 'sync_register_device' && body.result?.deviceSecret) secrets.set(deviceId, body.result.deviceSecret);
+      return { status: response.status, body };
     };
     const bytes = Buffer.from('합성 원본 동기화', 'utf8');
     const original = { 'x-memoed-workspace': workspaceId, 'x-memoed-scope': 'selection', 'x-memoed-source': 's',
@@ -74,10 +78,10 @@ test('a Google account syncs a selected original between its devices and a tombs
       effectId: 'run1:dispatch', payloadJson, explicitRequest: true })).status, 200);
     assert.equal((await call('sync_publish', 'phone', { scopeId: 'selection', effectId: 'run1:dispatch', payloadJson })).status, 200);
     const uploaded = await fetch(origin + '/v0/sync-original', { method: 'POST', body: bytes,
-      headers: { ...headers(), ...original, 'x-memoed-device': 'phone', 'content-type': 'application/octet-stream' } });
+      headers: { ...headers(), ...original, ...secret('phone'), 'x-memoed-device': 'phone', 'content-type': 'application/octet-stream' } });
     assert.deepEqual(await uploaded.json(), { result: { phase: 'uploaded' } });
     assert.equal((await call('sync_activate_original', 'phone', { scopeId: 'selection', sourceId: 's' })).status, 200);
-    const downloaded = await fetch(origin + '/v0/sync-original', { headers: { ...headers(), ...original, 'x-memoed-device': 'chrome' } });
+    const downloaded = await fetch(origin + '/v0/sync-original', { headers: { ...headers(), ...original, ...secret('chrome'), 'x-memoed-device': 'chrome' } });
     assert.equal(downloaded.status, 200);
     assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
     const passwordDownload = await fetch(origin + '/v0/sync-original', { headers: { ...headers(passwordToken), ...original,
@@ -93,7 +97,7 @@ test('a Google account syncs a selected original between its devices and a tombs
     assert.equal(after.body.result.authority.sources[0].status, 'deleted');
     assert.equal(after.body.result.publication, null);
     assert.deepEqual((await call('sync_purge_originals', 'phone', { scopeId: 'selection' })).body, { result: { purged: ['s'] } });
-    const gone = await fetch(origin + '/v0/sync-original', { headers: { ...headers(), ...original, 'x-memoed-device': 'chrome' } });
+    const gone = await fetch(origin + '/v0/sync-original', { headers: { ...headers(), ...original, ...secret('chrome'), 'x-memoed-device': 'chrome' } });
     assert.equal(gone.status, 404);
     await gone.json();
   } finally {

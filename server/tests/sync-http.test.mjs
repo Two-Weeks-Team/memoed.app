@@ -66,13 +66,18 @@ async function service(name) {
   });
   const origin = await server.listen();
   const headers = (token = 'google-token') => ({ authorization: 'Bearer ' + token, 'x-firebase-appcheck': 'app-check' });
+  // Device secrets issued at registration (sent as x-memoed-device-secret).
+  const secrets = new Map();
+  const secret = (deviceId) => secrets.has(deviceId) ? { 'x-memoed-device-secret': secrets.get(deviceId) } : {};
   async function call(operation, deviceId, fields = {}, token) {
-    const response = await fetch(origin + '/v0/sync', { method: 'POST', headers: { ...headers(token), 'content-type': 'application/json' },
-      body: JSON.stringify({ operation, workspaceId, deviceId, ...fields }) });
-    return { status: response.status, body: await response.json() };
+    const response = await fetch(origin + '/v0/sync', { method: 'POST', headers: { ...headers(token), ...secret(deviceId),
+      'content-type': 'application/json' }, body: JSON.stringify({ operation, workspaceId, deviceId, ...fields }) });
+    const body = await response.json();
+    if (operation === 'sync_register_device' && body.result?.deviceSecret) secrets.set(deviceId, body.result.deviceSecret);
+    return { status: response.status, body };
   }
   function originalHeaders(deviceId, overrides = {}) {
-    return { ...headers(overrides.token), 'x-memoed-workspace': workspaceId, 'x-memoed-device': deviceId,
+    return { ...headers(overrides.token), ...secret(deviceId), 'x-memoed-workspace': workspaceId, 'x-memoed-device': deviceId,
       'x-memoed-scope': 'selection', 'x-memoed-source': 's', 'x-memoed-sha256': sha(bytes), ...overrides.headers };
   }
   async function upload(deviceId, body = bytes, overrides = {}) {

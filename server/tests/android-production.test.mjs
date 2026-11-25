@@ -40,7 +40,7 @@ async function harness({ revoked = [], status } = {}) {
   const store = memoryStore();
   const ca = createAttestationAuthority();
   const attestation = createAndroidKeyAttestation({ store, apps, clock: () => now, rootPems: [ca.rootPem],
-    statusList: status ?? statusList(revoked) });
+    statusList: status ?? statusList(revoked), allowDebugPackage: true });
   const enroll = createAndroidDeviceEnrollment({ store, clock: () => now, verifyEnrollment: attestation.verifyEnrollment });
   const device = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const spki = Buffer.from(await crypto.subtle.exportKey('spki', device.publicKey));
@@ -61,7 +61,7 @@ test('Key Attestation enrollment admits a hardware P-256 key bound to an issued 
   assert.equal(enrolled.firebaseAppId, appId);
   const session = h.store.records.get(workspacePaths(ownerId, workspaceId)('androidDeviceSessions', 'android-session'));
   assert.deepEqual(session.attestation, { securityLevel: 'trusted_environment', packageName: 'co.twoweeks.memoedagent',
-    attestationVersion: 200 });
+    attestationVersion: 200, deviceLocked: true, verifiedBootState: 'verified' });
   // The same challenge cannot enroll another session or the same one again.
   await assert.rejects(h.enroll({ ownerId }, { ...selection, sessionId: 'android-session-2' }), { code: 'provisioning_denied' });
   await assert.rejects(h.enroll({ ownerId }, selection), { code: 'provisioning_denied' });
@@ -92,7 +92,7 @@ test('Key Attestation refuses tampered chains, foreign roots, wrong challenges, 
   const challenge = (await h.attestation.issueChallenge({ ownerId }, { operation: 'x', workspaceId, sessionId: 'android-session' })).challenge;
   const description = keyDescription({ challenge: Buffer.from(challenge, 'base64url'), signingDigests: [signing] });
   await reject(await h.candidate({ chain: foreign.chain({ devicePublicKey: h.spki, description }), challenge }), 'root');
-  const google = createAndroidKeyAttestation({ store: h.store, apps, statusList: statusList(), clock: h.clock.get });
+  const google = createAndroidKeyAttestation({ store: h.store, apps, statusList: statusList(), clock: h.clock.get, allowDebugPackage: true });
   await assert.rejects(google.verifyEnrollment({ ownerId, ...await h.candidate() }), { reason: 'root' });
 
   // Challenge: not issued, other session, other owner, expired.
