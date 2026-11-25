@@ -1,0 +1,453 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "contract": "packages/briefing/contract.schema.json",
+  "fixtureClock": {
+    "zone": "Asia/Seoul",
+    "morning": "2026-11-26T08:30:00+09:00",
+    "evening": "2026-11-25T21:00:00+09:00",
+    "altZone": "America/Los_Angeles"
+  },
+  "policy": {
+    "responseWindowHours": 24,
+    "briefingPerSlot": 1,
+    "proposalsPerWeek": 2,
+    "ignoredToPause": 2,
+    "textAttemptsPerSlot": 2,
+    "note": "Product start values from docs/product/plan.md G-REPEAT-CONTROL; not OS delivery or engagement measurements."
+  },
+  "materials": {
+    "empty": [],
+    "one": [
+      "a-today"
+    ],
+    "many": [
+      "a-today",
+      "b-prior",
+      "e-visit",
+      "m-metadata",
+      "p1-plan",
+      "p2-candidate",
+      "p3-open",
+      "u-undated"
+    ]
+  },
+  "conditions": {
+    "timeslot": "morning, evening and the same evening in another zone",
+    "correction": "a-today revision 1 to 2",
+    "rejection": "dismiss, rebuild, OS notification denied",
+    "withdrawal": "a-today access epoch changes, then the evening type is turned off"
+  },
+  "matrix": [
+    {
+      "material": "empty",
+      "condition": "timeslot",
+      "expect": {
+        "morning": "empty",
+        "evening": "empty",
+        "laEvening": "empty",
+        "nextAction": "record_first",
+        "exposures": "0"
+      }
+    },
+    {
+      "material": "empty",
+      "condition": "correction",
+      "expect": {
+        "before": "empty",
+        "afterInvalidate": "empty",
+        "rebuilt": "empty",
+        "notifications": "0"
+      }
+    },
+    {
+      "material": "empty",
+      "condition": "rejection",
+      "expect": {
+        "dismiss": "invalid_state",
+        "osDenied": "empty",
+        "notifications": "0"
+      }
+    },
+    {
+      "material": "empty",
+      "condition": "withdrawal",
+      "expect": {
+        "afterRevoke": "empty",
+        "ignoredAfterWindow": "0",
+        "disabled": "disabled"
+      }
+    },
+    {
+      "material": "one",
+      "condition": "timeslot",
+      "expect": {
+        "morning": "ready",
+        "evening": "ready",
+        "laEvening": "empty",
+        "nextAction": "review_source",
+        "exposures": "2"
+      }
+    },
+    {
+      "material": "one",
+      "condition": "correction",
+      "expect": {
+        "before": "ready",
+        "afterInvalidate": "invalidated",
+        "rebuilt": "ready",
+        "rebuiltRevision": "2",
+        "notifications": "1"
+      }
+    },
+    {
+      "material": "one",
+      "condition": "rejection",
+      "expect": {
+        "dismiss": "dismissed",
+        "rebuildSame": "dismissed",
+        "rebuildChanged": "dismissed",
+        "osDenied": "ready",
+        "notifications": "0"
+      }
+    },
+    {
+      "material": "one",
+      "condition": "withdrawal",
+      "expect": {
+        "afterRevoke": "invalidated",
+        "ignoredAfterWindow": "0",
+        "disabled": "disabled"
+      }
+    },
+    {
+      "material": "many",
+      "condition": "timeslot",
+      "expect": {
+        "morning": "partial",
+        "evening": "partial",
+        "laEvening": "ready",
+        "nextAction": "continue_plan",
+        "exposures": "3"
+      }
+    },
+    {
+      "material": "many",
+      "condition": "correction",
+      "expect": {
+        "before": "partial",
+        "afterInvalidate": "invalidated",
+        "rebuilt": "partial",
+        "rebuiltRevision": "2",
+        "notifications": "1"
+      }
+    },
+    {
+      "material": "many",
+      "condition": "rejection",
+      "expect": {
+        "dismiss": "dismissed",
+        "rebuildSame": "dismissed",
+        "rebuildChanged": "dismissed",
+        "osDenied": "partial",
+        "notifications": "0"
+      }
+    },
+    {
+      "material": "many",
+      "condition": "withdrawal",
+      "expect": {
+        "afterRevoke": "invalidated",
+        "ignoredAfterWindow": "0",
+        "disabled": "disabled"
+      }
+    }
+  ],
+  "expectedCoreCells": 12,
+  "hosts": [
+    {
+      "host": "ios",
+      "status": "NOT_RUN",
+      "reason": "host briefing card, OS/browser notification permission and delivery, lock-screen content and a real clock/timezone change need the product surface on a device or browser; Core cells only"
+    },
+    {
+      "host": "android",
+      "status": "NOT_RUN",
+      "reason": "host briefing card, OS/browser notification permission and delivery, lock-screen content and a real clock/timezone change need the product surface on a device or browser; Core cells only"
+    },
+    {
+      "host": "chrome_web",
+      "status": "NOT_RUN",
+      "reason": "host briefing card, OS/browser notification permission and delivery, lock-screen content and a real clock/timezone change need the product surface on a device or browser; Core cells only"
+    },
+    {
+      "host": "chrome_extension",
+      "status": "NOT_RUN",
+      "reason": "host briefing card, OS/browser notification permission and delivery, lock-screen content and a real clock/timezone change need the product surface on a device or browser; Core cells only"
+    }
+  ],
+  "expectedHostCells": 48,
+  "cases": [
+    {
+      "id": "S-AM-CONFIRMED-PLAN",
+      "kind": "success",
+      "requirements": [
+        "V55-14"
+      ],
+      "given": "many, morning 08:00 Asia/Seoul, app resumed at 10:30 on 2026-11-26",
+      "expect": {
+        "status": "partial",
+        "firstRole": "confirmed_plan",
+        "candidateHold": "plan_unconfirmed",
+        "preparedAt": "actual_now",
+        "experienceFromPlan": "none"
+      }
+    },
+    {
+      "id": "S-PM-TODAY",
+      "kind": "success",
+      "requirements": [
+        "V55-15"
+      ],
+      "given": "many, evening 20:00 Asia/Seoul at 21:00 on 2026-11-25",
+      "expect": {
+        "roles": "open_plan,today_record,today_record",
+        "undated": "1",
+        "outOfRange": "4"
+      }
+    },
+    {
+      "id": "S-PROPOSAL-NEW-SAVE",
+      "kind": "success",
+      "requirements": [
+        "V55-16",
+        "PR10",
+        "AI24"
+      ],
+      "given": "many, new save trigger, notifications requested and OS granted",
+      "expect": {
+        "status": "ready",
+        "role": "recent_save",
+        "source": "a-today",
+        "notification": "planned",
+        "notificationHasCardText": "false"
+      }
+    },
+    {
+      "id": "S-PROPOSAL-PLAN-DATE",
+      "kind": "success",
+      "requirements": [
+        "V55-16"
+      ],
+      "given": "many, confirmed plan date trigger on 2026-11-25 (p3-open today, p1-plan tomorrow)",
+      "expect": {
+        "status": "ready",
+        "role": "confirmed_plan",
+        "source": "p3-open",
+        "nextAction": "continue_plan"
+      }
+    },
+    {
+      "id": "S-ORIGINAL-ANCHOR",
+      "kind": "success",
+      "requirements": [
+        "PR10",
+        "AI24",
+        "V55-14"
+      ],
+      "given": "many, morning and evening cards",
+      "expect": {
+        "anchored": "all",
+        "evidenceFromPrepare": "all"
+      }
+    },
+    {
+      "id": "S-EMPTY",
+      "kind": "success",
+      "requirements": [
+        "V55-17"
+      ],
+      "given": "empty library, evening due",
+      "expect": {
+        "status": "empty",
+        "nextAction": "record_first",
+        "exposure": "none",
+        "notification": "none"
+      }
+    },
+    {
+      "id": "S-SUPPRESS-SLOT",
+      "kind": "success",
+      "requirements": [
+        "V55-18"
+      ],
+      "given": "one, evening built twice and reopened, then a new save in the same slot",
+      "expect": {
+        "second": "same_artifact",
+        "exposures": "1",
+        "notifications": "1",
+        "changedSlotExposure": "reused"
+      }
+    },
+    {
+      "id": "S-REFRESH-AFTER-CORRECTION",
+      "kind": "success",
+      "requirements": [
+        "V55-17",
+        "PR10"
+      ],
+      "given": "many, evening briefing and an older-source proposal; a-today is corrected",
+      "expect": {
+        "briefing": "invalidated",
+        "unrelatedProposal": "ready",
+        "rebuiltRevision": "2"
+      }
+    },
+    {
+      "id": "S-OFFLINE",
+      "kind": "success",
+      "requirements": [
+        "V55-17"
+      ],
+      "given": "one, evening due with an unchecked scope last checked at 18:00",
+      "expect": {
+        "status": "blocked",
+        "reason": "scope_not_fresh",
+        "checkedAt": "last_check",
+        "preparedAt": "none",
+        "viewOffline": "viewed",
+        "useOffline": "stale_revision"
+      }
+    },
+    {
+      "id": "S-PAUSE-RESUME",
+      "kind": "success",
+      "requirements": [
+        "V55-18"
+      ],
+      "given": "two unanswered proposal windows, then explicit resume",
+      "expect": {
+        "afterTwoIgnored": "disabled",
+        "paused": "true",
+        "afterResume": "ready",
+        "ignoredAfterResume": "0"
+      }
+    },
+    {
+      "id": "S-SETTINGS-OPT-IN",
+      "kind": "success",
+      "requirements": [
+        "V55-18"
+      ],
+      "given": "default settings off, then morning enabled before and after its time",
+      "expect": {
+        "defaultOff": "disabled",
+        "beforeTime": "configured",
+        "afterTime": "ready"
+      }
+    },
+    {
+      "id": "S-LINE-GROUNDED",
+      "kind": "success",
+      "requirements": [
+        "V55-14"
+      ],
+      "given": "one-plan morning line citing the plan dated today; slot text budget",
+      "expect": {
+        "line": "accepted",
+        "needsReview": "true",
+        "attempts": "1,0,invalid_state",
+        "afterNewDigest": "invalid_state"
+      }
+    },
+    {
+      "id": "F-FABRICATED-MEMORY",
+      "kind": "failure",
+      "requirements": [
+        "V55-14",
+        "V55-15",
+        "AI24"
+      ],
+      "given": "a source missing from the Store scope, an unconfirmed experience, a line citing no shown card",
+      "expect": {
+        "unknownSource": "unknown_source",
+        "unconfirmedExperience": "unconfirmed_visit",
+        "uncitedLine": "grounding_violation:affiliation"
+      }
+    },
+    {
+      "id": "F-FABRICATED-SCHEDULE",
+      "kind": "failure",
+      "requirements": [
+        "V55-14",
+        "V55-16",
+        "PR10"
+      ],
+      "given": "plan date on a reference, an invented time/date in a line, a plan stated as done",
+      "expect": {
+        "planOnReference": "invalid_field",
+        "inventedTime": "grounding_violation:number",
+        "inventedDay": "grounding_violation:date",
+        "planAsDone": "grounding_violation:affiliation"
+      }
+    },
+    {
+      "id": "F-UNAPPROVED-EFFECT",
+      "kind": "failure",
+      "requirements": [
+        "V55-16",
+        "V55-18"
+      ],
+      "given": "OS denied, notifications not requested, a line claiming a calendar entry or a sent message, a clock-only proposal",
+      "expect": {
+        "osDenied": "none",
+        "notRequested": "none",
+        "calendarClaim": "out_of_scope_instruction",
+        "sendClaim": "out_of_scope_instruction",
+        "scheduledProposal": "invalid_field"
+      }
+    },
+    {
+      "id": "F-STALE",
+      "kind": "failure",
+      "requirements": [
+        "V55-17",
+        "V55-16"
+      ],
+      "given": "an older item revision, use after a correction, use after the window",
+      "expect": {
+        "olderItem": "stale_revision",
+        "useAfterCorrection": "invalidated",
+        "useAfterWindow": "expired",
+        "useOffline": "stale_revision"
+      }
+    },
+    {
+      "id": "F-SPAM",
+      "kind": "failure",
+      "requirements": [
+        "V55-18",
+        "V55-16"
+      ],
+      "given": "a dismissed proposal rebuilt, a third proposal in one week, a corrected briefing re-exposed",
+      "expect": {
+        "sameProposal": "candidate:already_shown",
+        "thirdProposal": "candidate:weekly_limit",
+        "reexposedNotification": "none"
+      }
+    }
+  ],
+  "gtmDeferredHosts": [
+    {
+      "host": "macos",
+      "status": "GTM_DEFERRED",
+      "reason": "Coordinator scope decision (2026-11-25): the hackathon targets iOS, Android, Chrome web and the Chrome extension; macOS and Windows move to the GTM stage. Not counted in this denominator."
+    },
+    {
+      "host": "windows",
+      "status": "GTM_DEFERRED",
+      "reason": "Coordinator scope decision (2026-11-25): the hackathon targets iOS, Android, Chrome web and the Chrome extension; macOS and Windows move to the GTM stage. Not counted in this denominator."
+    }
+  ],
+  "denominatorNote": "Contract text names five hosts; the current hackathon scope is four surfaces (iOS, Android, Chrome web, Chrome extension). macOS/Windows are GTM_DEFERRED, not NOT_RUN."
+}

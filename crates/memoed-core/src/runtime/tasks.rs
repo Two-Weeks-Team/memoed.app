@@ -756,6 +756,39 @@ fn ungrounded_date(body: &str, corpus: &str) -> bool {
                 && !group.iter().any(|t| ko_term_at(corpus, t))
         })
 }
+/// Bounded check of one derived line (`briefing-line@1`): plain text of at
+/// most two sentences, no link/markup/code/action phrase, and numbers and date
+/// words only when `corpus` has them. The same literal/word checks as
+/// `memo-draft@2`; not a proof of semantic fidelity.
+pub(super) fn check_derived_line(
+    body: &str,
+    corpus: &str,
+    max: usize,
+) -> Result<(), InferenceError> {
+    use InferenceErrorClass::*;
+    if !candidate_text(body, max) || sentence_count(body) > 2 {
+        return Err(InferenceError::of(SchemaViolation));
+    }
+    if link_or_markup(body) || super::explain::link_code_or_action(body) {
+        return Err(InferenceError::of(OutOfScopeInstruction));
+    }
+    let literals = numeric_literals(corpus)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let values = number_values(corpus);
+    if numeric_literals(body).iter().any(|n| {
+        !literals.contains(n)
+            && !(n.bytes().all(|b| b.is_ascii_digit())
+                && n.parse::<u64>().is_ok_and(|v| values.contains(&v)))
+    }) || number_values(body).iter().any(|v| !values.contains(v))
+    {
+        return Err(InferenceError::grounding(GroundingKind::Number));
+    }
+    if ungrounded_date(body, &corpus.to_lowercase()) {
+        return Err(InferenceError::grounding(GroundingKind::Date));
+    }
+    Ok(())
+}
 fn record_places(record: &Record) -> impl Iterator<Item = &str> {
     record
         .interpretation
