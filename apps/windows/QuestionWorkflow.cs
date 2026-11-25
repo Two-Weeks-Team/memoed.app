@@ -130,7 +130,8 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
         var (spec, pointers) = await Read(run);
         // Checked before the runtime or the gateway is touched: a run approved under another registration (or a row
         // without the registration binding) sends no request to the current destination and restores nothing.
-        if ((string?)spec["ownerId"] != host.Owner || !BoundToRegistration(spec, run)) return new(run, "", "invalidated", null, []);
+        if ((string?)spec["ownerId"] != host.Owner) return new(run, "", "invalidated", null, []);
+        if (!BoundToRegistration(spec, run)) return new(run, (string?)spec["inputText"] ?? "", "invalidated", null, []);
         var journal = new QuestionJournal(run, rows(run));
         var runtime = new MemoedRuntime(MemoedCore.ProcessText, new Ports(this, spec, pointers, CancellationToken.None), journal, clock);
         await runtime.RestoreAsync(run);

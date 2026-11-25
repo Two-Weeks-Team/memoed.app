@@ -150,18 +150,31 @@ internal static class QuestionJourneyChecks
             ("requester", settings => settings["requesterId"] = "requester-replacement"),
             ("session", settings => settings["requesterSessionId"] = "requester-session-replacement"),
             ("policy", settings => settings["plan"] = new JsonObject { ["id"] = "plan-policy", ["digest"] = new string('c', 64) }),
+            ("model profile", settings => settings["modelProfile"]!["configDigest"] = "synthetic-config-replacement"),
         };
+        var (approved, _) = await context.Workflow(reopen: true).Read(run);
+        var approvedScope = approved["scope"]!;
         foreach (var (name, change) in replacements)
         {
             var settings = Scenario.Settings();
             change(settings);
+            // The replacement destination is assumed to know the earlier run: it answers snapshots with the approved
+            // scope, so only the registration binding (not a server mismatch) can keep the answer hidden.
             var replacement = new FakeGateway { Now = context.Gateway.Now };
+            replacement.Preload((string)approvedScope["digest"]!, approvedScope["sourceVersions"]!);
             var restored = await context.Workflow(settings, replacement, reopen: true).Restore(run);
             Ensure(replacement.Requests == 0,
                 $"A replacement registration ({name}) must receive no old question requests; got {replacement.Requests}");
-            Ensure(restored.Status == "invalidated" && restored.Answer is null && restored.Citations.Count == 0,
+            Ensure(restored.Status == "invalidated" && restored.Answer is null && restored.Citations.Count == 0 && restored.Input == Input,
                 $"A replacement registration ({name}) must not restore the earlier answer: {restored.Status}");
         }
+
+        var reordered = new JsonObject();
+        foreach (var pair in Scenario.Settings().Reverse()) reordered[pair.Key] = pair.Value!.DeepClone();
+        int reorderedBefore = context.Gateway.Requests;
+        var sameRegistration = await context.Workflow(reordered, context.Gateway, reopen: true).Restore(run);
+        Ensure(sameRegistration.Status == "completed" && sameRegistration.Answer is not null && context.Gateway.Requests > reorderedBefore,
+            "the same registration written in another key order still restores its answer");
 
         int before = context.Gateway.Requests;
         var same = await context.Workflow(reopen: true).Restore(run);
@@ -476,6 +489,11 @@ internal static class QuestionJourneyChecks
         internal JsonObject? ScopeApproval;
         private string scope = "";
         private JsonNode versions = new JsonArray();
+        internal void Preload(string approvedScope, JsonNode approvedVersions)
+        {
+            scope = approvedScope;
+            versions = approvedVersions.DeepClone();
+        }
         private readonly List<string> calls = [];
         internal string Calls => string.Join(",", calls);
 
