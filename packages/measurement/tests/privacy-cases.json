@@ -10,11 +10,11 @@
     "aggregation": ["window", "cohort", "duplicate"]
   },
   "hostScope": {
-    "note": "Host denominator for connecting real producers and the local adapter. Events carry no host field. Every host result is NOT_RUN until its own host test.",
+    "note": "Host denominator for connecting real producers and the local adapter (coordinator decision D-12). chrome_browser is the Companion page that runs questions with Chrome built-in AI; apps/web is outside the hackathon. Events carry no host field. Every host result is NOT_RUN until its own host test.",
     "hackathon": [
       {"host": "ios", "appPath": "apps/ios", "adapterResult": "NOT_RUN"},
       {"host": "android", "appPath": "apps/android", "adapterResult": "NOT_RUN"},
-      {"host": "chrome_browser", "appPath": "apps/web", "adapterResult": "NOT_RUN"},
+      {"host": "chrome_browser", "appPath": "apps/companion", "adapterResult": "NOT_RUN"},
       {"host": "chrome_extension", "appPath": "apps/chrome", "adapterResult": "NOT_RUN"}
     ],
     "gtmTransferred": [
@@ -36,128 +36,170 @@
     {
       "id": "E01-save",
       "expect": "valid",
+      "layer": "schema",
       "reason": "Source kind/count, outcome and latency bucket only.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     },
     {
       "id": "E02-failed-retrieval",
       "expect": "valid",
+      "layer": "schema",
       "reason": "A failure carries an enumerated class, not a message.",
-      "event": {"schemaVersion": 1, "eventId": "ev_d3cc004cee94e8d3066e0ae465933843", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false, "failureClass": "offline"}
+      "event": {"schemaVersion": 1, "eventId": "ev_830ac0aa25ff915bcceee659a2a685ac", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false, "failureClass": "offline"}
     },
     {
       "id": "E03-collection-choice",
       "expect": "valid",
+      "layer": "schema",
       "reason": "Collection scope as source kinds.",
-      "event": {"schemaVersion": 1, "eventId": "ev_e41b4fe9ba233434d9ea2cbdbc118027", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo", "voice"]}
+      "event": {"schemaVersion": 1, "eventId": "ev_c49215ea72df8a1610b238841668457a", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo", "voice"]}
     },
     {
       "id": "E04-payment-intent",
       "expect": "valid",
+      "layer": "schema",
       "reason": "Payment signal as an enum.",
-      "event": {"schemaVersion": 1, "eventId": "ev_334374d2a465c9c723deab20198f0882", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "intent_stated"}
+      "event": {"schemaVersion": 1, "eventId": "ev_d8daeb1b2a3e8b11e158f4f22d49b6f3", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "intent_stated"}
     },
     {
       "id": "E05-briefing-view",
       "expect": "valid",
+      "layer": "schema",
       "reason": "A briefing view is recordable only to be excluded from value and reuse.",
-      "event": {"schemaVersion": 1, "eventId": "ev_bde6897e481473f6390a67ec1332803d", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "notification", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_d59944e417db09c057880d4e8811bd01", "openTarget": "briefing"}
+      "event": {"schemaVersion": 1, "eventId": "ev_c99b7cc3b6154245697dc662c222d654", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "notification", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_d59944e417db09c057880d4e8811bd01", "openTarget": "briefing"}
     },
     {
       "id": "E10-original-text",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Original text has no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "text": "synthetic original sentence"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "text": "synthetic original sentence"}
     },
     {
       "id": "E11-search-query",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Search words have no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "query": "synthetic search words"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "query": "synthetic search words"}
     },
     {
       "id": "E12-voice-payload",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Voice payload has no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "audio": "c3ludGhldGljIGF1ZGlv"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "audio": "c3ludGhldGljIGF1ZGlv"}
     },
     {
       "id": "E13-transcript",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Transcripts have no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "transcript": "synthetic transcript"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "transcript": "synthetic transcript"}
     },
     {
       "id": "E14-contact",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Contacts have no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "contact": "synthetic@example.invalid"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "contact": "synthetic@example.invalid"}
     },
     {
       "id": "E15-device-identifier",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Device identifiers have no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "deviceId": "SYNTHETIC-DEVICE-0001"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "deviceId": "SYNTHETIC-DEVICE-0001"}
     },
     {
       "id": "E16-location",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Coordinates have no field.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "latitude": 37.5}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "latitude": 37.5}
     },
     {
       "id": "E17-readable-pseudonym",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "A readable or reused name cannot pass the random pseudonym pattern.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_my_phone_synthetic_user", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_my_phone_synthetic_user", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     },
     {
       "id": "E18-no-consent-epoch",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "An event exists only under a consent epoch.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 0, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 0, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     },
     {
       "id": "E19-failure-without-class",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "A failure needs an enumerated class.",
-      "event": {"schemaVersion": 1, "eventId": "ev_d3cc004cee94e8d3066e0ae465933843", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false}
+      "event": {"schemaVersion": 1, "eventId": "ev_830ac0aa25ff915bcceee659a2a685ac", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false}
     },
     {
       "id": "E20-success-with-failure-class",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "A completed outcome cannot carry a failure class.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "failureClass": "other"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "failureClass": "other"}
     },
     {
       "id": "E21-unknown-source-kind",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Only the enumerated source kinds are allowed.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "contacts", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "contacts", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     },
     {
       "id": "E22-cross-kind-field",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Usefulness belongs only to a usefulness event.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "usefulness": "useful"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "usefulness": "useful"}
     },
     {
       "id": "E23-precise-time",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Only calendar days are recorded.",
-      "event": {"schemaVersion": 1, "eventId": "ev_897b8e1a29a134c28e6180ee95a5c147", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02T09:41:00+09:00", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02T09:41:00+09:00", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     },
     {
       "id": "E24-free-text-failure",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "A failure message is not an enum.",
-      "event": {"schemaVersion": 1, "eventId": "ev_d3cc004cee94e8d3066e0ae465933843", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false, "failureClass": "synthetic stack trace"}
+      "event": {"schemaVersion": 1, "eventId": "ev_830ac0aa25ff915bcceee659a2a685ac", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_2d2928da8c0fe7c55f15a361c60f900b", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "gte_20s", "originalConfirmed": false, "failureClass": "synthetic stack trace"}
+    },
+    {
+      "id": "E25-impossible-date",
+      "expect": "invalid",
+      "layer": "adapter",
+      "reason": "The day pattern admits 2026-02-30; the adapter rejects days that do not exist.",
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-02-30", "recordedDay": "2026-02-30", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
+    },
+    {
+      "id": "E26-repeated-source-kind",
+      "expect": "invalid",
+      "layer": "adapter",
+      "reason": "Each source kind appears once with its count.",
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}, {"kind": "note", "count": 2}], "outcome": "completed", "latencyBucket": "lt_1s"}
+    },
+    {
+      "id": "E27-recorded-before-occurred",
+      "expect": "invalid",
+      "layer": "adapter",
+      "reason": "The record day cannot precede the occurrence day.",
+      "event": {"schemaVersion": 1, "eventId": "ev_0bbddcf108ff0abc5740a71814f9ae2b", "subjectId": "sb_1961eb422df191c122fcb093fc8371d9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-02", "taskId": "tk_e01633bf4f7913c17eb69f10cb5f74d2", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}
     }
   ],
   "aggregateCases": [
     {
       "id": "A01-full-aggregate",
       "expect": "valid",
+      "layer": "schema",
       "reason": "Counts and denominators only.",
       "aggregate": {
         "schemaVersion": 1,
@@ -179,19 +221,23 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "A10-rate-without-denominator",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "A rate field would replace the preserved numerator and denominator.",
       "aggregate": {
         "schemaVersion": 1,
@@ -213,19 +259,23 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "A11-unconsented-estimate",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Use without consent is never estimated.",
       "aggregate": {
         "schemaVersion": 1,
@@ -247,6 +297,7 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
@@ -254,6 +305,8 @@
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
           "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0,
           "unconsentedEstimate": 3
         }
       }
@@ -261,6 +314,7 @@
     {
       "id": "A12-merged-signals",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Payment cannot be merged into another signal.",
       "aggregate": {
         "schemaVersion": 1,
@@ -281,19 +335,23 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "A13-wrong-unit",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Technical save is per subject.",
       "aggregate": {
         "schemaVersion": 1,
@@ -315,19 +373,23 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "A14-withdrawn-subject-count",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Withdrawn subjects are deleted locally, not reported.",
       "aggregate": {
         "schemaVersion": 1,
@@ -349,6 +411,7 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
@@ -356,6 +419,8 @@
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
           "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0,
           "withdrawnSubjects": 1
         }
       }
@@ -363,6 +428,7 @@
     {
       "id": "A15-unknown-evidence-class",
       "expect": "invalid",
+      "layer": "schema",
       "reason": "Only declared evidence classes exist.",
       "aggregate": {
         "schemaVersion": 1,
@@ -384,13 +450,168 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "A16-purchase-above-scope",
+      "expect": "invalid",
+      "layer": "invariant",
+      "reason": "purchase <= scopeShown.",
+      "aggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 1, "enabled": 1, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 1, "intentAfterScope": 1, "purchase": 2, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "A17-refund-above-purchase",
+      "expect": "invalid",
+      "layer": "invariant",
+      "reason": "refund <= purchase.",
+      "aggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 1, "enabled": 1, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 1, "intentAfterScope": 1, "purchase": 0, "refund": 1}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "A18-numerator-above-denominator",
+      "expect": "invalid",
+      "layer": "invariant",
+      "reason": "numerator <= denominator.",
+      "aggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
+          "personalValue": {"unit": "subject", "numerator": 2, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 1, "enabled": 1, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 1, "intentAfterScope": 1, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "A19-choices-above-explained",
+      "expect": "invalid",
+      "layer": "invariant",
+      "reason": "enabled + declined + revoked <= explained.",
+      "aggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 1, "enabled": 1, "declined": 1, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 1, "intentAfterScope": 1, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     }
@@ -405,24 +626,26 @@
           "label": "A",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1b17260b52fa1cafb7bcbac7d3e280d8", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-01", "recordedDay": "2026-12-01", "taskId": "tk_90f835431e37218234f454099f44fe7a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b18e49325e74317b0d7d9f66652537fd", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-01", "recordedDay": "2026-12-01", "taskId": "tk_90f835431e37218234f454099f44fe7a", "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_40d28b0309821f1b3e196249c4b48948", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_a5a0b9a9a4e38ca29d9ac4e68f935b70", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e5e495d22a95e03207c02389f26ad838", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_a5a0b9a9a4e38ca29d9ac4e68f935b70", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_2ad64f012194306986195b3fed3177a2", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo", "voice"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_df558b6c6f68c3fd0095b8cf0f93c001", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "enabled", "collectionScope": ["photo"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a406e2e4345c43db0530b198fc0d1dd1", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ccaa3c2baec036943cfb8206148ea99f", "sources": [{"kind": "note", "count": 1}, {"kind": "web_clip", "count": 2}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ca3c2d198c94670ef2ba65bc86a5ed08", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "paymentSignal": "scope_shown"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_fb441ffbe85e6d2c9e8a65bf4daee6d1", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "paymentSignal": "intent_stated"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_779dc403efaec8a3c9c915c91dc47c94", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-01", "recordedDay": "2026-12-01", "taskId": "tk_90f835431e37218234f454099f44fe7a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e788c6383228f037c1c3b08c40ce619d", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-01", "recordedDay": "2026-12-01", "taskId": "tk_90f835431e37218234f454099f44fe7a", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7113ad10e92f372dc4f30c1ac5a4cb84", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_a5a0b9a9a4e38ca29d9ac4e68f935b70", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_4b736935b3b93a728a9cf7675d3b55ef", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_a5a0b9a9a4e38ca29d9ac4e68f935b70", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_369324365f40e0303935e09fd2685123", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo", "voice"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_9e5f682f1dc0049e826930122248af57", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "enabled", "collectionScope": ["photo"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c9d76569cea47311ea110c9940c0528f", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ccaa3c2baec036943cfb8206148ea99f", "sources": [{"kind": "note", "count": 1}, {"kind": "web_clip", "count": 2}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f35a3b68811098833b61f0f26348c5fe", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "paymentSignal": "scope_shown"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_194aea33d376456d335badd7f0b87acf", "subjectId": "sb_9eb4342424fd769cc2573d42bd65c1c1", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "paymentSignal": "intent_stated"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 9,
             "delivered": 9,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -448,13 +671,16 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
@@ -467,19 +693,21 @@
           "label": "T",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_b2e025078544ce66baccb9312885df3a"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_397280a5fccc0cde7fa3bd8faeeffc9b", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 1, "dataOrigin": "technical", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f21d66e6c741677c8b6f91448bc81d36", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8ac18d56eb18ad3410c419f9fbe60a5c", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 2, "dataOrigin": "technical", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f21d66e6c741677c8b6f91448bc81d36", "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e84bc61d0b0fbf09deae6e16d10838a1", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 3, "dataOrigin": "technical", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_27a28a61c24397dd42d63fea46fb4e2f", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_14345abfedfcd85267d772f0f27f39e9", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 4, "dataOrigin": "technical", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_27a28a61c24397dd42d63fea46fb4e2f", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1edbf43641a5a1fbd2d69288cdb7273e", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 1, "dataOrigin": "technical", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f21d66e6c741677c8b6f91448bc81d36", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c016bf735a8cf06eea1546a72068c76f", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 2, "dataOrigin": "technical", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f21d66e6c741677c8b6f91448bc81d36", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_830cc70d8bd8ebf3df56851d39508cdd", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 3, "dataOrigin": "technical", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_27a28a61c24397dd42d63fea46fb4e2f", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_faff99ee1b25ca8fe3f1b9acdc91efe0", "subjectId": "sb_b2e025078544ce66baccb9312885df3a", "consentEpoch": 1, "seq": 4, "dataOrigin": "technical", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_27a28a61c24397dd42d63fea46fb4e2f", "usefulness": "useful"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 4,
             "delivered": 4,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -505,13 +733,16 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 4,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
@@ -524,20 +755,22 @@
           "label": "S",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c1113857972e6b0e3fab7f437e889b7e", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_051bfda12a721295792b1fd6a48f542c", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "outcome": "failed", "latencyBucket": "1s_4s", "failureClass": "not_found"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b530c4cfb0befcb48dc2fd0cda66e503", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 3, "dataOrigin": "synthetic", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_aadd783240508b79cd09e094721f9c09", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b540e55abab09f1d804894e521d4e266", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 4, "dataOrigin": "synthetic", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_aadd783240508b79cd09e094721f9c09", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_10a8b638539590a1e4d8ddc4a21f7898", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "openTarget": "same_item"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1bdb71f676634691da6d3c0ac6abf302", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_00dda5f0892b2531f3a08a2b74b5be9a", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "outcome": "failed", "latencyBucket": "1s_4s", "failureClass": "not_found"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_18150560307ccc3451137eddc1d2111c", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 3, "dataOrigin": "synthetic", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_aadd783240508b79cd09e094721f9c09", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f152e0d8161472a073ab840e2b2e9d6b", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 4, "dataOrigin": "synthetic", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_aadd783240508b79cd09e094721f9c09", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_56495df69df38b211e11da7b4909e611", "subjectId": "sb_5e0eac747ff50e3a6a045bd22e682644", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_043cd072025695b8fff46d544b5f12c1", "openTarget": "same_item"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 5,
             "delivered": 5,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -563,13 +796,16 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 2,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 1,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
@@ -582,22 +818,24 @@
           "label": "R",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_8e46cc8fbbee4857f11db34931328227"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_611047791099688cd1f9eead4ebc16dd", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "requested", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6cb1bc36e15aa4813a039befd4b271d3", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "requested", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8d5a01172cc5a33d1b8780ae56bbf1c8", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "requested", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_9f49e4ae959558de2aea3adb293462cb", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_95089482ef17acd96dea1f7c4170a2fb", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "notification", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_19a4247042b0a6b46a853c843b2bbe71", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_fe2450f063c1b644bada44627562b1b6", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "invite", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_b029502ab52d3f1584a4b2a5a39ebe9b", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0bb019c2f8be196db01337d3f649bd1e", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "notification", "kind": "item_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_f5d6bd96007ea6f81e1d52092cb2a9cf", "openTarget": "briefing"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a3055498c1363233a1714f7c4e2fd8f2", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "openTarget": "same_item"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_eb7a1f6c0e98247e46d51eec0c090e0f", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "requested", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_70a67a72148033c9fca29b9b6070b729", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "requested", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_d58d1646276506627d1a9ec2cf94717e", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "requested", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_9f49e4ae959558de2aea3adb293462cb", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_42f37be982d9ce61de7d39a25b3b2642", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "notification", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_19a4247042b0a6b46a853c843b2bbe71", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7854e2e0c5cacb5060fe3a587690c1bc", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "invite", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_b029502ab52d3f1584a4b2a5a39ebe9b", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_069a00be35f2270da7ce65162e28418d", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "notification", "kind": "item_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_f5d6bd96007ea6f81e1d52092cb2a9cf", "openTarget": "briefing"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_33834c55eadd3fb4edebae0c6316680b", "subjectId": "sb_8e46cc8fbbee4857f11db34931328227", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_db247bb4c2905ac751f854be9942fbd5", "openTarget": "same_item"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 7,
             "delivered": 7,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -623,19 +861,22 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 2,
           "nonSpontaneousFollowups": {"requested": 1, "notification": 1, "invite": 1},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "C05-revoke-offline-queue-discarded",
-      "purpose": "Events queued offline survive a restart, are discarded on revocation, and nothing is delivered after revocation or for use without consent.",
+      "purpose": "Events queued offline survive a restart (state round-trips through its durable form), are discarded on revocation, and nothing is delivered after revocation or for use without consent.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted", "revoked"], "aggregation": []},
       "installs": [
         {
@@ -643,9 +884,9 @@
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060"},
             {"op": "network", "online": false},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_9a0c9306f838fd538cb569c5f6ee9496", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c92104b1d49a3dafbc11a4619bef9ae5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_74cde0ca06b69ad5cc0d67933c26b7d0", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c92104b1d49a3dafbc11a4619bef9ae5", "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_bc0fb256fd3c1a7f58cc7f2baa6eeec3", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_08394103b79cac514ab94be1650e8d50", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_29ef7b5f878469430509977f9e6f735c", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c92104b1d49a3dafbc11a4619bef9ae5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_014606fb4dd9405b458cf428762940ca", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c92104b1d49a3dafbc11a4619bef9ae5", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_3ba7171374085fc57f0a3683358381b3", "subjectId": "sb_eeeee7ca679dbeaddfdcd625518ea060", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_08394103b79cac514ab94be1650e8d50", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
             {"op": "flush"},
             {"op": "restart"},
             {"op": "flush"},
@@ -658,10 +899,12 @@
           "expectedAdapter": {
             "stored": 3,
             "delivered": 0,
+            "redelivered": 0,
             "discardedOnRevoke": 3,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -687,13 +930,16 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
@@ -706,23 +952,25 @@
           "label": "XY",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_40320117478bae49074682335c911b23", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_04f5e34643d0ae53479d3c440f7757dc", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_2ea4058ab9b15baabe6f8e18380a0649", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_04f5e34643d0ae53479d3c440f7757dc", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7a04163c0ae1bd6fd4e885f65fb057b2", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_04f5e34643d0ae53479d3c440f7757dc", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_540a2e00f413fda8bea55b4cfe7bbba2", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_04f5e34643d0ae53479d3c440f7757dc", "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"},
             {"op": "consent", "state": "revoked"},
             {"op": "consent", "state": "granted", "epoch": 2, "subjectId": "sb_0857d029c820d19fd37a497258633d5e"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6bc5fe5cf157546f7eb9cda0b6d11336", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_0bd2467311f685db22c905f163af1c47", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_dd8c3b8d5416fd00b5a4bf92f94a27ef", "subjectId": "sb_0857d029c820d19fd37a497258633d5e", "consentEpoch": 2, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_23ca7e0bcb5f70d1a7275acc1b843a77", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_17d5b43ffaee6410222a01c703625747", "subjectId": "sb_0857d029c820d19fd37a497258633d5e", "consentEpoch": 2, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_23ca7e0bcb5f70d1a7275acc1b843a77", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_54ba894d9aed3e41cac184140b8d6bbe", "subjectId": "sb_774a168b5bdafc8b1fb18769179288e9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_0bd2467311f685db22c905f163af1c47", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6ab45b7fcdafb61513b5cf8d3cdc1b26", "subjectId": "sb_0857d029c820d19fd37a497258633d5e", "consentEpoch": 2, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_23ca7e0bcb5f70d1a7275acc1b843a77", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c42344dff4467e60dcbc235525a74c97", "subjectId": "sb_0857d029c820d19fd37a497258633d5e", "consentEpoch": 2, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_23ca7e0bcb5f70d1a7275acc1b843a77", "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 4,
             "delivered": 4,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 2,
             "rejectedStaleEpoch": 1,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -748,13 +996,16 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
@@ -775,10 +1026,12 @@
           "expectedAdapter": {
             "stored": 0,
             "delivered": 0,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -787,17 +1040,19 @@
           "label": "V",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_4554cad12fb95fca4753a88ef1f1d547"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_9526fc03855fa980521f8b9e7e03c1a2", "subjectId": "sb_4554cad12fb95fca4753a88ef1f1d547", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ae49d0b3991d8468b1342d8b546650d4", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_9ce4b22c64acca8320eae483ebeb5f6d", "subjectId": "sb_4554cad12fb95fca4753a88ef1f1d547", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ae49d0b3991d8468b1342d8b546650d4", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0a17bccdb71e14ceb5c92e5eba0007ea", "subjectId": "sb_4554cad12fb95fca4753a88ef1f1d547", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ae49d0b3991d8468b1342d8b546650d4", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a85c6e0d9a1b62f3d422c9b9e9ec10fe", "subjectId": "sb_4554cad12fb95fca4753a88ef1f1d547", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_ae49d0b3991d8468b1342d8b546650d4", "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 2,
             "delivered": 2,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -823,40 +1078,45 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
-      "id": "C08-window-late-incomplete-observation",
-      "purpose": "An event before the window and an event recorded after closing are excluded; a first value too close to the window end has an incomplete reuse observation and leaves the reuse denominator.",
-      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["window"]},
+      "id": "C08-pre-window-activity-not-new-cohort",
+      "purpose": "The entry day is the earliest deduplicated personal save or purpose retrieval, taken before the window and late cuts. A subject already active before the window is outside the cohort even though its in-window activity starts inside the cohort range.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["window", "cohort"]},
       "installs": [
         {
           "label": "W",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_5a3c7dbcbd5d86132deeee0ca8b1cacc", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-11-30", "recordedDay": "2026-11-30", "taskId": "tk_9c508cf0f93a622af9a3d61609f542ee", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_60c84bf7027fa48fd4fd9293cf284217", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-28", "recordedDay": "2026-12-28", "taskId": "tk_0149ea5c3a1993f255912d6f04082161", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_261dd69df12af85fb3210f788a5806e6", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-28", "recordedDay": "2026-12-28", "taskId": "tk_0149ea5c3a1993f255912d6f04082161", "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_cb829bbba770c1e0711b1a90659e2695", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-28", "recordedDay": "2026-12-28", "taskId": "tk_b8e33b5681db8ecf9932fa94546b4c5d", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_245309669338fd6492098051b2a9dc0a", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-28", "recordedDay": "2026-12-28", "taskId": "tk_b8e33b5681db8ecf9932fa94546b4c5d", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_74fa389f48880f5ea0fee894e3989ce1", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-31", "recordedDay": "2027-01-05", "taskId": "tk_05efa2b11b43ae74bf0d0bd457bf4079", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_08db38b768cb4017c12196516bad9875", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-11-30", "recordedDay": "2026-11-30", "taskId": "tk_9c508cf0f93a622af9a3d61609f542ee", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e871f719f34c6305be4bc9c1c85e238e", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_0149ea5c3a1993f255912d6f04082161", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6644c749d850d30b8a541dbf2a207954", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_0149ea5c3a1993f255912d6f04082161", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6d55d75a9af92e666c5e456f62ab8a3c", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_b8e33b5681db8ecf9932fa94546b4c5d", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_d29d68e0106e9bcdc0c7aae99a6257a6", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_b8e33b5681db8ecf9932fa94546b4c5d", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_28588fb2a1bd7656cdf723f950c85598", "subjectId": "sb_c6429ceafd28dddbb6e93e114552fe70", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-31", "recordedDay": "2027-01-05", "taskId": "tk_05efa2b11b43ae74bf0d0bd457bf4079", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 6,
             "delivered": 6,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -866,13 +1126,13 @@
         "schemaVersion": 1,
         "kind": "cohort_aggregate",
         "evidenceClass": "synthetic_fixture",
-        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-31"},
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
         "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
         "signals": {
-          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
-          "purposeRetrieval": {"unit": "task", "numerator": 1, "denominator": 1},
-          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
-          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 1},
+          "technicalSave": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "purposeRetrieval": {"unit": "task", "numerator": 0, "denominator": 0},
+          "personalValue": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 0},
           "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
           "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
         },
@@ -882,36 +1142,41 @@
           "outOfWindowEvents": 1,
           "technicalEvents": 0,
           "syntheticEvents": 0,
-          "outsideCohortSubjects": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 1,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "C09-cohort-membership",
-      "purpose": "A subject whose first consented personal event is outside the cohort range is excluded as a subject, not merged into the cohort.",
+      "purpose": "A subject whose entry day is outside the cohort range is excluded as a subject, not merged into the cohort.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["cohort"]},
       "installs": [
         {
           "label": "IN",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_e5f9808cf8f0363b155848734293c589"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1f58a132ab32e8f6303dfc5580661864", "subjectId": "sb_e5f9808cf8f0363b155848734293c589", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_f234ff1946ad4a7269a6e3729f43b946", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_39857bef577958de30b53d51b5873557", "subjectId": "sb_e5f9808cf8f0363b155848734293c589", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_f234ff1946ad4a7269a6e3729f43b946", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0c38e7248ad4d2a9eae0e027f11ab1f0", "subjectId": "sb_e5f9808cf8f0363b155848734293c589", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_f234ff1946ad4a7269a6e3729f43b946", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c4e733c4fc7e97d601b8a4f64299246d", "subjectId": "sb_e5f9808cf8f0363b155848734293c589", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_f234ff1946ad4a7269a6e3729f43b946", "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 2,
             "delivered": 2,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -920,17 +1185,19 @@
           "label": "OUT",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_a703f8e13017052ccbe0f38bd474a53e"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_9e21106b889d57cab6b180bb6420ba66", "subjectId": "sb_a703f8e13017052ccbe0f38bd474a53e", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_a75b030db015d290b65ac14ba13403e5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ce6162844fc191ce6f11b233788ef77f", "subjectId": "sb_a703f8e13017052ccbe0f38bd474a53e", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_a75b030db015d290b65ac14ba13403e5", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ad42f40669cf325de2225702ea8af987", "subjectId": "sb_a703f8e13017052ccbe0f38bd474a53e", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_a75b030db015d290b65ac14ba13403e5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_bc3f493308b76433fff0872b398c1d22", "subjectId": "sb_a703f8e13017052ccbe0f38bd474a53e", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_a75b030db015d290b65ac14ba13403e5", "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 2,
             "delivered": 2,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -956,43 +1223,49 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 1,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "C10-duplicates-and-retries",
-      "purpose": "A duplicated event counts once, a retried task counts once with its final outcome, and repeated same-item reopens are excluded; the queue survives a restart.",
+      "purpose": "A redelivered event counts once, a retried task counts once with its final outcome, and repeated same-item reopens are excluded; the queue survives a restart.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["duplicate"]},
       "installs": [
         {
           "label": "D",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a907219c8f605f96b75477333c74e806", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_33cfcc43c67f985ede2d13b0eaa56211", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a907219c8f605f96b75477333c74e806", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_33cfcc43c67f985ede2d13b0eaa56211", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_eb64a78c1b9ba15d41d66511b638d9d4", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_33cfcc43c67f985ede2d13b0eaa56211", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "flush"},
+            {"op": "redeliver"},
             {"op": "restart"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c975653a31f43f35f88ff242b9da76ee", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_33cfcc43c67f985ede2d13b0eaa56211", "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c2f888d306605a8dd9f1f8040994e0ee", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "6s_20s", "originalConfirmed": false, "failureClass": "timeout"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_56352e8d9b29fb033c3d16692adc5ce0", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_919d787de7468a4fda7b8881a02b901c", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_328dcd935fda5c6e8d5fa9ee901f0680", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "openTarget": "same_item"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_3210e132f5ba44c2e0c2a45ab7e54255", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "openTarget": "same_item"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7cfa3d71d59dcc4e82e6517247987cfc", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_33cfcc43c67f985ede2d13b0eaa56211", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_4b9abaead94c1ded970ed57e83f65482", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "6s_20s", "originalConfirmed": false, "failureClass": "timeout"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_959363a61491c82ee495a85f89030aab", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_690775a1a62bd1730aa9ff4a5c2f054b", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7fb7eaba6200565fe0190afecbcd4cb9", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "openTarget": "same_item"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7533d7a792f7c4b221687f8536c8083b", "subjectId": "sb_829c858c2a743621af9a1eca0e2eb669", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5a815ef6f868a36f2afbf4c694f04e2a", "openTarget": "same_item"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 8,
-            "delivered": 8,
+            "stored": 7,
+            "delivered": 7,
+            "redelivered": 1,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1018,39 +1291,44 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 1,
           "itemOpens": 2,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "C11-collection-choice-separate",
-      "purpose": "A subject who declines automatic collection still counts for value and reuse; collection states use the latest explained choice, and a choice without explanation is excluded.",
+      "purpose": "A subject who declines automatic collection still counts for value and reuse; collection states use the latest explained choice per subject, and a choice without explanation is excluded.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": []},
       "installs": [
         {
           "label": "DECLINE",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_00397df62d97991b7ebe450e8b3e180a", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6a99c3201cf796169b700d0eff96bcce", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "declined", "collectionScope": ["photo"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_35858f2a8c651ad7249b5e42d9f31152", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5baee458cfb95f17dc6446b19322706d", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8e91c672db98a32b04b1be03c9a77839", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5baee458cfb95f17dc6446b19322706d", "usefulness": "useful"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_81a032589935b2a4a37eb6e075bf15e3", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_05d3e2d7224610e6a8fcac8ddb8889e3", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7f2919b8b0240e73cbef1ac9af17da5d", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e15f9917a04ea76c460791bff2dbc529", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "declined", "collectionScope": ["photo"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_dbff4edf09a407dc82edcc79f5aeff74", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5baee458cfb95f17dc6446b19322706d", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_123531036927b3b6d4902e16b5e22087", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_5baee458cfb95f17dc6446b19322706d", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_27f4f68100faeac74594b0e4e28ee2df", "subjectId": "sb_160706145d2619d3c2d62fa4503db4dc", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_05d3e2d7224610e6a8fcac8ddb8889e3", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 5,
             "delivered": 5,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1059,18 +1337,22 @@
           "label": "REVOKE",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_a0da5fa2a8c01e6083c71c743e61d71f", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["voice"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8706df243b4e28c3636bd8cac5bec866", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "enabled", "collectionScope": ["voice"]}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b73d7f9df2e47ec6d8310e581f6d0719", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "choice": "revoked", "collectionScope": ["voice"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6bd389378dc7acf1e1f490c64a9f726a", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_315bb78a46dd93b0a72cb5641238b4fa", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_315fdea0c554667aabd00a245f4cb6a6", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_315bb78a46dd93b0a72cb5641238b4fa", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_08d95006a6bed3198dec5b9468d3f9bc", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["voice"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_5b01934a097c7a8f404222750c0e37d9", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "enabled", "collectionScope": ["voice"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_237122dc08d8dd24bcc6570f66e3df4a", "subjectId": "sb_7dd2a0c7e6962432a6aa9d6a08905f2a", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "choice": "revoked", "collectionScope": ["voice"]}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 3,
-            "delivered": 3,
+            "stored": 5,
+            "delivered": 5,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1079,16 +1361,20 @@
           "label": "UNEXPLAINED",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_e67975744e8807e68b94dfcee18a9097"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_502250b6e8dedbcff1fd714565c7a5e7", "subjectId": "sb_e67975744e8807e68b94dfcee18a9097", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "choice": "enabled", "collectionScope": ["photo"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ab7c25c8229ed09695489b8e86241785", "subjectId": "sb_e67975744e8807e68b94dfcee18a9097", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_a1d74b56df34189e8fa5b46d0a3f75de", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_645493c957cef9f40e68cc9eeaa7fd4a", "subjectId": "sb_e67975744e8807e68b94dfcee18a9097", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_a1d74b56df34189e8fa5b46d0a3f75de", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_293feba2d182cdd5c7b94b259f8849bb", "subjectId": "sb_e67975744e8807e68b94dfcee18a9097", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "choice": "enabled", "collectionScope": ["photo"]}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 1,
-            "delivered": 1,
+            "stored": 3,
+            "delivered": 3,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1101,7 +1387,7 @@
         "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
         "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
         "signals": {
-          "technicalSave": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "technicalSave": {"unit": "subject", "numerator": 2, "denominator": 2},
           "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
           "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
           "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
@@ -1114,38 +1400,45 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 1,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     },
     {
       "id": "C12-payment-signals-separate",
-      "purpose": "A click and an intent stated before the offered scope was shown are excluded; purchase and refund stay separate from intent.",
+      "purpose": "A click, an intent or purchase before the offered scope was shown, and a refund before any counted purchase are excluded; purchase and refund stay separate from intent.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": []},
       "installs": [
         {
           "label": "INTENT",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_100ba2fe49e2396d150336a9af118246"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0f4bd9490b79e9ee313a2dd02b60977b", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "click"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_031301de90f0782b9e3c8e3d12728313", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "intent_stated"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_5493d2600a16f663bb2cc235d7422f71", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "scope_shown"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7dfc422780442bb558531f4219b2a127", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "intent_stated"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0985d2bf50a5116bf40e91d79ce7bf8f", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_68e7f27628e1929aae8417434f678c9a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_77158d7ec44ff68a007c1b313db58d38", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_68e7f27628e1929aae8417434f678c9a", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_3b288b355191005ff8d4b5ae800d7638", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "click"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_120fdb6868f412cc78bf2da66ee96fb7", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "intent_stated"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_d010637b8af76b22c57c42735a9c94ff", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "scope_shown"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7b0259b64e41a5c1ed0b56bebeec0540", "subjectId": "sb_100ba2fe49e2396d150336a9af118246", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "intent_stated"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 4,
-            "delivered": 4,
+            "stored": 6,
+            "delivered": 6,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1154,18 +1447,46 @@
           "label": "PURCHASE",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_94cf0abfac01902fdf4935d447618a84"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_dbd4378167c41952bf1ef39adc1e2f36", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "scope_shown"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_49db7ccf2061e445ffae654724d8cf9b", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "purchase"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_fb19a7f1b4e55c10c87987499057cf30", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "paymentSignal": "refund"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1b244e7f2893a4aeed63d71008334621", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_28376ea477b9e82d9fb65f148979bcbd", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ec9e7034757d4db519dcb53d6caf5090", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_28376ea477b9e82d9fb65f148979bcbd", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_32a9212a6453de2bb2a3970e8016b0c0", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "scope_shown"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8e82b1857abfbe819b59c76af5cd5daa", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "purchase"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6b9a5a43088444fc94ef3ebff002f0f9", "subjectId": "sb_94cf0abfac01902fdf4935d447618a84", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "paymentSignal": "refund"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 3,
-            "delivered": 3,
+            "stored": 5,
+            "delivered": 5,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
             "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        },
+        {
+          "label": "OUT-OF-ORDER",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_5f977db3bf200bb57a1f589915b13915"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_14bc6ff78bfe9ef00e18eed7bbd975ad", "subjectId": "sb_5f977db3bf200bb57a1f589915b13915", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_0e3c2f0cff1de43f828d04bc664c53c7", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_afa835bc5e0c1a490f8801113ffd4e74", "subjectId": "sb_5f977db3bf200bb57a1f589915b13915", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_0e3c2f0cff1de43f828d04bc664c53c7", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0eed7a7e8996a71225e5f5de37c916e4", "subjectId": "sb_5f977db3bf200bb57a1f589915b13915", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "refund"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8598f57583f04467526cf5f57a3f92dd", "subjectId": "sb_5f977db3bf200bb57a1f589915b13915", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "purchase"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_75f9f42e64a68c394a82525e748ebca9", "subjectId": "sb_5f977db3bf200bb57a1f589915b13915", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "scope_shown"}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 5,
+            "delivered": 5,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1178,12 +1499,12 @@
         "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
         "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
         "signals": {
-          "technicalSave": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "technicalSave": {"unit": "subject", "numerator": 3, "denominator": 3},
           "purposeRetrieval": {"unit": "task", "numerator": 0, "denominator": 0},
           "personalValue": {"unit": "subject", "numerator": 0, "denominator": 0},
           "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 0},
           "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
-          "paymentSignal": {"unit": "subject", "scopeShown": 2, "intentAfterScope": 1, "purchase": 1, "refund": 1}
+          "paymentSignal": {"unit": "subject", "scopeShown": 3, "intentAfterScope": 1, "purchase": 1, "refund": 1}
         },
         "excluded": {
           "duplicateEvents": 0,
@@ -1191,39 +1512,47 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 1,
-          "paymentIntentWithoutScope": 1
+          "paymentIntentWithoutScope": 1,
+          "paymentPurchaseWithoutScope": 1,
+          "paymentRefundWithoutPurchase": 1
         }
       }
     },
     {
       "id": "C13-content-rejected-at-adapter",
-      "purpose": "Events carrying original text, a search query or voice payload fail the schema at the local adapter and are neither stored nor delivered.",
+      "purpose": "Events carrying original text, a search query or voice payload, a repeated source kind, a record day before the occurrence day, or a sequence number that does not increase are neither stored nor delivered.",
       "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": []},
       "installs": [
         {
           "label": "Z",
           "timeline": [
             {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9"},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_d0942043aeb2295832d67e1876408992", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_82deeb147f7d5afe8b9810d47e032df1", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "text": "synthetic original sentence"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_75454ad84c74bc18ea187631f8068acd", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_3956a47f6004ac00f9fe6f8a081ffefd", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true, "query": "synthetic search words"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_2f17641972e1c99db4407a507a1beb04", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_96ff47a72d93e616e9085bf767f71938", "sources": [{"kind": "voice", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "audio": "c3ludGhldGljIGF1ZGlv"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b84a4430f88b7c3536b570b15a3b627f", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f5fe5101664976f425146ded12d80df6", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
-            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ddc2353c33713487d2ea14860b48be77", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f5fe5101664976f425146ded12d80df6", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_91f87b64ba6a205bcd9a32f0c64d7d44", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_82deeb147f7d5afe8b9810d47e032df1", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "text": "synthetic original sentence"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_2554bb748a8c8eebc1a85d6e320d5038", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_3956a47f6004ac00f9fe6f8a081ffefd", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true, "query": "synthetic search words"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_94759d7823e335eaa6956e9a3cfe09c9", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_96ff47a72d93e616e9085bf767f71938", "sources": [{"kind": "voice", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s", "audio": "c3ludGhldGljIGF1ZGlv"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_5b0baf1d5e7af942861094c51f439076", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_f5fe5101664976f425146ded12d80df6", "sources": [{"kind": "note", "count": 1}, {"kind": "note", "count": 2}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_068ae6b94cf0eb215fd812f12f8798da", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-02", "taskId": "tk_6a0a6b39f271c2e5266243b7b92eca08", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_b4c384346d2d06c5ead47f6d684cd8e8", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c29e4f77b762dd8e568f260066e46198", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_391ea19f31a6ad85f489484570065c59", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_c29e4f77b762dd8e568f260066e46198", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_428b9f4e8074fa636b1479ef9a909db4", "subjectId": "sb_fa7d5f4788e03e939b1531046725c6c9", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_16feee88308d58afd666a2b5dfa016b5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
             {"op": "flush"}
           ],
           "expectedAdapter": {
             "stored": 2,
             "delivered": 2,
+            "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
             "rejectedStaleEpoch": 0,
-            "rejectedInvalid": 3,
+            "rejectedInvalid": 6,
+            "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
             "pendingAtEnd": 0
           }
@@ -1249,13 +1578,316 @@
           "outOfWindowEvents": 0,
           "technicalEvents": 0,
           "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
           "outsideCohortSubjects": 0,
           "retryAttempts": 0,
           "itemOpens": 0,
           "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
           "choiceWithoutExplanation": 0,
           "paymentClicks": 0,
-          "paymentIntentWithoutScope": 0
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "C14-late-and-incomplete-observation",
+      "purpose": "An event recorded after closing is excluded, and a first value too close to the window end has an incomplete reuse observation and leaves the reuse denominator.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["window"]},
+      "installs": [
+        {
+          "label": "L",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c0723ee2e6eb1c6693c87a480fab74bf", "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_4b0213737ee596eb590f56ebdaf75ba5", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_fcaf157ae4506b18af1ffcbe4c0bfe8e", "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_4b0213737ee596eb590f56ebdaf75ba5", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c144aa48983b7c953df22b59eddd3fea", "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-27", "recordedDay": "2026-12-27", "taskId": "tk_7eb03cd630d255df18eb93c24fb183c6", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f48affde8bc68c6adcd3e0bdc5151212", "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-27", "recordedDay": "2026-12-27", "taskId": "tk_7eb03cd630d255df18eb93c24fb183c6", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_aa9c7f67823bc45f8e45ce36305b9001", "subjectId": "sb_5b7f6f5d001183e426af9de52c2efaf5", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-31", "recordedDay": "2027-01-05", "taskId": "tk_0637b200c05e75eb5394f44d4b9f42aa", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 5,
+            "delivered": 5,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        }
+      ],
+      "expectedAggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "purposeRetrieval": {"unit": "task", "numerator": 1, "denominator": 1},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 1},
+          "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 1,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "C15-entry-by-active-events-only",
+      "purpose": "Payment, collection and reopen events do not set the entry day. A subject whose first save is after the cohort range is outside it; a subject with no save or retrieval has no entry.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": ["cohort"]},
+      "installs": [
+        {
+          "label": "LATE-ENTRY",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_15bc0a8e1453093264a315589f8dad6d"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_7bdb872fc8275dfe61c53ce6021c53b1", "subjectId": "sb_15bc0a8e1453093264a315589f8dad6d", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "paymentSignal": "scope_shown"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c84aa2dd37917a1adb1bf82655c13135", "subjectId": "sb_15bc0a8e1453093264a315589f8dad6d", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "collection_choice", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "choice": "scope_explained", "collectionScope": ["photo"]}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_3d10760ad54e6a098340442af813d906", "subjectId": "sb_15bc0a8e1453093264a315589f8dad6d", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_042dc146a7273432f2c666e72cb37adb", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f5a37ea303eddd03786d72db63a1143e", "subjectId": "sb_15bc0a8e1453093264a315589f8dad6d", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-10", "recordedDay": "2026-12-10", "taskId": "tk_042dc146a7273432f2c666e72cb37adb", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 4,
+            "delivered": 4,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        },
+        {
+          "label": "NO-ENTRY",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_072490920f00244ec8197bf7e3376aac"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1a29a05390fb751eda3280b8b87a7a22", "subjectId": "sb_072490920f00244ec8197bf7e3376aac", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "item_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_3c58a55a432c7c5b7b8eab02ccc9d454", "openTarget": "same_item"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_642efdf34fe6d51bd4e84f3b4b410bb8", "subjectId": "sb_072490920f00244ec8197bf7e3376aac", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "payment_signal", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "paymentSignal": "click"}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 2,
+            "delivered": 2,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        }
+      ],
+      "expectedAggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "purposeRetrieval": {"unit": "task", "numerator": 0, "denominator": 0},
+          "personalValue": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 1,
+          "outsideCohortSubjects": 1,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "C16-reconsent-rules",
+      "purpose": "A new grant without revocation, a grant reusing a pseudonym, and a grant whose epoch does not increase are rejected, so no queue survives into a new epoch.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted", "revoked"], "aggregation": []},
+      "installs": [
+        {
+          "label": "REGRANT-WITHOUT-REVOKE",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_455e47f4a012d7165a330fedb462e0be"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1bc029e09861f29c3f2ebf1e2a8b23fe", "subjectId": "sb_455e47f4a012d7165a330fedb462e0be", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_ab3dda9f1c14e17767e2decc4e4c6644", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "consent", "state": "granted", "epoch": 2, "subjectId": "sb_001715816e0a569b9ae34ba9bbd6d709"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_ab190b1305275bba613897291b34a095", "subjectId": "sb_455e47f4a012d7165a330fedb462e0be", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_ab3dda9f1c14e17767e2decc4e4c6644", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_6bc39ab72f26ea010a3f9f48be510077", "subjectId": "sb_001715816e0a569b9ae34ba9bbd6d709", "consentEpoch": 2, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_98b5b4bc27532d41af734bfc5061dc6a", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 2,
+            "delivered": 2,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 1,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 1,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        },
+        {
+          "label": "REUSED-PSEUDONYM",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_068c1d8f78d60ba1135084b759aeed25"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_82499034c2f0a077862c60f793f558a2", "subjectId": "sb_068c1d8f78d60ba1135084b759aeed25", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_0ef7dbffd8dd63586a6021c4e92e2283", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c53656d142d73800c3f914fd2adf7906", "subjectId": "sb_068c1d8f78d60ba1135084b759aeed25", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_0ef7dbffd8dd63586a6021c4e92e2283", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "flush"},
+            {"op": "consent", "state": "revoked"},
+            {"op": "consent", "state": "granted", "epoch": 2, "subjectId": "sb_068c1d8f78d60ba1135084b759aeed25"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_8796888fc17ee6a15e00fcb3d19349d1", "subjectId": "sb_068c1d8f78d60ba1135084b759aeed25", "consentEpoch": 2, "seq": 3, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_3c23ee9b020557fe8a3a660e1c24cde9", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_c01c398546917ff7fc4f0999482a1005"},
+            {"op": "consent", "state": "granted", "epoch": 3, "subjectId": "sb_c01c398546917ff7fc4f0999482a1005"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_1114055858f804a0fd34d9c837bca417", "subjectId": "sb_c01c398546917ff7fc4f0999482a1005", "consentEpoch": 3, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "save", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_d98c45b1e096aedcb4cb86e64220ca82", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_d5d153aeeb96c5fb2e2096959aaf88a4", "subjectId": "sb_c01c398546917ff7fc4f0999482a1005", "consentEpoch": 3, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "original_open", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_d98c45b1e096aedcb4cb86e64220ca82", "outcome": "completed", "latencyBucket": "lt_1s"}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 4,
+            "delivered": 4,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 2,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 2,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        }
+      ],
+      "expectedAggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 2, "denominator": 2},
+          "purposeRetrieval": {"unit": "task", "numerator": 0, "denominator": 0},
+          "personalValue": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 0, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 0,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 0},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
+        }
+      }
+    },
+    {
+      "id": "C17-followup-initiation-and-task-identity",
+      "purpose": "A follow-up entered through an invite link stays non-spontaneous when retried as self. Asking the same purpose again reuses its taskId and is a retry, not reuse.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["invite", "self"], "consent": ["granted"], "aggregation": ["duplicate"]},
+      "installs": [
+        {
+          "label": "F",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13"},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_29c7a06d8d8f8ba00fa5f375535d8606", "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_b467d9249eb5c4a4976607a28cb4492e", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_0a366db5e1941e0a653642bd65ba828e", "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13", "consentEpoch": 1, "seq": 2, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_b467d9249eb5c4a4976607a28cb4492e", "usefulness": "useful"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f363e645d483162d89aeeb52e18cdb69", "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13", "consentEpoch": 1, "seq": 3, "dataOrigin": "personal", "initiation": "invite", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_e19bbdf2fa2fd31ab258679f8d7b617e", "sources": [{"kind": "note", "count": 1}], "outcome": "failed", "latencyBucket": "6s_20s", "originalConfirmed": false, "failureClass": "timeout"}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_c4753f9f58b0d60689a2f76eb3ff2ba5", "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_e19bbdf2fa2fd31ab258679f8d7b617e", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_948cd5869b00cee8f2db2c46bc734373", "subjectId": "sb_bc5851024a6821ae7604ca11117e2c13", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_b467d9249eb5c4a4976607a28cb4492e", "sources": [{"kind": "note", "count": 1}], "outcome": "completed", "latencyBucket": "1s_4s", "originalConfirmed": true}},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 5,
+            "delivered": 5,
+            "redelivered": 0,
+            "discardedOnRevoke": 0,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0
+          }
+        }
+      ],
+      "expectedAggregate": {
+        "schemaVersion": 1,
+        "kind": "cohort_aggregate",
+        "evidenceClass": "synthetic_fixture",
+        "cohort": {"firstDayFrom": "2026-12-01", "firstDayTo": "2026-12-07"},
+        "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
+        "signals": {
+          "technicalSave": {"unit": "subject", "numerator": 0, "denominator": 0},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 2},
+          "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
+          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 1, "incompleteObservation": 0},
+          "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
+          "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
+        },
+        "excluded": {
+          "duplicateEvents": 0,
+          "lateEvents": 0,
+          "outOfWindowEvents": 0,
+          "technicalEvents": 0,
+          "syntheticEvents": 0,
+          "subjectsWithoutEntry": 0,
+          "outsideCohortSubjects": 0,
+          "retryAttempts": 2,
+          "itemOpens": 0,
+          "nonSpontaneousFollowups": {"requested": 0, "notification": 0, "invite": 1},
+          "choiceWithoutExplanation": 0,
+          "paymentClicks": 0,
+          "paymentIntentWithoutScope": 0,
+          "paymentPurchaseWithoutScope": 0,
+          "paymentRefundWithoutPurchase": 0
         }
       }
     }
