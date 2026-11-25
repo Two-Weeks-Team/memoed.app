@@ -250,7 +250,19 @@ class SyncContinuationTest {
         assertEquals("scope-1", discarded.scopeId)
         assertTrue(outbox.isEmpty())
         assertEquals(SyncContinuation.DEFINITIVE_REFUSALS, setOf("stale_authority", "scope_conflict", "sync_commit_conflict",
-            "sync_original_mismatch", "sync_quota_exceeded"))
+            "sync_original_mismatch"))
+    }
+
+    @Test
+    fun aQuotaRefusalKeepsTheOutboxSoTheSendCanResume() = runBlocking {
+        val note = "quota".encodeToByteArray()
+        failedSend(note)
+        server.failActivations = 1
+        server.activationFailure = "sync_quota_exceeded"
+        assertEquals("sync_quota_exceeded", assertThrows(MemoedServer.Failure::class.java) {
+            runBlocking { sync.send("ws-1", "scope-1", "recipient", selection(note)) }
+        }.code)
+        assertEquals(1, outbox.size)
     }
 
     @Test

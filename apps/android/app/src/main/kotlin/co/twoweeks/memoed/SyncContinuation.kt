@@ -462,9 +462,11 @@ internal class SyncContinuation(
         const val REVOKED = "revoked"
         const val OUTBOX_CONFLICT = "SYNC_OUTBOX_CONFLICT"
 
-        /** Server refusals after which the same scope can never be sent (sync.mjs, sync-routes.mjs). */
+        /** Server refusals after which the same scope can never be sent (sync.mjs, sync-routes.mjs).
+         * `sync_quota_exceeded` is not one: the account can free quota (revoke a device or scope, delete
+         * originals) and the same send then succeeds, so the outbox keeps the entry. */
         val DEFINITIVE_REFUSALS = setOf("stale_authority", "scope_conflict", "sync_commit_conflict",
-            "sync_original_mismatch", "sync_quota_exceeded")
+            "sync_original_mismatch")
 
         /** An outbox entry not saved for this long is removed with its plain-text payload. */
         const val OUTBOX_RETENTION_MS = 24L * 60 * 60 * 1000
