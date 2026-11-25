@@ -2942,6 +2942,10 @@ fn reuse_denominator_and_negative_controls_never_count_revisits_or_sync_refusal(
             && row["purpose"] == "different"
             && row["performedFollowUpTask"] == true;
         assert_eq!(row["qualifiesIfPersonalAndConsented"], qualifies, "{row}");
+        // Every initiation maps to an M3-05 label; only `self` can qualify.
+        let label = &classification["measurementLabels"][row["initiation"].as_str().unwrap()];
+        assert!(label.is_string(), "{row}");
+        assert!(!qualifies || label == "self", "{row}");
         let counts = qualifies && personal_consented;
         assert_eq!(row["countsAsVoluntaryReuse"], counts, "{row}");
         counted += u64::from(counts);

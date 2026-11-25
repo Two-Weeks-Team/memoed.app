@@ -102,6 +102,15 @@
   "reuseClassification": {
     "rule": "G-MEASURE-01: voluntary reuse is a follow-up task with another purpose that the person performed on their own initiative, separate from assigned tasks and plain notification opens; G-REPEAT-CONTROL: opening a briefing or a notification alone never counts. Only consented personal records count",
     "source": "docs/product/plan.md appendix G.2 G-REPEAT-CONTROL / V55-18 and G.3 G-MEASURE-01 / V55-19",
+    "qualificationIsNecessaryOnly": "qualifiesIfPersonalAndConsented is a necessary condition; the final count is decided by the M3-05 aggregation (after the first personal value, a fully observed period, a different task)",
+    "measurementLabels": {
+      "assigned_task": "requested",
+      "notification_open": "notification+item_open",
+      "briefing_open": "notification+item_open",
+      "self_initiated": "self",
+      "invite": "not_qualifying"
+    },
+    "differentPurposeMeans": "purpose=different corresponds to a different task in M3-05; same_as_previous and same_as_assigned are the same task, none is an open without a task",
     "dataClass": "synthetic",
     "analyticsConsent": false,
     "cases": [
