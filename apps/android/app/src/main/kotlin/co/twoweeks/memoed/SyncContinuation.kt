@@ -3,11 +3,14 @@ package co.twoweeks.memoed
 import android.content.Context
 import android.os.SystemClock
 import example.memoed.MemoedCore
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.UUID
 
 /**
@@ -25,7 +28,12 @@ import java.util.UUID
  * `pending`/`uploaded`/`active`, and activation of an `active` original is a no-op. A [send] for a scope that still has
  * an outbox entry therefore skips the Core run and repeats only the unfinished steps with the stored effect ID and
  * payload; the original bytes come from the caller's selection and must match the stored SHA-256. The plain-text copies
- * the Core asks for are deleted when [send] returns or fails.
+ * the Core asks for are deleted when [send] returns or fails (and, after a crash, by the next [send] or [receive]).
+ *
+ * An outbox entry keeps the payload (note text) in plain text, so it does not outlive its use: a definitive server
+ * refusal ([DEFINITIVE_REFUSALS]) or a resume that does not match it discards the entry and fails with
+ * [OutboxDiscarded]; [discardOutbox] drops one on request; entries not saved for [OUTBOX_RETENTION_MS] and leftover
+ * temporary files are removed whenever this device next sends or receives.
  *
  * Recipient: `sync_receive` → Core `source_sync_receive` with the server authority and publication → an
  * `apply_required` plan is applied (active originals downloaded and checked against the published SHA-256) and its
@@ -47,6 +55,7 @@ internal class SyncContinuation(
     private val client: SyncClient,
     private val processCore: (String) -> String = { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context, client: SyncClient) : this(context.noBackupFilesDir, context.cacheDir, client)
 
@@ -80,8 +89,19 @@ internal class SyncContinuation(
         val rejection: String? = null,
     )
 
+    /**
+     * The scope's pending send was removed from the outbox: the server refused it for good ([code] is its error, for
+     * example `stale_authority`), or a resume did not match it (`SYNC_OUTBOX_CONFLICT`). The same scope ID cannot be
+     * sent again on the server; send with a new scope ID.
+     */
+    class OutboxDiscarded(val scopeId: String, val code: String, cause: Throwable? = null) :
+        IllegalStateException("SYNC_OUTBOX_DISCARDED:$code", cause)
+
     /** Serialises every change to the received files, the original copies and the outbox. */
     private val local = Mutex()
+
+    /** Plain-text copies an unfinished [send] of this instance still uses; crash leftovers are everything else. */
+    private val activeCopies: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     private val appliedDir get() = File(filesDir, APPLIED_DIR)
     private val originalsDir get() = File(filesDir, ORIGINALS_DIR)
@@ -102,9 +122,11 @@ internal class SyncContinuation(
             selection.original.size.toLong() == original.getLong("bytes")) { "SYNC_ORIGINAL_MISMATCH" }
 
         local.withLock { loadOutbox(device, scopeId) }?.let { pending ->
-            check(pending.getString("recipientDeviceId") == recipientDeviceId &&
-                pending.getString("sourceId") == sourceId &&
-                pending.getString("originalSha256") == original.getString("sha256")) { "SYNC_OUTBOX_CONFLICT" }
+            if (pending.getString("recipientDeviceId") != recipientDeviceId || pending.getString("sourceId") != sourceId ||
+                pending.getString("originalSha256") != original.getString("sha256")) {
+                local.withLock { outboxFile(device.ownerId, device.workspaceId, scopeId).delete() }
+                throw OutboxDiscarded(scopeId, OUTBOX_CONFLICT)
+            }
             return finish(device, pending, selection, commit = null)
         }
 
@@ -156,6 +178,7 @@ internal class SyncContinuation(
                 // A text/plain note original has no metadata; the owned copy is the same bytes.
                 val handle = "sync-copy-" + UUID.randomUUID()
                 val copy = File(copiesDir.apply { mkdirs() }, handle)
+                activeCopies += handle
                 prepared += copy
                 copy.writeBytes(selection.original)
                 step("source_transfer_advance", JSONObject().put("type", "original_copy_prepared")
@@ -198,7 +221,10 @@ internal class SyncContinuation(
                 result.getJSONObject("view").getString("phase")
             }
         } finally {
-            prepared.forEach { it.delete() }
+            prepared.forEach {
+                it.delete()
+                activeCopies -= it.name
+            }
         }
     }
 
@@ -207,6 +233,16 @@ internal class SyncContinuation(
      * Core run of this call; a resumed send has no Core run (the earlier one ended with its process or call).
      */
     private suspend fun finish(device: SyncDeviceStore.Device, outbox: JSONObject, selection: Selection,
+        commit: ((String, Long) -> String)?): Sent = try {
+        steps(device, outbox, selection, commit)
+    } catch (failure: MemoedServer.Failure) {
+        if (failure.code !in DEFINITIVE_REFUSALS) throw failure
+        val scopeId = outbox.getString("scopeId")
+        withContext(NonCancellable) { local.withLock { outboxFile(device.ownerId, device.workspaceId, scopeId).delete() } }
+        throw OutboxDiscarded(scopeId, failure.code, failure)
+    }
+
+    private suspend fun steps(device: SyncDeviceStore.Device, outbox: JSONObject, selection: Selection,
         commit: ((String, Long) -> String)?): Sent {
         val scopeId = outbox.getString("scopeId")
         val effectId = outbox.getString("effectId")
@@ -256,9 +292,10 @@ internal class SyncContinuation(
             retainOwner(device.ownerId)
             repeat(2) {
                 val stored = loadApplied(device, scopeId)
-                val requested = elapsed()
+                var requested = elapsed()
                 val snapshot = try {
-                    client.command(device, "sync_receive", JSONObject().put("scopeId", scopeId))
+                    // Measured after the account's tokens are ready, right before the request leaves.
+                    client.command(device, "sync_receive", JSONObject().put("scopeId", scopeId)) { requested = elapsed() }
                 } catch (failure: MemoedServer.Failure) {
                     if (failure.status == 403 && failure.code == "authority_denied" && stored != null) {
                         forget(device, scopeId)
@@ -285,6 +322,20 @@ internal class SyncContinuation(
             }
         }
         error("SYNC_APPLY_NOT_CONFIRMED")
+    }
+
+    /**
+     * Drops the pending send of [scopeId] in [workspaceId] (any account), without contacting the server. Returns
+     * whether there was one. Its plain-text payload goes with it; the scope ID stays used on the server.
+     */
+    suspend fun discardOutbox(workspaceId: String, scopeId: String): Boolean = local.withLock {
+        outboxDir.listFiles()?.filter { file ->
+            file.name.endsWith(".json") && runCatching {
+                JSONObject(file.readText(Charsets.UTF_8)).let {
+                    it.optString("workspaceId") == workspaceId && it.optString("scopeId") == scopeId
+                }
+            }.getOrDefault(false)
+        }.orEmpty().map { it.delete() }.any { it }
     }
 
     /** Deletes every received projection, original copy, outbox entry and plain-text copy on this device. */
@@ -327,14 +378,22 @@ internal class SyncContinuation(
         collectOriginals()
     }
 
-    /** Deletes received projections and outbox entries of any other account (or of an unknown one), then their copies. */
+    /**
+     * Housekeeping before every send and receive: deletes received projections and outbox entries of any other
+     * account (or of an unknown one), outbox entries not saved for [OUTBOX_RETENTION_MS], temporary files a crash
+     * left behind, plain-text copies no running send of this instance uses, and then unreferenced original copies.
+     */
     private fun retainOwner(ownerId: String) {
+        val now = wallClock()
         for (directory in listOf(appliedDir, outboxDir)) {
             directory.listFiles()?.forEach { file ->
-                val owner = runCatching { JSONObject(file.readText(Charsets.UTF_8)).optString("ownerId") }.getOrNull()
-                if (owner != ownerId) file.delete()
+                val record = if (file.name.endsWith(".json")) runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull() else null
+                val expired = directory == outboxDir && record != null &&
+                    (record.optLong("savedAtMs", -1L).let { it < 0 || now - it > OUTBOX_RETENTION_MS })
+                if (record?.optString("ownerId") != ownerId || expired) file.delete()
             }
         }
+        copiesDir.listFiles()?.filter { it.name !in activeCopies }?.forEach { it.deleteRecursively() }
         collectOriginals()
     }
 
@@ -373,8 +432,10 @@ internal class SyncContinuation(
         read(outboxFile(device.ownerId, device.workspaceId, scopeId), device, scopeId)
             ?.takeIf { it.getString("deviceId") == device.deviceId }
 
-    private fun saveOutbox(outbox: JSONObject) =
+    private fun saveOutbox(outbox: JSONObject) {
+        outbox.put("savedAtMs", wallClock())
         writeAtomically(outboxFile(outbox.getString("ownerId"), outbox.getString("workspaceId"), outbox.getString("scopeId")), outbox)
+    }
 
     private fun read(file: File, device: SyncDeviceStore.Device, scopeId: String): JSONObject? =
         file.takeIf { it.isFile }?.let { JSONObject(it.readText(Charsets.UTF_8)) }?.takeIf { record ->
@@ -399,6 +460,14 @@ internal class SyncContinuation(
 
     companion object {
         const val REVOKED = "revoked"
+        const val OUTBOX_CONFLICT = "SYNC_OUTBOX_CONFLICT"
+
+        /** Server refusals after which the same scope can never be sent (sync.mjs, sync-routes.mjs). */
+        val DEFINITIVE_REFUSALS = setOf("stale_authority", "scope_conflict", "sync_commit_conflict",
+            "sync_original_mismatch", "sync_quota_exceeded")
+
+        /** An outbox entry not saved for this long is removed with its plain-text payload. */
+        const val OUTBOX_RETENTION_MS = 24L * 60 * 60 * 1000
         private const val CLOCK_DOMAIN = "android-boot-elapsed-v1"
         private const val CONSENT_EPOCH = 1L
         private const val RUN_MS = 120_000L

@@ -3,8 +3,10 @@ package co.twoweeks.memoed
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
@@ -142,8 +144,9 @@ internal class SyncDeviceStore(
     private fun migrateLegacy(ownerId: String, workspaceId: String): Device? {
         val legacy = File(directory, LEGACY_FILE)
         if (!legacy.exists()) return null
-        val names = runCatching { JSONObject(legacy.readText(Charsets.UTF_8)) }.getOrNull()
-        if (names != null && (names.optString("ownerId") != ownerId || names.optString("workspaceId") != workspaceId)) return null
+        // A legacy file that is not even JSON cannot be shown to belong to this owner: treat it as someone else's.
+        val names = runCatching { JSONObject(legacy.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
+        if (names.optString("ownerId") != ownerId || names.optString("workspaceId") != workspaceId) return null
         val device = open(legacy, ownerId, workspaceId, LEGACY_ALIAS, schemaVersion = 1)
         save(device)
         legacy.delete()
@@ -219,18 +222,24 @@ internal class SyncClient(
         val account = accounts.current()
         devices.load(account.uid, workspaceId)?.let { return@withLock it }
         val deviceId = "android-" + UUID.randomUUID()
-        val result = server.post(MemoedServer.SYNC_PATH, JSONObject().put("operation", "sync_register_device")
-            .put("workspaceId", workspaceId).put("deviceId", deviceId), account.credentials)
-        check(result.getString("deviceId") == deviceId) { "SYNC_REGISTER_MISMATCH" }
-        val device = SyncDeviceStore.Device(account.uid, workspaceId, deviceId, result.getString("deviceSecret"))
         try {
+            val result = server.post(MemoedServer.SYNC_PATH, JSONObject().put("operation", "sync_register_device")
+                .put("workspaceId", workspaceId).put("deviceId", deviceId), account.credentials)
+            check(result.getString("deviceId") == deviceId) { "SYNC_REGISTER_MISMATCH" }
+            val device = SyncDeviceStore.Device(account.uid, workspaceId, deviceId, result.getString("deviceSecret"))
             devices.save(device)
             checkNotNull(devices.load(account.uid, workspaceId)) { "SYNC_DEVICE_UNREADABLE" }
         } catch (error: Throwable) {
-            // The secret is returned only once; without it the device can make no request. Revoke it (account
-            // credentials only) so it does not keep one of the account's device slots.
-            runCatching { devices.clear(account.uid, workspaceId) }
-            runCatching { revoke(workspaceId, deviceId, account) }.exceptionOrNull()?.let(error::addSuppressed)
+            // A refusal the server answered (MemoedServer.Failure) registered nothing. Otherwise the device may exist
+            // on the server (reply lost or cancelled, unusable reply, secret not stored), and its secret, returned only
+            // once, is not on this device: revoke it with the account credentials and the same device ID so it does
+            // not keep one of the account's device slots. This also runs when the caller was cancelled.
+            if (error !is MemoedServer.Failure) {
+                withContext(NonCancellable) {
+                    runCatching { devices.clear(account.uid, workspaceId) }
+                    runCatching { revoke(workspaceId, deviceId, account) }.exceptionOrNull()?.let(error::addSuppressed)
+                }
+            }
             throw error
         }
     }
@@ -264,12 +273,15 @@ internal class SyncClient(
      * cannot be stored, the stored secret no longer matches the server; see the Android README (Sync device secret
      * recovery).
      */
-    suspend fun command(device: SyncDeviceStore.Device, operation: String, fields: JSONObject = JSONObject()): JSONObject {
+    suspend fun command(device: SyncDeviceStore.Device, operation: String, fields: JSONObject = JSONObject(),
+        beforeSend: () -> Unit = {}): JSONObject {
         require(operation in OPERATIONS)
         val account = accounts.current()
         check(account.uid == device.ownerId) { "SYNC_ACCOUNT_CHANGED" }
         val command = JSONObject(fields.toString()).put("operation", operation)
             .put("workspaceId", device.workspaceId).put("deviceId", device.deviceId)
+        // After the account's tokens are ready, immediately before the request leaves (Sync receive measures from here).
+        beforeSend()
         val result = server.post(MemoedServer.SYNC_PATH, command, account.credentials,
             mapOf(SECRET_HEADER to device.secret), maxResponseBytes = 1_048_576)
         if (operation == "sync_rotate_device_secret") {

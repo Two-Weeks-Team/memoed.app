@@ -2,6 +2,8 @@ package co.twoweeks.memoed
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -135,6 +137,66 @@ class SyncDeviceStoreTest {
         assertEquals(device.deviceId, rotated.deviceId)
         assertNotEquals(device.secret, rotated.secret)
         assertEquals(FakeServer.secret(2), rotated.secret)
+    }
+
+    @Test
+    fun aRegistrationReplyThatIsLostOrCancelledIsRevokedWithTheSameDeviceId() = runBlocking {
+        val lost = FakeServer().apply { afterRegister = { throw java.io.IOException("connection reset") } }
+        val client = SyncClient(lost, TestAccounts("owner-a"), SyncDeviceStore(folder.newFolder(), SoftwareDeviceKeys()))
+        assertThrows(java.io.IOException::class.java) { runBlocking { client.device("ws-1") } }
+        assertEquals(listOf("sync_register_device", "sync_revoke_device"), lost.operations())
+        assertEquals(lost.commands[0].getString("deviceId"), lost.commands[1].getString("deviceId"))
+
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val hanging = FakeServer().apply { afterRegister = { started.complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+        val waiting = SyncClient(hanging, TestAccounts("owner-a"), SyncDeviceStore(folder.newFolder(), SoftwareDeviceKeys()))
+        val job = launch { waiting.device("ws-1") }
+        started.await()
+        job.cancelAndJoin()
+        assertEquals(listOf("sync_register_device", "sync_revoke_device"), hanging.operations())
+
+        // A refusal the server answered registered nothing: no revocation.
+        val refused = object : MemoedServerApi by FakeServer() {
+            val operations = mutableListOf<String>()
+            override suspend fun post(path: String, command: JSONObject, credentials: MemoedServer.Credentials,
+                headers: Map<String, String>, maxResponseBytes: Int): JSONObject {
+                operations += command.getString("operation")
+                throw MemoedServer.Failure(429, "sync_quota_exceeded")
+            }
+        }
+        assertThrows(MemoedServer.Failure::class.java) {
+            runBlocking { SyncClient(refused, TestAccounts("owner-a"), SyncDeviceStore(folder.newFolder(), SoftwareDeviceKeys())).device("ws-1") }
+        }
+        assertEquals(listOf("sync_register_device"), refused.operations)
+    }
+
+    @Test
+    fun theRequestTimeIsTakenAfterTheTokensAndBeforeTheRequest() = runBlocking {
+        val events = mutableListOf<String>()
+        val accounts = object : ServerAccounts {
+            override suspend fun current(): ServerAccount {
+                events += "tokens"
+                return ServerAccount("owner-a", MemoedServer.Credentials("t", "a"))
+            }
+        }
+        val server = object : MemoedServerApi by FakeServer() {
+            override suspend fun post(path: String, command: JSONObject, credentials: MemoedServer.Credentials,
+                headers: Map<String, String>, maxResponseBytes: Int): JSONObject {
+                events += "request"
+                return JSONObject()
+            }
+        }
+        val client = SyncClient(server, accounts, SyncDeviceStore(folder.root, SoftwareDeviceKeys()))
+        client.command(device("owner-a", "ws-1", 1), "sync_receive", JSONObject().put("scopeId", "s")) { events += "measured" }
+        assertEquals(listOf("tokens", "measured", "request"), events)
+    }
+
+    @Test
+    fun aLegacyFileThatIsNotJsonIsSomeoneElses() {
+        val store = SyncDeviceStore(folder.root, SoftwareDeviceKeys())
+        File(folder.root, SyncDeviceStore.LEGACY_FILE).writeText("not json")
+        assertNull(store.load("owner-a", "ws-1"))
+        assertTrue(File(folder.root, SyncDeviceStore.LEGACY_FILE).exists())
     }
 
     @Test

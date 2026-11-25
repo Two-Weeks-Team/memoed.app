@@ -26,8 +26,8 @@ import java.util.Base64
  * enrolls against its local synthetic authority, which uses a file of its own; the product file only ever records an
  * HTTPS origin.
  *
- * A key is created only for a fresh session. If any later step fails, the new key is removed and the registration
- * file is put back as it was (restored from a copy, or removed when this call created it). An existing registration
+ * A key is created only for a fresh session. If any later step fails, the registration file is put back as it was
+ * (restored from a copy, or removed when this call created it) and then the new key is removed. An existing registration
  * is replaced only when the caller asks to; after a successful replacement the previous session's key is deleted.
  * Replacing changes the registration digest, so earlier saved Cloud AI answers stop restoring.
  */
@@ -135,12 +135,14 @@ internal class AndroidEnrollment(
             if (previousAlias != null && previousAlias != alias) runCatching { keys.delete(previousAlias) }
             return Result(expected, generation, chain.size, MemoedServer.sha256Hex(spki))
         } catch (error: Throwable) {
-            // The server may already hold the session; a new enrollment uses a new session ID.
-            runCatching { keys.delete(alias) }
-            if (registrationWritten) {
-                runCatching { if (previousBytes != null) writeRegistration(file, previousBytes) else file.delete() }
-                    .exceptionOrNull()?.let(error::addSuppressed)
-            }
+            // The file goes back first; the new key is deleted only once no registration file can name it. If the file
+            // cannot be restored, the key it may now name is kept (the server may already hold the session; a new
+            // enrollment uses a new session ID).
+            val restored = !registrationWritten || runCatching {
+                if (previousBytes != null) writeRegistration(file, previousBytes)
+                else check(file.delete() || !file.exists()) { "ENROLLMENT_REGISTRATION_RESTORE" }
+            }.onFailure(error::addSuppressed).isSuccess
+            if (restored) runCatching { keys.delete(alias) }
             throw error
         }
     }

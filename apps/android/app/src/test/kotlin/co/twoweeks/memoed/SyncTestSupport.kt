@@ -45,6 +45,9 @@ internal class FakeServer(override val origin: URI = URI("https://api.memoed.tes
     var receive: (JSONObject) -> JSONObject = { error("no receive scripted") }
     var failUploads = 0
     var failActivations = 0
+    var activationFailure = "unavailable"
+    /** Runs after the server has registered the device, before the reply is returned (a lost or cancelled reply). */
+    var afterRegister: suspend () -> Unit = {}
     var authority: (JSONObject) -> JSONObject = { error("no authority scripted") }
 
     fun operations() = commands.map { it.getString("operation") }
@@ -56,6 +59,7 @@ internal class FakeServer(override val origin: URI = URI("https://api.memoed.tes
         return when (command.getString("operation")) {
             "sync_register_device" -> {
                 registrations++
+                afterRegister()
                 JSONObject().put("deviceId", command.getString("deviceId")).put("deviceSecret", secret(registrations))
             }
             "sync_record_source" -> JSONObject().put("recorded", true)
@@ -64,7 +68,7 @@ internal class FakeServer(override val origin: URI = URI("https://api.memoed.tes
             "sync_activate_original" -> {
                 if (failActivations > 0) {
                     failActivations--
-                    throw MemoedServer.Failure(503, "unavailable")
+                    throw MemoedServer.Failure(if (activationFailure == "unavailable") 503 else 409, activationFailure)
                 }
                 JSONObject().put("phase", "active")
             }

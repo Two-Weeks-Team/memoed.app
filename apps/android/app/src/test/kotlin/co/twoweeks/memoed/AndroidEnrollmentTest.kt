@@ -97,6 +97,19 @@ class AndroidEnrollmentTest {
     }
 
     @Test
+    fun aRegistrationFileThatCannotBeRestoredKeepsTheKeyItMayName() = runBlocking {
+        val keys = FakeKeys()
+        // A non-empty directory where the file should be: the write fails after the attempt and the path cannot be
+        // removed again, so the rollback cannot prove that no registration names the new key.
+        val blocked = File(folder.root, AndroidVoiceProvisioning.REGISTRATION_FILE).apply { mkdirs() }
+        File(blocked, "child").writeText("x")
+        assertEquals("ENROLLMENT_REGISTRATION_WRITE", assertThrows(IllegalStateException::class.java) {
+            runBlocking { AndroidEnrollment(server(), TestAccounts("owner-a"), blocked, keys).enroll(request("session-a", replace = true)) }
+        }.message)
+        assertEquals(setOf("memoed.voice.requester.session-a"), keys.aliases)
+    }
+
+    @Test
     fun anExistingRegistrationIsKeptUnlessReplacementIsAsked() = runBlocking {
         val keys = FakeKeys()
         val file = productFile()

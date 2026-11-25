@@ -24,6 +24,7 @@ class SyncContinuationTest {
     private lateinit var core: FakeCore
     private lateinit var sync: SyncContinuation
     private var clock = 1_000L
+    private var wall = 1_795_000_000_000L
 
     @Before
     fun setUp() {
@@ -33,7 +34,19 @@ class SyncContinuationTest {
         accounts = TestAccounts("owner-a")
         core = FakeCore()
         sync = SyncContinuation(files, cache, SyncClient(server, accounts, SyncDeviceStore(files, SoftwareDeviceKeys())),
-            processCore = core::process, elapsed = { clock += 10; clock })
+            processCore = core::process, elapsed = { clock += 10; clock }, wallClock = { wall })
+    }
+
+    /** Runs the housekeeping (it precedes every receive) without any other effect: an unknown scope's 403. */
+    private fun housekeeping() {
+        server.receive = { throw MemoedServer.Failure(403, "authority_denied") }
+        assertThrows(MemoedServer.Failure::class.java) { runBlocking { sync.receive("ws-1", "scope-housekeeping", "sender") } }
+    }
+
+    private fun failedSend(note: ByteArray = "pending note".encodeToByteArray(), scope: String = "scope-1") {
+        server.failUploads = 1
+        assertThrows(MemoedServer.Failure::class.java) { runBlocking { sync.send("ws-1", scope, "recipient", selection(note)) } }
+        assertTrue(outbox.any { JSONObject(it.readText()).getString("scopeId") == scope })
     }
 
     private val originals get() = File(files, "memoed-sync-originals").listFiles().orEmpty().map { it.name }.toSet()
@@ -205,16 +218,85 @@ class SyncContinuationTest {
     }
 
     @Test
-    fun aResumeWithDifferentBytesOrRecipientIsRefused() = runBlocking {
+    fun aResumeWithADifferentRecipientDiscardsTheOutbox() = runBlocking {
         val note = "first bytes".encodeToByteArray()
-        server.failUploads = 1
-        assertThrows(MemoedServer.Failure::class.java) { runBlocking { sync.send("ws-1", "scope-1", "recipient", selection(note)) } }
-        assertEquals("SYNC_OUTBOX_CONFLICT", assertThrows(IllegalStateException::class.java) {
+        failedSend(note)
+        val discarded = assertThrows(SyncContinuation.OutboxDiscarded::class.java) {
             runBlocking { sync.send("ws-1", "scope-1", "someone-else", selection(note)) }
-        }.message)
-        assertEquals("SYNC_OUTBOX_CONFLICT", assertThrows(IllegalStateException::class.java) {
+        }
+        assertEquals(SyncContinuation.OUTBOX_CONFLICT, discarded.code)
+        assertTrue(outbox.isEmpty())
+    }
+
+    @Test
+    fun aResumeWithDifferentBytesDiscardsTheOutbox() = runBlocking {
+        failedSend("first bytes".encodeToByteArray())
+        assertEquals(SyncContinuation.OUTBOX_CONFLICT, assertThrows(SyncContinuation.OutboxDiscarded::class.java) {
             runBlocking { sync.send("ws-1", "scope-1", "recipient", selection("other bytes".encodeToByteArray())) }
-        }.message)
+        }.code)
+        assertTrue(outbox.isEmpty())
+    }
+
+    @Test
+    fun aDefinitiveRefusalDiscardsTheOutboxAndTellsTheCaller() = runBlocking {
+        val note = "refused".encodeToByteArray()
+        failedSend(note)
+        server.failActivations = 1
+        server.activationFailure = "stale_authority"
+        val discarded = assertThrows(SyncContinuation.OutboxDiscarded::class.java) {
+            runBlocking { sync.send("ws-1", "scope-1", "recipient", selection(note)) }
+        }
+        assertEquals("stale_authority", discarded.code)
+        assertEquals("scope-1", discarded.scopeId)
+        assertTrue(outbox.isEmpty())
+        assertEquals(SyncContinuation.DEFINITIVE_REFUSALS, setOf("stale_authority", "scope_conflict", "sync_commit_conflict",
+            "sync_original_mismatch", "sync_quota_exceeded"))
+    }
+
+    @Test
+    fun aRetryableFailureKeepsTheOutbox() = runBlocking {
+        val note = "retry".encodeToByteArray()
+        failedSend(note)
+        server.failActivations = 1
+        assertEquals("unavailable", assertThrows(MemoedServer.Failure::class.java) {
+            runBlocking { sync.send("ws-1", "scope-1", "recipient", selection(note)) }
+        }.code)
+        assertEquals(1, outbox.size)
+    }
+
+    @Test
+    fun discardOutboxDropsOnlyThatScope() = runBlocking {
+        failedSend(scope = "scope-1")
+        failedSend("second".encodeToByteArray(), scope = "scope-2")
+        assertEquals(2, outbox.size)
+        assertTrue(sync.discardOutbox("ws-1", "scope-1"))
+        assertFalse(sync.discardOutbox("ws-1", "scope-1"))
+        assertEquals(listOf("scope-2"), outbox.map { JSONObject(it.readText()).getString("scopeId") })
+    }
+
+    @Test
+    fun outboxEntriesExpireAfterADay() = runBlocking {
+        failedSend()
+        assertEquals(wall, JSONObject(outbox.single().readText()).getLong("savedAtMs"))
+        wall += SyncContinuation.OUTBOX_RETENTION_MS
+        housekeeping()
+        assertEquals(1, outbox.size)
+        wall += 1
+        housekeeping()
+        assertTrue(outbox.isEmpty())
+    }
+
+    @Test
+    fun crashLeftoversAreRemoved() = runBlocking {
+        val record = JSONObject().put("ownerId", "owner-a").put("workspaceId", "ws-1").put("scopeId", "s").put("savedAtMs", wall).toString()
+        File(files, "memoed-sync-outbox").mkdirs()
+        File(files, "memoed-sync-received").mkdirs()
+        File(files, "memoed-sync-outbox/a.json.tmp").writeText(record)
+        File(files, "memoed-sync-received/b.json.tmp").writeText(record)
+        File(cache, "memoed-sync-copies").mkdirs()
+        File(cache, "memoed-sync-copies/sync-copy-leftover").writeText("plain note text")
+        housekeeping()
+        assertTrue(outbox.isEmpty() && received.isEmpty() && copies.isEmpty())
     }
 
     @Test
@@ -271,6 +353,7 @@ class SyncContinuationTest {
                 "source_transfer_begin" -> {
                     val source = input.getJSONObject("spec").getJSONArray("sources").getJSONObject(0)
                     original = source.getJSONObject("original").put("sourceId", source.getString("id"))
+                    dispatched = false
                     state("previewing")
                 }
                 "source_transfer_prepare_effect" -> state("ready").put("effect", effect())

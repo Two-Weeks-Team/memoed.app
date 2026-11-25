@@ -73,8 +73,7 @@ class SyncDebugActivity : Activity() {
                     .put("activatedOriginals", JSONArray(sent.activatedOriginals)).put("resumed", sent.resumed)
             }
             "signout" -> {
-                val revoked = forgetSyncAndSignOut(continuation, client, devices,
-                    revokeDevices = extras.getBoolean("revokeDevices", false), signOut = connection.signOut)
+                val revoked = connection.signOut(continuation, client, devices, extras.getBoolean("revokeDevices", false))
                 JSONObject().put("mode", connection.mode).put("signedOut", true).put("syncDataCleared", true)
                     .put("revokedDevices", JSONArray(revoked))
             }

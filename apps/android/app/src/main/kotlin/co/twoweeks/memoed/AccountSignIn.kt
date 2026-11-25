@@ -99,7 +99,14 @@ internal class AccountSignIn(
         return ServerAccount(user.uid, MemoedServer.Credentials(idToken, appCheck))
     }
 
-    suspend fun signOut() {
+    /**
+     * Signs out after deleting this device's Sync data and device secrets ([forgetSyncAndSignOut]); the account cannot
+     * be signed out here without that clean-up. Returns the device IDs revoked on the server ([revokeDevices]).
+     */
+    suspend fun signOut(sync: SyncContinuation, client: SyncClient, devices: SyncDeviceStore,
+        revokeDevices: Boolean): List<String> = forgetSyncAndSignOut(sync, client, devices, revokeDevices, ::signOutAccount)
+
+    private suspend fun signOutAccount() {
         firebase()?.let { FirebaseAuth.getInstance(it).signOut() }
         runCatching { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }
     }

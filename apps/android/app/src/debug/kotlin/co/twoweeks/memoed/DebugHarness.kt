@@ -44,7 +44,8 @@ internal object DebugHarness {
         val accounts: ServerAccounts,
         val firebaseAppId: String?,
         val mode: String,
-        val signOut: suspend () -> Unit,
+        /** Sync clean-up and sign-out of this connection's account ([forgetSyncAndSignOut]). */
+        val signOut: suspend (SyncContinuation, SyncClient, SyncDeviceStore, Boolean) -> List<String>,
     ) {
         val emulator get() = mode == "emulator"
 
@@ -61,7 +62,9 @@ internal object DebugHarness {
         if (mode == "production") {
             val signIn = AccountSignIn(context)
             val appId = runCatching { FirebaseApp.getInstance().options.applicationId }.getOrNull()
-            return Connection(MemoedServer.https(AndroidEnrollment.PRODUCTION_ORIGIN), signIn, appId, mode, signIn::signOut)
+            return Connection(MemoedServer.https(AndroidEnrollment.PRODUCTION_ORIGIN), signIn, appId, mode) { sync, client, devices, revoke ->
+                signIn.signOut(sync, client, devices, revoke)
+            }
         }
         require(mode == "emulator") { "DEBUG_MODE" }
         val serverPort = extras?.getInt("serverPort", 2630) ?: 2630
@@ -79,8 +82,8 @@ internal object DebugHarness {
             val token = checkNotNull(user.getIdToken(false).awaitMemoed().token)
             ServerAccount(user.uid, MemoedServer.Credentials(token, appCheck))
         }
-        return Connection(loopbackServer(serverPort), accounts, extras?.getString("firebaseAppId"), mode) {
-            FirebaseAuth.getInstance(app).signOut()
+        return Connection(loopbackServer(serverPort), accounts, extras?.getString("firebaseAppId"), mode) { sync, client, devices, revoke ->
+            forgetSyncAndSignOut(sync, client, devices, revoke) { FirebaseAuth.getInstance(app).signOut() }
         }
     }
 
