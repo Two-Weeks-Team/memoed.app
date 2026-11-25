@@ -24,6 +24,9 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
     // same bound before moving the value to local now (AndroidVoiceAuthority.kt MAX_SERVER_AHEAD_MS,
     // M103QuestionAuthority.kt). Only a value at most this far ahead is moved to now, and only on a copy.
     private const long MaxServerAheadMs = 5_000;
+    // Version label of the scope digest. @2 adds the registration fingerprint; rows written without it cannot prove
+    // which registration approved them and are not resumed.
+    private const string ScopeLabel = "memoed-windows-question-scope@2";
     private QuestionHost Host => host;
     private long Now() => clock();
     private MemoedRuntime? active;
@@ -53,7 +56,7 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
             var pointers = new JsonArray(selected.Select(item => item.Pointer()).ToArray());
             bool Current() => CurrentEvidence(pointers).Count == pointers.Count;
             if (!Current()) throw new InvalidOperationException("QUESTION_SOURCE_CHANGED");
-            string digest = QuestionWire.Hash(new JsonArray(host.Owner, localOwnerBinding, run, QuestionWire.HashText(input), versions.DeepClone()));
+            string digest = ScopeDigest(run, input, versions);
             var lease = await host.Open(run, digest, versions, deadline, clock, ct);
             if (clock() >= deadline) throw new InvalidOperationException("QUESTION_EXPIRED");
             var snapshot = await host.Snapshot(run, ct);
@@ -125,13 +128,27 @@ internal sealed class QuestionWorkflow(QuestionHost host, Func<string, IQuestion
     {
         if (attempt is not null) throw new InvalidOperationException("QUESTION_BUSY");
         var (spec, pointers) = await Read(run);
-        string input = QuestionWire.Text(spec, "inputText");
-        if ((string?)spec["ownerId"] != host.Owner) return new(run, "", "invalidated", null, []);
+        // Checked before the runtime or the gateway is touched: a run approved under another registration (or a row
+        // without the registration binding) sends no request to the current destination and restores nothing.
+        if ((string?)spec["ownerId"] != host.Owner || !BoundToRegistration(spec, run)) return new(run, "", "invalidated", null, []);
         var journal = new QuestionJournal(run, rows(run));
         var runtime = new MemoedRuntime(MemoedCore.ProcessText, new Ports(this, spec, pointers, CancellationToken.None), journal, clock);
         await runtime.RestoreAsync(run);
         // Restore is a read of durable state. It cannot repeat an interrupted SDK or reservation.
         return await Result(spec, pointers, runtime, true);
+    }
+
+    private string ScopeDigest(string run, string input, JsonNode versions) => QuestionWire.Hash(new JsonArray(
+        ScopeLabel, host.Owner, host.Registration, localOwnerBinding, run, QuestionWire.HashText(input), versions.DeepClone()));
+
+    private bool BoundToRegistration(JsonObject spec, string run)
+    {
+        try
+        {
+            return (string?)spec["runId"] == run && spec["scope"]?["sourceVersions"] is JsonArray versions
+                && (string?)spec["scope"]!["digest"] == ScopeDigest(run, QuestionWire.Text(spec, "inputText"), versions);
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException) { return false; }
     }
 
     private async Task<QuestionResult> Result(JsonObject spec, JsonArray pointers, MemoedRuntime runtime, bool restored)
