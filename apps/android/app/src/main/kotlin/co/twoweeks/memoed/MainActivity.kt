@@ -672,7 +672,7 @@ class MainActivity : Activity() {
             val currentRevision = memoed.useStore { currentRecord(sourceId) }
                 ?.let { JSONObject(it.version).getLong("rowRevision") }
             if (currentRevision != null && (code != "STALE_ORIGINAL" || currentRevision == revision)) return null
-            if (currentRevision != null) throughRevision = currentRevision - 1
+            throughRevision = currentRevision?.minus(1) // null: the source is gone, so every version is stale
         }
 
         val refusalEpoch = if (requestIsCurrent) epoch else feedRequests.current

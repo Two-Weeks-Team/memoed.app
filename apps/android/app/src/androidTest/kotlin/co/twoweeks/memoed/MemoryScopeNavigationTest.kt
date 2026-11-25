@@ -1372,7 +1372,13 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
     }
 
     /** A question pinned to a version between the refused and the current one is stale too. */
-    fun testLateStaleOriginalClearsQuestionPinnedToAnIntermediateVersion() {
+    fun testLateStaleOriginalClearsQuestionPinnedToAnIntermediateVersion() = pinnedIntermediate(revokeAfterSwitch = false)
+
+    /** The source is corrected, then revoked: a late version refusal must withdraw every pinned version of it. */
+    fun testLateStaleOriginalAfterRevocationClearsQuestionPinnedToACorrectedVersion() =
+        pinnedIntermediate(revokeAfterSwitch = true)
+
+    private fun pinnedIntermediate(revokeAfterSwitch: Boolean) {
         val token = "pin" + UUID.randomUUID().toString().take(8)
         val first = "$token first material"
         val target = runBlocking {
@@ -1389,7 +1395,8 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         click(R.id.question_submit)
         await("the Question pins the middle version") { contains(view(R.id.question_local_results), token) }
         click(R.id.memory_tab)
-        val held = FeedReadFixture(target.id)
+        // After a revoke the Store would report the removal first, so the version refusal is synthetic there.
+        val held = FeedReadFixture(target.id, failWith = "STALE_ORIGINAL".takeIf { revokeAfterSwitch })
         application.feedRead = held
         try {
             var previous: View? = null
@@ -1397,12 +1404,18 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             runBlocking { withTimeout(10_000) { held.started.await() } }
             selectFeed(MINE)
             await("Mine feed lists the middle version") { row(target.id) != null && row(target.id) !== previous }
-            runBlocking {
+            if (revokeAfterSwitch) {
+                revoke(target.id)
+            } else runBlocking {
                 application.useStore { correctRecord(checkNotNull(currentRecord(target.id)), "$token last material") }
             }
             held.release.complete(Unit)
             assertEquals("STALE_ORIGINAL", runBlocking { withTimeout(10_000) { held.refusal.await() } })
-            await("the Mine feed shows the last version") { contains(row(target.id), "$token last material") }
+            if (revokeAfterSwitch) {
+                await("the Mine feed no longer lists the revoked source") { row(target.id) == null }
+            } else {
+                await("the Mine feed shows the last version") { contains(row(target.id), "$token last material") }
+            }
             await("the Question pinned to the middle version is withdrawn") {
                 !contains(view(R.id.question_local_results), token)
             }
