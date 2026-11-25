@@ -353,7 +353,7 @@ final class IOSAuthorityClient: Sendable {
     init(ownerID: String, workspaceID: String, sessionID: String, signer: any IOSDeviceSigner,
          credentials: @escaping @Sendable () async throws -> IOSAuthorityCredentials, send: @escaping IOSAuthoritySend,
          clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-         monotonic: @escaping @Sendable () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1_000) },
+         monotonic: @escaping @Sendable () -> Int64 = IOSMonotonic.nowMs,
          record: @escaping @Sendable (String, String) async -> Void = { _, _ in }) throws {
         guard [ownerID, workspaceID, sessionID].allSatisfy(IOSRegistration.identifier) else {
             throw IOSAuthorityError.client("invalid_registration")
@@ -538,7 +538,7 @@ actor IOSQuestionRun: MemoedPorts {
     static func open(question: Question, client: IOSAuthorityClient, registration: IOSRegistration,
                      consent: @escaping @Sendable () -> Bool, revocation: IOSScopeRevocation? = nil,
                      clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-                     monotonic: @escaping @Sendable () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1_000) },
+                     monotonic: @escaping @Sendable () -> Int64 = IOSMonotonic.nowMs,
                      events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in }) async throws -> IOSQuestionRun {
         let tasks = question.kind == .text ? IOSRegistration.textTasks : IOSRegistration.voiceTasks
         let bound = question.kind == .text ? registration.textPolicies : registration.policies
@@ -593,8 +593,10 @@ actor IOSQuestionRun: MemoedPorts {
             let registered = try await client.post(IOSAuthorityHTTP.controlPath, WireJSON.object(registerBody),
                                                    requireCurrent: registerCurrent)
             await events("scope_registered", ["runId": runID])
-            await IOSQuestionWithdrawals.scopeRegistered(runID: runID)
+            // The revocation path learns of the scope first, so a withdrawal tapped as soon as the button
+            // reads scope_ready finds the scope registered.
             await revocation.scopeRegistered()
+            await IOSQuestionWithdrawals.scopeRegistered(runID: runID)
             return try WireJSON.encode(registered)
         }
         let registered = try WireJSON.object(try await withTaskCancellationHandler {
@@ -1159,4 +1161,11 @@ enum IOSCloudQuestions {
             authority: await run.cloudAuthority,
             admit: { try await run.admit($0) }, verify: { try await run.verify($0, $1) })
     }
+}
+
+/// Milliseconds on a clock that keeps counting while the device sleeps (Darwin CLOCK_MONOTONIC).
+/// `ProcessInfo.systemUptime` stops during sleep, so a 5 s snapshot reuse window measured with it could
+/// last as long as the device was locked (independent review of 03752e4).
+enum IOSMonotonic {
+    @Sendable static func nowMs() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000) }
 }
