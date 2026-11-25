@@ -729,7 +729,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -791,7 +792,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -854,7 +856,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -919,7 +922,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -988,7 +992,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1054,7 +1059,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1115,7 +1121,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1136,7 +1143,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1200,7 +1208,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1260,7 +1269,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1281,7 +1291,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1349,7 +1360,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1412,7 +1424,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1436,7 +1449,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1458,7 +1472,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1522,7 +1537,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1546,7 +1562,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1570,7 +1587,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1636,7 +1654,8 @@
             "rejectedInvalid": 6,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1699,7 +1718,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1761,7 +1781,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1782,7 +1803,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1844,7 +1866,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 1,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         },
         {
@@ -1875,7 +1898,8 @@
             "rejectedInvalid": 1,
             "rejectedConsentChange": 2,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1938,7 +1962,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -1976,9 +2001,9 @@
       }
     },
     {
-      "id": "C18-extension-owns-question-task",
-      "purpose": "The extension records each question task once with its outcome: completed when the Companion finished it, cancelled when the Companion was never opened or the user stopped, failed with a class when unsupported. Unfinished tasks stay in the purpose retrieval denominator.",
-      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted"], "aggregation": []},
+      "id": "C18-extension-records-question-attempts",
+      "purpose": "The extension records one row per question attempt and the last attempt decides the task: completed when the Companion finished it, cancelled when the Companion was never opened or the user stopped, failed with a class when unsupported, failed/timeout at the Goal deadline. A pending row written at handoff that never returns (panel or browser closed, service worker ended) is settled as cancelled at the next start. Revocation discards an open pending row.",
+      "covers": {"dataOrigin": ["personal"], "initiation": ["self"], "consent": ["granted", "revoked"], "aggregation": []},
       "installs": [
         {
           "label": "EXTENSION",
@@ -1990,11 +2015,18 @@
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_e07d4879767760c681695f10f7b736f4", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 4, "dataOrigin": "personal", "initiation": "self", "kind": "usefulness", "occurredDay": "2026-12-02", "recordedDay": "2026-12-02", "taskId": "tk_24597259e0dc1a4975bf00b5ed6747d1", "usefulness": "useful"}},
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_4b12a55279da7b8abe8931660f12a2d1", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 5, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_98bb9cd0157553b09753de0d3fcdbbda", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "cancelled", "latencyBucket": "unknown", "originalConfirmed": false}},
             {"op": "record", "event": {"schemaVersion": 1, "eventId": "ev_f75a95b5cdb9e7b7ea0b4a497ed7656d", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 6, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-04", "recordedDay": "2026-12-04", "taskId": "tk_55596fa91b579268512d0220ae7e6e50", "sources": [{"kind": "web_clip", "count": 1}], "outcome": "failed", "latencyBucket": "unknown", "originalConfirmed": false, "failureClass": "unsupported"}},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_1a6c3bc62559a0876fa77139eae2ee4c", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 7, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-05", "recordedDay": "2026-12-05", "taskId": "tk_e7965156236a43d28fcc968005fdd0ac", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "restart"},
+            {"op": "start", "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_a3b26ece8f62c7d680c19e52c423e566", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 8, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-06", "recordedDay": "2026-12-06", "taskId": "tk_39ad9975664181c25c37580325525530", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "deadline", "taskId": "tk_39ad9975664181c25c37580325525530", "day": "2026-12-06"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_04b9fe4e74e4af7184b5d3264fe4a7c1", "subjectId": "sb_d45ab17a9959d85950d13ec03680edba", "consentEpoch": 1, "seq": 9, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-07", "recordedDay": "2026-12-07", "taskId": "tk_95fe8382484b9e7c4ee706790460fcee", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "companion_result", "taskId": "tk_95fe8382484b9e7c4ee706790460fcee", "outcome": "completed", "originalConfirmed": true, "latencyBucket": "4s_6s", "day": "2026-12-07"},
             {"op": "flush"}
           ],
           "expectedAdapter": {
-            "stored": 6,
-            "delivered": 6,
+            "stored": 9,
+            "delivered": 9,
             "redelivered": 0,
             "discardedOnRevoke": 0,
             "deletedOnRevoke": 0,
@@ -2002,7 +2034,31 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
+          }
+        },
+        {
+          "label": "REVOKE-WITH-HANDOFF",
+          "timeline": [
+            {"op": "consent", "state": "granted", "epoch": 1, "subjectId": "sb_b54533f1d27aac56eb59d19b16cf1a1c"},
+            {"op": "handoff", "pending": {"schemaVersion": 1, "eventId": "ev_348e6490e36a8d74c4a069ca04383cdf", "subjectId": "sb_b54533f1d27aac56eb59d19b16cf1a1c", "consentEpoch": 1, "seq": 1, "dataOrigin": "personal", "initiation": "self", "kind": "purpose_retrieval", "occurredDay": "2026-12-03", "recordedDay": "2026-12-03", "taskId": "tk_64b08efb59b3e53372f3a99e4e1924e9", "sources": [{"kind": "web_clip", "count": 1}]}},
+            {"op": "consent", "state": "revoked"},
+            {"op": "start", "day": "2026-12-04"},
+            {"op": "flush"}
+          ],
+          "expectedAdapter": {
+            "stored": 0,
+            "delivered": 0,
+            "redelivered": 0,
+            "discardedOnRevoke": 1,
+            "deletedOnRevoke": 0,
+            "rejectedStaleEpoch": 0,
+            "rejectedInvalid": 0,
+            "rejectedConsentChange": 0,
+            "deliveredAfterRevoke": 0,
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
@@ -2014,9 +2070,9 @@
         "window": {"startDay": "2026-12-01", "endDay": "2026-12-31", "closedDay": "2027-01-02", "reuseObservationDays": 7},
         "signals": {
           "technicalSave": {"unit": "subject", "numerator": 1, "denominator": 1},
-          "purposeRetrieval": {"unit": "task", "numerator": 1, "denominator": 3},
+          "purposeRetrieval": {"unit": "task", "numerator": 2, "denominator": 6},
           "personalValue": {"unit": "subject", "numerator": 1, "denominator": 1},
-          "spontaneousReuse": {"unit": "subject", "numerator": 0, "denominator": 1, "incompleteObservation": 0},
+          "spontaneousReuse": {"unit": "subject", "numerator": 1, "denominator": 1, "incompleteObservation": 0},
           "collectionChoice": {"unit": "subject", "explained": 0, "enabled": 0, "declined": 0, "revoked": 0},
           "paymentSignal": {"unit": "subject", "scopeShown": 0, "intentAfterScope": 0, "purchase": 0, "refund": 0}
         },
@@ -2065,7 +2121,8 @@
             "rejectedInvalid": 0,
             "rejectedConsentChange": 0,
             "deliveredAfterRevoke": 0,
-            "pendingAtEnd": 0
+            "pendingAtEnd": 0,
+            "openHandoffs": 0
           }
         }
       ],
