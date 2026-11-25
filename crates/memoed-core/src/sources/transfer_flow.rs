@@ -791,6 +791,7 @@ fn cancel_effect(s: &TransferState) -> TransferEffect {
 fn resume_queued_cancel(s: &mut TransferState) {
     if s.pending.is_none()
         && s.receipt_id.is_none()
+        && !declined(s)
         && let Some(command) = s
             .outbox
             .iter()
@@ -1007,6 +1008,8 @@ pub fn advance_transfer(
             }
             gate(&mut s, now, clock, &a);
         }
+        // A declined share is closed and owns no remote operation to cancel.
+        TransferEvent::Cancel {} if declined(&s) => {}
         TransferEvent::Cancel {} => {
             let cancellation_requested = s
                 .outbox
@@ -1137,18 +1140,21 @@ pub fn advance_transfer(
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
-            s.receipt_id = Some(receipt_id);
-            if !s.pending.as_ref().is_some_and(|p| {
-                matches!(
-                    p,
-                    TransferEffect::CleanupPreparedCopies { .. }
-                        | TransferEffect::InspectPreparedCopies { .. }
-                )
-            }) {
-                s.pending = None;
+            // An exact replay records nothing new and keeps the current reason.
+            if s.receipt_id.is_none() {
+                s.receipt_id = Some(receipt_id);
+                if !s.pending.as_ref().is_some_and(|p| {
+                    matches!(
+                        p,
+                        TransferEffect::CleanupPreparedCopies { .. }
+                            | TransferEffect::InspectPreparedCopies { .. }
+                    )
+                }) {
+                    s.pending = None;
+                }
+                s.phase = TransferPhase::HandedOff;
+                s.reason = Some("os_handoff_delivery_unconfirmed".into());
             }
-            s.phase = TransferPhase::HandedOff;
-            s.reason = Some("os_handoff_delivery_unconfirmed".into());
         }
         TransferEvent::HandoffDeclined { effect_id } => {
             // Only a host-observed dismissal before any target was chosen.

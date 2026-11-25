@@ -1919,32 +1919,61 @@ fn a_share_sheet_declined_before_any_target_is_cancelled_and_cleans_owned_copies
     assert!(restored["result"]["state"]["pending"].is_null());
 }
 
+// Each guard of `handoff_declined` is exercised alone: every rejected state
+// below satisfies all other guards, and the journal itself stays valid.
+fn decline(r: &Value, a: &Value, id: &Value) -> Value {
+    op(
+        r,
+        "source_transfer_advance",
+        Some(json!({"type":"handoff_declined","effectId":id})),
+        a.clone(),
+        20,
+    )
+}
+fn assert_valid_journal(r: &Value, a: &Value) {
+    let tick = op(
+        r,
+        "source_transfer_advance",
+        Some(json!({"type":"tick"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(tick["ok"], true, "{tick}");
+}
+fn assert_decline_rejected(r: &Value, a: &Value, id: &Value, guard: &str) {
+    assert_valid_journal(r, a);
+    let out = decline(r, a, id);
+    assert_eq!(out["ok"], false, "{guard}: {out}");
+    assert_eq!(out["error"]["code"], "original_mismatch", "{guard}: {out}");
+}
+
 #[test]
-fn a_share_decline_needs_an_unresolved_share_dispatch_without_an_in_app_cancel() {
-    let event = |id: &Value| json!({"type":"handoff_declined","effectId":id});
-    // Not dispatched yet.
+fn each_share_decline_guard_rejects_on_its_own() {
     let r = begin(input("share", true));
     let a = authority(&r, false, true, false);
-    let undispatched = op(
-        &r,
-        "source_transfer_advance",
-        Some(event(&json!("transfer1:dispatch"))),
-        a.clone(),
-        20,
-    );
-    assert_eq!(undispatched["ok"], false, "{undispatched}");
     let sent = prepare(&r, a.clone());
     let id = sent["effect"]["id"].clone();
-    // A different effect.
-    let wrong = op(
-        &sent,
-        "source_transfer_advance",
-        Some(event(&json!("transfer1:other"))),
-        a.clone(),
-        20,
+    assert_eq!(sent["view"]["phase"], "sending");
+
+    // Purpose: a sync dispatch in `sending` has no share sheet.
+    let sync = begin(input("sync", true));
+    let sync_authority = authority(&sync, true, false, false);
+    let sync_sent = prepare(&sync, sync_authority.clone());
+    assert_decline_rejected(
+        &sync_sent,
+        &sync_authority,
+        &sync_sent["effect"]["id"],
+        "purpose",
     );
-    assert_eq!(wrong["ok"], false, "{wrong}");
-    // A recorded receipt dominates a later decline.
+
+    // Dispatch claim: an unclaimed dispatch command in `unknown`.
+    let mut unclaimed = r.clone();
+    unclaimed["state"]["phase"] = json!("unknown");
+    unclaimed["state"]["pending"] = Value::Null;
+    assert_eq!(unclaimed["state"]["dispatched"], false);
+    assert_decline_rejected(&unclaimed, &a, &id, "dispatched");
+
+    // Receipt: a recorded receipt in `unknown`.
     let accepted = op(
         &sent,
         "source_transfer_advance",
@@ -1954,15 +1983,19 @@ fn a_share_decline_needs_an_unresolved_share_dispatch_without_an_in_app_cancel()
         a.clone(),
         20,
     );
-    let after = op(
-        &accepted["result"],
-        "source_transfer_advance",
-        Some(event(&id)),
-        a.clone(),
-        20,
-    );
-    assert_eq!(after["ok"], false, "{after}");
-    // An in-app cancellation owns the outcome once requested.
+    let mut received = accepted["result"].clone();
+    received["state"]["phase"] = json!("unknown");
+    assert_decline_rejected(&received, &a, &id, "receipt");
+
+    // Phase: an already declined dispatch.
+    let declined = decline(&sent, &a, &id);
+    assert_eq!(declined["ok"], true, "{declined}");
+    assert_decline_rejected(&declined["result"], &a, &id, "phase");
+
+    // Effect: a different effect id in `sending`.
+    assert_decline_rejected(&sent, &a, &json!("transfer1:other"), "effect");
+
+    // In-app cancellation: a lost cancel outcome restored to `unknown`.
     let cancelling = op(
         &sent,
         "source_transfer_advance",
@@ -1970,15 +2003,13 @@ fn a_share_decline_needs_an_unresolved_share_dispatch_without_an_in_app_cancel()
         a.clone(),
         20,
     );
-    let after = op(
-        &cancelling["result"],
-        "source_transfer_advance",
-        Some(event(&id)),
-        a.clone(),
-        20,
-    );
-    assert_eq!(after["ok"], false, "{after}");
-    // A conservative unknown can be settled by the exact OS decline.
+    let claimed = prepare(&cancelling["result"], a.clone());
+    assert_eq!(claimed["effect"]["kind"], "cancel_operation", "{claimed}");
+    let restored = op(&claimed, "source_transfer_restore", None, a.clone(), 20);
+    assert_eq!(restored["result"]["view"]["phase"], "unknown", "{restored}");
+    assert_decline_rejected(&restored["result"], &a, &id, "cancel");
+
+    // Control: a conservative unknown is settled by the exact OS decline.
     let unknown = op(
         &sent,
         "source_transfer_advance",
@@ -1987,27 +2018,231 @@ fn a_share_decline_needs_an_unresolved_share_dispatch_without_an_in_app_cancel()
         20,
     );
     assert_eq!(unknown["result"]["view"]["phase"], "unknown");
-    let settled = op(
-        &unknown["result"],
-        "source_transfer_advance",
-        Some(event(&id)),
-        a,
-        20,
-    );
+    let settled = decline(&unknown["result"], &a, &id);
     assert_eq!(settled["ok"], true, "{settled}");
     assert_eq!(settled["result"]["view"]["phase"], "cancelled");
-    // Sync has no share sheet.
-    let r = begin(input("sync", true));
-    let a = authority(&r, true, false, false);
-    let sent = prepare(&r, a.clone());
-    let sync = op(
+}
+
+#[test]
+fn a_decline_keeps_an_inflight_cleanup_claim() {
+    let (sent, a) = reviewed_share_dispatch_with_copy();
+    let id = sent["effect"]["id"].clone();
+    let unknown = op(
         &sent,
         "source_transfer_advance",
-        Some(event(&sent["effect"]["id"])),
+        Some(json!({"type":"effect_failed","effectId":id,"error":"unknown"})),
+        a.clone(),
+        20,
+    );
+    let requested = op(
+        &unknown["result"],
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        a.clone(),
+        20,
+    );
+    let cleaning = prepare(&requested["result"], a.clone());
+    assert_eq!(cleaning["effect"]["kind"], "cleanup_prepared_copies");
+    let declined = decline(&cleaning, &a, &id);
+    assert_eq!(declined["ok"], true, "{declined}");
+    let r = &declined["result"];
+    assert_eq!(r["view"]["phase"], "cancelled");
+    assert_eq!(r["state"]["pending"], cleaning["effect"]);
+    assert_eq!(r["state"]["outbox"], cleaning["state"]["outbox"]);
+}
+
+#[test]
+fn a_decline_at_the_command_limit_reports_cleanup_attempt_limit() {
+    let mut spec = input("share", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let r = begin(spec);
+    let a = authority(&r, false, true, false);
+    let copying = prepare(&r, a.clone());
+    let mut r = copying.clone();
+    for _ in 0..22 {
+        r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+        r = prepare(&r, a.clone());
+    }
+    assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 23);
+    let effect = &copying["effect"];
+    let copy = json!({"source":effect["source"],"originalSha256":effect["originalSha256"],"sha256":effect["originalSha256"],"bytes":effect["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"owned-copy"});
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_prepared","effectId":effect["id"],"copy":copy})),
+        a,
+        20,
+    )["result"]
+        .clone();
+    let a = authority(&r, false, true, false);
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"reviewed","payloadSha256":r["state"]["preview"]["payloadSha256"]})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    let sent = prepare(&r, a.clone());
+    assert_eq!(sent["effect"]["kind"], "dispatch_transfer", "{sent}");
+    assert_eq!(sent["state"]["outbox"].as_array().unwrap().len(), 24);
+    let declined = decline(&sent, &a, &sent["effect"]["id"]);
+    assert_eq!(declined["ok"], true, "{declined}");
+    let r = &declined["result"];
+    assert_eq!(r["view"]["phase"], "cancelled");
+    assert_eq!(r["view"]["reason"], "cleanup_attempt_limit");
+    assert_eq!(r["view"]["cleanupFailed"], true);
+    assert_eq!(r["view"]["cleanupRequired"], true);
+    assert!(r["state"]["pending"].is_null());
+    assert_eq!(r["state"]["outbox"].as_array().unwrap().len(), 24);
+    let restored = op(r, "source_transfer_restore", None, a, 20);
+    assert_eq!(restored["ok"], true, "{restored}");
+    assert_eq!(restored["result"]["view"]["phase"], "cancelled");
+}
+
+// A declined share is closed: a later in-app cancel changes nothing.
+#[test]
+fn a_cancel_after_a_share_decline_is_a_no_op_and_cleanup_still_completes() {
+    for claim_first in [false, true] {
+        let (sent, a) = reviewed_share_dispatch_with_copy();
+        let declined = decline(&sent, &a, &sent["effect"]["id"]);
+        assert_eq!(declined["ok"], true, "{declined}");
+        let mut r = declined["result"].clone();
+        if claim_first {
+            r = prepare(&r, a.clone());
+            assert_eq!(r["effect"]["kind"], "cleanup_prepared_copies", "{r}");
+        }
+        let cancelled = op(
+            &r,
+            "source_transfer_advance",
+            Some(json!({"type":"cancel"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(cancelled["ok"], true, "{cancelled}");
+        let c = &cancelled["result"];
+        assert_eq!(c["state"]["outbox"], r["state"]["outbox"], "{c}");
+        assert_eq!(c["state"]["pending"], r["state"]["pending"], "{c}");
+        assert_eq!(c["view"]["phase"], "cancelled");
+        assert_eq!(c["view"]["reason"], "handoff_declined_before_target");
+        let mut r = c.clone();
+        let removed = if claim_first {
+            // Restart after the claim inspects the owned copy.
+            r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+            assert_eq!(r["view"]["phase"], "cancelled", "{r}");
+            let inspecting = prepare(&r, a.clone());
+            assert_eq!(inspecting["effect"]["kind"], "inspect_prepared_copies");
+            op(
+                &inspecting,
+                "source_transfer_advance",
+                Some(
+                    json!({"type":"copy_cleanup_observed","effectId":inspecting["effect"]["id"],"remainingHandles":[]}),
+                ),
+                a.clone(),
+                20,
+            )
+        } else {
+            r = op(&r, "source_transfer_restore", None, a.clone(), 20)["result"].clone();
+            assert_eq!(r["view"]["phase"], "cancelled", "{r}");
+            let cleaning = prepare(&r, a.clone());
+            assert_eq!(cleaning["effect"]["kind"], "cleanup_prepared_copies");
+            op(
+                &cleaning,
+                "source_transfer_advance",
+                Some(
+                    json!({"type":"copies_cleaned","effectId":cleaning["effect"]["id"],"removedHandles":["owned-copy"]}),
+                ),
+                a.clone(),
+                20,
+            )
+        };
+        assert_eq!(removed["ok"], true, "{removed}");
+        let done = &removed["result"];
+        assert_eq!(done["view"]["cleanupRequired"], false, "{done}");
+        // After cleanup no cancellation is queued or emitted for the closed share.
+        let again = op(
+            done,
+            "source_transfer_advance",
+            Some(json!({"type":"cancel"})),
+            a.clone(),
+            20,
+        );
+        assert_eq!(again["ok"], true, "{again}");
+        assert_eq!(again["result"]["state"]["outbox"], done["state"]["outbox"]);
+        assert!(again["result"]["state"]["pending"].is_null());
+        assert_eq!(again["result"]["view"]["phase"], "cancelled");
+        let idle = prepare(&again["result"], a.clone());
+        assert!(idle["effect"].is_null(), "{idle}");
+        let restored = op(&idle, "source_transfer_restore", None, a.clone(), 20);
+        assert_eq!(restored["ok"], true, "{restored}");
+        assert_eq!(restored["result"]["view"]["phase"], "cancelled");
+    }
+}
+
+#[test]
+fn a_tampered_declined_journal_is_rejected() {
+    let (sent, a) = reviewed_share_dispatch_with_copy();
+    let declined = decline(&sent, &a, &sent["effect"]["id"]);
+    let r = declined["result"].clone();
+    assert_valid_journal(&r, &a);
+    let mut with_cancel = r.clone();
+    with_cancel["state"]["outbox"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"effect":{"kind":"cancel_operation","id":"transfer1:cancel","targetEffectId":"transfer1:dispatch"},"claimed":false}));
+    let mut with_receipt = r.clone();
+    with_receipt["state"]["receiptId"] = json!("os-receipt");
+    for (name, tampered) in [("cancel", with_cancel), ("receipt", with_receipt)] {
+        let out = op(&tampered, "source_transfer_restore", None, a.clone(), 20);
+        assert_eq!(out["ok"], false, "{name}: {out}");
+        assert_eq!(out["error"]["code"], "invalid_state", "{name}: {out}");
+    }
+}
+
+// An exact receipt replay keeps the recorded cleanup failure reason.
+#[test]
+fn an_exact_handoff_replay_keeps_a_recorded_cleanup_failure() {
+    let (sent, a) = reviewed_share_dispatch_with_copy();
+    let receipt = json!({"type":"handoff_accepted","effectId":sent["effect"]["id"],"payloadSha256":sent["effect"]["payloadSha256"],"receiptId":"receipt-a"});
+    let accepted = op(
+        &sent,
+        "source_transfer_advance",
+        Some(receipt.clone()),
+        a.clone(),
+        20,
+    );
+    let requested = op(
+        &accepted["result"],
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        a.clone(),
+        20,
+    );
+    let cleaning = prepare(&requested["result"], a.clone());
+    let failed = op(
+        &cleaning,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":cleaning["effect"]["id"],"error":"unknown"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(
+        failed["result"]["view"]["reason"],
+        "owned_copy_cleanup_failed"
+    );
+    let replayed = op(
+        &failed["result"],
+        "source_transfer_advance",
+        Some(receipt),
         a,
         20,
     );
-    assert_eq!(sync["ok"], false, "{sync}");
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let r = &replayed["result"];
+    assert_eq!(r["view"]["phase"], "handed_off");
+    assert_eq!(r["view"]["reason"], "owned_copy_cleanup_failed", "{r}");
+    assert_eq!(r["view"]["cleanupFailed"], true);
+    assert_eq!(r["state"]["receiptId"], "receipt-a");
 }
 
 // M3-03: reuse and selected cross-device cases from the synthetic fixture.
