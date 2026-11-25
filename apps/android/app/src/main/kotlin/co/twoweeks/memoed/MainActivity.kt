@@ -661,14 +661,19 @@ class MainActivity : Activity() {
         if (failure is CancellationException) throw failure
         val requestIsCurrent = feedRequests.isCurrent(epoch)
         val code = (failure as? StoreException)?.code
-        val throughRevision = when (code) {
+        var throughRevision = when (code) {
             "STALE_ORIGINAL", "ORIGINAL_INTEGRITY_FAILED" -> revision
             "ORIGINAL_UNAVAILABLE", "STALE_WORK_GENERATION" -> null
             else -> return epoch.takeIf { requestIsCurrent }
         }
-        // An older detail request cannot open, but a confirmed removal still applies to the current scope.
-        if (!requestIsCurrent && (code != "ORIGINAL_UNAVAILABLE" ||
-            memoed.useStore { currentRecord(sourceId) != null })) return null
+        // An older detail request cannot open, but a confirmed removal or newer version still applies to the current scope,
+        // including previews pinned to versions between the refused and the current one.
+        if (!requestIsCurrent) {
+            val currentRevision = memoed.useStore { currentRecord(sourceId) }
+                ?.let { JSONObject(it.version).getLong("rowRevision") }
+            if (currentRevision != null && (code != "STALE_ORIGINAL" || currentRevision == revision)) return null
+            throughRevision = currentRevision?.minus(1) // null: the source is gone, so every version is stale
+        }
 
         val refusalEpoch = if (requestIsCurrent) epoch else feedRequests.current
         val refreshedEpoch = feedRequests.invalidateIfCurrent(refusalEpoch) ?: return null
@@ -1076,11 +1081,7 @@ class MainActivity : Activity() {
         perform(R.string.original_unavailable) {
             var epoch = feedRequests.current
             try {
-                val (record, verifiedText) = memoed.useStore {
-                    val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
-                    val text = if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence)
-                    current to text
-                }
+                val (record, verifiedText) = memoed.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal)
                 if (!canShowOriginal(epoch, origin)) return@perform
                 feedReturnState = null
                 originalOpen = true

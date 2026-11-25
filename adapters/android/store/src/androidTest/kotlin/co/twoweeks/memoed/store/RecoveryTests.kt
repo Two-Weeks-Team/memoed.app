@@ -1145,6 +1145,30 @@ class RecoveryTests : StoreFixtureTest() {
         assertFalse(result.has("target"))
     }
 
+    fun testLocalScopeUsesKindOrMaterializedPurpose() = withCase { context ->
+        val fixture = vectors()
+        val raw = fixture.getString("originalText").toByteArray()
+        fixtureStore(context).use { store ->
+            store.recover(authority())
+            fun ingest(id: String, kind: String, purpose: String) {
+                val source = JSONObject(fixture.getJSONObject("source").toString())
+                    .put("id", id).put("kind", kind).put("isSample", false)
+                source.getJSONObject("original").put("handle", id)
+                source.getJSONObject("content").put("purpose", purpose)
+                runSourceFixture(store, "ingest-$id", obj("type" to "ingest", "source" to source), raw)
+            }
+            ingest("note-own", "note", "own_record")
+            ingest("note-reference", "note", "reference")
+            ingest("web-own", "web", "own_record")
+            val mine = ProtectedStore.LocalSourceScope.MINE
+            val saved = ProtectedStore.LocalSourceScope.SAVED
+            assertEquals(listOf("note-own"), store.localSourceWindow(mine).ids)
+            assertEquals(listOf("note-reference", "web-own"), store.localSourceWindow(saved).ids)
+            assertEquals(setOf("note-reference", "web-own"),
+                store.localSourcePage(after = null, scope = saved).sources.map { it.getString("id") }.toSet())
+        }
+    }
+
     fun testProtectedTextSearchPermitsExactOriginalOpen() = withCase { context ->
         val fixture = vectors()
         val id = "source-synthetic"

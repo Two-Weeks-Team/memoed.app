@@ -64,6 +64,12 @@ open class MemoedApplication internal constructor(
     internal open suspend fun readFeedTextOriginal(record: AppServices.LatestRecord) =
         useStore { openOriginalText(record) }
 
+    internal open suspend fun readEvidenceOriginal(evidence: AppServices.Evidence, allowExcerptWithoutOriginal: Boolean) =
+        useStore {
+            val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
+            current to if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence)
+        }
+
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {

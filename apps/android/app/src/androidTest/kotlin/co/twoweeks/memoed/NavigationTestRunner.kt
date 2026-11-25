@@ -61,17 +61,18 @@ class NavigationTestApplication : MemoedApplication() {
     @Volatile var correctionSearchPending = false
     @Volatile var cameraFixture: Pair<String, String>? = null
     @Volatile var feedRead: FeedReadFixture? = null
+    @Volatile var evidenceRead: FeedReadFixture? = null
 
     override suspend fun readFeedTextOriginal(record: AppServices.LatestRecord): String {
         val fixture = feedRead?.takeIf { it.id == record.id } ?: return super.readFeedTextOriginal(record)
-        fixture.started.complete(Unit)
-        fixture.release.await()
-        try {
-            return super.readFeedTextOriginal(record).also { fixture.refusal.complete(null) }
-        } catch (failure: StoreException) {
-            fixture.refusal.complete(failure.code)
-            throw failure
-        }
+        return fixture.hold { super.readFeedTextOriginal(record) }
+    }
+
+    override suspend fun readEvidenceOriginal(evidence: AppServices.Evidence, allowExcerptWithoutOriginal: Boolean):
+        Pair<AppServices.LatestRecord, String?> {
+        val fixture = evidenceRead?.takeIf { it.id == evidence.sourceId }
+            ?: return super.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal)
+        return fixture.hold { super.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal) }
     }
 
     override fun cameraIntent(intent: Intent): Intent {
@@ -123,10 +124,26 @@ class NoteWriteFixture(val fail: Boolean) {
     val release = CompletableDeferred<Unit>()
 }
 
-class FeedReadFixture(val id: String) {
+/** Holds one original read until released. [failWith] replaces the Store result with that refusal code. */
+class FeedReadFixture(val id: String, private val failWith: String? = null) {
     val started = CompletableDeferred<Unit>()
     val release = CompletableDeferred<Unit>()
     val refusal = CompletableDeferred<String?>()
+
+    suspend fun <T> hold(read: suspend () -> T): T {
+        started.complete(Unit)
+        release.await()
+        failWith?.let { code ->
+            refusal.complete(code)
+            throw StoreException(code)
+        }
+        try {
+            return read().also { refusal.complete(null) }
+        } catch (failure: StoreException) {
+            refusal.complete(failure.code)
+            throw failure
+        }
+    }
 }
 
 class VoiceLimitFixture {

@@ -1232,7 +1232,11 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
 
     fun testLateRevokedSourceClearsCurrentPreviews() = originalRefusal(correct = false, checkOldSearch = true)
 
-    private fun originalRefusal(correct: Boolean, checkOldSearch: Boolean) {
+    /** The correction lands after the new scope already listed the previous version, so only the late refusal reports it. */
+    fun testLateStaleOriginalAfterScopeSwitchShowsCurrentVersion() =
+        originalRefusal(correct = true, checkOldSearch = true, correctAfterSwitch = true)
+
+    private fun originalRefusal(correct: Boolean, checkOldSearch: Boolean, correctAfterSwitch: Boolean = false) {
         val token = "orig" + UUID.randomUUID().toString().take(8)
         val body = "$token previous material"
         val otherBody = "$token retained material"
@@ -1266,13 +1270,14 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
         try {
             onMain { row(target.id)?.performClick() }
             runBlocking { withTimeout(10_000) { held.started.await() } }
-            if (correct) runBlocking { application.useStore { correctRecord(target, newBody) } }
+            if (correct && !correctAfterSwitch) runBlocking { application.useStore { correctRecord(target, newBody) } }
             var previous: View? = null
             onMain { previous = row(target.id) }
             selectFeed(MINE)
             await("Mine feed shows current record before old read releases") {
-                row(target.id) !== previous && contains(row(target.id), if (correct) newBody else body)
+                row(target.id) !== previous && contains(row(target.id), if (correct && !correctAfterSwitch) newBody else body)
             }
+            if (correctAfterSwitch) runBlocking { application.useStore { correctRecord(target, newBody) } }
             if (!correct) revoke(target.id)
             var beforeReleaseFocus: View? = null
             onMain { beforeReleaseFocus = screen.currentFocus }
@@ -1302,10 +1307,13 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
                 assertEquals("Late confirmed revoke must clear the source from feed, latest, search and Question", emptyList<String>(), stale)
             }
             click(R.id.capture_tab)
-            if (checkOldSearch) await("old excerpt is absent from the current search") {
+            if (checkOldSearch && correct) await("the excerpt of the previous version leaves the current search") {
+                searchCard(target.id) == null && contains(searchCard(other), otherBody)
+            }
+            if (checkOldSearch && !correct) await("old excerpt is absent from the current search") {
                 !contains(searchCard(target.id), body) && contains(searchCard(other), otherBody)
             }
-            if (checkOldSearch) {
+            if (checkOldSearch && !correct) {
                 assertTrue("Old excerpt is absent from accessibility", instrumentation.uiAutomation.rootInActiveWindow
                     ?.findAccessibilityNodeInfosByText(body)?.isEmpty() == true)
             }
@@ -1313,6 +1321,160 @@ class MemoryScopeNavigationTest : InstrumentationTestCase() {
             application.feedRead = null
             held.release.complete(Unit)
         }
+    }
+
+    fun testLateIntegrityRefusalAfterScopeSwitchKeepsCurrentPreviews() = unchangedRefusal("ORIGINAL_INTEGRITY_FAILED")
+
+    fun testLateSameVersionStaleRefusalAfterScopeSwitchKeepsCurrentPreviews() = unchangedRefusal("STALE_ORIGINAL")
+
+    /** A late refusal whose source the Store still holds at the refused version changes nothing in the new scope. */
+    private fun unchangedRefusal(code: String) {
+        val token = "keep" + UUID.randomUUID().toString().take(8)
+        val body = "$token unchanged material"
+        val otherBody = "$token retained material"
+        val (target, other) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val other = saveNote(otherBody, timestamp = time - 1)
+                saveNote(body, timestamp = time) to other
+            }
+        }
+        launch()
+        startSearch(token)
+        await("both All search previews") { contains(searchCard(target), body) && contains(searchCard(other), otherBody) }
+        click(R.id.memory_tab)
+        await("both All feed rows") { row(target)?.isEnabled == true && row(other) != null }
+        val held = FeedReadFixture(target, failWith = code)
+        application.feedRead = held
+        try {
+            var previous: View? = null
+            onMain { previous = row(target); previous?.performClick() }
+            runBlocking { withTimeout(10_000) { held.started.await() } }
+            selectFeed(MINE)
+            await("Mine feed lists the same version before the old request releases") {
+                row(target) != null && row(target) !== previous && contains(row(target), body)
+            }
+            var mineRow: View? = null
+            onMain { mineRow = row(target) }
+            held.release.complete(Unit)
+            assertEquals(code, runBlocking { withTimeout(10_000) { held.refusal.await() } })
+            await("old original request completes without opening a detail") {
+                row(other)?.isEnabled == true && view(R.id.feed_text_original)?.isShown != true
+            }
+            assertSame("The Mine row is neither removed nor reloaded", mineRow, onMainValue { row(target) })
+            assertTrue("The latest card keeps the source", onMainValue { contains(view(R.id.latest_record), body) })
+            click(R.id.capture_tab)
+            await("the search preview stays") { contains(searchCard(target), body) && contains(searchCard(other), otherBody) }
+        } finally {
+            application.feedRead = null
+            held.release.complete(Unit)
+        }
+    }
+
+    /** A question pinned to a version between the refused and the current one is stale too. */
+    fun testLateStaleOriginalClearsQuestionPinnedToAnIntermediateVersion() = pinnedIntermediate(revokeAfterSwitch = false)
+
+    /** The source is corrected, then revoked: a late version refusal must withdraw every pinned version of it. */
+    fun testLateStaleOriginalAfterRevocationClearsQuestionPinnedToACorrectedVersion() =
+        pinnedIntermediate(revokeAfterSwitch = true)
+
+    private fun pinnedIntermediate(revokeAfterSwitch: Boolean) {
+        val token = "pin" + UUID.randomUUID().toString().take(8)
+        val first = "$token first material"
+        val target = runBlocking {
+            application.useStore { checkNotNull(currentRecord(saveNote(first, timestamp = System.currentTimeMillis()))) }
+        }
+        // Keep the local route so the Question lists every local match instead of a model's choice.
+        application.configureVoiceQuestions(AndroidVoiceQuestions(online = { false }, textDevice = { null }) { null })
+        launch()
+        click(R.id.memory_tab)
+        await("All feed lists the first version") { row(target.id)?.isEnabled == true && contains(row(target.id), first) }
+        runBlocking { application.useStore { correctRecord(target, "$token middle material") } }
+        click(R.id.capture_tab)
+        enterQuery(token)
+        click(R.id.question_submit)
+        await("the Question pins the middle version") { contains(view(R.id.question_local_results), token) }
+        click(R.id.memory_tab)
+        // After a revoke the Store would report the removal first, so the version refusal is synthetic there.
+        val held = FeedReadFixture(target.id, failWith = "STALE_ORIGINAL".takeIf { revokeAfterSwitch })
+        application.feedRead = held
+        try {
+            var previous: View? = null
+            onMain { previous = row(target.id); previous?.performClick() }
+            runBlocking { withTimeout(10_000) { held.started.await() } }
+            selectFeed(MINE)
+            await("Mine feed lists the middle version") { row(target.id) != null && row(target.id) !== previous }
+            if (revokeAfterSwitch) {
+                revoke(target.id)
+            } else runBlocking {
+                application.useStore { correctRecord(checkNotNull(currentRecord(target.id)), "$token last material") }
+            }
+            held.release.complete(Unit)
+            assertEquals("STALE_ORIGINAL", runBlocking { withTimeout(10_000) { held.refusal.await() } })
+            if (revokeAfterSwitch) {
+                await("the Mine feed no longer lists the revoked source") { row(target.id) == null }
+            } else {
+                await("the Mine feed shows the last version") { contains(row(target.id), "$token last material") }
+            }
+            await("the Question pinned to the middle version is withdrawn") {
+                !contains(view(R.id.question_local_results), token)
+            }
+        } finally {
+            application.feedRead = null
+            held.release.complete(Unit)
+        }
+    }
+
+    fun testLateSearchOriginalRefusalAfterFeedScopeSwitchClearsPreviews() {
+        val token = "sorig" + UUID.randomUUID().toString().take(8)
+        val body = "$token previous material"
+        val otherBody = "$token retained material"
+        val (target, other) = runBlocking {
+            application.useStore {
+                val time = System.currentTimeMillis()
+                val other = saveNote(otherBody, timestamp = time - 1)
+                saveNote(body, timestamp = time) to other
+            }
+        }
+        launch()
+        startSearch(token)
+        await("both All search previews") { contains(searchCard(target), body) && contains(searchCard(other), otherBody) }
+        click(R.id.memory_tab)
+        await("both All feed rows") { row(target)?.isEnabled == true && row(other) != null }
+        click(R.id.capture_tab)
+        val openLabel = screen.getString(R.string.open_original)
+        await("the search preview can open its original") {
+            descendants(searchCard(target)).lastOrNull { it.isClickable && contains(it, openLabel) }?.isEnabled == true
+        }
+        val held = FeedReadFixture(target)
+        application.evidenceRead = held
+        try {
+            var clicked = false
+            onMain {
+                clicked = descendants(searchCard(target)).last { it.isClickable && contains(it, openLabel) }.performClick()
+            }
+            assertTrue(clicked)
+            runBlocking { withTimeout(10_000) { held.started.await() } }
+            click(R.id.memory_tab)
+            selectFeed(MINE)
+            await("Mine feed lists the source before the old request releases") { feedScopeIs(MINE) && row(target) != null }
+            revoke(target)
+            held.release.complete(Unit)
+            assertEquals("ORIGINAL_UNAVAILABLE", runBlocking { withTimeout(10_000) { held.refusal.await() } })
+        } finally {
+            application.evidenceRead = null
+            held.release.complete(Unit)
+        }
+        await("late search refusal clears the revoked source from the Mine feed", timeoutMs = 20_000) {
+            feedScopeIs(MINE) && row(target) == null && row(other)?.isEnabled == true
+        }
+        click(R.id.capture_tab)
+        await("late search refusal clears the revoked source from search and latest") {
+            searchCard(target) == null && contains(searchCard(other), otherBody) && !contains(view(R.id.latest_record), body) &&
+                view(R.id.feed_text_original)?.isShown != true
+        }
+        assertTrue("Revoked excerpt is absent from accessibility", instrumentation.uiAutomation.rootInActiveWindow
+            ?.findAccessibilityNodeInfosByText(body)?.isEmpty() == true)
     }
 
     private fun revoke(id: String) {
