@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { createAuthority } from '../src/authority.mjs';
@@ -101,7 +102,7 @@ async function service(name) {
     assert.equal(approved.status, 200, JSON.stringify(approved.body));
     assert.equal((await call('sync_publish', 'sender', { scopeId: 'selection', effectId: 'run1:dispatch', payloadJson })).status, 200);
   }
-  return { root, store, origin, call, upload, download, prepare, close: () => server.close() };
+  return { root, store, origin, routes, originalHeaders, call, upload, download, prepare, close: () => server.close() };
 }
 
 test('the original store isolates by account and source, verifies size and hash, and resists path input', async () => {
@@ -188,6 +189,28 @@ test('Sync routes connect the selected Sync operations for one account and its s
     assert.equal(files(s.root).length, 0);
     assert.equal((await s.call('sync_receive', 'recipient', { scopeId: 'selection' })).body.result.authority.sources[0].original, 'removed');
     assert.deepEqual((await s.call('sync_revoke', 'sender', { scopeId: 'selection' })).body, { result: { revoked: true, purged: ['s'] } });
+  } finally { await s.close(); }
+});
+
+test('the upload stores a complete original arriving in a single streamed chunk', async () => {
+  const s = await service('one-chunk-stream');
+  try {
+    await s.prepare();
+    const body = new Readable({
+      read() {
+        setImmediate(() => {
+          this.push(bytes);
+          this.complete = true;
+          this.push(null);
+        });
+      },
+    });
+    body.headers = { ...s.originalHeaders('sender'),
+      'content-type': 'application/octet-stream', 'content-length': String(bytes.length) };
+    assert.deepEqual(await s.routes.upload({ ownerId }, body), { phase: 'uploaded' });
+    assert.deepEqual((await s.call('sync_activate_original', 'sender', { scopeId: 'selection', sourceId: 's' })).body,
+      { result: { phase: 'active' } });
+    assert.deepEqual((await s.download('recipient')).body, bytes);
   } finally { await s.close(); }
 });
 

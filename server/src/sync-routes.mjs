@@ -101,34 +101,38 @@ function exact(command) {
     || !id(command.workspaceId) || !id(command.deviceId)) throw failure('invalid_request');
 }
 
-// Waits for the first body chunk (upload_too_slow after ms) and returns the body as a
-// PassThrough that starts with that chunk. detach() stops feeding it and discards the
-// rest of the request, so a failed body can still be answered (408/409) on this socket.
+// Waits for a buffered body chunk (upload_too_slow after ms). Keep it in the request
+// so pipe forwards the bytes and EOF in order. detach() discards any remaining input
+// so a failed body can still be answered (408/409) on this socket.
 async function afterFirstChunk(request, ms) {
-  const first = await new Promise((resolve, reject) => {
+  const disconnected = () => !request.readableEnded && (request.destroyed || request.socket?.destroyed);
+  const earlyAbort = () => Object.assign(failure('upload_aborted'), { received: 0 });
+  await new Promise((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer);
       request.off('readable', onReadable);
-      request.off('end', onEnd);
+      request.off('end', ready);
       request.off('error', onAbort);
       request.off('close', onClose);
     };
+    const ready = () => { cleanup(); resolve(); };
     const onReadable = () => {
-      const chunk = request.read();
-      if (chunk !== null) { cleanup(); resolve(chunk); }
+      if (request.readableLength > 0) ready();
     };
-    const onEnd = () => { cleanup(); resolve(null); };
     // A disconnect before the first byte is an abort with nothing received.
-    const onAbort = () => { cleanup(); reject(Object.assign(failure('upload_aborted'), { received: 0 })); };
-    const onClose = () => { if (!request.complete) onAbort(); };
+    const onAbort = () => { cleanup(); reject(earlyAbort()); };
+    const onClose = () => { if (request.readableEnded) ready(); else onAbort(); };
     const timer = setTimeout(() => { cleanup(); reject(failure('upload_too_slow')); }, ms);
     request.on('readable', onReadable);
-    request.on('end', onEnd);
+    request.on('end', ready);
     request.on('error', onAbort);
     request.on('close', onClose);
-    if (request.destroyed && !request.complete) onAbort();
+    if (disconnected()) onAbort();
+    else if (request.readableEnded) ready();
     else onReadable();
   });
+  // The connection may have closed while the promise handed control back to us.
+  if (disconnected()) throw earlyAbort();
   const body = new PassThrough();
   // The body can be destroyed before anything consumes it (a disconnect while the
   // caller is still preparing the write); without a listener that 'error' would be
@@ -136,15 +140,12 @@ async function afterFirstChunk(request, ms) {
   body.on('error', () => {});
   // pipe() does not forward a client disconnect; without this the write would wait for
   // the idle timer while holding the slots.
-  const aborted = () => { if (!request.complete) body.destroy(failure('upload_aborted')); };
+  const aborted = () => { if (!request.readableEnded) body.destroy(failure('upload_aborted')); };
   const errored = () => body.destroy(failure('upload_aborted'));
   request.on('close', aborted);
   request.on('error', errored);
-  if (first === null) body.end();
-  else {
-    request.unshift(first);
-    request.pipe(body);
-  }
+  if (request.readableEnded) body.end();
+  else request.pipe(body);
   return { body, detach() {
     request.off('close', aborted);
     request.off('error', errored);
@@ -573,9 +574,8 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
           release = uploads.try();
           written = await originals.write(location, body, { bytes: length, idleMs: settings.uploadIdleMs,
             minBytesPerSecond: settings.uploadMinBytesPerSecond });
-        } catch (error) {
+        } finally {
           detach();
-          throw error;
         }
         try {
           const recorded = await sync.recordUpload(actorFor(account, target), { workspaceId: target.workspaceId, scopeId: target.scopeId,
