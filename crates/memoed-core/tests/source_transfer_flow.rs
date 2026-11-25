@@ -1877,6 +1877,7 @@ fn a_share_sheet_declined_before_any_target_is_cancelled_and_cleans_owned_copies
         20,
     );
     assert_eq!(late["error"]["code"], "original_mismatch", "{late}");
+    // An exact decline replay is idempotent and changes nothing.
     let again = op(
         &r,
         "source_transfer_advance",
@@ -1884,7 +1885,10 @@ fn a_share_sheet_declined_before_any_target_is_cancelled_and_cleans_owned_copies
         a.clone(),
         20,
     );
-    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["result"]["state"]["outbox"], r["state"]["outbox"]);
+    assert_eq!(again["result"]["state"]["pending"], r["state"]["pending"]);
+    assert_eq!(again["result"]["view"], r["view"]);
 
     // Restart after the cleanup claim inspects instead of reopening the outcome.
     let claimed = prepare(&r, a.clone());
@@ -1987,10 +1991,12 @@ fn each_share_decline_guard_rejects_on_its_own() {
     received["state"]["phase"] = json!("unknown");
     assert_decline_rejected(&received, &a, &id, "receipt");
 
-    // Phase: an already declined dispatch.
-    let declined = decline(&sent, &a, &id);
-    assert_eq!(declined["ok"], true, "{declined}");
-    assert_decline_rejected(&declined["result"], &a, &id, "phase");
+    // Phase: a recorded handoff restored to `handed_off` without its receipt
+    // is the only remaining state that satisfies every other guard.
+    let mut handed_off = sent.clone();
+    handed_off["state"]["phase"] = json!("handed_off");
+    handed_off["state"]["pending"] = Value::Null;
+    assert_decline_rejected(&handed_off, &a, &id, "phase");
 
     // Effect: a different effect id in `sending`.
     assert_decline_rejected(&sent, &a, &json!("transfer1:other"), "effect");
@@ -2490,6 +2496,10 @@ fn forward_original_from_receiver(plan: &Value, expected: &Value, case: &str) {
         20,
     );
     assert_eq!(reviewed["ok"], false, "{case}: {reviewed}");
+    assert_eq!(
+        reviewed["error"]["code"], "original_mismatch",
+        "{case}: {reviewed}"
+    );
 }
 // Observations compared with the fixture oracles.
 fn observe_changed_collection(plan: &Value) -> &'static str {
@@ -2982,4 +2992,80 @@ fn reuse_denominator_and_negative_controls_never_count_revisits_or_sync_refusal(
     let product_unavailable =
         local["status"] != "matches" && shared["effect"]["kind"] != "dispatch_transfer";
     assert_eq!(refusal["countsAsProductUnavailable"], product_unavailable);
+}
+
+// An exact sync commit replay keeps a recorded cleanup failure reason.
+#[test]
+fn an_exact_sync_commit_replay_keeps_a_recorded_cleanup_failure() {
+    let mut spec = input("sync", false);
+    spec["intent"]["selections"][0]["includeOriginal"] = json!(true);
+    let r = begin(spec);
+    let a = authority(&r, true, false, false);
+    let copying = prepare(&r, a.clone());
+    let effect = &copying["effect"];
+    let copy = json!({"source":effect["source"],"originalSha256":effect["originalSha256"],"sha256":effect["originalSha256"],"bytes":effect["originalBytes"],"mime":"text/plain","metadataPolicy":"memoed-export@1","handle":"owned-copy"});
+    let r = op(
+        &copying,
+        "source_transfer_advance",
+        Some(json!({"type":"original_copy_prepared","effectId":effect["id"],"copy":copy})),
+        a,
+        20,
+    )["result"]
+        .clone();
+    let a = authority(&r, true, false, false);
+    let r = op(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"reviewed","payloadSha256":r["state"]["preview"]["payloadSha256"]})),
+        a.clone(),
+        20,
+    )["result"]
+        .clone();
+    let sent = prepare(&r, a.clone());
+    let receipt = json!({"type":"sync_committed","effectId":sent["effect"]["id"],"payloadSha256":sent["effect"]["payloadSha256"],"receiptId":"commit-a","serverSequence":1});
+    let committed = op(
+        &sent,
+        "source_transfer_advance",
+        Some(receipt.clone()),
+        a.clone(),
+        20,
+    );
+    assert_eq!(committed["ok"], true, "{committed}");
+    let requested = op(
+        &committed["result"],
+        "source_transfer_advance",
+        Some(json!({"type":"cleanup_requested"})),
+        a.clone(),
+        20,
+    );
+    let cleaning = prepare(&requested["result"], a.clone());
+    let failed = op(
+        &cleaning,
+        "source_transfer_advance",
+        Some(json!({"type":"effect_failed","effectId":cleaning["effect"]["id"],"error":"unknown"})),
+        a.clone(),
+        20,
+    );
+    assert_eq!(
+        failed["result"]["view"]["reason"],
+        "owned_copy_cleanup_failed"
+    );
+    let mut later = a.clone();
+    later["serverSequence"] = json!(4);
+    let replayed = op(
+        &failed["result"],
+        "source_transfer_advance",
+        Some(receipt),
+        later,
+        20,
+    );
+    assert_eq!(replayed["ok"], true, "{replayed}");
+    let r = &replayed["result"];
+    assert_eq!(r["view"]["phase"], "synced");
+    assert_eq!(r["view"]["reason"], "owned_copy_cleanup_failed", "{r}");
+    assert_eq!(r["view"]["cleanupFailed"], true);
+    assert_eq!(r["state"]["receiptId"], "commit-a");
+    assert_eq!(r["state"]["syncCommitSequence"], 1);
+    // A terminal transfer keeps its observed order; the replay adds nothing.
+    assert_eq!(r["state"]["lastServerSequence"], 1);
 }

@@ -146,6 +146,14 @@
         "countsAsVoluntaryReuse": false
       },
       {
+        "id": "self-follow-up-same-purpose",
+        "initiation": "self_initiated",
+        "purpose": "same_as_previous",
+        "performedFollowUpTask": true,
+        "qualifiesIfPersonalAndConsented": false,
+        "countsAsVoluntaryReuse": false
+      },
+      {
         "id": "self-new-purpose-completed",
         "initiation": "self_initiated",
         "purpose": "different",

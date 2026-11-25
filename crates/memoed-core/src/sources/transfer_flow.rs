@@ -1156,6 +1156,10 @@ pub fn advance_transfer(
                 s.reason = Some("os_handoff_delivery_unconfirmed".into());
             }
         }
+        // An exact replay of the recorded decline is idempotent.
+        TransferEvent::HandoffDeclined { effect_id }
+            if declined(&s)
+                && dispatch_command(&s).map(|c| c.effect.id()) == Some(effect_id.as_str()) => {}
         TransferEvent::HandoffDeclined { effect_id } => {
             // Only a host-observed dismissal before any target was chosen.
             // A compose UI already opened is a handoff, not a decline.
@@ -1205,20 +1209,24 @@ pub fn advance_transfer(
             {
                 return Err(ErrorCode::OriginalMismatch.into());
             }
-            s.receipt_id = Some(receipt_id);
-            if !s.pending.as_ref().is_some_and(|p| {
-                matches!(
-                    p,
-                    TransferEffect::CleanupPreparedCopies { .. }
-                        | TransferEffect::InspectPreparedCopies { .. }
-                )
-            }) {
-                s.pending = None;
+            // An exact replay records nothing new and keeps the current reason;
+            // a legacy journal without its commit sequence regains it.
+            if s.receipt_id.is_none() {
+                s.receipt_id = Some(receipt_id);
+                if !s.pending.as_ref().is_some_and(|p| {
+                    matches!(
+                        p,
+                        TransferEffect::CleanupPreparedCopies { .. }
+                            | TransferEffect::InspectPreparedCopies { .. }
+                    )
+                }) {
+                    s.pending = None;
+                }
+                s.phase = TransferPhase::Synced;
+                s.reason = None;
             }
-            s.phase = TransferPhase::Synced;
-            s.sync_commit_sequence = Some(server_sequence);
+            s.sync_commit_sequence.get_or_insert(server_sequence);
             s.last_server_sequence = s.last_server_sequence.max(server_sequence);
-            s.reason = None;
         }
         TransferEvent::CleanupRequested {} => {
             if !terminal(s.phase) {
