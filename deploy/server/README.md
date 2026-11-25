@@ -1,75 +1,133 @@
 # 서버 권위 Docker 배포 준비
 
-대상은 `49.247.9.193`(SSH 별칭 동일)의 Docker와 Cloudflare `memoed.app` 영역이다. 이 디렉터리는 이미지, compose, 호스트 nginx 설정과 배포 순서를 담는다. 2026-11-25에 작성했고 실제 배포·DNS·Firebase 설정은 실행하지 않았다.
+대상은 `49.247.9.193`(SSH 별칭 동일)의 Docker와 Cloudflare `memoed.app` 영역이다. 이 디렉터리는 이미지, compose, 호스트 nginx 설정, 정책 파일 예시와 배포 순서를 담는다. 2026-11-25에 작성했고 실제 배포·DNS·Firebase 설정은 실행하지 않았다.
 
-## 현재 판정: 운영 진입점 기동 가능, 기능 경로는 대부분 fail-closed
+## 현재 판정: 해커톤 경로 구현, 운영 검증은 NOT_RUN
 
-[서버 권위](../../server/authority/README.md)에 운영 진입점 `server/src/serve.mjs`와 운영 Firebase 포트를 추가했다. 서비스 계정과 정책 파일을 넣으면 운영 Firebase 프로젝트로 기동하고 `/healthz`와 인증 경계가 동작한다. 실제 사용자 흐름은 아래 검증기 결정 전까지 열리지 않는다.
+[서버 권위](../../server/authority/README.md)의 운영 진입점 `server/src/serve.mjs`는 운영 Firebase 프로젝트로 기동한다. 2026-11-25에 정한 결정을 반영했다: Android 등록은 Key Attestation, Android 클라우드 질문은 기기 서명 영수증, relay는 닫음, 동기화는 계정 기반, 정책 내용은 저장소 provisioning 값. 시험은 합성 체인·합성 자격·emulator로 했다. 실제 기기 체인과 운영 Firebase 호출은 하지 않았다.
 
-| 경로 | 운영 진입점의 상태 | 근거 |
-|---|---|---|
-| Firebase ID token | 구현. `verifyIdToken(token, true)`로 서명·만료·폐기를 확인하고 `aud`가 설정한 프로젝트인지 다시 본다. | `createProductionFirebasePorts` |
-| App Check | 구현. `firebase-admin/app-check`의 `verifyToken`이 서명·만료·발급자·프로젝트를 확인하고, 서버가 `app_id`·`sub`를 허용 앱 ID 목록과 대조한다. Android 기기 역할은 등록된 Android 앱 ID와 같아야 한다. 재사용 방지(`consume`)는 쓰지 않는다. | `createAppCheckVerifiers` |
-| Firestore | 구현. 서비스 계정 자격으로 같은 프로젝트의 기본 DB를 연다. | `createFirestoreAuthorityStore` |
-| 기기 증명 | 구현. 기존 P-256 pair proof store(실제 서명·단발 nonce)를 항상 쓴다. 등록 경로가 닫혀 있으므로 지금은 증명할 세션이 없고 `authenticate`는 `authority_denied`로 끝난다. | `createPairProofStore` |
-| 정책 목록 | 구현(파일). 운영자가 승인한 파일을 SHA-256으로 고정해 읽는다. 내용은 제품 결정이다. | `loadPolicyCatalog` |
-| relay 서명 키 | 로더만 구현. 키가 주어지면 검증하지만 relay를 연결하지 않는다. | `loadRelaySigner` |
-| relay 등록(`begin/confirm_provisioning`, capability, mailbox) | **닫힘**(라우트 없음, `invalid_request` 400). 사용자 확인 검증기 결정 필요. | 아래 결정 1 |
-| Android 등록(`register_android_device`), `issue_device_challenge` | **닫힘**(라우트 없음, 400). 등록 증거 결정 필요. | 결정 2 |
-| `/v0/android-question-verification` | 라우트는 있으나 인증 뒤 `question_verifier_unavailable` 503. | 결정 3 |
-| `/v0/windows-question-verification` | **라우트 없음**(404). GTM 단계. 코드와 시험은 유지한다. | 해커톤 범위 결정 |
-| sync | HTTP 경로 없음(기존과 같음). | 아래 sync 판단 |
+| 경로 | 운영 진입점의 상태 |
+|---|---|
+| Firebase ID token | `verifyIdToken(token, true)`로 서명·만료·폐기를 확인하고 `aud`가 설정한 프로젝트인지 다시 본다. |
+| App Check | `firebase-admin/app-check`의 `verifyToken`과 허용 앱 ID 목록. Android 기기 역할은 등록된 Android 앱 ID와 같아야 한다. 재사용 방지(`consume`)는 쓰지 않는다. |
+| Android 등록 (`issue_android_enrollment_challenge` → `register_android_device`) | Key Attestation. 아래 "Android 등록" 참고 |
+| 기기 증명 (`issue_device_challenge` → `/v0/authority` 명령) | 등록된 Android 세션의 P-256 키로 요청 본문마다 단발 증명(기존 `createPairProofStore`) |
+| `/v0/android-question-verification` | 서버 grant 발급과 기기 서명 영수증 확인. 아래 "Android 클라우드 질문" 참고 |
+| `/v0/sync`, `/v0/sync-original` | Google 계정 기반 동기화와 원본 파일 저장. 아래 "동기화" 참고 |
+| 정책 목록 | SHA-256으로 고정한 파일. 내용은 [config/policies.example.json](config/policies.example.json) |
+| relay(`begin/confirm_provisioning`, capability, mailbox) | **닫힘**(라우트 없음, `invalid_request` 400). 해커톤 범위 밖 |
+| `/v0/windows-question-verification` | **라우트 없음**(404). GTM 단계. 코드와 시험은 유지한다. |
 
 ## 진입점 계약
 
-`node src/serve.mjs`는 환경 변수만 읽는다. 값이 빠지거나 형식이 틀리거나 모르는 `MEMOED_*` 키가 있으면 시작하지 않고 exit 78과 `{"event":"authority_refused","error":…,"field":…}` 한 줄을 stderr에 쓴다. 오류에는 변수 이름만 들어가고 값은 들어가지 않는다.
+`node src/serve.mjs`는 환경 변수만 읽는다. 값이 빠지거나, 형식이 틀리거나, 모르는 `MEMOED_*` 키가 있으면 시작하지 않는다. 이때 exit 78로 끝나고 `{"event":"authority_refused","error":…,"field":…}` 한 줄을 stderr에 쓴다. 오류에는 변수 이름만 들어가고 값은 들어가지 않는다.
 
 | 변수 | 필수 | 검사 |
 |---|---|---|
 | `MEMOED_AUTHORITY_HOST` | 예 | IP 리터럴(`127.0.0.1`, `0.0.0.0`, `::1` 등). 호스트 이름은 거부한다. |
-| `MEMOED_AUTHORITY_PORT` | 예 | 1–65535 십진수, 앞자리 0·공백 거부 |
+| `MEMOED_AUTHORITY_PORT` | 예 | 1–65535 십진수. 앞자리 0과 공백은 거부한다. |
 | `MEMOED_FIREBASE_PROJECT_ID` | 예 | GCP 프로젝트 ID 형식, `demo-*` 거부. `GOOGLE_CLOUD_PROJECT`·`GCLOUD_PROJECT`가 있으면 같은 값이어야 한다. |
-| `GOOGLE_APPLICATION_CREDENTIALS` | 예 | 절대 경로의 서비스 계정 JSON(≤16 KiB). `type: service_account`, `project_id`가 위 프로젝트와 같고 개인 키를 읽을 수 있어야 한다. ADC·메타데이터 서버로 넘어가지 않는다. |
-| `MEMOED_APP_CHECK_APP_IDS` | 예 | 쉼표로 구분한 Firebase 앱 ID(공백 없음, 중복 없음, 1–32개). `1:<번호>:android|ios|web:<hex>` 형식이고 모두 같은 프로젝트 번호여야 한다. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | 예 | 절대 경로의 서비스 계정 JSON(≤16 KiB). `type: service_account`, `project_id`가 위 프로젝트와 같고 개인 키를 읽을 수 있어야 한다. ADC나 메타데이터 서버로 넘어가지 않는다. |
+| `MEMOED_APP_CHECK_APP_IDS` | 예 | 쉼표로 구분한 Firebase 앱 ID(공백·중복 없음, 1–32개). `1:<번호>:android/ios/web:<hex>` 형식이고 모두 같은 프로젝트 번호여야 한다. |
+| `MEMOED_ANDROID_APPS` | 예 | `package=firebaseAppId=signingCertSha256`을 쉼표로 구분한다. 패키지는 `co.twoweeks.memoedagent`, `co.twoweeks.memoedagent.debug`만 허용한다. 앱 ID는 Android 앱이고 App Check 목록에 있어야 한다. 서명 인증서 SHA-256은 소문자 hex 64자다. |
+| `MEMOED_SYNC_ORIGINALS_DIR` | 예 | 절대 경로의 기존 디렉터리. 읽기·쓰기가 가능해야 하고 group/other 쓰기 권한은 거부한다. |
 | `MEMOED_POLICY_CATALOG_FILE` | 예 | 절대 경로, ≤256 KiB |
 | `MEMOED_POLICY_CATALOG_SHA256` | 예 | 파일 바이트의 SHA-256(소문자 hex). 다르면 거부한다. |
-| `MEMOED_RELAY_SIGNING_KEY_FILE`, `MEMOED_RELAY_SIGNER_KEY_ID` | 아니오 | 둘 다 있거나 둘 다 없어야 한다. 있으면 암호화하지 않은 P-256 PKCS#8 PEM인지 확인만 한다. compose는 넘기지 않는다. |
-| emulator 변수 6개 | 금지 | `FIREBASE_AUTH_EMULATOR_HOST`, `FIRESTORE_EMULATOR_HOST`, `FIREBASE_EMULATOR_HUB`, `FIREBASE_STORAGE_EMULATOR_HOST`, `FIREBASE_DATABASE_EMULATOR_HOST`, `STORAGE_EMULATOR_HOST`. 빈 값이어도 시작을 거부한다. 운영 포트는 요청마다 다시 확인한다. Auth SDK는 `FIREBASE_AUTH_EMULATOR_HOST`가 있으면 ID token 서명을 검사하지 않기 때문이다. |
-
-정책 파일 형식은 `{"schemaVersion": 1, "policies": [...]}`이다. 각 정책은 `createAuthority`의 검증(`id`, `digest`, `attempts`, `cloudAttempts`, `workflow`, `task`, 선택 `countTokens`, `capturePolicyId`, `androidQuestion`)을 통과해야 한다. 다른 키, 빈 목록, `windowsQuestion: true`, `relay`가 있는 정책은 거부한다.
+| `MEMOED_RELAY_SIGNING_KEY_FILE`, `MEMOED_RELAY_SIGNER_KEY_ID` | 아니오 | 둘 다 있거나 둘 다 없어야 한다. 있으면 키 형식만 확인한다. relay는 닫혀 있고 compose는 넘기지 않는다. |
+| emulator 변수 6개 | 금지 | `FIREBASE_AUTH_EMULATOR_HOST`, `FIRESTORE_EMULATOR_HOST`, `FIREBASE_EMULATOR_HUB`, `FIREBASE_STORAGE_EMULATOR_HOST`, `FIREBASE_DATABASE_EMULATOR_HOST`, `STORAGE_EMULATOR_HOST`. 빈 값이어도 시작을 거부하고, 운영 포트는 요청마다 다시 확인한다. Auth SDK는 `FIREBASE_AUTH_EMULATOR_HOST`가 있으면 ID token 서명을 검사하지 않는다. |
 
 동작:
 
-- 시작하면 stdout에 `authority_listening` 한 줄(프로젝트 ID, 허용 앱 수, 정책 파일 SHA-256, 열린 라우트와 닫힌 경로)을 쓴다. 비밀값과 키 내용은 쓰지 않는다.
-- `GET|HEAD /healthz`는 항상 `200 {"status":"ok"}`이다. 상태·버전·Firebase 연결 여부를 담지 않고 Firebase를 호출하지 않는다. 다른 메서드는 405, 쿼리가 붙은 경로는 404다.
-- SIGTERM·SIGINT를 받으면 새 연결을 받지 않고 진행 중 요청을 마친 뒤 Firestore와 Admin 앱을 닫고 exit 0으로 끝난다. 15초 안에 끝나지 않거나 신호를 두 번 받으면 exit 1이다. compose `stop_grace_period`는 20초다.
+- 시작하면 stdout에 `authority_listening` 한 줄을 쓴다. 프로젝트 ID, 허용 앱 수, Android 패키지, 정책 파일 SHA-256, 열린 라우트, 닫힌 경로, 관측 한계가 들어간다. 비밀값과 키 내용은 쓰지 않는다.
+- `GET|HEAD /healthz`는 항상 `200 {"status":"ok"}`이다. 상태·버전·Firebase 연결 여부를 담지 않고 Firebase를 호출하지 않는다.
+- SIGTERM·SIGINT를 받으면 새 연결을 받지 않고, 진행 중 요청을 마치고, Firestore와 Admin 앱을 닫은 뒤 exit 0으로 끝난다. 15초를 넘기거나 신호를 두 번 받으면 exit 1이다.
+- HTTP 요청 전체 수신 상한은 원본 업로드 때문에 600초다. JSON 경로는 본문 수신을 따로 15초로 제한한다. 헤더 상한은 5초다.
 - demo 포트(`createDemoFirebasePorts`)의 `demo-*`·`127.0.0.1` emulator 제한은 그대로다. 두 포트는 Admin 앱, 환경 검사, 진입점을 공유하지 않는다.
 
-## 주입 검증기 결정
+## Android 등록 (Key Attestation)
 
-| 주입 함수 | 처리 | 이유 |
-|---|---|---|
-| `verifyAppCheck` / `verifyAndroidAppCheck` | 구현 | `ai-boundary.md` §8의 결정(Debug provider와 등록 시연 기기)과 Admin SDK `verifyToken`으로 충분하다. Debug token도 콘솔에 등록하면 Firebase가 서명한 정상 App Check token이 된다. |
-| `verifyDevice` | 구현(기존 코드 재사용) | `createPairProofStore`는 시험 대역이 아니라 실제 P-256 검증이다. |
-| `policies` | 파일 로더 구현, 내용은 결정 4 | 어떤 SDK·모델·mode·W를 승인하는지는 제품 결정이다. 코드에 기본 정책을 넣지 않았다. |
-| `relay.signer` / `relay.keys` | 로더 구현, 미연결 | 키 형식·검증은 안전하게 구현할 수 있다. 회전·폐기 운영은 relay를 열 때 정한다. |
-| `relay.verifyConfirmation` | **fail-closed** (결정 1) | 사용자가 화면의 기기·세션을 확인했다는 증거의 형식이 없다. 현재 제품 클라이언트(Chrome 확장 포함) 중 `confirm_provisioning`을 보내는 것이 없고, Windows 화면만 서명 문자열을 보여 준다. |
-| `androidEnrollment.verifyEnrollment` | **fail-closed** (결정 2) | `enrollmentProof`의 근거가 정해지지 않았다. Android 앱 본체도 등록 요청을 보내지 않고 시험 fixture가 넣는다. |
-| `androidQuestionVerification.approveScope` / `readObservation` | **fail-closed** (결정 3) | 서버가 Android의 AI Logic 호출을 독립적으로 관측할 근거가 없다. 클라이언트 보고를 관측으로 받는 것은 보안 결정이다. |
-| `questionVerification`(Windows) | 라우트 제거 | GTM 단계. 코드·시험은 그대로다. |
+1. 앱이 owner 전용 경로(ID token과 App Check)로 `{"operation":"issue_android_enrollment_challenge","workspaceId","sessionId"}`를 보낸다. 서버는 32바이트 challenge를 Firestore에 120초 동안 기록하고 돌려준다.
+2. 앱이 그 challenge로 Android Keystore에 EC P-256 서명 키를 만든다(`setAttestationChallenge`). 그 키의 인증서 체인을 `register_android_device`의 `selection.enrollmentProof`에 넣는다. 형식은 leaf부터 각 DER을 패딩 없는 base64url로 바꿔 `.`로 이은 문자열이다. 앱 쪽 구현은 이번 범위가 아니다.
+3. 서버(`server/src/android-attestation.mjs`)가 확인한다.
+   - **체인**: 각 인증서가 다음 인증서로 서명됐는지(`checkIssued`와 `verify`), 중간 인증서가 CA인지, 마지막이 자기 서명된 Google 하드웨어 attestation 루트인지 본다. 루트는 공개 키 SHA-256으로 고정했다. 값과 출처(<https://android.googleapis.com/attestation/root>, <https://developer.android.com/privacy-and-security/security-key-attestation#root_certificate>, 2026-11-25 조회)는 [android-attestation-roots.mjs](../../server/src/android-attestation-roots.mjs)에 있다.
+   - **폐기**: <https://android.googleapis.com/attestation/status>를 `Cache-Control: max-age`(최대 1일)에 맞춰 받아 체인의 모든 serial과 대조한다. 첫 등록 때 처음 받는다. 받은 목록이 없거나 7일보다 오래되면 등록을 거부한다(fail-closed).
+   - **키**: leaf 공개 키가 `selection.publicKey`와 같아야 한다. attestation 버전은 3 이상, attestation과 KeyMint 보안 수준은 TEE 또는 StrongBox여야 한다. 하드웨어 강제 목록에 용도 SIGN(VERIFY만 추가 허용), 알고리즘 EC, 곡선 P-256, 출처 GENERATED가 있어야 한다.
+   - **challenge**: 이 owner·workspace·session에 발급했고 만료되지 않은 challenge여야 한다. 등록 트랜잭션이 challenge별 evidence 문서를 만들므로 한 번만 쓸 수 있다.
+   - **앱**: attestation application ID의 패키지가 정확히 하나이고 `selection.firebaseAppId`에 설정한 패키지와 같아야 한다. 서명 인증서 digest도 모두 설정값과 같아야 한다.
+4. 통과하면 세션 문서에 `attestation: {securityLevel, packageName, attestationVersion}`을 함께 기록한다.
 
-### 결정이 필요한 것
+인증서 유효 기간은 강제하지 않는다. Google 문서는 2021년 이전 기기의 만료된 공장 attestation 키도 폐기 목록에 없으면 신뢰하라고 안내한다. 또 2016년 RSA 루트 인증서는 2026-05-24에 만료됐지만 같은 키가 현재 루트에서도 쓰인다. Verified Boot 상태(`rootOfTrust`)는 확인하지 않는다.
 
-1. **relay 등록의 사용자 확인**: 예를 들어 companion 화면의 짧은 확인 코드를 requester에서 입력하게 할지, owner 재인증으로 대신할지 정해야 한다. 정한 뒤 Chrome 확장·companion 클라이언트에 화면이 필요하다. relay를 열면 `relayMailbox` collection group 단일 필드 색인(`expiresAtMs`)도 필요하다.
-2. **Android 등록 증거**: Play Integrity standard request(`requestHash`에 공개 키·세션 결속, 서버에서 `playintegrity.googleapis.com` 복호화), Android Key Attestation 인증서 체인 검증(오프라인, Google 루트·폐기 목록), 또는 해커톤 한정으로 "owner ID token + 등록 Android 앱 App Check"만으로 등록 허용 중 하나. 세 번째는 기기 키가 실제 기기에 있다는 증명이 없다.
-3. **Android 질문 검증**: `approveScope`가 무엇을 근거로 질문 범위를 승인할지, `readObservation`이 어떤 독립 증거(예: 서버 경유 호출, 공급자 사용량 기록)로 dispatch를 확인할지. 독립 증거 없이 기기 보고를 받으면 "서버가 확인한 소비"라고 쓸 수 없다.
-4. **정책 목록 내용**: Android 음성(`ptt_goal`: `ptt_asr`·`plan`·`explain`)과 텍스트(`text_goal`: `plan`·`explain`) 정책의 ID와 digest. digest는 기기 provisioning 설정(`AndroidVoiceProvisioning`의 `policies`·`textPolicies`)과 같아야 한다.
+## Android 클라우드 질문 (기기 서명 영수증)
 
-## sync 판단
+- **`question_scope_ready`**: 권위가 grant를 만든다. grant는 범위 digest, 입력 해시(텍스트 `textInputSha256` 또는 음성 `pttAudioSha256`), 기한(≤50초), 정책 ID와 digest에 결속된다. 운영 검증기(`server/src/android-receipt.mjs`)는 세션이 Key Attestation(TEE·StrongBox)으로 등록됐고 패키지가 Firebase 앱 ID와 맞을 때만 승인한다. 응답에는 `grant: {runId, scopeDigest, inputSha256, deadlineMs, policyIds, policyDigests}`가 붙는다.
+- **`question_verify_measurement` / `question_verify_invocation`**: 명령에 `deviceReceipt`를 추가로 보낸다. `receiptSha256`은 `deviceReceipt` 문자열(UTF-8)의 SHA-256이다. `deviceReceipt`는 다음 JSON을 base64url로 인코딩한 값이다.
 
-현재 HTTP 경로는 필요하지 않다고 판단한다. 근거: 해커톤 표면(iOS·Android·Chrome·확장)의 어느 클라이언트도 sync 동작을 호출하지 않는다. `createSelectedSync`는 emulator 시험에서만 쓰인다. 원본 저장은 Cloud Storage가 필요하고 Blaze(결제 연결)가 필요하므로 [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)의 결제 gate 안에 있다.
+  ```text
+  {"ownerId","workspaceId","requesterSessionId","generation","runId","scopeDigest","effectId","effectSha256",
+   "kind":"measure_input|invoke_sdk","inputSha256","outcome":"input_measured|sdk_returned","observedAtMs","signature"}
+  ```
 
-나중에 연다면 범위는 다음과 같다. 10개 동작(`registerDevice`, `approve`, `publish`, `receive`, `recordUpload`, `activateOriginal`, `stopOriginal`, `confirmPurge`, `withdrawExcerpt`, `revoke`)의 HTTP 연결, 발신·수신 기기의 인증 역할 결정, private 원본 저장 포트, 업로드 URL 발급과 크기 상한, purge 작업. 위험은 결제 연결, 다른 기기로의 원본 노출, 삭제·보존 기한의 실제 이행, Spark 일일 한도(읽기 50,000/쓰기 20,000)다.
+  `signature`는 등록된 기기 키로 만든 ECDSA P-256/SHA-256 서명이다. 서명 대상은 `JSON.stringify(["memoed-android-question-receipt@1", <위 12개 값을 이 순서로>])`의 UTF-8 바이트다. 기존 기기 증명과 같이 64바이트 raw(r‖s)를 base64url로 넣는다.
+- **서버 확인**:
+  - 영수증 해시와 서명
+  - grant의 입력 해시
+  - effect 결속: run, effect, effect digest, 종류, 결과
+  - 세션: 폐기 여부, 세대, attestation
+  - `observedAtMs`가 허용 시각 ±30초 안인지
+
+  요청 자체는 ID token, 등록 앱 ID에 묶인 Android App Check, 단발 기기 증명을 이미 통과한 상태다. 권위가 영수증을 단발 evidence로 기록하고 effect를 확정하므로, 같은 영수증이나 같은 effect를 다시 확정할 수 없다.
+- **한계**: 영수증은 기기가 서명한 진술이다. 서버는 공급자 호출과 소비량을 독립적으로 관측하지 않는다. 그래서 모든 확정 응답에 `observation: {"evidence":"device_signed_receipt","providerUsageObservedByServer":false}`를 붙이고 시작 로그에도 같은 내용을 쓴다. 권위에 기록되는 `observedAtMs`는 서버가 영수증을 받은 시각이다.
+- 현재 Android 앱은 `deviceReceipt`를 보내지 않고, `receiptSha256`도 SDK 결과의 digest로 계산한다. 앱이 이 계약을 구현하기 전까지 운영 서버는 Android 질문 확정을 `question_observation_unverified`로 거부한다.
+
+## 동기화 (계정 기반)
+
+- **인증**: Firebase ID token의 `firebase.sign_in_provider`가 `google.com`이어야 하고 App Check도 통과해야 한다. 아니면 `account_required` 403이다. Firestore 경로는 계정 UID로 정한다.
+- **`deviceId`**: 그 계정에 `sync_register_device`로 등록한 기기 이름이며 발신·수신 쪽을 고른다. 암호학적 기기 증명은 아니다. 같은 계정 자격을 가진 클라이언트는 그 계정의 어느 기기로도 행동할 수 있다.
+- **`POST /v0/sync`**: 아래 동작을 받는다. 필드는 정확히 일치해야 하고 본문은 384 KiB까지다.
+
+  | operation | 연결 | 비고 |
+  |---|---|---|
+  | `sync_register_device` | `registerDevice` | |
+  | `sync_record_source` | 권위 `recordSource` | 정정(revision 증가)·tombstone(`deleted: true`). 현재 버전이 아닌 원본 파일을 지우고, tombstone이면 그 소스의 모든 파일을 지운다. |
+  | `sync_approve` | `approve` | `explicitRequest: true` 필수. 클라이언트의 주장이다. |
+  | `sync_publish` / `sync_receive` | `publish` / `receive` | receive는 수신자만 |
+  | `sync_activate_original` | `activateOriginal` | 업로드 후에만 |
+  | `sync_stop_original` | `stopOriginal` → 파일 삭제 → `confirmPurge` | |
+  | `sync_withdraw_excerpt` / `sync_revoke` | `withdrawExcerpt` / `revoke` → purge | |
+  | `sync_purge_originals` | purging 상태 원본의 파일 삭제 → `confirmPurge` | 발신자만 |
+
+  `recordUpload`와 `confirmPurge`는 클라이언트 동작이 아니다. 업로드 경로가 바이트를 저장하고 검증한 뒤에만, purge가 파일을 지운 뒤에만 서버가 호출한다.
+- **`POST /v0/sync-original`**(업로드, 발신자만):
+  - 헤더: `x-memoed-workspace`, `x-memoed-device`, `x-memoed-scope`, `x-memoed-source`, `x-memoed-sha256`, `content-type: application/octet-stream`, `content-length`
+  - 본문을 읽기 전에 인증과 scope·원본 선언(크기·SHA-256·상태)을 확인한다.
+  - 본문은 스트리밍하면서 해시를 계산한다. 선언과 다르거나 100 MiB를 넘으면 임시 파일까지 지운다.
+- **`GET /v0/sync-original`**(다운로드, 수신자만): 같은 헤더를 쓴다. 현재 게시본이고, 원본 상태가 `active`이고, 선언한 SHA-256이 맞을 때만 파일을 보낸다.
+- **저장**(`server/src/original-store.mjs`):
+  - 경로: `<root>/<owner>/<workspace>/<source>/<source version>/<scope>/<content sha256>`
+  - 모든 경로 조각이 입력의 SHA-256이라 클라이언트 문자열이 경로에 들어가지 않는다. 경로가 root 밖으로 나가는지도 다시 검사한다.
+  - 파일은 0600, 디렉터리는 0700이다.
+  - Cloud Storage와 Blaze는 쓰지 않는다.
+
+## 정책 파일
+
+[config/policies.example.json](config/policies.example.json)은 저장소의 Android provisioning 등록 설정과 값이 같다. 기준은 `FirstValueJourneyTest`의 schemaVersion 2 등록 fixture다.
+
+| workflow | task | id | digest |
+|---|---|---|---|
+| `ptt_goal` | `ptt_asr` / `plan` / `explain` | `asr-policy` / `plan-policy` / `explain-policy` | `1…1` / `2…2` / `3…3` (64자) |
+| `text_goal` | `plan` / `explain` | `text-plan-policy` / `text-explain-policy` | `4…4` / `5…5` |
+
+모든 정책이 `attempts: 1`, `cloudAttempts: 1`, `countTokens: true`, `androidQuestion: true`다. digest는 내용 해시가 아니라, 기기 등록 파일과 서버가 같은 값을 쓰는지 대조하는 식별자다. 바꾸려면 기기 등록 파일의 `policies`·`textPolicies`도 함께 바꿔야 한다.
+
+실제 `config/policies.json`과 SHA-256 만들기(호스트의 `~/memoed-authority` 기준):
+
+```bash
+cp policies.example.json config/policies.json     # 배포 순서에서 scp한 파일
+sha256sum config/policies.json | cut -d' ' -f1    # 이 값을 .env의 MEMOED_POLICY_CATALOG_SHA256에 넣는다
+```
+
+예시 파일을 그대로 쓰면 SHA-256은 `41b397ab22752d2c62e3c358420c8de2a51bc301daf8d5fc11fb2812390d669e`이다. 한 바이트라도 바꾸면 다시 계산한다.
 
 ## 배포 구조
 
@@ -78,54 +136,67 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
                     │ Origin CA 인증서
                     ▼
           49.247.9.193:443 host nginx 1.18 (systemd, 다른 vhost와 공존)
-                    │ /v0/authority, /v0/android-question-verification, /healthz
+                    │ /v0/authority, /v0/android-question-verification (64 KiB)
+                    │ /v0/sync (384 KiB), /v0/sync-original (101 MiB, 스트리밍), /healthz
                     ▼
           127.0.0.1:2630 ─ docker publish ─▶ memoed-authority 컨테이너 0.0.0.0:2630 (bridge)
-                    │ Admin SDK (서비스 계정)
-                    ▼
-          운영 Firebase Auth · Firestore · App Check (memoed-app-20261125)
+                    │ Admin SDK (서비스 계정)          │ 원본 파일
+                    ▼                                  ▼
+          운영 Firebase Auth · Firestore · App Check   named volume memoed-authority-originals
+          (memoed-app-20261125)                        → /var/lib/memoed/originals
+          android.googleapis.com/attestation/status (등록 시 폐기 목록)
 ```
 
-- listen 주소를 설정할 수 있게 되어 `network_mode: host`를 없앴다. 컨테이너는 bridge 네트워크에서 `0.0.0.0`에 listen하고, Docker가 호스트 loopback `127.0.0.1:2630`에만 게시한다.
-- 컨테이너 환경은 compose `environment`에 적은 7개뿐이다. `.env`는 compose 보간에만 쓴다.
-- 상태는 모두 Firestore에 있다. 컨테이너는 `read_only`이고 볼륨에 쓰지 않는다.
-- 설정 오류(exit 78)도 `restart: unless-stopped`에 따라 Docker의 backoff로 재시작을 반복한다. `docker logs memoed-authority`의 `authority_refused` 줄로 확인한다.
+- 컨테이너는 bridge 네트워크에서 `0.0.0.0`에 listen하고, Docker는 호스트 loopback `127.0.0.1:2630`에만 게시한다.
+- 컨테이너 환경은 compose `environment`에 적은 9개뿐이다. `.env`는 compose 보간에만 쓴다.
+- 루트 파일 시스템은 `read_only`다. 쓸 수 있는 곳은 원본 volume과 `/tmp` tmpfs뿐이다. 새 named volume은 이미지의 `/var/lib/memoed/originals`(node:node 0700)를 복사해 시작한다.
+- 설정 오류(exit 78)도 `restart: unless-stopped` 때문에 Docker backoff를 두고 재시작을 반복한다. `docker logs memoed-authority`의 `authority_refused` 줄로 확인한다.
 
 ### HTTPS 방식: Cloudflare proxy + Origin CA (추천)
 
-- 호스트의 80·443은 systemd nginx가 이미 점유한다. Caddy가 자동 인증서를 받으려면 그 포트가 필요하므로 제외한다.
-- cloudflared tunnel은 컨테이너와 tunnel token을 새로 관리해야 하고, 이 호스트의 공개 서비스는 nginx vhost로 운영한다. 443이 이미 열려 있어 tunnel로 얻는 이점이 작다.
-- 호스트 관례인 certbot HTTP-01은 레코드가 proxied이고 Cloudflare "Always Use HTTPS"가 켜져 있으면 갱신 요청이 origin 443으로 돌아가 실패할 수 있다. Origin CA 인증서는 갱신 주기가 길고 Full (strict)를 만족한다. 대신 Cloudflare를 거치지 않는 클라이언트는 신뢰하지 않는다.
-- Cloudflare–origin 구간을 평문으로 두지 않는다. 요청에는 Firebase ID token이 실린다.
-- SSL 모드는 영역 전체를 바꾸지 말고 Configuration Rule(호스트 `api.memoed.app`)로 Full (strict)를 지정한다. 영역의 현재 모드는 조회하지 않았다.
+- 호스트의 80·443은 systemd nginx가 이미 쓰고 있다. Caddy가 자동 인증서를 받으려면 그 포트가 필요하므로 제외한다.
+- cloudflared tunnel은 컨테이너와 tunnel token을 새로 관리해야 한다. 이 호스트의 공개 서비스는 nginx vhost로 운영하고 443도 이미 열려 있어 tunnel로 얻는 이점이 작다.
+- 호스트 관례인 certbot HTTP-01은 실패할 수 있다. 레코드가 proxied이고 Cloudflare "Always Use HTTPS"가 켜져 있으면 갱신 요청이 origin 443으로 돌아가기 때문이다. Origin CA 인증서는 갱신 주기가 길고 Full (strict)를 만족한다. 대신 Cloudflare를 거치지 않는 클라이언트는 이 인증서를 신뢰하지 않는다.
+- Cloudflare–origin 구간을 평문으로 두지 않는다. 요청에 Firebase ID token이 실리기 때문이다.
+- SSL 모드는 영역 전체를 바꾸지 않고 Configuration Rule(호스트 `api.memoed.app`)로 Full (strict)를 지정한다. 영역의 현재 모드는 조회하지 않았다.
 
 ## 파일
 
 | 파일 | 내용 |
 |---|---|
-| [Dockerfile](Dockerfile) | `node:26.13.1-trixie-slim` digest 고정. `test` 단계는 합성 unit 시험, `runtime` 단계는 운영 의존성과 `src`만 담고 `node` 사용자로 `node src/serve.mjs`를 실행한다. |
+| [Dockerfile](Dockerfile) | `node:26.13.1-trixie-slim` digest 고정. `test` 단계는 합성 unit 시험을 돌린다. `runtime` 단계는 운영 의존성, `src`, 원본 디렉터리만 담고 `node` 사용자로 `node src/serve.mjs`를 실행한다. |
 | [Dockerfile.dockerignore](Dockerfile.dockerignore) | 저장소 루트 context에서 `server/`의 필요한 파일과 smoke 스크립트만 보낸다. |
-| [compose.yml](compose.yml) | bridge 네트워크와 loopback 게시, 읽기 전용 FS, `cap_drop: ALL`, 512 MiB, compose secret 하나와 정책 파일, healthcheck |
+| [compose.yml](compose.yml) | bridge 네트워크와 loopback 게시, 읽기 전용 FS, `cap_drop: ALL`, 512 MiB, compose secret 하나, 정책 파일, 원본 named volume, healthcheck |
 | [.env.example](.env.example) | 키 이름과 비밀이 아닌 기본값(포트, 프로젝트 ID) |
-| [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 80→443 redirect, Origin CA, Cloudflare real IP, 64 KiB 본문 상한, POST 두 경로와 `GET /healthz`만 proxy |
-| [transport-smoke.mjs](transport-smoke.mjs) | 자격 없이 HTTP 경계만 확인한다(200·405·415·401·401·404). `--probe <origin>`은 실행 중 서비스, `--self`는 운영과 같은 라우팅의 fail-closed 포트를 임시 loopback 포트에 띄워 확인한다. Firebase를 호출하지 않는다. |
+| [config/policies.example.json](config/policies.example.json) | 정책 파일 예시(비밀 아님) |
+| [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 설정. 80→443 redirect, Origin CA, Cloudflare real IP, `GET /healthz`. 본문 상한은 경로별로 둔다: 기본 64 KiB, `/v0/sync` 384 KiB, `/v0/sync-original`만 101 MiB·600초·요청 버퍼링 없음. |
+| [transport-smoke.mjs](transport-smoke.mjs) | 자격 없이 HTTP 경계만 확인한다(9항목). `--probe <origin>`은 실행 중인 서비스를, `--self`는 운영과 같은 라우팅의 fail-closed 포트를 임시 loopback 포트에 띄워 확인한다. Firebase를 호출하지 않는다. |
 
 ## 배포 직전에 필요한 것
 
-1. **서비스 계정 JSON 키**(`secrets/firebase-admin.json`, chmod 600, 소유 uid 1000). 이 저장소와 이 작업은 키를 만들지 않았다. 필요한 권한:
-   - Firestore 읽기·쓰기: `roles/datastore.user`
-   - ID token 폐기 확인(`checkRevoked`가 Auth 사용자 조회): `roles/firebaseauth.viewer`
-   - App Check token 검증은 공개 JWKS만 쓰므로 추가 역할이 필요 없다. 재사용 방지(`consume`)는 App Check API 호출 권한이 더 필요하지만 지금은 쓰지 않는다(필요한 역할 이름은 확인하지 않았다).
-   - 조직 정책 `iam.disableServiceAccountKeyCreation`이 걸려 있으면 JSON 키를 만들 수 없다. Firebase Admin SDK 기본 계정(`firebase-adminsdk-…`)은 권한이 넓으므로 전용 계정을 권한다.
-2. **허용 App Check 앱 ID**(`MEMOED_APP_CHECK_APP_IDS`): 콘솔 프로젝트 설정의 앱 ID(`1:945491060637:…`). 시연 대상만 넣는다. 각 앱의 App Check에 Debug provider 등록과 시연 기기 debug token 등록이 필요하다. 서버는 App Check 강제(enforcement) 설정과 무관하게 항상 검증한다.
-3. **정책 파일**(`config/policies.json`)과 그 SHA-256: 결정 4. 내용이 정해지지 않으면 시작은 되지만 Android 질문 흐름은 어차피 결정 2·3 때문에 닫혀 있다.
-4. **Firestore**: Native 모드 기본 DB와 위치 확인, `server/firestore.rules`(클라이언트 전면 거부) 배포. 예: `firebase deploy --only firestore:rules --project memoed-app-20261125`(저장소 `server/firebase.json` 기준). 이 작업은 배포하지 않았다.
-5. **Auth**: 클라이언트가 쓰는 로그인 공급자 활성화. 서버는 공급자와 무관하게 ID token을 검증한다.
-6. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule(아래 순서).
+1. **서비스 계정 JSON 키**(`secrets/firebase-admin.json`, chmod 600, 소유 uid 1000). 이 작업은 키를 만들지 않았다. 필요한 권한은 다음과 같다.
+   - Firestore 읽기·쓰기(권위, 동기화 목록, tombstone): `roles/datastore.user`
+   - ID token 폐기 확인(`checkRevoked`): `roles/firebaseauth.viewer`
+   - App Check 검증은 공개 JWKS만 쓰므로 추가 역할이 필요 없다. 원본은 서버 디스크에 두므로 Cloud Storage 역할도 필요 없다.
+   - 조직 정책 `iam.disableServiceAccountKeyCreation`이 걸려 있으면 JSON 키를 만들 수 없다. 권한이 넓은 Admin SDK 기본 계정 대신 전용 계정을 권한다.
+2. **Google 로그인 활성화**(동기화): 콘솔 Authentication → Sign-in method에서 Google 공급자를 켠다(프로젝트 지원 이메일 필요). 서버가 요구하는 것은 ID token의 `sign_in_provider`가 `google.com`인 것뿐이다. 아래 클라이언트 설정은 공식 문서에 나오는 일반 요구이며 이 작업에서는 확인하지 않았다.
+   - Android: 두 Android 앱에 서명 인증서 SHA-1·SHA-256 지문을 등록하고 `google-services.json`을 다시 받는다.
+   - iOS: `GoogleService-Info.plist`의 `REVERSED_CLIENT_ID`를 URL scheme으로 등록한다.
+   - Chrome 웹: Authentication → Settings → Authorized domains에 앱 도메인을 추가한다.
+   - Chrome 확장: MV3에서는 `chrome.identity`로 Google OAuth token을 받아 `GoogleAuthProvider.credential`로 로그인하는 방식이 일반적이다. GCP에 Chrome 확장용 OAuth 클라이언트(확장 ID)가 필요하다.
+3. **App Check 앱 ID**(`MEMOED_APP_CHECK_APP_IDS`)와 **Android 앱 설정**(`MEMOED_ANDROID_APPS`):
+   - 콘솔 프로젝트 설정의 앱 ID(`1:945491060637:…`)
+   - 두 Android 패키지의 서명 인증서 SHA-256(debug keystore, 출시 keystore)
+   - 각 앱의 App Check Debug provider와 시연 기기 debug token 등록
+4. **원본 volume**: compose가 named volume `memoed-authority-originals`를 만들어 컨테이너의 `/var/lib/memoed/originals`에 붙인다. 호스트 위치는 `docker volume inspect memoed-authority-originals --format '{{ .Mountpoint }}'`로 확인한다. 기본 Docker root라면 `/var/lib/docker/volumes/memoed-authority-originals/_data`다. 백업과 용량 상한은 설정하지 않았다.
+5. **정책 파일**(`config/policies.json`)과 그 SHA-256: 위 절차를 따른다.
+6. **Firestore**: Native 모드 기본 DB를 확인하고 `server/firestore.rules`(클라이언트 전면 거부)를 배포한다. 예: `firebase deploy --only firestore:rules --project memoed-app-20261125`. 이 작업에서는 배포하지 않았다.
+7. **외부 HTTPS**: 컨테이너가 `android.googleapis.com`(폐기 목록)과 Google 인증 endpoint로 나갈 수 있어야 한다.
+8. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule(아래 순서).
 
 ## 배포 순서
 
-저장소 루트, 배포할 커밋에서 실행한다.
+저장소 루트에서, 배포할 커밋을 체크아웃한 상태로 실행한다.
 
 ```bash
 SHA=$(git rev-parse --short=12 HEAD)
@@ -134,15 +205,17 @@ docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target 
 docker run --rm memoed-authority:$SHA node deploy/transport-smoke.mjs --self
 docker save memoed-authority:$SHA | gzip | ssh 49.247.9.193 'gunzip | docker load'
 ssh 49.247.9.193 'mkdir -p ~/memoed-authority/secrets ~/memoed-authority/config && chmod 700 ~/memoed-authority/secrets'
-scp deploy/server/compose.yml deploy/server/.env.example deploy/server/nginx/api.memoed.app.conf 49.247.9.193:memoed-authority/
+scp deploy/server/compose.yml deploy/server/.env.example deploy/server/config/policies.example.json \
+  deploy/server/nginx/api.memoed.app.conf 49.247.9.193:memoed-authority/
 ```
 
 호스트에서:
 
 ```bash
 cd ~/memoed-authority
-cp .env.example .env && chmod 600 .env        # IMAGE_TAG=$SHA, 앱 ID, 정책 SHA-256 기입
-# secrets/firebase-admin.json, config/policies.json 배치
+cp .env.example .env && chmod 600 .env        # IMAGE_TAG=$SHA, 앱 ID, Android 앱, 정책 SHA-256 기입
+cp policies.example.json config/policies.json
+# secrets/firebase-admin.json 배치
 sudo chown 1000:1000 secrets/firebase-admin.json config/policies.json
 chmod 600 secrets/firebase-admin.json && chmod 644 config/policies.json
 sha256sum config/policies.json                # .env의 MEMOED_POLICY_CATALOG_SHA256과 같아야 한다
@@ -150,9 +223,10 @@ docker compose config --quiet
 docker compose up -d --wait
 docker logs memoed-authority | head -1        # authority_listening
 docker exec memoed-authority node deploy/transport-smoke.mjs --probe http://127.0.0.1:2630
+docker volume inspect memoed-authority-originals --format '{{ .Mountpoint }}'
 ```
 
-Cloudflare 대시보드에서 SSL/TLS → Origin Server → `api.memoed.app` 인증서(PEM)를 만든 뒤 호스트에서:
+Cloudflare 대시보드에서 SSL/TLS → Origin Server로 `api.memoed.app` 인증서(PEM)를 만든 뒤 호스트에서:
 
 ```bash
 sudo install -d -m 700 /etc/ssl/memoed
@@ -166,25 +240,32 @@ curl -sk --resolve api.memoed.app:443:127.0.0.1 https://api.memoed.app/healthz  
 
 DNS와 확인:
 
-1. Cloudflare DNS에 `A api → 49.247.9.193`, Proxied를 추가한다.
+1. Cloudflare DNS에 `A api → 49.247.9.193`, Proxied 레코드를 추가한다.
 2. Rules → Configuration Rules에서 `http.host eq "api.memoed.app"` → SSL Full (strict)를 지정한다.
-3. 로컬에서 `node deploy/server/transport-smoke.mjs --probe https://api.memoed.app`을 실행해 여섯 줄이 모두 `ok`인지 본다.
+3. 로컬에서 `node deploy/server/transport-smoke.mjs --probe https://api.memoed.app`을 실행해 아홉 줄이 모두 `ok`인지 본다.
 
-되돌리기: `docker compose down`, `sudo rm /etc/nginx/sites-enabled/api.memoed.app.conf && sudo nginx -t && sudo systemctl reload nginx`, DNS 레코드 삭제. 다른 vhost와 컨테이너는 건드리지 않는다.
+되돌리기:
+
+- `docker compose down`. 원본 volume은 남는다. 지우려면 `docker volume rm memoed-authority-originals`를 실행한다.
+- `sudo rm /etc/nginx/sites-enabled/api.memoed.app.conf && sudo nginx -t && sudo systemctl reload nginx`
+- DNS 레코드를 삭제한다.
+- 다른 vhost와 컨테이너는 건드리지 않는다.
 
 ## 로컬 검증 (2026-11-25, 합성 데이터)
 
-로컬 Docker Desktop 29.5.2(arm64)에서 호스트와 같은 `linux/amd64`로 빌드했다. Firebase 프로젝트 ID `memoed-synthetic-test`, 서비스 계정 키, 앱 ID, 정책 파일은 모두 합성 값이고 Google을 호출하지 않았다.
+로컬 Docker Desktop 29.5.2(arm64)에서 호스트와 같은 `linux/amd64`로 빌드했다. Firebase 프로젝트 ID `memoed-synthetic-test`, 서비스 계정 키, 앱 ID, 서명 digest는 모두 합성 값이다. 정책 파일은 예시 파일을 그대로 썼고 Google은 호출하지 않았다. compose의 `.env` 대신 `--env-file synthetic.env`로 같은 키를 넣었다.
 
 ```console
 $ docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target test --no-cache -t memoed-authority:test .
-#13 14.87 ℹ tests 61  ℹ pass 61  ℹ fail 0
+#13 7.805 ℹ tests 70  ℹ pass 70  ℹ fail 0
 $ docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target runtime -t memoed-authority:local --load .
-# amd64, 97 MB, Cmd ["node","src/serve.mjs"], User node, StopSignal SIGTERM
+# amd64, 97 MB, Cmd ["node","src/serve.mjs"], User node, /var/lib/memoed/originals node:node 0700
 $ docker run --rm memoed-authority:local                        # 설정 없음
 {"event":"authority_refused","error":"invalid_serve_config","field":"MEMOED_AUTHORITY_HOST"}   # exit 78
-$ docker compose up -d --wait                                   # 이 compose.yml + 합성 .env/secret/정책
-Container memoed-authority Healthy                              # 127.0.0.1:2630->2630/tcp, ReadonlyRootfs true, CapDrop ALL, uid 1000
+$ docker compose --env-file synthetic.env up -d --wait
+Container memoed-authority Healthy                              # 127.0.0.1:2630->2630/tcp, ReadonlyRootfs true, CapDrop ALL
+# authority_listening: policies 5, androidPackages 2개, routes 5개, closed windows·relay
+# volume memoed-authority-originals → /var/lib/memoed/originals 쓰기 가능, /app 쓰기 거부
 $ node deploy/server/transport-smoke.mjs --probe http://127.0.0.1:2630
 ok   GET /healthz -> 200 {"status":"ok"}
 ok   GET /v0/authority -> 405 {"error":"method_not_allowed"}
@@ -192,25 +273,30 @@ ok   POST /v0/authority -> 415 {"error":"invalid_content_type"}
 ok   POST /v0/authority -> 401 {"error":"authentication_required"}
 ok   POST /v0/android-question-verification -> 401 {"error":"authentication_required"}
 ok   POST /v0/windows-question-verification -> 404 {"error":"route_not_found"}
-$ docker compose stop
+ok   POST /v0/sync -> 401 {"error":"authentication_required"}
+ok   POST /v0/sync-original -> 401 {"error":"authentication_required"}
+ok   GET /v0/sync-original -> 401 {"error":"authentication_required"}
+$ docker compose --env-file synthetic.env stop
 {"event":"authority_stopping","signal":"SIGTERM"} {"event":"authority_stopped"}   # exit=0
-$ (.env의 정책 SHA-256을 틀리게 바꾼 뒤) docker compose up -d
-{"event":"authority_refused","error":"invalid_policy_catalog","field":"MEMOED_POLICY_CATALOG_FILE"}
 ```
 
 nginx는 nginx 1.18.0 컨테이너를 서비스의 network namespace에 붙이고 1일 자체 서명 인증서로 확인했다.
 
 ```console
 nginx: configuration file /etc/nginx/nginx.conf test is successful
-GET /healthz -> 200 · POST /healthz -> 403 (nginx) · GET /v0/authority -> 405 · POST /v0/authority (token 없음) -> 401
-POST /v0/android-question-verification -> 401 · POST /v0/windows-question-verification -> 404 (nginx)
-70 KB 본문 -> 413 (nginx) · http:// -> 301 https://api.memoed.app/v0/authority
+GET /healthz -> 200 · POST /v0/authority 70 KB -> 413 (nginx)
+POST /v0/sync 70 KB -> 400 (서비스, nginx 통과) · POST /v0/sync 400 KB -> 413 (nginx)
+POST /v0/sync-original 2 MB -> 401 (서비스, nginx 통과) · GET /v0/sync-original -> 401 · PUT -> 403 (nginx)
+POST /v0/windows-question-verification -> 404 (nginx)
 ```
 
-운영 Firebase·실제 App Check token·Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
+운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
 
-## 미결 사항
+## 미결 사항과 위험
 
-- **결제 경계**: [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)은 결제 gate가 닫힌 동안 "서버 제어/relay가 필요한 통합"을 NOT_RUN으로 둔다. 자체 호스트와 Spark 요금제 Auth·Firestore 조합은 결제 계정 연결 없이 가능하지만, 이 해석은 제품 결정으로 기록해야 한다.
+- **결제 경계**: [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)은 결제 gate가 닫힌 동안 "서버 제어/relay가 필요한 통합"을 NOT_RUN으로 둔다. 자체 호스트와 Spark 요금제 Auth·Firestore 조합은 결제 계정 연결 없이 가능하다. 다만 이 해석은 제품 결정으로 기록해야 한다.
 - **Spark 한도**: Firestore 일일 무료 한도를 넘으면 그날 요청이 실패한다. 서버에 사용량 상한은 없다.
-- **호스트**: Ubuntu 20.04.6은 표준 지원이 끝났고 livepatch만 돈다. 메모리 31 GiB 중 swap 8.9/11 GiB를 쓰고 있고 컨테이너 55개와 memoed CI runner 3개가 같은 호스트에 있다(2026-11-25 조사).
+- **원본 저장**: 계정별 용량 상한, 백업, 디스크 가득 참 대응이 없다. 같은 계정 안의 기기는 서로를 사칭할 수 있다(계정 기반 결정의 결과).
+- **Android 영수증**: 공급자 소비량은 서버가 독립 관측하지 않는다. 앱이 영수증 계약을 구현하기 전까지 운영 Android 질문 확정은 거부된다.
+- **Key Attestation**: 실제 기기 체인으로 검증하지 않았다. 폐기 목록을 못 받으면 등록이 막힌다. 유효 기간과 Verified Boot는 확인하지 않는다.
+- **호스트**: Ubuntu 20.04.6은 표준 지원이 끝났고 livepatch만 돈다. 메모리 31 GiB 중 swap 8.9/11 GiB를 쓰고 있고, 컨테이너 55개와 memoed CI runner 3개가 같은 호스트에 있다(2026-11-25 조사).

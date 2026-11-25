@@ -27,7 +27,9 @@ COPY server/package.json ./
 COPY server/authority/capability-wire.mjs ./authority/capability-wire.mjs
 COPY server/src ./src
 COPY deploy/server/transport-smoke.mjs ./deploy/transport-smoke.mjs
-# Files stay root-owned and read-only to the service user.
+# Files stay root-owned and read-only to the service user. The Sync originals directory is the
+# only writable path; a new named volume mounted here copies its node:node 0700 ownership.
+RUN mkdir -p /var/lib/memoed/originals && chown node:node /var/lib/memoed/originals && chmod 700 /var/lib/memoed/originals
 USER node
 # Production entrypoint. It reads only environment variables (deploy/server/.env.example),
 # refuses to start (exit 78) on missing or invalid configuration, and exits 0 on SIGTERM.

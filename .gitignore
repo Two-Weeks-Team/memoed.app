@@ -58,4 +58,5 @@ firebase-debug.log
 docs/research/intake/2026-11-13-sprint1/raw/*.html
 # Host-only deployment secrets and policy files
 /deploy/server/secrets/
-/deploy/server/config/
+/deploy/server/config/*
+!/deploy/server/config/policies.example.json

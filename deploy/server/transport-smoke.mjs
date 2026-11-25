@@ -13,6 +13,9 @@ const checks = [
   ['POST', '/v0/authority', 'application/json', '{"operation":"snapshot"}', 401, 'authentication_required'],
   ['POST', '/v0/android-question-verification', 'application/json', '{"operation":"question_scope_ready"}', 401, 'authentication_required'],
   ['POST', '/v0/windows-question-verification', 'application/json', '{"operation":"question_scope_ready"}', 404, 'route_not_found'],
+  ['POST', '/v0/sync', 'application/json', '{"operation":"sync_receive"}', 401, 'authentication_required'],
+  ['POST', '/v0/sync-original', 'application/octet-stream', 'x', 401, 'authentication_required'],
+  ['GET', '/v0/sync-original', undefined, undefined, 401, 'authentication_required'],
 ];
 
 async function probe(origin) {
@@ -41,6 +44,7 @@ async function self() {
     authenticateOwner: deny('authentication_required'),
     windowsQuestionRoute: false,
     healthPath: '/healthz',
+    sync: { authenticateAccount: deny('authentication_required'), routes: { execute: deny('authority_denied') } },
   });
   const origin = await server.listen(0);
   console.log('self-test listening on ' + origin);

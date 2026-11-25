@@ -22,11 +22,15 @@ services:
       MEMOED_APP_CHECK_APP_IDS: ${MEMOED_APP_CHECK_APP_IDS:?set MEMOED_APP_CHECK_APP_IDS}
       MEMOED_POLICY_CATALOG_FILE: /run/config/policies.json
       MEMOED_POLICY_CATALOG_SHA256: ${MEMOED_POLICY_CATALOG_SHA256:?set MEMOED_POLICY_CATALOG_SHA256}
+      MEMOED_ANDROID_APPS: ${MEMOED_ANDROID_APPS:?set MEMOED_ANDROID_APPS}
+      MEMOED_SYNC_ORIGINALS_DIR: /var/lib/memoed/originals
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
     secrets:
       - firebase_admin
     volumes:
       - ./config/policies.json:/run/config/policies.json:ro
+      # Selected Sync originals (account/source-isolated, deleted on purge and tombstone).
+      - originals:/var/lib/memoed/originals
     init: true
     read_only: true
     tmpfs:
@@ -48,6 +52,10 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+
+volumes:
+  originals:
+    name: memoed-authority-originals
 
 secrets:
   firebase_admin:
