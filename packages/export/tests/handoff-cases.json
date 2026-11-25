@@ -1,0 +1,1233 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": "memoed-export-handoff@1",
+  "synthetic": true,
+  "purposeCombinations": [
+    {
+      "sync": false,
+      "cloudAi": false,
+      "share": false
+    },
+    {
+      "sync": false,
+      "cloudAi": false,
+      "share": true
+    },
+    {
+      "sync": false,
+      "cloudAi": true,
+      "share": false
+    },
+    {
+      "sync": false,
+      "cloudAi": true,
+      "share": true
+    },
+    {
+      "sync": true,
+      "cloudAi": false,
+      "share": false
+    },
+    {
+      "sync": true,
+      "cloudAi": false,
+      "share": true
+    },
+    {
+      "sync": true,
+      "cloudAi": true,
+      "share": false
+    },
+    {
+      "sync": true,
+      "cloudAi": true,
+      "share": true
+    }
+  ],
+  "defaultRoutes": [
+    {
+      "route": "mail_compose",
+      "carriesAttachments": true
+    },
+    {
+      "route": "share_sheet",
+      "carriesAttachments": true
+    },
+    {
+      "route": "mailto_text",
+      "carriesAttachments": false
+    },
+    {
+      "route": "file_save",
+      "carriesAttachments": true
+    },
+    {
+      "route": "copy_text",
+      "carriesAttachments": false
+    }
+  ],
+  "observationCases": [
+    {
+      "id": "compose-opened-with-reviewed-files",
+      "requirements": [
+        "EMAIL-01",
+        "SHARE-03"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "expect": {
+        "status": "compose_opened",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "compose-reported-sent-is-not-delivery",
+      "requirements": [
+        "EMAIL-02",
+        "CP25"
+      ],
+      "route": "mail_compose",
+      "outcome": "completed",
+      "attachments": "all",
+      "expect": {
+        "status": "handed_to_target",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "share-ui-open-waits-for-target",
+      "requirements": [
+        "EMAIL-02",
+        "CP25"
+      ],
+      "route": "share_sheet",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "expect": {
+        "status": "share_ui_open",
+        "needsFileFallback": false,
+        "flowPhase": "sending"
+      }
+    },
+    {
+      "id": "share-target-chosen",
+      "requirements": [
+        "CP25"
+      ],
+      "route": "share_sheet",
+      "outcome": "target_chosen",
+      "attachments": "all",
+      "expect": {
+        "status": "handed_to_target",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "share-cancelled-is-not-resent",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "share_sheet",
+      "outcome": "cancelled",
+      "attachments": "all",
+      "expect": {
+        "status": "cancelled",
+        "needsFileFallback": false,
+        "flowPhase": "cancelled"
+      }
+    },
+    {
+      "id": "compose-without-attachment-support-needs-file-export",
+      "requirements": [
+        "EMAIL-02",
+        "CP24"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "none",
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": false
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "status": "compose_opened",
+        "needsFileFallback": true,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "no-mail-app-file-saved",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "file_save",
+      "outcome": "file_saved",
+      "attachments": "all",
+      "routes": [
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "status": "file_saved",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "text-copied-files-still-need-export",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "copy_text",
+      "outcome": "text_copied",
+      "attachments": "none",
+      "routes": [
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "status": "text_copied",
+        "needsFileFallback": true,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "mailto-text-only-draft",
+      "requirements": [
+        "CP24"
+      ],
+      "route": "mailto_text",
+      "outcome": "ui_opened",
+      "attachments": "none",
+      "expect": {
+        "status": "compose_opened",
+        "needsFileFallback": true,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "mailto-cannot-carry-attachments",
+      "requirements": [
+        "CP24"
+      ],
+      "route": "mailto_text",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "mailto-over-host-limit-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "route": "mailto_text",
+      "outcome": "ui_opened",
+      "attachments": "none",
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 16
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "duplicate-click-second-handoff-refused",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "attempt": 2,
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "id": "tampered-attachment-bytes-refused",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "tampered",
+      "expect": {
+        "error": "original_mismatch"
+      }
+    },
+    {
+      "id": "replaced-attachment-refused",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "share_sheet",
+      "outcome": "target_chosen",
+      "attachments": "foreign",
+      "expect": {
+        "error": "original_mismatch"
+      }
+    },
+    {
+      "id": "tampered-body-refused",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "body": "tampered",
+      "expect": {
+        "error": "original_mismatch"
+      }
+    },
+    {
+      "id": "body-bytes-only-mismatch-refused",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "all",
+      "body": "bytes_off",
+      "expect": {
+        "error": "original_mismatch"
+      }
+    },
+    {
+      "id": "disconnected-after-handoff-unknown",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "share_sheet",
+      "outcome": "unknown",
+      "attachments": "all",
+      "expect": {
+        "status": "handoff_unknown",
+        "needsFileFallback": false,
+        "flowPhase": "unknown"
+      }
+    },
+    {
+      "id": "os-error-failed-no-resend",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "mail_compose",
+      "outcome": "failed",
+      "attachments": "all",
+      "expect": {
+        "status": "failed",
+        "needsFileFallback": false,
+        "flowPhase": "unknown"
+      }
+    },
+    {
+      "id": "late-target-callback-not-current",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "route": "share_sheet",
+      "outcome": "target_chosen",
+      "attachments": "all",
+      "observedAt": "after_stop",
+      "expect": {
+        "status": "handed_to_target",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off",
+        "late": true,
+        "current": false
+      }
+    },
+    {
+      "id": "no-original-selected-text-only",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "route": "mail_compose",
+      "outcome": "ui_opened",
+      "attachments": "none",
+      "withAttachment": false,
+      "expect": {
+        "status": "compose_opened",
+        "needsFileFallback": false,
+        "flowPhase": "handed_off"
+      }
+    },
+    {
+      "id": "route-outcome-mismatch-refused",
+      "requirements": [
+        "CP25"
+      ],
+      "route": "mail_compose",
+      "outcome": "file_saved",
+      "attachments": "all",
+      "expect": {
+        "error": "invalid_field"
+      }
+    }
+  ],
+  "expectedCoreCombinationCases": 168,
+  "planCases": [
+    {
+      "id": "all-routes-mail-compose-complete",
+      "requirements": [
+        "EMAIL-01"
+      ],
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": true
+        },
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true
+        },
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": "mail_compose",
+        "fallbackRoutes": [],
+        "reason": null
+      }
+    },
+    {
+      "id": "windows-email-manager-attachments-unverified",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": false
+        },
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        }
+      ],
+      "expect": {
+        "completeRoute": "share_sheet",
+        "fallbackRoutes": [],
+        "reason": null
+      }
+    },
+    {
+      "id": "compose-without-files-plus-file-export",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": false
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "mail_compose",
+          "file_save"
+        ],
+        "reason": "attachments_need_separate_file_export"
+      }
+    },
+    {
+      "id": "browser-mailto-plus-download",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "mailto_text",
+          "file_save"
+        ],
+        "reason": "attachments_need_separate_file_export"
+      }
+    },
+    {
+      "id": "android-sendto-is-text-only",
+      "requirements": [
+        "EMAIL-02",
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mail_compose",
+          "carriesAttachments": false
+        },
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": "share_sheet",
+        "fallbackRoutes": [],
+        "reason": null
+      }
+    },
+    {
+      "id": "mailto-over-host-limit-falls-back",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 16
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "copy_text",
+          "file_save"
+        ],
+        "reason": "mailto_body_too_long",
+        "usable": {
+          "mailto_text": false
+        }
+      }
+    },
+    {
+      "id": "mailto-within-host-limit",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 100000
+        },
+        {
+          "route": "file_save",
+          "carriesAttachments": true
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "mailto_text",
+          "file_save"
+        ],
+        "reason": "attachments_need_separate_file_export",
+        "usable": {
+          "mailto_text": true
+        }
+      }
+    },
+    {
+      "id": "no-handoff-route",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [],
+        "reason": "no_handoff_route"
+      }
+    },
+    {
+      "id": "text-only-without-compose",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false
+        },
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "withAttachment": false,
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "mailto_text"
+        ],
+        "reason": "compose_unavailable_text_fallback"
+      }
+    },
+    {
+      "id": "files-cannot-leave-this-client",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [
+        {
+          "route": "copy_text",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "completeRoute": null,
+        "fallbackRoutes": [
+          "copy_text"
+        ],
+        "reason": "attachments_unavailable_on_this_client"
+      }
+    },
+    {
+      "id": "mailto-attachment-claim-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": true
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "clipboard-attachment-claim-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "copy_text",
+          "carriesAttachments": true
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "duplicate-route-refused",
+      "requirements": [
+        "EMAIL-02"
+      ],
+      "routes": [
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true
+        },
+        {
+          "route": "share_sheet",
+          "carriesAttachments": false
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "mailto-limit-on-other-route-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "share_sheet",
+          "carriesAttachments": true,
+          "maxMailtoUriBytes": 2000
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    },
+    {
+      "id": "zero-mailto-limit-refused",
+      "requirements": [
+        "CP24"
+      ],
+      "routes": [
+        {
+          "route": "mailto_text",
+          "carriesAttachments": false,
+          "maxMailtoUriBytes": 0
+        }
+      ],
+      "expect": {
+        "error": "invalid_field"
+      }
+    }
+  ],
+  "rejectedObservationPatches": [
+    {
+      "id": "smtp-acceptance-is-not-an-os-outcome",
+      "patch": {
+        "outcome": "smtp_sent"
+      }
+    },
+    {
+      "id": "recipient-delivery-is-not-an-os-outcome",
+      "patch": {
+        "outcome": "delivered"
+      }
+    },
+    {
+      "id": "read-receipt-is-not-an-os-outcome",
+      "patch": {
+        "outcome": "read"
+      }
+    },
+    {
+      "id": "automatic-send-route-does-not-exist",
+      "patch": {
+        "route": "auto_send"
+      }
+    },
+    {
+      "id": "direct-smtp-route-does-not-exist",
+      "patch": {
+        "route": "smtp_direct"
+      }
+    },
+    {
+      "id": "sent-timestamp-field-refused",
+      "patch": {
+        "sentAtMs": 30
+      }
+    },
+    {
+      "id": "delivered-flag-refused",
+      "patch": {
+        "deliveryConfirmed": true
+      }
+    }
+  ],
+  "retentionCases": [
+    {
+      "id": "cancelled-before-handoff-cleans-now",
+      "input": {
+        "phase": "cancelled",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "never_handed_off"
+      }
+    },
+    {
+      "id": "expired-before-handoff-cleans-now",
+      "input": {
+        "phase": "expired",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "never_handed_off"
+      }
+    },
+    {
+      "id": "handed-off-waits-for-target-copy",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "awaiting_target_copy"
+      }
+    },
+    {
+      "id": "target-accepted-copy-cleans",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": true,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "target_accepted_copy"
+      }
+    },
+    {
+      "id": "retention-expired-cleans",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 900,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "protected_copy_retention_expired"
+      }
+    },
+    {
+      "id": "no-deadline-never-auto-deletes",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": null
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "retention_deadline_required"
+      }
+    },
+    {
+      "id": "active-reader-defers",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": true,
+        "activeReaders": true,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "defer",
+        "reason": "owned_copy_has_active_readers"
+      }
+    },
+    {
+      "id": "unknown-outcome-keeps-until-deadline",
+      "input": {
+        "phase": "unknown",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "awaiting_target_copy"
+      }
+    },
+    {
+      "id": "unknown-outcome-with-observed-target-copy-cleans",
+      "input": {
+        "phase": "unknown",
+        "hasPreparedCopies": true,
+        "copyAccepted": true,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "cleanup_now",
+        "reason": "target_accepted_copy"
+      }
+    },
+    {
+      "id": "deadline-from-another-clock-is-not-compared",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 5000,
+        "retainUntil": {
+          "clockDomain": "clock2",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "retention_clock_changed",
+        "reanchorRequired": true
+      }
+    },
+    {
+      "id": "in-flight-keeps",
+      "input": {
+        "phase": "sending",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "keep",
+        "reason": "transfer_in_progress"
+      }
+    },
+    {
+      "id": "nothing-owned",
+      "input": {
+        "phase": "handed_off",
+        "hasPreparedCopies": false,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "action": "nothing_owned",
+        "reason": "no_owned_copy"
+      }
+    },
+    {
+      "id": "sync-copies-are-not-export-copies",
+      "input": {
+        "phase": "synced",
+        "hasPreparedCopies": true,
+        "copyAccepted": false,
+        "activeReaders": false,
+        "clockDomain": "clock1",
+        "nowMs": 500,
+        "retainUntil": {
+          "clockDomain": "clock1",
+          "atMs": 900
+        }
+      },
+      "expect": {
+        "error": "invalid_field"
+      }
+    }
+  ],
+  "clientMatrix": {
+    "status": "NOT_RUN",
+    "reason": "No host app wires the Core export plan to an OS route yet, and real mail clients/accounts are not configured. Automated checks never send mail.",
+    "hosts": [
+      {
+        "host": "ios",
+        "routes": [
+          {
+            "route": "mail_compose",
+            "api": "MFMailComposeViewController (canSendMail false -> share/file)",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "share_sheet",
+            "api": "UIActivityViewController",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "file_save",
+            "api": "UIDocumentPickerViewController export",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "copy_text",
+            "api": "UIPasteboard",
+            "expectedCarriesAttachments": false
+          }
+        ],
+        "clients": [
+          "iOS Mail"
+        ]
+      },
+      {
+        "host": "android",
+        "routes": [
+          {
+            "route": "mail_compose",
+            "api": "ACTION_SENDTO mailto: (text only; carriesAttachments fixed to false)",
+            "expectedCarriesAttachments": false
+          },
+          {
+            "route": "share_sheet",
+            "api": "ACTION_SEND/SEND_MULTIPLE + EXTRA_STREAM FileProvider + createChooser",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "file_save",
+            "api": "ACTION_CREATE_DOCUMENT",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "copy_text",
+            "api": "ClipboardManager",
+            "expectedCarriesAttachments": false
+          }
+        ],
+        "clients": [
+          "Gmail",
+          "Samsung Email"
+        ]
+      },
+      {
+        "host": "chrome_browser",
+        "routes": [
+          {
+            "route": "mailto_text",
+            "api": "mailto: URI (RFC 6068, text only) opened by the registered webmail handler",
+            "expectedCarriesAttachments": false
+          },
+          {
+            "route": "file_save",
+            "api": "anchor download",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "copy_text",
+            "api": "navigator.clipboard",
+            "expectedCarriesAttachments": false
+          }
+        ],
+        "clients": [
+          "Webmail opened in Chrome (e.g. Gmail web as mailto handler)"
+        ]
+      },
+      {
+        "host": "chrome_extension",
+        "routes": [
+          {
+            "route": "mailto_text",
+            "api": "mailto: URI opened via chrome.tabs (text only)",
+            "expectedCarriesAttachments": false
+          },
+          {
+            "route": "file_save",
+            "api": "chrome.downloads",
+            "expectedCarriesAttachments": true
+          },
+          {
+            "route": "copy_text",
+            "api": "navigator.clipboard (extension page)",
+            "expectedCarriesAttachments": false
+          }
+        ],
+        "clients": [
+          "Webmail opened in Chrome (e.g. Gmail web as mailto handler)"
+        ]
+      }
+    ],
+    "attachments": [
+      "none",
+      "one_redacted_file"
+    ],
+    "failures": [
+      "none",
+      "no_mail_app",
+      "attachment_not_accepted",
+      "cancelled",
+      "duplicate_click",
+      "disconnected_after_handoff"
+    ],
+    "expectedClientCases": 216,
+    "scope": "Hackathon surfaces only: iOS, Android, Chrome browser surface and Chrome extension.",
+    "deferredToGtm": {
+      "status": "GTM_DEFERRED",
+      "reason": "Windows and macOS are outside the hackathon surfaces and move to the GTM stage; they are not part of this denominator.",
+      "hosts": [
+        {
+          "host": "macos",
+          "routes": [
+            {
+              "route": "mail_compose",
+              "api": "NSSharingService.composeEmail",
+              "expectedCarriesAttachments": true
+            },
+            {
+              "route": "share_sheet",
+              "api": "NSSharingServicePicker",
+              "expectedCarriesAttachments": true
+            },
+            {
+              "route": "file_save",
+              "api": "NSSavePanel",
+              "expectedCarriesAttachments": true
+            },
+            {
+              "route": "copy_text",
+              "api": "NSPasteboard",
+              "expectedCarriesAttachments": false
+            }
+          ],
+          "clients": [
+            "macOS Mail"
+          ]
+        },
+        {
+          "host": "windows",
+          "routes": [
+            {
+              "route": "mail_compose",
+              "api": "EmailManager.ShowComposeNewEmailAsync (attachments unverified outside Mail)",
+              "expectedCarriesAttachments": false
+            },
+            {
+              "route": "share_sheet",
+              "api": "IDataTransferManagerInterop.GetForWindow + DataPackage StorageItems",
+              "expectedCarriesAttachments": true
+            },
+            {
+              "route": "file_save",
+              "api": "FileSavePicker",
+              "expectedCarriesAttachments": true
+            },
+            {
+              "route": "copy_text",
+              "api": "Clipboard",
+              "expectedCarriesAttachments": false
+            }
+          ],
+          "clients": [
+            "Windows Mail",
+            "new Outlook"
+          ]
+        }
+      ]
+    },
+    "expectedCarriesAttachmentsMeaning": "API-documented expectation only; each client must be verified before a host reports carriesAttachments:true. Android ACTION_SENDTO mailto: is fixed to false."
+  }
+}

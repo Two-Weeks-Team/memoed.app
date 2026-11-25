@@ -1,0 +1,671 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.local/contracts/export-handoff-v1",
+  "title": "Reviewed export and OS mail/share handoff",
+  "description": "Shapes only. Core derives every plan from the claimed, reviewed Share dispatch in the transfer state and re-derives it when checking an observation. An OS callback is a UI/target observation, never SMTP acceptance, recipient delivery or read. Memoed never sends or resends mail.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/exportPlanRequest"
+    },
+    {
+      "$ref": "#/$defs/exportPlan"
+    },
+    {
+      "$ref": "#/$defs/handoffObservation"
+    },
+    {
+      "$ref": "#/$defs/handoffVerdict"
+    },
+    {
+      "$ref": "#/$defs/retentionInput"
+    },
+    {
+      "$ref": "#/$defs/retentionDecision"
+    }
+  ],
+  "$defs": {
+    "opaque": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "version": {
+      "type": "object",
+      "properties": {
+        "rowRevision": {
+          "$ref": "#/$defs/positive"
+        },
+        "contentRevision": {
+          "$ref": "#/$defs/positive"
+        },
+        "sourceEpoch": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "rowRevision",
+        "contentRevision",
+        "sourceEpoch"
+      ],
+      "additionalProperties": false
+    },
+    "sourceVersionRef": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "$ref": "#/$defs/opaque"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "required": [
+        "sourceId",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "route": {
+      "enum": [
+        "mail_compose",
+        "share_sheet",
+        "mailto_text",
+        "file_save",
+        "copy_text"
+      ],
+      "description": "mail_compose: OS mail compose UI; share_sheet: OS share UI; mailto_text: RFC 6068 text-only URI; file_save: user-chosen file export; copy_text: clipboard. No automatic-send route exists."
+    },
+    "routeCapability": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "carriesAttachments": {
+          "type": "boolean",
+          "description": "Host-verified for this client. Core refuses true for mailto_text and copy_text."
+        },
+        "maxMailtoUriBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Host-verified mailto URI byte limit; mailto_text only. Core never invents a limit."
+        }
+      },
+      "required": [
+        "route",
+        "carriesAttachments"
+      ],
+      "additionalProperties": false
+    },
+    "exportPlanRequest": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "At most 256 Unicode scalar values, no control characters (Core counts characters, as maxLength does)."
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/routeCapability"
+          },
+          "maxItems": 5
+        }
+      },
+      "required": [
+        "subject",
+        "routes"
+      ],
+      "additionalProperties": false,
+      "description": "Passed with the claimed Share transfer state; the dispatch, payload and copies come from that state."
+    },
+    "exportAttachment": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/sourceVersionRef"
+        },
+        "handle": {
+          "$ref": "#/$defs/opaque"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "bytes": {
+          "$ref": "#/$defs/positive"
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "source",
+        "handle",
+        "sha256",
+        "bytes",
+        "mime"
+      ],
+      "additionalProperties": false
+    },
+    "exportRoutePlan": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "usable": {
+          "type": "boolean",
+          "description": "false only for a mailto URI longer than the host-reported limit."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opaque"
+          }
+        },
+        "missingAttachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opaque"
+          }
+        },
+        "mailtoUri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^mailto:\\?"
+        },
+        "mailtoUriBytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "route",
+        "usable",
+        "attachments",
+        "missingAttachments",
+        "mailtoUri",
+        "mailtoUriBytes"
+      ],
+      "additionalProperties": false
+    },
+    "exportPlan": {
+      "type": "object",
+      "properties": {
+        "policyVersion": {
+          "const": "memoed-export-handoff@1"
+        },
+        "exportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "idempotencyKey": {
+          "$ref": "#/$defs/hash"
+        },
+        "payloadSha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "stopAtMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "At most 256 Unicode scalar values, no control characters (Core counts characters, as maxLength does)."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/routeCapability"
+          },
+          "maxItems": 5
+        },
+        "bodyText": {
+          "type": "string",
+          "maxLength": 262144,
+          "description": "LF-normalized; bodySha256, bodyBytes and every mailto URI use exactly this text."
+        },
+        "bodySha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "bodyBytes": {
+          "$ref": "#/$defs/count"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exportAttachment"
+          },
+          "maxItems": 8
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exportRoutePlan"
+          },
+          "maxItems": 5
+        },
+        "completeRoute": {
+          "anyOf": [
+            {
+              "enum": [
+                "mail_compose",
+                "share_sheet"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallbackRoutes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/route"
+          },
+          "maxItems": 2
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_handoff_route",
+                "compose_unavailable_text_fallback",
+                "attachments_unavailable_on_this_client",
+                "attachments_need_separate_file_export",
+                "mailto_body_too_long"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sendsAutomatically": {
+          "const": false
+        }
+      },
+      "required": [
+        "policyVersion",
+        "exportId",
+        "idempotencyKey",
+        "payloadSha256",
+        "stopAtMs",
+        "subject",
+        "capabilities",
+        "bodyText",
+        "bodySha256",
+        "bodyBytes",
+        "attachments",
+        "routes",
+        "completeRoute",
+        "fallbackRoutes",
+        "reason",
+        "sendsAutomatically"
+      ],
+      "additionalProperties": false
+    },
+    "handedAttachment": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "$ref": "#/$defs/opaque"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "bytes": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "required": [
+        "handle",
+        "sha256",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "handoffObservation": {
+      "type": "object",
+      "properties": {
+        "exportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "payloadSha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "attempt": {
+          "const": 1,
+          "description": "Host-reported; Core refuses any other value. The flow's single dispatch claim and single receipt are the actual resend defence."
+        },
+        "bodySha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "bodyBytes": {
+          "$ref": "#/$defs/count"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/handedAttachment"
+          },
+          "maxItems": 8
+        },
+        "outcome": {
+          "enum": [
+            "ui_opened",
+            "target_chosen",
+            "completed",
+            "file_saved",
+            "text_copied",
+            "cancelled",
+            "failed",
+            "unknown"
+          ]
+        },
+        "observedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "exportId",
+        "payloadSha256",
+        "route",
+        "attempt",
+        "bodySha256",
+        "bodyBytes",
+        "attachments",
+        "outcome",
+        "observedAtMs"
+      ],
+      "additionalProperties": false
+    },
+    "handoffVerdict": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "share_ui_open",
+            "compose_opened",
+            "handed_to_target",
+            "file_saved",
+            "text_copied",
+            "cancelled",
+            "failed",
+            "handoff_unknown"
+          ]
+        },
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "handedAttachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opaque"
+          },
+          "description": "Host-reported handles whose bytes/hash Core matched to the plan."
+        },
+        "missingAttachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opaque"
+          }
+        },
+        "needsFileFallback": {
+          "type": "boolean"
+        },
+        "late": {
+          "type": "boolean"
+        },
+        "deliveryConfirmed": {
+          "const": false
+        },
+        "reason": {
+          "enum": [
+            "share_ui_open_target_not_chosen",
+            "compose_ui_opened_user_sends_delivery_unconfirmed",
+            "os_handoff_delivery_unconfirmed",
+            "file_saved_user_attaches",
+            "text_copied_user_pastes",
+            "handoff_cancelled_no_resend",
+            "handoff_failed_no_resend",
+            "handoff_outcome_unknown_no_resend",
+            "earlier_handoff_stands",
+            "flow_no_longer_awaits_outcome"
+          ]
+        },
+        "flowEvent": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "handoff_accepted"
+                },
+                "effectId": {
+                  "type": "string"
+                },
+                "payloadSha256": {
+                  "$ref": "#/$defs/hash"
+                },
+                "receiptId": {
+                  "$ref": "#/$defs/opaque"
+                }
+              },
+              "required": [
+                "type",
+                "effectId",
+                "payloadSha256",
+                "receiptId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "effect_failed"
+                },
+                "effectId": {
+                  "type": "string"
+                },
+                "error": {
+                  "enum": [
+                    "unavailable",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "effectId",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "handoff_declined"
+                },
+                "effectId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "effectId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "route",
+        "handedAttachments",
+        "missingAttachments",
+        "needsFileFallback",
+        "late",
+        "deliveryConfirmed",
+        "reason",
+        "flowEvent"
+      ],
+      "additionalProperties": false
+    },
+    "retentionInput": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "enum": [
+            "awaiting_original_copy",
+            "awaiting_review",
+            "awaiting_consent",
+            "ready",
+            "sending",
+            "cancelling",
+            "handed_off",
+            "cancelled",
+            "unknown",
+            "expired",
+            "invalidated"
+          ],
+          "description": "Every TransferPhase except synced; Sync copies are not export copies and Core refuses them."
+        },
+        "hasPreparedCopies": {
+          "type": "boolean"
+        },
+        "copyAccepted": {
+          "type": "boolean",
+          "description": "Only when the host observed the target read the file into its own storage. Never derived from completed/handed_to_target callbacks."
+        },
+        "activeReaders": {
+          "type": "boolean"
+        },
+        "clockDomain": {
+          "$ref": "#/$defs/opaque"
+        },
+        "nowMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "retainUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/retentionDeadline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "phase",
+        "hasPreparedCopies",
+        "copyAccepted",
+        "activeReaders",
+        "clockDomain",
+        "nowMs",
+        "retainUntil"
+      ],
+      "additionalProperties": false
+    },
+    "retentionDecision": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "nothing_owned",
+            "keep",
+            "defer",
+            "cleanup_now"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "no_owned_copy",
+            "owned_copy_has_active_readers",
+            "transfer_in_progress",
+            "never_handed_off",
+            "target_accepted_copy",
+            "protected_copy_retention_expired",
+            "awaiting_target_copy",
+            "retention_deadline_required",
+            "retention_clock_changed"
+          ]
+        },
+        "reanchorRequired": {
+          "type": "boolean",
+          "description": "true only with retention_clock_changed: set a new retainUntil in the current clock domain or offer the user a cleanup."
+        },
+        "externalCopiesRecalled": {
+          "const": false
+        }
+      },
+      "required": [
+        "action",
+        "reason",
+        "reanchorRequired",
+        "externalCopiesRecalled"
+      ],
+      "additionalProperties": false
+    },
+    "retentionDeadline": {
+      "type": "object",
+      "properties": {
+        "clockDomain": {
+          "$ref": "#/$defs/opaque"
+        },
+        "atMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "clockDomain",
+        "atMs"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

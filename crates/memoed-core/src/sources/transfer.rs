@@ -315,3 +315,679 @@ pub fn transfer_preview(
         original_copies,
     })
 }
+
+// Reviewed export handoff. Pure decisions over a claimed Share dispatch in a
+// transfer state: no OS call, mail send, resend, delivery claim or recall.
+pub const EXPORT_HANDOFF_POLICY: &str = "memoed-export-handoff@1";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffRoute {
+    MailCompose,
+    ShareSheet,
+    MailtoText,
+    FileSave,
+    CopyText,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffRouteCapability {
+    pub route: HandoffRoute,
+    /// The host verified that this route on this client carries file attachments.
+    pub carries_attachments: bool,
+    /// Host-verified `mailto` URI byte limit of this client; Core never invents one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mailto_uri_bytes: Option<usize>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportPlanRequest {
+    pub subject: String,
+    pub routes: Vec<HandoffRouteCapability>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportAttachment {
+    pub source: SourceVersionRef,
+    pub handle: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub mime: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportRoutePlan {
+    pub route: HandoffRoute,
+    pub usable: bool,
+    pub attachments: Vec<String>,
+    pub missing_attachments: Vec<String>,
+    pub mailto_uri: Option<String>,
+    pub mailto_uri_bytes: Option<usize>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportPlanReason {
+    NoHandoffRoute,
+    ComposeUnavailableTextFallback,
+    AttachmentsUnavailableOnThisClient,
+    AttachmentsNeedSeparateFileExport,
+    MailtoBodyTooLong,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportPlan {
+    pub policy_version: String,
+    pub export_id: String,
+    pub idempotency_key: String,
+    pub payload_sha256: String,
+    pub stop_at_ms: u64,
+    pub subject: String,
+    pub capabilities: Vec<HandoffRouteCapability>,
+    pub body_text: String,
+    pub body_sha256: String,
+    pub body_bytes: usize,
+    pub attachments: Vec<ExportAttachment>,
+    pub routes: Vec<ExportRoutePlan>,
+    pub complete_route: Option<HandoffRoute>,
+    pub fallback_routes: Vec<HandoffRoute>,
+    pub reason: Option<ExportPlanReason>,
+    pub sends_automatically: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsHandoffOutcome {
+    UiOpened,
+    TargetChosen,
+    Completed,
+    FileSaved,
+    TextCopied,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandedAttachment {
+    pub handle: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffObservation {
+    pub export_id: String,
+    pub payload_sha256: String,
+    pub route: HandoffRoute,
+    pub attempt: u32,
+    pub body_sha256: String,
+    pub body_bytes: usize,
+    pub attachments: Vec<HandedAttachment>,
+    pub outcome: OsHandoffOutcome,
+    pub observed_at_ms: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportHandoffStatus {
+    ShareUiOpen,
+    ComposeOpened,
+    HandedToTarget,
+    FileSaved,
+    TextCopied,
+    Cancelled,
+    Failed,
+    HandoffUnknown,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffVerdictReason {
+    ShareUiOpenTargetNotChosen,
+    ComposeUiOpenedUserSendsDeliveryUnconfirmed,
+    OsHandoffDeliveryUnconfirmed,
+    FileSavedUserAttaches,
+    TextCopiedUserPastes,
+    HandoffCancelledNoResend,
+    HandoffFailedNoResend,
+    HandoffOutcomeUnknownNoResend,
+    EarlierHandoffStands,
+    FlowNoLongerAwaitsOutcome,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffVerdict {
+    pub status: ExportHandoffStatus,
+    pub route: HandoffRoute,
+    /// Handles the host reports it handed over; Core checked their bytes/hash.
+    pub handed_attachments: Vec<String>,
+    pub missing_attachments: Vec<String>,
+    pub needs_file_fallback: bool,
+    pub late: bool,
+    pub delivery_confirmed: bool,
+    pub reason: HandoffVerdictReason,
+    pub flow_event: Option<super::TransferEvent>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetentionDeadline {
+    pub clock_domain: String,
+    pub at_ms: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportRetentionInput {
+    pub phase: super::TransferPhase,
+    pub has_prepared_copies: bool,
+    /// Only a host observation that the target read the file into its own storage.
+    pub copy_accepted: bool,
+    pub active_readers: bool,
+    pub clock_domain: String,
+    pub now_ms: u64,
+    pub retain_until: Option<RetentionDeadline>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportRetentionAction {
+    NothingOwned,
+    Keep,
+    Defer,
+    CleanupNow,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportRetentionReason {
+    NoOwnedCopy,
+    OwnedCopyHasActiveReaders,
+    TransferInProgress,
+    NeverHandedOff,
+    TargetAcceptedCopy,
+    ProtectedCopyRetentionExpired,
+    AwaitingTargetCopy,
+    RetentionDeadlineRequired,
+    RetentionClockChanged,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportRetention {
+    pub action: ExportRetentionAction,
+    pub reason: ExportRetentionReason,
+    /// The deadline belongs to another clock: the host must set a new deadline in
+    /// the current clock domain or offer the user a cleanup; Core never compares it.
+    pub reanchor_required: bool,
+    pub external_copies_recalled: bool,
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+/// RFC 6068 percent-encoding of LF-normalized text; LF is written as CRLF.
+fn mailto_encode(text: &str, out: &mut String) {
+    out.reserve(text.len() * 3);
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            b'\n' => out.push_str("%0D%0A"),
+            _ => {
+                out.push('%');
+                out.push(HEX[usize::from(b >> 4)] as char);
+                out.push(HEX[usize::from(b & 15)] as char);
+            }
+        }
+    }
+}
+fn lf_normalized(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+/// The claimed, reviewed Share dispatch of a transfer state. Mirrors
+/// `transfer_flow::dispatch` so a host cannot substitute payload or copies.
+fn claimed_share_dispatch(
+    s: &super::TransferState,
+) -> CoreResult<(&str, &str, &[PreparedOriginalCopy])> {
+    let payload_json =
+        serde_json::to_string(&s.preview.payload).map_err(|_| ErrorCode::InvalidState)?;
+    let payload_sha256 = &s.preview.payload_sha256;
+    if s.spec.purpose != TransferPurpose::Share
+        || s.preview.payload.purpose != TransferPurpose::Share
+        || !s.dispatched
+        || !s.preview.ready
+        || s.phase == super::TransferPhase::Cancelled
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    if payload_json != s.preview.payload_json
+        || sha256(payload_json.as_bytes()) != *payload_sha256
+        || s.reviewed_sha256.as_ref() != Some(payload_sha256)
+    {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    let key = sha256(
+        serde_json::json!([
+            "memoed-transfer@1",
+            s.spec.owner_id,
+            s.spec.run_id,
+            payload_sha256
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let expected_id = format!("{}:dispatch", s.spec.run_id);
+    for command in s.outbox.iter().filter(|c| c.claimed) {
+        if let super::TransferEffect::DispatchTransfer {
+            id,
+            idempotency_key,
+            purpose,
+            payload_json: sent_json,
+            payload_sha256: sent_sha256,
+            source_versions,
+            stop_at_ms,
+            attachments,
+        } = &command.effect
+        {
+            if *id != expected_id
+                || *idempotency_key != key
+                || *purpose != TransferPurpose::Share
+                || *sent_json != payload_json
+                || sent_sha256 != payload_sha256
+                || *source_versions != s.preview.payload.sources
+                || *stop_at_ms != s.spec.stop_at_ms
+                || *attachments != s.prepared_copies
+            {
+                return Err(ErrorCode::OriginalMismatch.into());
+            }
+            return Ok((id, idempotency_key, attachments));
+        }
+    }
+    Err(ErrorCode::InvalidState.into())
+}
+/// Builds the exact reviewed text and attachment list handed to an OS route
+/// from the claimed Share dispatch of `state`. A new plan is issued only while
+/// the export is still current: no revocation/correction/deadline veto, the
+/// dispatch is in flight or already handed off, and no owned copy is cleaned.
+pub fn export_handoff_plan(
+    state: &super::TransferState,
+    request: ExportPlanRequest,
+) -> CoreResult<ExportPlan> {
+    if state.publication_veto
+        || !matches!(
+            state.phase,
+            super::TransferPhase::Sending | super::TransferPhase::HandedOff
+        )
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    // Owned copies that are being or were cleaned cannot be attached again.
+    if !state.prepared_copies.is_empty()
+        && (state.cleanup_complete
+            || matches!(
+                state.pending,
+                Some(
+                    super::TransferEffect::CleanupPreparedCopies { .. }
+                        | super::TransferEffect::InspectPreparedCopies { .. }
+                )
+            ))
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    derive_plan(state, request)
+}
+/// The plan of a claimed Share dispatch regardless of later veto, so that an
+/// observation made with an earlier plan can still be checked and recorded.
+fn derive_plan(state: &super::TransferState, request: ExportPlanRequest) -> CoreResult<ExportPlan> {
+    let (export_id, idempotency_key, copies) = claimed_share_dispatch(state)?;
+    let payload = &state.preview.payload;
+    if request.subject.chars().count() > 256 || request.subject.chars().any(char::is_control) {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    // Each reviewed original has exactly one prepared copy and vice versa.
+    if copies.len() != payload.originals.len() {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    let mut used = vec![false; copies.len()];
+    for original in &payload.originals {
+        let prepared = original
+            .prepared
+            .as_ref()
+            .ok_or(ErrorCode::OriginalMismatch)?;
+        let matches: Vec<usize> = copies
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.source == original.source
+                    && c.original_sha256 == original.original_sha256
+                    && c.sha256 == prepared.sha256
+                    && c.bytes == prepared.bytes
+                    && c.mime == prepared.mime
+                    && c.metadata_policy == prepared.metadata_policy
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match matches.as_slice() {
+            [only] if !used[*only] => used[*only] = true,
+            _ => return Err(ErrorCode::OriginalMismatch.into()),
+        }
+    }
+    let mut attachments: Vec<ExportAttachment> = Vec::with_capacity(copies.len());
+    for copy in copies {
+        opaque_id(&copy.handle)?;
+        if attachments.iter().any(|a| a.handle == copy.handle) {
+            return Err(ErrorCode::OriginalMismatch.into());
+        }
+        attachments.push(ExportAttachment {
+            source: copy.source.clone(),
+            handle: copy.handle.clone(),
+            sha256: copy.sha256.clone(),
+            bytes: copy.bytes,
+            mime: copy.mime.clone(),
+        });
+    }
+    // Each part is LF-normalized before joining, so a lone CR at a part end keeps
+    // its own line break. One body is hashed, counted and encoded for every route.
+    let parts: Vec<String> = payload
+        .collections
+        .iter()
+        .map(|c| c.body.as_str())
+        .chain(payload.excerpts.iter().map(|e| e.body.as_str()))
+        .map(lf_normalized)
+        .collect();
+    let body_text = parts.join("\n\n");
+    let mut capabilities = request.routes;
+    capabilities.sort_by_key(|c| c.route);
+    if capabilities.len() > 5 || capabilities.windows(2).any(|w| w[0].route == w[1].route) {
+        return Err(ErrorCode::InvalidField.into());
+    }
+    let handles: Vec<String> = attachments.iter().map(|a| a.handle.clone()).collect();
+    let mut routes = Vec::with_capacity(capabilities.len());
+    let mut mailto_too_long = false;
+    for capability in &capabilities {
+        let text_only = matches!(
+            capability.route,
+            HandoffRoute::MailtoText | HandoffRoute::CopyText
+        );
+        // mailto and the clipboard never carry files; a host claim otherwise is refused.
+        if (capability.carries_attachments && text_only)
+            || (capability.max_mailto_uri_bytes.is_some()
+                && capability.route != HandoffRoute::MailtoText)
+            || capability.max_mailto_uri_bytes == Some(0)
+        {
+            return Err(ErrorCode::InvalidField.into());
+        }
+        let mailto_uri = (capability.route == HandoffRoute::MailtoText).then(|| {
+            let mut uri = String::from("mailto:?");
+            if !request.subject.is_empty() {
+                uri.push_str("subject=");
+                mailto_encode(&request.subject, &mut uri);
+                uri.push('&');
+            }
+            uri.push_str("body=");
+            mailto_encode(&body_text, &mut uri);
+            uri
+        });
+        let mailto_uri_bytes = mailto_uri.as_ref().map(String::len);
+        let usable = match (mailto_uri_bytes, capability.max_mailto_uri_bytes) {
+            (Some(bytes), Some(limit)) => bytes <= limit,
+            _ => true,
+        };
+        mailto_too_long |= !usable;
+        let (carried, missing) = if capability.carries_attachments {
+            (handles.clone(), vec![])
+        } else {
+            (vec![], handles.clone())
+        };
+        routes.push(ExportRoutePlan {
+            route: capability.route,
+            usable,
+            attachments: carried,
+            missing_attachments: missing,
+            mailto_uri,
+            mailto_uri_bytes,
+        });
+    }
+    // Only an OS compose/share UI that carries every reviewed file is complete.
+    let complete_route = routes
+        .iter()
+        .find(|r| {
+            matches!(
+                r.route,
+                HandoffRoute::MailCompose | HandoffRoute::ShareSheet
+            ) && r.missing_attachments.is_empty()
+        })
+        .map(|r| r.route);
+    let body_route = routes
+        .iter()
+        .find(|r| r.usable && r.route != HandoffRoute::FileSave)
+        .map(|r| r.route);
+    let file_route = routes
+        .iter()
+        .find(|r| r.route == HandoffRoute::FileSave && r.missing_attachments.is_empty())
+        .map(|r| r.route);
+    let mut fallback_routes = vec![];
+    let reason = if routes.is_empty() {
+        Some(ExportPlanReason::NoHandoffRoute)
+    } else if complete_route.is_some() {
+        None
+    } else {
+        fallback_routes.extend(body_route);
+        if !handles.is_empty() || body_route.is_none() {
+            fallback_routes.extend(file_route);
+        }
+        Some(if mailto_too_long {
+            ExportPlanReason::MailtoBodyTooLong
+        } else if handles.is_empty() {
+            ExportPlanReason::ComposeUnavailableTextFallback
+        } else if file_route.is_none() {
+            ExportPlanReason::AttachmentsUnavailableOnThisClient
+        } else {
+            ExportPlanReason::AttachmentsNeedSeparateFileExport
+        })
+    };
+    Ok(ExportPlan {
+        policy_version: EXPORT_HANDOFF_POLICY.into(),
+        export_id: export_id.to_owned(),
+        idempotency_key: idempotency_key.to_owned(),
+        payload_sha256: state.preview.payload_sha256.clone(),
+        stop_at_ms: state.spec.stop_at_ms,
+        subject: request.subject,
+        capabilities,
+        body_sha256: sha256(body_text.as_bytes()),
+        body_bytes: body_text.len(),
+        body_text,
+        attachments,
+        routes,
+        complete_route,
+        fallback_routes,
+        reason,
+        sends_automatically: false,
+    })
+}
+/// One OS handoff fact per export: every route of the same export reports the
+/// same receipt, so a fallback route or a lost-ACK replay is idempotent.
+fn export_receipt(export_id: &str) -> String {
+    let digest = sha256(
+        serde_json::json!([EXPORT_HANDOFF_POLICY, export_id])
+            .to_string()
+            .as_bytes(),
+    );
+    format!("handoff-{}", &digest[..32])
+}
+/// Checks what the host actually handed to the OS against the plan that
+/// `state` derives. OS callbacks are UI/target observations, never SMTP
+/// acceptance or receipt.
+pub fn check_export_handoff(
+    state: &super::TransferState,
+    plan: &ExportPlan,
+    observation: HandoffObservation,
+) -> CoreResult<HandoffVerdict> {
+    let derived = derive_plan(
+        state,
+        ExportPlanRequest {
+            subject: plan.subject.clone(),
+            routes: plan.capabilities.clone(),
+        },
+    )?;
+    if derived != *plan
+        || observation.export_id != plan.export_id
+        || observation.payload_sha256 != plan.payload_sha256
+    {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    if observation.attempt != 1 {
+        // Host-reported; the flow's single dispatch claim and receipt are the defence.
+        return Err(ErrorCode::InvalidState.into());
+    }
+    let route = plan
+        .routes
+        .iter()
+        .find(|r| r.route == observation.route && r.usable)
+        .ok_or(ErrorCode::InvalidField)?;
+    if observation.body_sha256 != plan.body_sha256 || observation.body_bytes != plan.body_bytes {
+        return Err(ErrorCode::OriginalMismatch.into());
+    }
+    let mut handed: Vec<String> = Vec::with_capacity(observation.attachments.len());
+    for attachment in observation.attachments {
+        let known = plan
+            .attachments
+            .iter()
+            .find(|a| a.handle == attachment.handle)
+            .ok_or(ErrorCode::OriginalMismatch)?;
+        if known.sha256 != attachment.sha256
+            || known.bytes != attachment.bytes
+            || handed.contains(&attachment.handle)
+        {
+            return Err(ErrorCode::OriginalMismatch.into());
+        }
+        if !route.attachments.contains(&attachment.handle) {
+            return Err(ErrorCode::InvalidField.into());
+        }
+        handed.push(attachment.handle);
+    }
+    let status = match (observation.outcome, observation.route) {
+        (OsHandoffOutcome::UiOpened, HandoffRoute::ShareSheet) => ExportHandoffStatus::ShareUiOpen,
+        (OsHandoffOutcome::UiOpened, HandoffRoute::MailCompose | HandoffRoute::MailtoText) => {
+            ExportHandoffStatus::ComposeOpened
+        }
+        (
+            OsHandoffOutcome::TargetChosen | OsHandoffOutcome::Completed,
+            HandoffRoute::MailCompose | HandoffRoute::ShareSheet | HandoffRoute::MailtoText,
+        ) => ExportHandoffStatus::HandedToTarget,
+        (OsHandoffOutcome::FileSaved, HandoffRoute::FileSave) => ExportHandoffStatus::FileSaved,
+        (OsHandoffOutcome::TextCopied, HandoffRoute::CopyText) => ExportHandoffStatus::TextCopied,
+        (OsHandoffOutcome::Cancelled, _) => ExportHandoffStatus::Cancelled,
+        (OsHandoffOutcome::Failed, _) => ExportHandoffStatus::Failed,
+        (OsHandoffOutcome::Unknown, _) => ExportHandoffStatus::HandoffUnknown,
+        _ => return Err(ErrorCode::InvalidField.into()),
+    };
+    let reached = matches!(
+        status,
+        ExportHandoffStatus::ComposeOpened
+            | ExportHandoffStatus::HandedToTarget
+            | ExportHandoffStatus::FileSaved
+            | ExportHandoffStatus::TextCopied
+    );
+    let missing: Vec<String> = plan
+        .attachments
+        .iter()
+        .filter(|a| !handed.contains(&a.handle))
+        .map(|a| a.handle.clone())
+        .collect();
+    let awaiting = state.receipt_id.is_none()
+        && state.pending.as_ref().map(super::TransferEffect::id) == Some(plan.export_id.as_str());
+    let (reason, flow_event) = match status {
+        ExportHandoffStatus::ShareUiOpen => {
+            (HandoffVerdictReason::ShareUiOpenTargetNotChosen, None)
+        }
+        _ if reached => (
+            match status {
+                ExportHandoffStatus::ComposeOpened => {
+                    HandoffVerdictReason::ComposeUiOpenedUserSendsDeliveryUnconfirmed
+                }
+                ExportHandoffStatus::FileSaved => HandoffVerdictReason::FileSavedUserAttaches,
+                ExportHandoffStatus::TextCopied => HandoffVerdictReason::TextCopiedUserPastes,
+                _ => HandoffVerdictReason::OsHandoffDeliveryUnconfirmed,
+            },
+            Some(super::TransferEvent::HandoffAccepted {
+                effect_id: plan.export_id.clone(),
+                payload_sha256: plan.payload_sha256.clone(),
+                receipt_id: export_receipt(&plan.export_id),
+            }),
+        ),
+        // A later cancel/failure on another route never undoes a recorded handoff.
+        _ if state.receipt_id.is_some() => (HandoffVerdictReason::EarlierHandoffStands, None),
+        // After a deadline or cancel the flow no longer owes this outcome.
+        _ if !awaiting => (HandoffVerdictReason::FlowNoLongerAwaitsOutcome, None),
+        // A share sheet dismissed before any target: the flow closes it as declined
+        // and owes cleanup of the protected copies at once.
+        ExportHandoffStatus::Cancelled if observation.route == HandoffRoute::ShareSheet => (
+            HandoffVerdictReason::HandoffCancelledNoResend,
+            Some(super::TransferEvent::HandoffDeclined {
+                effect_id: plan.export_id.clone(),
+            }),
+        ),
+        _ => (
+            match status {
+                ExportHandoffStatus::Cancelled => HandoffVerdictReason::HandoffCancelledNoResend,
+                ExportHandoffStatus::Failed => HandoffVerdictReason::HandoffFailedNoResend,
+                _ => HandoffVerdictReason::HandoffOutcomeUnknownNoResend,
+            },
+            Some(super::TransferEvent::EffectFailed {
+                effect_id: plan.export_id.clone(),
+                error: if status == ExportHandoffStatus::Failed {
+                    crate::runtime::HostFailure::Unavailable
+                } else {
+                    crate::runtime::HostFailure::Unknown
+                },
+            }),
+        ),
+    };
+    Ok(HandoffVerdict {
+        status,
+        route: observation.route,
+        needs_file_fallback: reached && !missing.is_empty(),
+        handed_attachments: handed,
+        missing_attachments: missing,
+        late: observation.observed_at_ms >= plan.stop_at_ms,
+        delivery_confirmed: false,
+        reason,
+        flow_event,
+    })
+}
+/// Decides when Memoed's own protected temporary copies may be cleaned. It never
+/// deletes before a terminal outcome, active readers end, the target accepts the
+/// copy or a same-clock deadline passes, and never recalls external copies.
+pub fn export_copy_retention(input: ExportRetentionInput) -> CoreResult<ExportRetention> {
+    use super::TransferPhase as P;
+    use ExportRetentionAction as A;
+    use ExportRetentionReason as R;
+    opaque_id(&input.clock_domain)?;
+    if let Some(deadline) = &input.retain_until {
+        opaque_id(&deadline.clock_domain)?;
+    }
+    let (action, reason) = if input.phase == P::Synced {
+        return Err(ErrorCode::InvalidField.into());
+    } else if !input.has_prepared_copies {
+        (A::NothingOwned, R::NoOwnedCopy)
+    } else if input.active_readers {
+        (A::Defer, R::OwnedCopyHasActiveReaders)
+    } else {
+        match input.phase {
+            P::Cancelled | P::Expired | P::Invalidated => (A::CleanupNow, R::NeverHandedOff),
+            P::HandedOff | P::Unknown if input.copy_accepted => {
+                (A::CleanupNow, R::TargetAcceptedCopy)
+            }
+            P::HandedOff | P::Unknown => match &input.retain_until {
+                None => (A::Keep, R::RetentionDeadlineRequired),
+                // A deadline from another clock cannot be compared safely.
+                Some(d) if d.clock_domain != input.clock_domain => {
+                    (A::Keep, R::RetentionClockChanged)
+                }
+                Some(d) if input.now_ms >= d.at_ms => {
+                    (A::CleanupNow, R::ProtectedCopyRetentionExpired)
+                }
+                Some(_) => (A::Keep, R::AwaitingTargetCopy),
+            },
+            _ => (A::Keep, R::TransferInProgress),
+        }
+    };
+    Ok(ExportRetention {
+        action,
+        reason,
+        reanchor_required: reason == R::RetentionClockChanged,
+        external_copies_recalled: false,
+    })
+}
