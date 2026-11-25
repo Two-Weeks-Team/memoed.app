@@ -554,7 +554,8 @@
             "unknown",
             "expired",
             "invalidated"
-          ]
+          ],
+          "description": "Every TransferPhase except synced; Sync copies are not export copies and Core refuses them."
         },
         "hasPreparedCopies": {
           "type": "boolean"
@@ -618,6 +619,10 @@
             "retention_clock_changed"
           ]
         },
+        "reanchorRequired": {
+          "type": "boolean",
+          "description": "true only with retention_clock_changed: set a new retainUntil in the current clock domain or offer the user a cleanup."
+        },
         "externalCopiesRecalled": {
           "const": false
         }
@@ -625,6 +630,7 @@
       "required": [
         "action",
         "reason",
+        "reanchorRequired",
         "externalCopiesRecalled"
       ],
       "additionalProperties": false

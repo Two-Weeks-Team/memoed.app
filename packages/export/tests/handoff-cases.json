@@ -982,7 +982,8 @@
       },
       "expect": {
         "action": "keep",
-        "reason": "retention_clock_changed"
+        "reason": "retention_clock_changed",
+        "reanchorRequired": true
       }
     },
     {

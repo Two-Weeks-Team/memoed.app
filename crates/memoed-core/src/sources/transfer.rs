@@ -508,6 +508,9 @@ pub enum ExportRetentionReason {
 pub struct ExportRetention {
     pub action: ExportRetentionAction,
     pub reason: ExportRetentionReason,
+    /// The deadline belongs to another clock: the host must set a new deadline in
+    /// the current clock domain or offer the user a cleanup; Core never compares it.
+    pub reanchor_required: bool,
     pub external_copies_recalled: bool,
 }
 
@@ -594,11 +597,26 @@ fn claimed_share_dispatch(
     Err(ErrorCode::InvalidState.into())
 }
 /// Builds the exact reviewed text and attachment list handed to an OS route
-/// from the claimed Share dispatch of `state`.
+/// from the claimed Share dispatch of `state`. A new plan is issued only while
+/// the export is still current: no revocation/correction/deadline veto, and the
+/// dispatch is in flight or already handed off.
 pub fn export_handoff_plan(
     state: &super::TransferState,
     request: ExportPlanRequest,
 ) -> CoreResult<ExportPlan> {
+    if state.publication_veto
+        || !matches!(
+            state.phase,
+            super::TransferPhase::Sending | super::TransferPhase::HandedOff
+        )
+    {
+        return Err(ErrorCode::InvalidState.into());
+    }
+    derive_plan(state, request)
+}
+/// The plan of a claimed Share dispatch regardless of later veto, so that an
+/// observation made with an earlier plan can still be checked and recorded.
+fn derive_plan(state: &super::TransferState, request: ExportPlanRequest) -> CoreResult<ExportPlan> {
     let (export_id, idempotency_key, copies) = claimed_share_dispatch(state)?;
     let payload = &state.preview.payload;
     if request.subject.chars().count() > 256 || request.subject.chars().any(char::is_control) {
@@ -646,14 +664,16 @@ pub fn export_handoff_plan(
             mime: copy.mime.clone(),
         });
     }
-    let parts: Vec<&str> = payload
+    // Each part is LF-normalized before joining, so a lone CR at a part end keeps
+    // its own line break. One body is hashed, counted and encoded for every route.
+    let parts: Vec<String> = payload
         .collections
         .iter()
         .map(|c| c.body.as_str())
         .chain(payload.excerpts.iter().map(|e| e.body.as_str()))
+        .map(lf_normalized)
         .collect();
-    // One LF-normalized body is hashed, counted and encoded for every route.
-    let body_text = lf_normalized(&parts.join("\n\n"));
+    let body_text = parts.join("\n\n");
     let mut capabilities = request.routes;
     capabilities.sort_by_key(|c| c.route);
     if capabilities.len() > 5 || capabilities.windows(2).any(|w| w[0].route == w[1].route) {
@@ -781,7 +801,7 @@ pub fn check_export_handoff(
     plan: &ExportPlan,
     observation: HandoffObservation,
 ) -> CoreResult<HandoffVerdict> {
-    let derived = export_handoff_plan(
+    let derived = derive_plan(
         state,
         ExportPlanRequest {
             subject: plan.subject.clone(),
@@ -946,6 +966,7 @@ pub fn export_copy_retention(input: ExportRetentionInput) -> CoreResult<ExportRe
     Ok(ExportRetention {
         action,
         reason,
+        reanchor_required: reason == R::RetentionClockChanged,
         external_copies_recalled: false,
     })
 }

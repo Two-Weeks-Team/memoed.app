@@ -701,6 +701,15 @@ fn protected_copy_retention_never_deletes_before_acceptance_or_deadline() {
                 assert_eq!(decision["action"], expect["action"], "{}", case["id"]);
                 assert_eq!(decision["reason"], expect["reason"], "{}", case["id"]);
                 assert_eq!(decision["externalCopiesRecalled"], false);
+                assert_eq!(
+                    decision["reanchorRequired"],
+                    expect
+                        .get("reanchorRequired")
+                        .cloned()
+                        .unwrap_or(json!(false)),
+                    "{}",
+                    case["id"]
+                );
             }
         }
     }
@@ -904,173 +913,241 @@ fn schema_enum(pointer: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// One token list builds both the variant array and an exhaustive match, so a
+/// new Rust variant fails to compile until it is listed (and thus compared).
+macro_rules! all_variants {
+    ($t:path => $($v:ident),+ $(,)?) => {{
+        use $t as Enum;
+        let list = [$(Enum::$v),+];
+        for value in list {
+            match value {
+                $(Enum::$v)|+ => {}
+            }
+        }
+        list
+    }};
+}
+
 #[test]
 fn export_contract_schema_enums_equal_the_core_enums() {
-    // Each list is checked exhaustively so a new Rust variant fails to compile here.
-    use ExportHandoffStatus as S;
-    use ExportPlanReason as P;
-    use ExportRetentionAction as A;
-    use ExportRetentionReason as R;
-    use HandoffRoute as Route;
-    use HandoffVerdictReason as V;
-    use OsHandoffOutcome as O;
-    let routes = [
-        Route::MailCompose,
-        Route::ShareSheet,
-        Route::MailtoText,
-        Route::FileSave,
-        Route::CopyText,
+    let routes =
+        all_variants!(HandoffRoute => MailCompose, ShareSheet, MailtoText, FileSave, CopyText);
+    let outcomes = all_variants!(OsHandoffOutcome => UiOpened, TargetChosen, Completed, FileSaved, TextCopied, Cancelled, Failed, Unknown);
+    let statuses = all_variants!(ExportHandoffStatus => ShareUiOpen, ComposeOpened, HandedToTarget, FileSaved, TextCopied, Cancelled, Failed, HandoffUnknown);
+    let plan_reasons = all_variants!(ExportPlanReason => NoHandoffRoute, ComposeUnavailableTextFallback, AttachmentsUnavailableOnThisClient, AttachmentsNeedSeparateFileExport, MailtoBodyTooLong);
+    let verdict_reasons = all_variants!(HandoffVerdictReason => ShareUiOpenTargetNotChosen, ComposeUiOpenedUserSendsDeliveryUnconfirmed, OsHandoffDeliveryUnconfirmed, FileSavedUserAttaches, TextCopiedUserPastes, HandoffCancelledNoResend, HandoffFailedNoResend, HandoffOutcomeUnknownNoResend, EarlierHandoffStands, FlowNoLongerAwaitsOutcome);
+    let actions = all_variants!(ExportRetentionAction => NothingOwned, Keep, Defer, CleanupNow);
+    let retention_reasons = all_variants!(ExportRetentionReason => NoOwnedCopy, OwnedCopyHasActiveReaders, TransferInProgress, NeverHandedOff, TargetAcceptedCopy, ProtectedCopyRetentionExpired, AwaitingTargetCopy, RetentionDeadlineRequired, RetentionClockChanged);
+    let phases = all_variants!(memoed_core::sources::TransferPhase => AwaitingOriginalCopy, AwaitingReview, AwaitingConsent, Ready, Sending, Cancelling, HandedOff, Synced, Cancelled, Unknown, Expired, Invalidated);
+    let failures = all_variants!(memoed_core::runtime::HostFailure => Unavailable, PermissionDenied, Conflict, Unknown);
+    let pairs = [
+        (names(&routes), "/$defs/route"),
+        (
+            names(&outcomes),
+            "/$defs/handoffObservation/properties/outcome",
+        ),
+        (names(&statuses), "/$defs/handoffVerdict/properties/status"),
+        (names(&plan_reasons), "/$defs/exportPlan/properties/reason"),
+        (
+            names(&verdict_reasons),
+            "/$defs/handoffVerdict/properties/reason",
+        ),
+        (
+            names(&actions),
+            "/$defs/retentionDecision/properties/action",
+        ),
+        (
+            names(&retention_reasons),
+            "/$defs/retentionDecision/properties/reason",
+        ),
     ];
-    for r in routes {
-        match r {
-            Route::MailCompose
-            | Route::ShareSheet
-            | Route::MailtoText
-            | Route::FileSave
-            | Route::CopyText => {}
-        }
+    for (rust, pointer) in pairs {
+        assert_eq!(rust, schema_enum(pointer), "{pointer}");
     }
-    let outcomes = [
-        O::UiOpened,
-        O::TargetChosen,
-        O::Completed,
-        O::FileSaved,
-        O::TextCopied,
-        O::Cancelled,
-        O::Failed,
-        O::Unknown,
-    ];
-    for o in outcomes {
-        match o {
-            O::UiOpened
-            | O::TargetChosen
-            | O::Completed
-            | O::FileSaved
-            | O::TextCopied
-            | O::Cancelled
-            | O::Failed
-            | O::Unknown => {}
-        }
-    }
-    let statuses = [
-        S::ShareUiOpen,
-        S::ComposeOpened,
-        S::HandedToTarget,
-        S::FileSaved,
-        S::TextCopied,
-        S::Cancelled,
-        S::Failed,
-        S::HandoffUnknown,
-    ];
-    for s in statuses {
-        match s {
-            S::ShareUiOpen
-            | S::ComposeOpened
-            | S::HandedToTarget
-            | S::FileSaved
-            | S::TextCopied
-            | S::Cancelled
-            | S::Failed
-            | S::HandoffUnknown => {}
-        }
-    }
-    let plan_reasons = [
-        P::NoHandoffRoute,
-        P::ComposeUnavailableTextFallback,
-        P::AttachmentsUnavailableOnThisClient,
-        P::AttachmentsNeedSeparateFileExport,
-        P::MailtoBodyTooLong,
-    ];
-    for p in plan_reasons {
-        match p {
-            P::NoHandoffRoute
-            | P::ComposeUnavailableTextFallback
-            | P::AttachmentsUnavailableOnThisClient
-            | P::AttachmentsNeedSeparateFileExport
-            | P::MailtoBodyTooLong => {}
-        }
-    }
-    let verdict_reasons = [
-        V::ShareUiOpenTargetNotChosen,
-        V::ComposeUiOpenedUserSendsDeliveryUnconfirmed,
-        V::OsHandoffDeliveryUnconfirmed,
-        V::FileSavedUserAttaches,
-        V::TextCopiedUserPastes,
-        V::HandoffCancelledNoResend,
-        V::HandoffFailedNoResend,
-        V::HandoffOutcomeUnknownNoResend,
-        V::EarlierHandoffStands,
-        V::FlowNoLongerAwaitsOutcome,
-    ];
-    for v in verdict_reasons {
-        match v {
-            V::ShareUiOpenTargetNotChosen
-            | V::ComposeUiOpenedUserSendsDeliveryUnconfirmed
-            | V::OsHandoffDeliveryUnconfirmed
-            | V::FileSavedUserAttaches
-            | V::TextCopiedUserPastes
-            | V::HandoffCancelledNoResend
-            | V::HandoffFailedNoResend
-            | V::HandoffOutcomeUnknownNoResend
-            | V::EarlierHandoffStands
-            | V::FlowNoLongerAwaitsOutcome => {}
-        }
-    }
-    let actions = [A::NothingOwned, A::Keep, A::Defer, A::CleanupNow];
-    for a in actions {
-        match a {
-            A::NothingOwned | A::Keep | A::Defer | A::CleanupNow => {}
-        }
-    }
-    let retention_reasons = [
-        R::NoOwnedCopy,
-        R::OwnedCopyHasActiveReaders,
-        R::TransferInProgress,
-        R::NeverHandedOff,
-        R::TargetAcceptedCopy,
-        R::ProtectedCopyRetentionExpired,
-        R::AwaitingTargetCopy,
-        R::RetentionDeadlineRequired,
-        R::RetentionClockChanged,
-    ];
-    for r in retention_reasons {
-        match r {
-            R::NoOwnedCopy
-            | R::OwnedCopyHasActiveReaders
-            | R::TransferInProgress
-            | R::NeverHandedOff
-            | R::TargetAcceptedCopy
-            | R::ProtectedCopyRetentionExpired
-            | R::AwaitingTargetCopy
-            | R::RetentionDeadlineRequired
-            | R::RetentionClockChanged => {}
-        }
-    }
-    assert_eq!(names(&routes), schema_enum("/$defs/route"));
+    // retentionInput.phase is every TransferPhase except synced, which the
+    // retention decision refuses: Sync copies are not export copies.
+    let mut export_phases = names(&phases);
+    assert!(export_phases.remove("synced"));
     assert_eq!(
-        names(&outcomes),
-        schema_enum("/$defs/handoffObservation/properties/outcome")
+        export_phases,
+        schema_enum("/$defs/retentionInput/properties/phase")
     );
+    // flowEvent.error is the subset of HostFailure that Core actually emits.
+    let schema = schema();
+    let failed_event = &schema["$defs"]["handoffVerdict"]["properties"]["flowEvent"]["anyOf"][2];
+    assert_eq!(failed_event["properties"]["type"]["const"], "effect_failed");
+    let declared: std::collections::BTreeSet<String> = failed_event["properties"]["error"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert!(declared.is_subset(&names(&failures)));
+    let (r, _) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &cases()["defaultRoutes"]).unwrap();
+    let emitted: std::collections::BTreeSet<String> = ["cancelled", "failed", "unknown"]
+        .iter()
+        .map(|outcome| {
+            let verdict = check(&r, &plan, obs_for(&plan, "share_sheet", outcome, "all")).unwrap();
+            assert_eq!(verdict["flowEvent"]["type"], "effect_failed", "{verdict}");
+            verdict["flowEvent"]["error"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(emitted, declared);
+}
+
+fn fallback_routes() -> Value {
+    json!([{"route":"mail_compose","carriesAttachments":false},{"route":"file_save","carriesAttachments":true}])
+}
+#[test]
+fn no_new_plan_after_revocation_but_the_old_plan_records_a_late_fact() {
+    let routes = fallback_routes();
+    // Revocation after a compose handoff: no new plan for a second route, yet the
+    // existing plan still records the file export as the same, non-current fact.
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &routes).unwrap();
+    let first = check(
+        &r,
+        &plan,
+        obs_for(&plan, "mail_compose", "ui_opened", "none"),
+    )
+    .unwrap();
+    let handed = step(
+        &r,
+        "source_transfer_advance",
+        Some(first["flowEvent"].clone()),
+        &a,
+        30,
+    );
+    let mut revoked = a.clone();
+    revoked["revoked"] = json!(true);
+    let vetoed = step(
+        &handed,
+        "source_transfer_advance",
+        Some(json!({"type":"tick"})),
+        &revoked,
+        31,
+    );
+    assert_eq!(vetoed["state"]["publicationVeto"], true, "{vetoed}");
+    assert_eq!(vetoed["view"]["current"], false);
+    assert_eq!(plan_for(&vetoed, &routes).unwrap_err(), "invalid_state");
+    let late = check(
+        &vetoed,
+        &plan,
+        obs_for(&plan, "file_save", "file_saved", "all"),
+    )
+    .unwrap();
+    assert_eq!(late["flowEvent"], first["flowEvent"]);
+    let recorded = step(
+        &vetoed,
+        "source_transfer_advance",
+        Some(late["flowEvent"].clone()),
+        &revoked,
+        32,
+    );
+    assert_eq!(recorded["state"]["phase"], "handed_off");
+    assert_eq!(recorded["view"]["current"], false);
+}
+
+#[test]
+fn no_new_plan_after_a_source_correction_before_handoff() {
+    let routes = fallback_routes();
+    // A correction of a selected source before any handoff.
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &routes).unwrap();
+    let mut corrected = a.clone();
+    corrected["sourceVersions"][0]["version"]["rowRevision"] = json!(2);
+    let changed = step(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"tick"})),
+        &corrected,
+        30,
+    );
+    assert_eq!(changed["state"]["phase"], "unknown", "{changed}");
+    assert_eq!(plan_for(&changed, &routes).unwrap_err(), "invalid_state");
     assert_eq!(
-        names(&statuses),
-        schema_enum("/$defs/handoffVerdict/properties/status")
+        check(
+            &changed,
+            &plan,
+            obs_for(&plan, "mail_compose", "ui_opened", "none")
+        )
+        .unwrap()["status"],
+        "compose_opened"
     );
-    assert_eq!(
-        names(&plan_reasons),
-        schema_enum("/$defs/exportPlan/properties/reason")
+}
+
+#[test]
+fn no_new_plan_while_a_cancel_is_pending() {
+    let routes = fallback_routes();
+    // A user cancel while the OS UI is open.
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &routes).unwrap();
+    let cancelling = step(
+        &r,
+        "source_transfer_advance",
+        Some(json!({"type":"cancel"})),
+        &a,
+        30,
     );
-    assert_eq!(
-        names(&verdict_reasons),
-        schema_enum("/$defs/handoffVerdict/properties/reason")
+    assert_eq!(cancelling["state"]["phase"], "cancelling", "{cancelling}");
+    assert_eq!(plan_for(&cancelling, &routes).unwrap_err(), "invalid_state");
+    let failed = check(
+        &cancelling,
+        &plan,
+        obs_for(&plan, "mail_compose", "failed", "none"),
+    )
+    .unwrap();
+    assert_eq!(failed["reason"], "flow_no_longer_awaits_outcome");
+    assert!(failed["flowEvent"].is_null());
+}
+
+#[test]
+fn no_new_plan_after_an_unknown_outcome_without_a_veto() {
+    let routes = fallback_routes();
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let plan = plan_for(&r, &routes).unwrap();
+    let lost = check(&r, &plan, obs_for(&plan, "mail_compose", "unknown", "none")).unwrap();
+    let unknown = step(
+        &r,
+        "source_transfer_advance",
+        Some(lost["flowEvent"].clone()),
+        &a,
+        30,
     );
-    assert_eq!(
-        names(&actions),
-        schema_enum("/$defs/retentionDecision/properties/action")
+    assert_eq!(unknown["state"]["phase"], "unknown", "{unknown}");
+    assert_eq!(unknown["state"]["publicationVeto"], false);
+    assert_eq!(plan_for(&unknown, &routes).unwrap_err(), "invalid_state");
+    // A late OS callback with the earlier plan is still recorded.
+    let late = check(
+        &unknown,
+        &plan,
+        obs_for(&plan, "file_save", "file_saved", "all"),
+    )
+    .unwrap();
+    let recorded = step(
+        &unknown,
+        "source_transfer_advance",
+        Some(late["flowEvent"].clone()),
+        &a,
+        31,
     );
-    assert_eq!(
-        names(&retention_reasons),
-        schema_enum("/$defs/retentionDecision/properties/reason")
-    );
+    assert_eq!(recorded["state"]["phase"], "handed_off");
+}
+
+#[test]
+fn a_lone_carriage_return_at_a_part_boundary_keeps_its_line_break() {
+    let mut spec = export_spec(export_intent(false, true), Value::Null);
+    spec["intent"]["collections"][0]["body"] = json!("첫 줄\r");
+    let (r, _) = run_export(spec, &share_only(), COPY_SHA);
+    let plan = plan_for(
+        &r,
+        &json!([{"route":"mailto_text","carriesAttachments":false}]),
+    )
+    .unwrap();
+    assert_eq!(plan.body_text, "첫 줄\n\n\n합성 [redacted] 글입니다.");
+    let (_, decoded) = mailto_fields(plan.routes[0].mailto_uri.as_deref().unwrap());
+    assert_eq!(decoded, plan.body_text);
 }
 
 #[test]
