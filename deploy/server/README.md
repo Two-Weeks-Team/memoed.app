@@ -159,7 +159,9 @@
 
 - **수신 검증 순서**: `sync_receive`는 scopeId 형식, 기기 secret, scope 존재와 수신 기기 일치를 먼저 확인한다. 그다음에만 dirty 표시를 쓴다.
 - **dirty 표시**: 파일을 남길 수 있는 변경(정정·tombstone, scope 철회·원본 중지·발췌 철회, 기기 철회, 수신)은 커밋 전에 Firestore `syncDirty/<요청별 무작위 키>`에 표시를 쓴다. 파일 삭제와 `confirmPurge`가 끝난 뒤 그 요청의 표시만 지운다. 수신은 `purging`이 생길지 미리 알 수 없으므로 매번 표시를 쓰고 지운다(수신 1회에 쓰기 2회 추가).
-- **reconciler**: 시작 후 30초와 이후 10분마다 dirty 표시만 읽어 마무리한다. 5분이 안 된 표시는 아직 진행 중인 요청의 것일 수 있으므로 건너뛴다. 깨끗한 상태라면 문서를 읽지 않는다(목록 조회 1회). 전체 `selectedSync` 훑기는 하루 한 번이다. 한 실행 안에서 소스의 현재 버전은 파일 삭제에 성공한 뒤에만 캐시한다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다. 철회됐고 원본이 없는 scope는 최소 철회 기록만 남긴다: `sync:false`, `sources: []`, payload·원본 제어·본문 없음, 30일 뒤 삭제(`deleteAfterMs`와 TTL). effect 바인딩(`selectedSyncEffects`)은 지우고 scope 수에서도 뺀다. 수신 기기는 다음 `sync_receive`에서 403이 아니라 `sync:false`를 받으므로, Core의 `scope_unavailable` 처리가 설치된 projection을 비운다(memoed-cli로 확인). 같은 scopeId는 기록이 남은 30일 동안 다시 승인할 수 없다(`scope_conflict`).
+- **reconciler**: 시작 후 30초와 이후 10분마다 dirty 표시만 읽어 마무리한다. 5분이 안 된 표시는 아직 진행 중인 요청의 것일 수 있으므로 건너뛴다. 깨끗한 상태라면 문서를 읽지 않는다(목록 조회 1회). 전체 `selectedSync` 훑기는 하루 한 번이다. 한 실행 안에서 소스의 현재 버전은 파일 삭제에 성공한 뒤에만 캐시한다. 그래서 정정·tombstone·철회 커밋과 파일 삭제 사이에 프로세스가 죽어도 다음 실행에서 마무리된다. 철회됐고 원본이 없는 scope는 최소 철회 기록만 남긴다: `sync:false`, `sources: []`, payload·원본 제어·본문 없음, 30일 뒤 삭제(`deleteAfterMs`와 TTL). effect 바인딩(`selectedSyncEffects`)은 지우고 scope 수에서도 뺀다. 수신 기기는 다음 `sync_receive`에서 403이 아니라 `sync:false`를 받으므로, Core의 `scope_unavailable` 처리가 설치된 projection을 비운다(memoed-cli로 확인). 같은 scopeId는 기록이 남은 30일 동안 다시 승인할 수 없다(`scope_conflict`). 기록의 `payloadSha256`은 철회된 payload의 해시 대신 고정값(`sha256("memoed-sync-revoked@1")`)이다. Core가 이 필드에 올바른 SHA-256을 요구하므로 비울 수는 없다. reconciler와 기기 철회는 철회 기록을 건너뛴다.
+
+  **30일 넘게 오프라인이던 수신 기기**: 기록이 지워진 뒤에 연결하면 `sync_receive`는 `sync:false` 대신 403(`authority_denied`)을 받는다. 서버는 그 scope가 철회됐는지 더 이상 알 수 없다. 클라이언트 지침: 이미 설치한 적 있는 scope에서 403을 받으면 철회된 것으로 보고 그 scope의 projection과 원본 사본을 지운다. 처음 보는 scope의 403은 권한 오류로 다룬다.
 - **단계 분리**: 정비의 세 단계(임시 파일, 보존 스윕, reconciler)는 각각 실패를 기록하고(`maintenance_stage_failed`) 다음 단계로 넘어간다.
 - **임시 파일**: 시작할 때 포트를 열기 전에, 그리고 주기 작업마다 1시간보다 오래된 `.upload-*`를 지운다. owner 해시 디렉터리(64자 hex)만 순회하고, 읽을 수 없거나 사라진 항목(EACCES·EPERM·ENOENT)은 건너뛴다. 시작 시 정리가 실패해도 로그(`startup_cleanup_failed`)만 남기고 기동을 계속한다.
 - **보존 스윕**: 같은 주기로 `deleteAfterMs`가 지난 임시 제어 문서를 지운다. 대상 collection group은 `androidEnrollmentChallenges`, `androidEnrollmentEvidence`, `androidQuestionEffects`, `androidQuestionScopes`, `androidQuestionEvidence`, `deviceNonces`, `provisioning`, 그리고 철회 기록이 남은 `selectedSync`다(살아 있는 scope에는 `deleteAfterMs`가 없다). relay sweep과는 별개로 돈다. 스윕 쿼리(`deleteAfterMs <=`)에는 collection group 범위의 단일 필드 색인이 필요할 수 있다. 실패하면 `retention_sweep_failed`를 남기고 다음 collection으로 넘어간다.
@@ -346,7 +348,9 @@ volumes:
 ### 업로드 속도 기준
 
 - 진행 중에도 1초마다(또는 idle 값마다) 누적 바이트가 `(경과 시간 − idle 허용) × 최저 속도` 이상인지 확인한다. 그래서 조금씩 흘려보내는 본문은 전체 마감보다 훨씬 먼저 끊긴다.
-- 클라이언트가 첫 바이트 뒤에 연결을 끊으면 본문 스트림을 즉시 끝내고 `upload_aborted`로 정리한다. 계정 슬롯과 전역 슬롯이 바로 풀리고, 이 경우는 냉각 대상이 아니다.
+- 클라이언트가 연결을 끊으면(첫 바이트 전후 모두) 본문 스트림을 즉시 끝내고 `upload_aborted`로 정리한다. 계정 슬롯과 전역 슬롯이 바로 풀린다. 한 번의 끊김은 냉각 대상이 아니지만, 64 KiB도 받지 못한 끊김이 3번 연속되면 30초 동안 업로드를 막는다. 성공한 업로드가 연속 횟수를 초기화한다.
+- 본문 스트림은 소비되기 전에 끊겨도 처리되지 않은 `'error'`가 나지 않도록 리스너를 먼저 단다. 여유 공간 확인과 디렉터리 생성은 첫 바이트를 기다리기 전에 끝낸다. 그래도 놓친 예외는 프로세스 안전망이 `uncaught_exception`(오류 코드만)으로 기록하고, 정상 종료를 시도한 뒤 exit 1로 끝낸다. compose `restart: unless-stopped`가 다시 띄운다.
+- `recordUpload`가 실패하면 이번 업로드가 새로 만든 파일만 지운다. 같은 내용으로 이미 있던 파일(업로드·활성 상태)은 남긴다. 지우기에 실패하면 `upload` dirty 표시를 남기고, reconciler가 그 원본이 아직 `pending`(기록 안 됨)일 때만 파일을 지운다.
 - 시작할 때 `첫 바이트 + idle + ⌈최대 업로드 ÷ 최저 속도⌉`가 요청 수신 상한 600초 안에 들어가는지 확인하고, 넘으면 시작을 거부한다(`MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND`). 기본값은 5 + 30 + 378 = 413초다. `MEMOED_SYNC_UPLOAD_*` 값의 상한은 2³¹−1이다.
 
 - 서버의 HTTP 요청 수신 상한이 600초이므로, 최대 업로드 99,000,000 바이트가 그 안에 끝나려면 평균 약 165 KB/s가 필요하다. 기본 최저 속도 262,144 B/s(256 KiB/s, 약 2 Mbps)이면 최대 파일이 30초 여유를 더해 약 408초에 끝나야 한다.
