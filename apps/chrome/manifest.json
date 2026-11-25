@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Memoed",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz7XFpzDCgWSxnmy09ALN1uIPxut1n+rd6ro/u/IlOT2bICoL1X1EFesR3ntrCchpdtij/9/GOZ+zshelNw6043mqJFyKEj5jsWm1TcACEBbGMYq/n5fqrHn+S5BRckru8X76SowAR79g/a3PImGYxUunFX3XZo7fIRxUelu98T43pjAJ9IWroUnWj7X80ztXocVDYMxNSuz+hVdNECt97cycai2vYKikihKdAyJMJM6JfydK2hck52jpO/NaLMucNVIJMzPt5172FhMh0JoDJQYKXYE6YqX9gdYmlvZQNgUVNSRxwsaO0ZvSaaSqHUGys1A1nCU7cQxl15x1cIQeiwIDAQAB",
   "minimum_chrome_version": "157",
   "description": "Save passages, find source evidence, and ask about the page you are reading.",
   "icons": {

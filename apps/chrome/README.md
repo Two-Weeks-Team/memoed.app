@@ -23,6 +23,28 @@ For a trusted HTTPS Companion build, set `MEMOED_COMPANION_URL` to its full HTTP
 
 `MEMOED_LOCAL_FIREBASE_CONFIG` is an optional local file of trusted Firebase Web app options with exactly `apiKey`, `appId`, and `projectId`. The file path, ID tokens, App Check tokens, signing credentials and authority keys do not belong in source control. The Companion requires those app options and a ready, supported English-language model before it runs. The SDK config is compiled only into the Companion. With the options absent, the local TLS return can report unavailable and the saved reading stays accessible.
 
+### Fixed extension ID
+
+`manifest.json` carries the public `key`, so the unpacked extension ID is `oapmbcnpgnghjcnlpmhjigfjfnhmdlgp` on every machine. Build the Companion with that ID. `node tools/chrome/extension-key.mjs id` prints it. The private key stays outside the repository (`~/.config/memoed/chrome/extension-key.pem`). It is needed only to pack a `.crx`; `create` and `write-manifest` replace the key.
+
+### Cloud route
+
+A build can also offer **Ask Gemini in the cloud instead…** next to the on-device route. Set `MEMOED_COMPANION_CLOUD_URL` to the separate cloud page (`/cloud/`) during the extension build, and `MEMOED_CLOUD_OPTIONS` during the Companion build. The cloud page sends the question and reading to Gemini through Firebase AI Logic only after two steps. First, the side panel shows what will be sent and asks for consent; **Not now** sends nothing. Second, the cloud page needs its own consent tick and a click on **Sign in and send to Gemini**. **Withdraw consent** stops before the next server step or model call. The on-device page keeps `connect-src 'none'` and contains no cloud code.
+
+Each cloud step is granted by the Memoed authority under the [web question authority contract](../../docs/execution/v5.5/web-question-authority-contract.md). A non-extractable WebCrypto key signs requests and outcomes. App Check uses reCAPTCHA v3. Measurement events stay with the extension.
+
+### M4-01 tools
+
+Run these with Node 26.13.1 from the repository root. They keep inputs and evidence outside the repository.
+
+| Command | Purpose |
+|---|---|
+| `node tools/chrome/build-inputs.mjs web-config` | Writes `apiKey`, `appId` and `projectId` from the registered Web app config to `~/.config/memoed/chrome/build/firebase-web-options.json` |
+| `node tools/chrome/build-inputs.mjs cloud-options --authority-origin … --app-check-site-key … --plan ID:SHA256 --explain ID:SHA256` | Writes the cloud page options |
+| `MEMOED_FIREBASE_ACCOUNT=… NODE_BIN=… tools/chrome/deploy-companion.sh [--dry-run]` | Builds the Companion for the fixed ID, deploys it to Firebase Hosting (`apps/companion/firebase.json`) and prints the served headers |
+| `node tools/chrome/prepare-nano.mjs check\|open` | Checks host conditions and opens a page where a person clicks to start the Gemini Nano download in the evidence profile |
+| `node tools/chrome/run-cases.mjs --list` / `--case CHR-LOCAL …` | Runs one real CHR-* or EXT-* case in branded Chrome with a per-run NetLog. It writes the run record, the network file and a row in the frozen evidence CSV layout |
+
 ## Tests
 
 Build the Core WASM as above, then build the CLI and run the tests.
