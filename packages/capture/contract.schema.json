@@ -1,0 +1,371 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoed.local/contracts/capture-cutoff-v1",
+  "title": "Allowed automatic capture: host input, cutoff and ContextSet manifest (not an OS acceptance check)",
+  "oneOf": [
+    {"$ref": "#/$defs/collectionSpec"},
+    {"$ref": "#/$defs/captureAuthority"},
+    {"$ref": "#/$defs/collectionEvent"},
+    {"$ref": "#/$defs/contextManifest"}
+  ],
+  "$defs": {
+    "opaque": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
+    "omissionInput": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,149}$"},
+    "timestamp": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "positive": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "coordinate": {"type": "integer", "minimum": -1000000000000, "maximum": 1000000000000},
+    "sha256": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"},
+    "phase": {
+      "description": "Core collection phase. 'saved' together with view.partial=true is the partial ContextSet.",
+      "enum": ["arming", "active", "acquisition_ended", "draining", "finalizing", "saved", "save_failed", "cleanup_failed", "dismissed"]
+    },
+    "outcome": {
+      "description": "Contract outcome derived from phase and view.partial: saved (phase saved, no omission or missing input), partial (phase saved with an omission or missing input), dismissed (closed before activation: no original), save_failed / cleanup_failed (originals kept, explicit retry only), in_progress (any other phase).",
+      "enum": ["saved", "partial", "dismissed", "save_failed", "cleanup_failed", "in_progress"]
+    },
+    "stopReason": {
+      "description": "Host-observed stop sent as an abort event. Release is its own event; permission loss is an authority snapshot that no longer matches.",
+      "enum": ["cancelled", "locked", "sleep", "input_lost", "key_up_lost", "device_disconnected", "device_error"]
+    },
+    "endReason": {
+      "description": "Why the acquisition gate closed (ContextManifest.endReason, state.reason).",
+      "enum": [
+        "released", "cancelled", "locked", "sleep", "input_lost", "key_up_lost", "device_disconnected", "device_error",
+        "permission_changed", "inputs_unavailable", "start_failed", "stop_at", "duration_cap",
+        "image_count_cap", "image_bytes_cap", "member_bytes_cap", "audio_chunk_cap", "event_count_cap",
+        "manifest_size_cap", "command_count_cap", "crash_recovery", "stop_failed"
+      ]
+    },
+    "omissionReason": {
+      "description": "Coverage gaps kept in the ledger. outside_acquisition_interval, input_after_acquisition and received_after_store_sealed are the late verdicts for inputs that arrive after the cutoff.",
+      "enum": [
+        "outside_acquisition_interval", "received_after_store_sealed", "input_before_acquisition", "input_after_acquisition",
+        "gesture_outside_acquisition", "gesture_interrupted", "frame_outcome_unknown", "audio_without_samples", "frame_failed",
+        "empty_region_selection", "capture_already_pending", "image_storage_exceeded", "member_storage_exceeded",
+        "audio_chunk_cap", "manifest_size_exceeded", "host_unavailable", "host_permission_denied", "host_conflict", "host_unknown"
+      ]
+    },
+    "routing": {"enum": ["pass_through", "region_selection"]},
+    "timing": {
+      "description": "Host-attested acquisition interval. raw* keeps the OS clock reading; lowerMs/upperMs are mapped into mappedClockDomain with the conversion error included.",
+      "type": "object",
+      "properties": {
+        "rawClockDomain": {"$ref": "#/$defs/opaque"},
+        "rawTicks": {"type": "string", "pattern": "^[0-9]{1,32}$"},
+        "rawUnit": {"enum": ["ns", "us", "ms", "ticks"]},
+        "mappingId": {"$ref": "#/$defs/opaque"},
+        "mappedClockDomain": {"$ref": "#/$defs/opaque"},
+        "verified": {"type": "boolean"},
+        "lowerMs": {"$ref": "#/$defs/timestamp"},
+        "upperMs": {"$ref": "#/$defs/timestamp"}
+      },
+      "required": ["rawClockDomain", "rawTicks", "rawUnit", "mappingId", "mappedClockDomain", "verified", "lowerMs", "upperMs"],
+      "additionalProperties": false
+    },
+    "asset": {
+      "type": "object",
+      "properties": {
+        "assetId": {"$ref": "#/$defs/opaque"},
+        "handle": {"$ref": "#/$defs/opaque"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "bytes": {"$ref": "#/$defs/positive"},
+        "mimeType": {"enum": ["image/png", "image/jpeg", "image/webp", "audio/wav", "audio/pcm"]},
+        "timing": {"$ref": "#/$defs/timing"}
+      },
+      "required": ["assetId", "handle", "sha256", "bytes", "mimeType", "timing"],
+      "additionalProperties": false
+    },
+    "region": {
+      "type": "object",
+      "properties": {
+        "x": {"$ref": "#/$defs/coordinate"},
+        "y": {"$ref": "#/$defs/coordinate"},
+        "width": {"type": "integer", "minimum": 1, "maximum": 2000000000000},
+        "height": {"type": "integer", "minimum": 1, "maximum": 2000000000000},
+        "coordinateSpace": {"$ref": "#/$defs/opaque"}
+      },
+      "required": ["x", "y", "width", "height", "coordinateSpace"],
+      "additionalProperties": false
+    },
+    "capturedImage": {
+      "type": "object",
+      "properties": {
+        "selection": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/region"}]},
+        "requestId": {"$ref": "#/$defs/omissionInput"},
+        "targetId": {"$ref": "#/$defs/opaque"},
+        "requestedAtMs": {"$ref": "#/$defs/timestamp"},
+        "asset": {"$ref": "#/$defs/asset"}
+      },
+      "required": ["selection", "requestId", "targetId", "requestedAtMs", "asset"],
+      "additionalProperties": false
+    },
+    "observedInput": {
+      "description": "One pointer observation. There is no key code, character, text or keyboard field: a raw key log cannot be represented, and pointer moves are never stored.",
+      "type": "object",
+      "properties": {
+        "eventId": {"$ref": "#/$defs/opaque"},
+        "gestureId": {"$ref": "#/$defs/opaque"},
+        "action": {"enum": ["down", "move", "up"]},
+        "routing": {"$ref": "#/$defs/routing"},
+        "targetId": {"$ref": "#/$defs/opaque"},
+        "x": {"$ref": "#/$defs/coordinate"},
+        "y": {"$ref": "#/$defs/coordinate"},
+        "coordinateSpace": {"$ref": "#/$defs/opaque"},
+        "timing": {"$ref": "#/$defs/timing"}
+      },
+      "required": ["eventId", "gestureId", "action", "routing", "targetId", "x", "y", "coordinateSpace", "timing"],
+      "additionalProperties": false
+    },
+    "storedInput": {
+      "allOf": [
+        {"$ref": "#/$defs/observedInput"},
+        {"properties": {"action": {"enum": ["down", "up"]}}}
+      ]
+    },
+    "omission": {
+      "type": "object",
+      "properties": {
+        "observedClockDomain": {"$ref": "#/$defs/opaque"},
+        "inputId": {"$ref": "#/$defs/omissionInput"},
+        "reason": {"$ref": "#/$defs/omissionReason"},
+        "observedAtMs": {"$ref": "#/$defs/timestamp"}
+      },
+      "required": ["observedClockDomain", "inputId", "reason", "observedAtMs"],
+      "additionalProperties": false
+    },
+    "collectionSpec": {
+      "description": "One explicit hold. A new ContextSet always needs a new spec with a new runId.",
+      "type": "object",
+      "properties": {
+        "runId": {"$ref": "#/$defs/opaque"},
+        "ownerId": {"$ref": "#/$defs/opaque"},
+        "clockDomain": {"$ref": "#/$defs/opaque"},
+        "pressedAtMs": {"$ref": "#/$defs/timestamp"},
+        "stopAtMs": {"$ref": "#/$defs/timestamp"},
+        "scopeDigest": {"$ref": "#/$defs/opaque"},
+        "permissionEpoch": {"$ref": "#/$defs/positive"},
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/opaque"}, "maxItems": 20, "uniqueItems": true},
+        "audioAllowed": {"type": "boolean"},
+        "imagesAllowed": {"type": "boolean"},
+        "eventsAllowed": {"type": "boolean"},
+        "memberBytesLimit": {"$ref": "#/$defs/positive"}
+      },
+      "required": ["runId", "ownerId", "clockDomain", "pressedAtMs", "stopAtMs", "scopeDigest", "permissionEpoch", "targets", "audioAllowed", "imagesAllowed", "eventsAllowed"],
+      "additionalProperties": false
+    },
+    "captureAuthority": {
+      "description": "Current OS permission and allowed-scope snapshot. A revoked, older-epoch, narrower or older-than-30-second snapshot closes the gate as permission_changed; a later wider snapshot never reopens it.",
+      "type": "object",
+      "properties": {
+        "ownerId": {"$ref": "#/$defs/opaque"},
+        "scopeDigest": {"$ref": "#/$defs/opaque"},
+        "permissionEpoch": {"$ref": "#/$defs/positive"},
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/opaque"}},
+        "audioAllowed": {"type": "boolean"},
+        "imagesAllowed": {"type": "boolean"},
+        "eventsAllowed": {"type": "boolean"},
+        "observedAtMs": {"$ref": "#/$defs/timestamp"},
+        "revoked": {"type": "boolean"}
+      },
+      "required": ["ownerId", "scopeDigest", "permissionEpoch", "targets", "audioAllowed", "imagesAllowed", "eventsAllowed", "observedAtMs", "revoked"],
+      "additionalProperties": false
+    },
+    "empty": {"type": "object", "additionalProperties": false},
+    "collectionEvent": {
+      "type": "object",
+      "required": ["type"],
+      "oneOf": [
+        {"properties": {"type": {"const": "tick"}}, "additionalProperties": false},
+        {
+          "properties": {"type": {"const": "release"}, "observedAtMs": {"$ref": "#/$defs/timestamp"}},
+          "additionalProperties": false
+        },
+        {"properties": {"type": {"const": "cancel"}}, "additionalProperties": false},
+        {"properties": {"type": {"const": "retry_save"}}, "additionalProperties": false},
+        {"properties": {"type": {"const": "retry_stop"}}, "additionalProperties": false},
+        {
+          "properties": {"type": {"const": "abort"}, "reason": {"$ref": "#/$defs/stopReason"}, "observedAtMs": {"$ref": "#/$defs/timestamp"}},
+          "required": ["reason"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "effect_failed"}, "effectId": {"$ref": "#/$defs/omissionInput"}, "error": {"enum": ["unavailable", "permission_denied", "conflict", "unknown"]}},
+          "required": ["effectId", "error"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "set_region_mode"}, "enabled": {"type": "boolean"}},
+          "required": ["enabled"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "input_observed"}, "input": {"$ref": "#/$defs/observedInput"}},
+          "required": ["input"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "request_frame"}, "targetId": {"$ref": "#/$defs/opaque"}},
+          "required": ["targetId"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "frame_received"}, "effectId": {"$ref": "#/$defs/omissionInput"}, "asset": {"$ref": "#/$defs/asset"}},
+          "required": ["effectId", "asset"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "audio_received"}, "startEffectId": {"$ref": "#/$defs/omissionInput"}, "asset": {"$ref": "#/$defs/asset"}},
+          "required": ["startEffectId", "asset"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {"type": {"const": "command_completed"}, "effectId": {"$ref": "#/$defs/omissionInput"}, "success": {"type": "boolean"}, "receiptId": {"type": "string", "maxLength": 128}},
+          "required": ["effectId", "success", "receiptId"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "contextManifest": {
+      "description": "The exact Store payload of one ContextSet. Members are admitted only when their whole verified interval lies in [activeAtMs, endedAtMs).",
+      "type": "object",
+      "properties": {
+        "contextId": {"$ref": "#/$defs/opaque"},
+        "ownerId": {"$ref": "#/$defs/opaque"},
+        "scopeDigest": {"$ref": "#/$defs/opaque"},
+        "permissionEpoch": {"$ref": "#/$defs/positive"},
+        "clockDomain": {"$ref": "#/$defs/opaque"},
+        "activeAtMs": {"$ref": "#/$defs/timestamp"},
+        "endedAtMs": {"$ref": "#/$defs/timestamp"},
+        "endedAtRevision": {"$ref": "#/$defs/positive"},
+        "admissions": {
+          "type": "object",
+          "propertyNames": {"pattern": "^(asset|event):[A-Za-z0-9._:-]{1,128}$"},
+          "additionalProperties": {"$ref": "#/$defs/positive"}
+        },
+        "endReason": {"$ref": "#/$defs/endReason"},
+        "images": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/capturedImage"}},
+        "audio": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/asset"}},
+        "omissions": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/omission"}},
+        "events": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/storedInput"}}
+      },
+      "required": ["contextId", "ownerId", "scopeDigest", "permissionEpoch", "clockDomain", "activeAtMs", "endedAtMs", "endedAtRevision", "admissions", "endReason", "images", "audio", "omissions", "events"],
+      "additionalProperties": false
+    },
+    "denominatorId": {"enum": ["CAP-01", "CAP-02", "CAP-03", "CAP-04", "CAP-05", "CAP-06", "CAP-07", "CAP-08", "SET-01", "VOICE-01", "VOICE-02"]},
+    "host": {
+      "description": "Hackathon hosts. chrome is the browser surface (companion page), chrome_extension the installed extension.",
+      "enum": ["ios", "android", "chrome", "chrome_extension"]
+    },
+    "gtmHost": {
+      "description": "Desktop hosts whose real capture connection and acceptance move to the GTM stage.",
+      "enum": ["macos", "windows"]
+    },
+    "gtmDeferred": {
+      "type": "object",
+      "properties": {
+        "hosts": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/gtmHost"}},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["hosts", "reason"],
+      "additionalProperties": false
+    },
+    "caseExpect": {
+      "type": "object",
+      "properties": {
+        "ok": {"const": false},
+        "error": {"enum": ["invalid_field", "invalid_state", "invalid_json"]},
+        "phase": {"$ref": "#/$defs/phase"},
+        "outcome": {"$ref": "#/$defs/outcome"},
+        "collecting": {"type": "boolean"},
+        "partial": {"type": "boolean"},
+        "nearLimit": {"type": "boolean"},
+        "elapsedMs": {"$ref": "#/$defs/timestamp"},
+        "holdRemainingMs": {"$ref": "#/$defs/timestamp"},
+        "reason": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/endReason"}]},
+        "activeAtMs": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/timestamp"}]},
+        "endedAtMs": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/timestamp"}]},
+        "effects": {"type": "array", "items": {"enum": ["start_acquisition", "stop_acquisition", "capture_frame", "store_context"]}},
+        "images": {"type": "integer", "minimum": 0},
+        "audio": {"type": "integer", "minimum": 0},
+        "events": {"type": "integer", "minimum": 0},
+        "omissions": {"type": "array", "items": {"$ref": "#/$defs/omissionReason"}},
+        "noOmissions": {"type": "array", "items": {"$ref": "#/$defs/omissionReason"}},
+        "missingInputs": {"type": "array", "items": {"enum": ["microphone_unavailable", "screen_unavailable", "input_events_unavailable"]}},
+        "manifest": {
+          "type": "object",
+          "properties": {
+            "contextId": {"$ref": "#/$defs/opaque"},
+            "permissionEpoch": {"$ref": "#/$defs/positive"},
+            "endReason": {"$ref": "#/$defs/endReason"},
+            "endedAtMs": {"$ref": "#/$defs/timestamp"},
+            "images": {"type": "integer", "minimum": 0},
+            "audio": {"type": "integer", "minimum": 0},
+            "events": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        "regions": {"type": "array", "items": {"$ref": "#/$defs/region"}}
+      },
+      "additionalProperties": false
+    },
+    "caseStep": {
+      "type": "object",
+      "properties": {
+        "op": {"enum": ["advance", "restore", "prepare"]},
+        "at": {"$ref": "#/$defs/timestamp"},
+        "event": {"type": "object"},
+        "authority": {"type": "object"},
+        "expect": {"$ref": "#/$defs/caseExpect"}
+      },
+      "required": ["at"],
+      "additionalProperties": false
+    },
+    "case": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9-]{3,80}$"},
+        "denominator": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/denominatorId"}},
+        "requirements": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9-]*$"}},
+        "checks": {"type": "string", "minLength": 1},
+        "execution": {"enum": ["core_synthetic", "NOT_RUN", "GTM_DEFERRED"]},
+        "hosts": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/host"}},
+        "gtmDeferred": {"$ref": "#/$defs/gtmDeferred"},
+        "requires": {"enum": ["real_os_input", "real_os_permission", "real_device", "host_ui", "capture_runtime", "search_index"]},
+        "reason": {"type": "string", "minLength": 1},
+        "spec": {"type": "object"},
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/caseStep"}}
+      },
+      "required": ["id", "denominator", "requirements", "checks", "execution"],
+      "allOf": [
+        {
+          "if": {"properties": {"execution": {"const": "core_synthetic"}}},
+          "then": {"required": ["steps"], "not": {"anyOf": [{"required": ["hosts"]}, {"required": ["requires"]}, {"required": ["reason"]}, {"required": ["gtmDeferred"]}]}}
+        },
+        {
+          "if": {"properties": {"execution": {"const": "NOT_RUN"}}},
+          "then": {"required": ["hosts", "requires", "reason"], "not": {"anyOf": [{"required": ["steps"]}, {"required": ["spec"]}]}}
+        },
+        {
+          "if": {"properties": {"execution": {"const": "GTM_DEFERRED"}}},
+          "then": {"required": ["requires", "gtmDeferred"], "not": {"anyOf": [{"required": ["steps"]}, {"required": ["spec"]}, {"required": ["hosts"]}, {"required": ["reason"]}]}}
+        }
+      ],
+      "additionalProperties": false
+    },
+    "caseFile": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "contract": {"const": "capture-cutoff-v1"},
+        "denominator": {"type": "array", "items": {"$ref": "#/$defs/denominatorId"}, "minItems": 11, "maxItems": 11, "uniqueItems": true},
+        "hosts": {"type": "array", "items": {"$ref": "#/$defs/host"}, "minItems": 4, "maxItems": 4, "uniqueItems": true},
+        "gtmDeferredHosts": {"type": "array", "items": {"$ref": "#/$defs/gtmHost"}, "minItems": 2, "maxItems": 2, "uniqueItems": true},
+        "baseSpec": {"$ref": "#/$defs/collectionSpec"},
+        "baseTiming": {"$ref": "#/$defs/timing"},
+        "cases": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/case"}}
+      },
+      "required": ["schemaVersion", "contract", "denominator", "hosts", "gtmDeferredHosts", "baseSpec", "baseTiming", "cases"],
+      "additionalProperties": false
+    }
+  }
+}

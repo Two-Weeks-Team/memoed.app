@@ -1,0 +1,759 @@
+{
+  "schemaVersion": 1,
+  "contract": "capture-cutoff-v1",
+  "denominator": ["CAP-01", "CAP-02", "CAP-03", "CAP-04", "CAP-05", "CAP-06", "CAP-07", "CAP-08", "SET-01", "VOICE-01", "VOICE-02"],
+  "hosts": ["ios", "android", "chrome", "chrome_extension"],
+  "gtmDeferredHosts": ["macos", "windows"],
+  "baseSpec": {
+    "runId": "capture-case",
+    "ownerId": "synthetic-owner",
+    "clockDomain": "host-monotonic",
+    "pressedAtMs": 1000,
+    "stopAtMs": 200000,
+    "scopeDigest": "capture-scope-1",
+    "permissionEpoch": 1,
+    "targets": ["window-a", "window-b"],
+    "audioAllowed": true,
+    "imagesAllowed": true,
+    "eventsAllowed": true
+  },
+  "baseTiming": {
+    "rawClockDomain": "os-capture-clock",
+    "rawTicks": "123456789",
+    "rawUnit": "ns",
+    "mappingId": "verified-map-1",
+    "mappedClockDomain": "host-monotonic",
+    "verified": true,
+    "lowerMs": 0,
+    "upperMs": 0
+  },
+  "cases": [
+    {
+      "id": "cap01-release-before-threshold",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP15"],
+      "checks": "1초 전 release는 무수집 취소: 시작 명령·원본 0",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 1999, "event": {"type": "tick"}, "expect": {"phase": "arming", "effects": [], "holdRemainingMs": 1}},
+        {"at": 1999, "event": {"type": "release"}, "expect": {"phase": "dismissed", "outcome": "dismissed", "collecting": false, "reason": "released", "activeAtMs": null, "effects": [], "images": 0, "audio": 0}}
+      ]
+    },
+    {
+      "id": "cap01-threshold-release-saved-partial",
+      "denominator": ["CAP-01", "CAP-07"],
+      "requirements": ["CP01", "CP02", "CP15", "DC23"],
+      "checks": "1초 통과 시각이 activeAtMs, release가 gate를 닫고 stop·store ack가 따로 진행, 음성 없음은 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}, "expect": {"phase": "acquisition_ended", "collecting": false, "reason": "released", "endedAtMs": 2500, "effects": ["stop_acquisition"]}},
+        {"at": 3000, "event": {"type": "tick"}, "expect": {"collecting": false, "activeAtMs": 2000, "effects": ["stop_acquisition"]}},
+        {"at": 3001, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing", "effects": ["store_context"], "omissions": ["audio_without_samples"], "manifest": {"endReason": "released", "endedAtMs": 2500, "images": 0, "audio": 0}}},
+        {"at": 3100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-1"}, "expect": {"phase": "saved", "outcome": "partial", "partial": true, "effects": []}}
+      ]
+    },
+    {
+      "id": "cap01-release-observed-time-is-the-cutoff",
+      "denominator": ["CAP-01", "CAP-03"],
+      "requirements": ["CP01", "CP06", "CP11"],
+      "checks": "OS key-up 시각(observedAtMs)이 처리 시각보다 앞서면 그 시각이 cutoff, 그 뒤 확보한 frame은 late 누락",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2600, "event": {"type": "release", "observedAtMs": 2400}, "expect": {"reason": "released", "endedAtMs": 2400, "collecting": false}},
+        {"at": 2610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-keyup", "lower": 2450, "upper": 2450}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap01-release-observed-before-threshold-collects-nothing",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP19"],
+      "checks": "1초 전에 놓았지만 활성 처리 뒤 도착한 release는 [active, active] 빈 구간으로 닫혀 원본을 수용하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active"}},
+        {"at": 2005, "event": {"type": "release", "observedAtMs": 1999}, "expect": {"reason": "released", "endedAtMs": 2000, "activeAtMs": 2000}},
+        {"at": 2010, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "race-chunk", "lower": 2000, "upper": 2001}}}, "expect": {"audio": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap01-release-observed-in-future-rejected",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP11"],
+      "checks": "처리 시각보다 늦은 observedAtMs는 위조된 cutoff로 거부",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release", "observedAtMs": 2501}, "expect": {"ok": false, "error": "invalid_field"}}
+      ]
+    },
+    {
+      "id": "cap01-continued-hold-closes-at-duration-cap",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP17", "CP12"],
+      "checks": "key-up 없이 계속 눌려도 120초 상한에서 닫히고 stop만 발행",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 122000, "event": {"type": "tick"}, "expect": {"reason": "duration_cap", "endedAtMs": 122000, "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-key-up-lost-closes",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP12", "CP13"],
+      "checks": "host가 key-up 유실을 감지하면 key_up_lost로 즉시 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 5000, "event": {"type": "abort", "reason": "key_up_lost"}, "expect": {"reason": "key_up_lost", "collecting": false, "endedAtMs": 5000, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-missing-key-up-cannot-keep-recording",
+      "denominator": ["CAP-01", "CAP-02"],
+      "requirements": ["CP12", "CP13"],
+      "checks": "key-up과 권한 확인이 모두 끊겨도 30초 넘은 권한 snapshot으로 gate가 닫히고, 기한 도달 prepare는 stop만 반환",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 32002, "event": {"type": "tick"}, "authority": {"observedAtMs": 2001}, "expect": {"reason": "permission_changed", "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap01-prepare-at-deadline-only-stops",
+      "denominator": ["CAP-01", "CAP-06"],
+      "requirements": ["CP12", "CP17"],
+      "checks": "기한에 도달한 outbox 준비는 stop만 반환하고 센서를 다시 시작하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"op": "prepare", "at": 122000, "expect": {"reason": "duration_cap", "effects": ["stop_acquisition"], "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap02-revoked-permission-closes-and-regrant-does-not-resume",
+      "denominator": ["CAP-02", "CAP-06"],
+      "requirements": ["CP11", "CP19", "DC23", "V55-13"],
+      "checks": "권한 철회가 gate를 닫고 확보 원본은 유지, 다시 허용해도 같은 세트는 재개하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept-before-revoke", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2400, "event": {"type": "tick"}, "authority": {"revoked": true}, "expect": {"reason": "permission_changed", "collecting": false, "images": 1, "endedAtMs": 2400, "effects": ["stop_acquisition"]}},
+        {"at": 3000, "event": {"type": "tick"}, "expect": {"collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap02-narrowed-scope-closes",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP08", "CP11"],
+      "checks": "마이크 허용이 사라진 snapshot은 permission_changed로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "tick"}, "authority": {"audioAllowed": false}, "expect": {"reason": "permission_changed", "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap02-no-allowed-input-dismisses",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP11"],
+      "checks": "허용 입력이 하나도 없으면 활성화하지 않고 inputs_unavailable",
+      "execution": "core_synthetic",
+      "spec": {"audioAllowed": false, "imagesAllowed": false, "eventsAllowed": false},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "dismissed", "reason": "inputs_unavailable", "effects": [], "missingInputs": ["microphone_unavailable", "screen_unavailable", "input_events_unavailable"]}}
+      ]
+    },
+    {
+      "id": "cap02-picker-cancel-during-arming",
+      "denominator": ["CAP-02", "CAP-03"],
+      "requirements": ["CP01"],
+      "checks": "arming 중 picker 취소/Esc는 무수집 dismissed",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 1500, "event": {"type": "cancel"}, "expect": {"phase": "dismissed", "reason": "cancelled", "effects": []}}
+      ]
+    },
+    {
+      "id": "cap02-microphone-denied-continues-partial",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP10", "CP30"],
+      "checks": "마이크만 거절되면 허용 입력으로 진행하고 누락을 표시",
+      "execution": "core_synthetic",
+      "spec": {"audioAllowed": false},
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "partial": true, "missingInputs": ["microphone_unavailable"], "effects": ["start_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap03-release-mid-drag-keeps-only-cleanup",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP04", "CP05", "CP06"],
+      "checks": "down 전에 고정한 영역 선택 중 release: 선택 취소·gesture_interrupted, 같은 gesture up만 정리로 소비, 새 입력은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "set_region_mode", "enabled": true}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-down", "gesture": "g1", "action": "down", "routing": "region_selection", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}, "expect": {"events": 1}},
+        {"at": 2300, "event": {"type": "release"}, "expect": {"reason": "released", "omissions": ["gesture_interrupted"]}},
+        {"at": 2350, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-up", "gesture": "g1", "action": "up", "routing": "region_selection", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2350, "upper": 2350}}}, "expect": {"events": 1, "noOmissions": ["input_after_acquisition"], "effects": ["stop_acquisition"]}},
+        {"at": 2400, "event": {"type": "input_observed", "input": {"$input": {"id": "ev-new", "gesture": "g2", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2400, "upper": 2400}}}, "expect": {"events": 1, "omissions": ["input_after_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap03-new-capture-after-release-rejected",
+      "denominator": ["CAP-03", "CAP-01"],
+      "requirements": ["CP06", "CP15"],
+      "checks": "release 뒤 새 frame 요청은 invalid_state",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2600, "event": {"type": "request_frame", "targetId": "window-a"}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap03-late-frame-inside-interval-accepted",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "release 뒤 도착했어도 가능한 시간 구간 전체가 [active, end) 안이면 수용",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2800, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "late-inside", "lower": 2300, "upper": 2499}}}, "expect": {"images": 1, "noOmissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap03-late-frame-crossing-cutoff-omitted",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP06", "CP19"],
+      "checks": "구간이 cutoff에 걸치면 late로 누락하고 trim하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2800, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "late-crossing", "lower": 2499, "upper": 2500}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap03-escape-cancels-active",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP13"],
+      "checks": "활성 중 Esc/취소는 cancelled로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "cancel"}, "expect": {"reason": "cancelled", "collecting": false}}
+      ]
+    },
+    {
+      "id": "cap04-negative-coordinates-preserved",
+      "denominator": ["CAP-04"],
+      "requirements": ["CP04", "CP09"],
+      "checks": "음수 좌표의 영역 선택을 capture pixel 좌표 그대로 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "set_region_mode", "enabled": true}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "neg-down", "gesture": "g-neg", "action": "down", "routing": "region_selection", "target": "window-a", "x": -500, "y": -200, "space": "display-2-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2300, "event": {"type": "input_observed", "input": {"$input": {"id": "neg-up", "gesture": "g-neg", "action": "up", "routing": "region_selection", "target": "window-a", "x": -100, "y": 300, "space": "display-2-px", "lower": 2300, "upper": 2300}}}, "expect": {"effects": ["capture_frame"]}},
+        {"at": 2400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "neg-frame", "lower": 2350, "upper": 2350}}}, "expect": {"images": 1, "regions": [{"x": -500, "y": -200, "width": 400, "height": 500, "coordinateSpace": "display-2-px"}]}}
+      ]
+    },
+    {
+      "id": "cap04-target-outside-scope-rejected",
+      "denominator": ["CAP-04", "CAP-02"],
+      "requirements": ["CP08"],
+      "checks": "허용 범위 밖 창 캡처 요청은 거부",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-z"}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap05-one-hold-is-one-context-set",
+      "denominator": ["CAP-05", "SET-01"],
+      "requirements": ["CP14", "CP18", "CP20", "CP22", "CP30", "PR07", "V55-13"],
+      "checks": "같은 hold의 음성·두 창 frame·클릭이 한 ContextSet과 단조 시간축에 들어가 저장됨",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 4000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-1", "lower": 2000, "upper": 4000}}}, "expect": {"audio": 1}},
+        {"at": 4100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 4200, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-a", "lower": 4150, "upper": 4150}}}},
+        {"at": 4300, "event": {"type": "request_frame", "targetId": "window-b"}},
+        {"at": 4400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "frame-b", "lower": 4350, "upper": 4350}}}, "expect": {"images": 2}},
+        {"at": 4500, "event": {"type": "input_observed", "input": {"$input": {"id": "click-down", "gesture": "c1", "action": "down", "routing": "pass_through", "target": "window-b", "x": 10, "y": 10, "space": "window-b-px", "lower": 4450, "upper": 4450}}}},
+        {"at": 4510, "event": {"type": "input_observed", "input": {"$input": {"id": "click-up", "gesture": "c1", "action": "up", "routing": "pass_through", "target": "window-b", "x": 10, "y": 10, "space": "window-b-px", "lower": 4505, "upper": 4505}}}, "expect": {"events": 2}},
+        {"at": 5000, "event": {"type": "release"}},
+        {"at": 5001, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"manifest": {"contextId": "capture-case", "permissionEpoch": 1, "endReason": "released", "images": 2, "audio": 1, "events": 2}}},
+        {"at": 5100, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-one"}, "expect": {"phase": "saved", "outcome": "saved", "partial": false}}
+      ]
+    },
+    {
+      "id": "cap05-unknown-time-is-omitted-and-partial",
+      "denominator": ["CAP-05"],
+      "requirements": ["CP10", "CP11", "CP16"],
+      "checks": "검증되지 않은 시각의 frame은 추정 연결하지 않고 누락, 세트는 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 3000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "chunk-1", "lower": 2000, "upper": 3000}}}},
+        {"at": 3100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3200, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "unverified", "lower": 3150, "upper": 3150, "verified": false}}}, "expect": {"images": 0, "omissions": ["outside_acquisition_interval"], "partial": true}},
+        {"at": 3300, "event": {"type": "release"}},
+        {"at": 3301, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "receipt"}},
+        {"at": 3400, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-p"}, "expect": {"outcome": "partial"}}
+      ]
+    },
+    {
+      "id": "set01-foreign-run-members-rejected",
+      "denominator": ["SET-01"],
+      "requirements": ["CP14", "CP18"],
+      "checks": "다른 세트의 effect ID로 온 frame·음성은 이 세트에 합치지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "frame_received", "effectId": "other-run:3", "asset": {"$image": {"id": "foreign", "lower": 2100, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_state"}},
+        {"at": 2200, "event": {"type": "audio_received", "startEffectId": "other-run:2", "asset": {"$audio": {"id": "foreign-a", "lower": 2000, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_state"}}
+      ]
+    },
+    {
+      "id": "cap06-locked-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "locked 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "locked", "observedAtMs": 2400}, "expect": {"reason": "locked", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-sleep-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "sleep 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "sleep", "observedAtMs": 2400}, "expect": {"reason": "sleep", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-device-disconnected-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP10"],
+      "checks": "device_disconnected 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "device_disconnected", "observedAtMs": 2400}, "expect": {"reason": "device_disconnected", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-device-error-closes-and-keeps-originals",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "CP10"],
+      "checks": "device_error 통지 시각에서 gate를 닫고 확보 원본은 보존, 그 뒤 frame은 late",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}, "expect": {"images": 1}},
+        {"at": 2350, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2600, "event": {"type": "abort", "reason": "device_error", "observedAtMs": 2400}, "expect": {"reason": "device_error", "endedAtMs": 2400, "collecting": false, "images": 1}},
+        {"at": 2650, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "after-stop", "lower": 2450, "upper": 2450}}}, "expect": {"images": 1, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "cap06-image-count-cap-closes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP17"],
+      "checks": "20번째 이미지에서 수집을 닫고 자동 reset 없이 stop만 발행",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2110, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-00", "lower": 2105, "upper": 2105}}}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2210, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-01", "lower": 2205, "upper": 2205}}}},
+        {"at": 2300, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2310, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-02", "lower": 2305, "upper": 2305}}}},
+        {"at": 2400, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2410, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-03", "lower": 2405, "upper": 2405}}}},
+        {"at": 2500, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2510, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-04", "lower": 2505, "upper": 2505}}}},
+        {"at": 2600, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-05", "lower": 2605, "upper": 2605}}}},
+        {"at": 2700, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2710, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-06", "lower": 2705, "upper": 2705}}}},
+        {"at": 2800, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2810, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-07", "lower": 2805, "upper": 2805}}}},
+        {"at": 2900, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2910, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-08", "lower": 2905, "upper": 2905}}}},
+        {"at": 3000, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3010, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-09", "lower": 3005, "upper": 3005}}}},
+        {"at": 3100, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3110, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-10", "lower": 3105, "upper": 3105}}}},
+        {"at": 3200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3210, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-11", "lower": 3205, "upper": 3205}}}},
+        {"at": 3300, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3310, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-12", "lower": 3305, "upper": 3305}}}},
+        {"at": 3400, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3410, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-13", "lower": 3405, "upper": 3405}}}},
+        {"at": 3500, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3510, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-14", "lower": 3505, "upper": 3505}}}},
+        {"at": 3600, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3610, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-15", "lower": 3605, "upper": 3605}}}},
+        {"at": 3700, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3710, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-16", "lower": 3705, "upper": 3705}}}},
+        {"at": 3800, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3810, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-17", "lower": 3805, "upper": 3805}}}},
+        {"at": 3900, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 3910, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-18", "lower": 3905, "upper": 3905}}}},
+        {"at": 4000, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 4010, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "cap-19", "lower": 4005, "upper": 4005}}}, "expect": {"images": 20, "reason": "image_count_cap", "collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap06-store-failure-keeps-originals-for-explicit-retry",
+      "denominator": ["CAP-06", "CAP-07"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "Store 실패는 save_failed로 원본을 유지하고 명시 retry_save만 같은 intent를 다시 냄",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2300, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2250, "upper": 2250}}}},
+        {"at": 2500, "event": {"type": "release"}},
+        {"at": 2600, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "os-stopped"}, "expect": {"phase": "finalizing"}},
+        {"at": 2700, "event": {"type": "command_completed", "effectId": "$effect", "success": false, "receiptId": ""}, "expect": {"phase": "save_failed", "outcome": "save_failed", "images": 1, "effects": []}},
+        {"at": 2800, "event": {"type": "retry_save"}, "expect": {"effects": ["store_context"]}},
+        {"at": 2900, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "store-retry"}, "expect": {"outcome": "partial", "phase": "saved"}}
+      ]
+    },
+    {
+      "id": "cap06-crash-restore-never-resumes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP19", "DC23"],
+      "checks": "충돌 복원은 수집을 재개하지 않고 마지막 보존 시각에 닫음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2200, "event": {"type": "request_frame", "targetId": "window-a"}},
+        {"at": 2400, "event": {"type": "frame_received", "effectId": "$frame", "asset": {"$image": {"id": "kept", "lower": 2300, "upper": 2300}}}},
+        {"op": "restore", "at": 5000, "expect": {"collecting": false, "reason": "crash_recovery", "endedAtMs": 2400, "images": 1, "effects": ["stop_acquisition"]}},
+        {"at": 6000, "event": {"type": "tick"}, "expect": {"collecting": false, "effects": ["stop_acquisition"]}}
+      ]
+    },
+    {
+      "id": "cap06-start-failure-closes",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "OS 시작 실패는 start_failed와 host 오류 누락으로 종료",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}},
+        {"at": 2001, "event": {"type": "effect_failed", "effectId": "$start", "error": "unavailable"}, "expect": {"reason": "start_failed", "collecting": false, "omissions": ["host_unavailable"]}}
+      ]
+    },
+    {
+      "id": "cap08-view-exposes-recording-state",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21", "Q09"],
+      "checks": "공통 view가 녹음 중·경과 시간·상한 근접을 제공(표시 UI 자체는 host 소유)",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 12000, "event": {"type": "tick"}, "expect": {"collecting": true, "elapsedMs": 10000, "nearLimit": false}},
+        {"at": 112000, "event": {"type": "tick"}, "expect": {"collecting": true, "elapsedMs": 110000, "nearLimit": true}}
+      ]
+    },
+    {
+      "id": "cap01-raw-key-log-is-not-representable",
+      "denominator": ["CAP-01", "CAP-03"],
+      "requirements": ["CP14", "CP18"],
+      "checks": "키 코드·문자 필드나 key 동작은 입력 schema에 없어 거부되고 pointer move는 저장하지 않음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "k1", "gesture": "k1", "action": "down", "lower": 2100, "upper": 2100, "extra": {"keyCode": 65, "characters": "a"}}}}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2100, "event": {"type": "input_observed", "input": {"$input": {"id": "k2", "gesture": "k2", "action": "key_down", "lower": 2100, "upper": 2100}}}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2100, "event": {"type": "abort", "reason": "keyboard_idle"}, "expect": {"ok": false, "error": "invalid_json"}},
+        {"at": 2200, "event": {"type": "input_observed", "input": {"$input": {"id": "p-down", "gesture": "p1", "action": "down", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2200, "upper": 2200}}}},
+        {"at": 2210, "event": {"type": "input_observed", "input": {"$input": {"id": "p-move-1", "gesture": "p1", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2210, "upper": 2210}}}},
+        {"at": 2220, "event": {"type": "input_observed", "input": {"$input": {"id": "p-move-2", "gesture": "p1", "action": "move", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2220, "upper": 2220}}}},
+        {"at": 2230, "event": {"type": "input_observed", "input": {"$input": {"id": "p-up", "gesture": "p1", "action": "up", "routing": "pass_through", "target": "window-a", "x": 10, "y": 10, "space": "window-a-px", "lower": 2230, "upper": 2230}}}, "expect": {"events": 2}}
+      ]
+    },
+    {
+      "id": "voice01-ten-second-chunk-boundary",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP16"],
+      "checks": "10초 chunk는 수용, 10.001초 chunk는 거부",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 12000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "ten", "lower": 2000, "upper": 12000}}}, "expect": {"audio": 1}},
+        {"at": 22001, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "over", "lower": 12000, "upper": 22001}}}, "expect": {"ok": false, "error": "invalid_field"}}
+      ]
+    },
+    {
+      "id": "voice01-silence-is-marked-partial",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP10"],
+      "checks": "음성 허용인데 sample이 없으면 audio_without_samples로 partial",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 9900, "event": {"type": "release"}},
+        {"at": 9901, "event": {"type": "command_completed", "effectId": "$effect", "success": true, "receiptId": "receipt"}, "expect": {"omissions": ["audio_without_samples"], "partial": true}}
+      ]
+    },
+    {
+      "id": "voice01-cancel-keeps-collected-chunk",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP13"],
+      "checks": "활성 중 취소는 새 수집만 끊고 이미 받은 chunk는 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 9900, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "before-cancel", "lower": 2000, "upper": 9900}}}},
+        {"at": 10100, "event": {"type": "cancel"}, "expect": {"reason": "cancelled", "audio": 1, "collecting": false}}
+      ]
+    },
+    {
+      "id": "voice02-twelve-chunks-close-without-reset",
+      "denominator": ["VOICE-02"],
+      "requirements": ["CP17"],
+      "checks": "12번째 chunk에서 수집을 닫고 13번째는 late 누락, AI 시도·재시작 명령 없음",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 11000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-00", "lower": 2000, "upper": 11000}}}},
+        {"at": 20000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-01", "lower": 11000, "upper": 20000}}}},
+        {"at": 29000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-02", "lower": 20000, "upper": 29000}}}},
+        {"at": 38000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-03", "lower": 29000, "upper": 38000}}}},
+        {"at": 47000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-04", "lower": 38000, "upper": 47000}}}},
+        {"at": 56000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-05", "lower": 47000, "upper": 56000}}}},
+        {"at": 65000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-06", "lower": 56000, "upper": 65000}}}},
+        {"at": 74000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-07", "lower": 65000, "upper": 74000}}}},
+        {"at": 83000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-08", "lower": 74000, "upper": 83000}}}},
+        {"at": 92000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-09", "lower": 83000, "upper": 92000}}}},
+        {"at": 101000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-10", "lower": 92000, "upper": 101000}}}},
+        {"at": 110000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-11", "lower": 101000, "upper": 110000}}}, "expect": {"audio": 12, "reason": "audio_chunk_cap", "collecting": false}},
+        {"at": 119000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-13", "lower": 110000, "upper": 119000}}}, "expect": {"audio": 12, "omissions": ["outside_acquisition_interval"]}}
+      ]
+    },
+    {
+      "id": "voice02-stream-error-keeps-received-chunks",
+      "denominator": ["VOICE-02", "CAP-06"],
+      "requirements": ["CP10", "CP12"],
+      "checks": "녹음 스트림 오류는 device_error로 닫고 받은 chunk를 보존",
+      "execution": "core_synthetic",
+      "steps": [
+        {"at": 2000, "event": {"type": "tick"}, "expect": {"phase": "active", "collecting": true, "activeAtMs": 2000, "effects": ["start_acquisition"]}},
+        {"at": 2001, "event": {"type": "command_completed", "effectId": "$start", "success": true, "receiptId": "os-started"}},
+        {"at": 11000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-0", "lower": 2000, "upper": 11000}}}},
+        {"at": 20000, "event": {"type": "audio_received", "startEffectId": "$start", "asset": {"$audio": {"id": "memo-1", "lower": 11000, "upper": 20000}}}},
+        {"at": 20500, "event": {"type": "abort", "reason": "device_error"}, "expect": {"reason": "device_error", "audio": 2}}
+      ]
+    },
+    {
+      "id": "cap01-real-hold-release-trace",
+      "denominator": ["CAP-01"],
+      "requirements": ["CP01", "CP15", "Q09"],
+      "checks": "실제 hold 버튼·대체 입력의 down/up·오인식·누름 유실 trace",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_os_input",
+      "reason": "실제 기기에서 사람이 누르는 hold가 필요하다. 주입 이벤트는 실제 입력으로 세지 않는다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 데스크톱 Fn/대체키 trace가 여기에 속한다."}
+    },
+    {
+      "id": "cap01-desktop-unsupported-key-fallback",
+      "denominator": ["CAP-01"],
+      "requirements": ["Q09"],
+      "checks": "Fn을 전달하지 않는 데스크톱 장치의 단축키·시작/정지 버튼 대체 경로",
+      "execution": "GTM_DEFERRED",
+      "requires": "host_ui",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. Fn·단축키 대체는 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "cap02-os-permission-prompt-order",
+      "denominator": ["CAP-02"],
+      "requirements": ["CP11", "PR07"],
+      "checks": "권한 없음/거부/재허용·picker 취소의 실제 OS prompt 순서와 숨은 녹음 0",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_os_permission",
+      "reason": "OS 런타임 권한 prompt와 권한 변경은 실제 기기에서만 관측된다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "cap03-desktop-gesture-routing",
+      "denominator": ["CAP-03"],
+      "requirements": ["CP04", "CP05", "CP06"],
+      "checks": "데스크톱 overlay의 gesture routing·재전송 0·focus 복귀",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_os_input",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 영역 선택 overlay와 전역 입력 tap은 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "cap04-desktop-screen-transform",
+      "denominator": ["CAP-04"],
+      "requirements": ["CP04", "CP09"],
+      "checks": "Retina/혼합 DPI·회전·모니터 분리의 실제 screen transform 검산",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_device",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 다중 모니터·배율은 데스크톱 캡처 조건이다."}
+    },
+    {
+      "id": "cap05-desktop-multi-window-hold",
+      "denominator": ["CAP-05"],
+      "requirements": ["CP20", "CP30", "PR07"],
+      "checks": "한 hold 안의 음성·여러 창·클릭 실제 수집",
+      "execution": "GTM_DEFERRED",
+      "requires": "real_os_input",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 여러 창 캡처는 데스크톱 앱의 범위다."}
+    },
+    {
+      "id": "cap06-real-lock-mic-interruption",
+      "denominator": ["CAP-06"],
+      "requirements": ["CP12", "DC23"],
+      "checks": "실제 화면 잠금·백그라운드 전환·마이크 중단·원본 일부 저장 실패에서 녹음 정지와 부분 보존",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "real_device",
+      "reason": "OS 잠금·오디오 세션 중단은 실제 기기에서만 발생한다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. 데스크톱 sleep·마이크 제거가 여기에 속한다."}
+    },
+    {
+      "id": "cap07-capture-ai-stages-and-user-edit",
+      "denominator": ["CAP-07"],
+      "requirements": ["CP16"],
+      "checks": "전사·메모 진행/실패, memo-draft 인용 검사, 사용자 편집 중 늦은 AI 도착",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "AI 단계는 수집 Core가 아닌 Capture runtime workflow 소관이며 실제 앱 연결이 필요하다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "cap08-mobile-recording-indicator-accessibility",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21", "Q09"],
+      "checks": "모바일 녹음 표시·경과 시간·중지 접근의 화면읽기·고대비 조작",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "host_ui",
+      "reason": "표시 UI는 각 앱 소유이며 이 PR은 공통 view 상태만 제공한다."
+    },
+    {
+      "id": "cap08-desktop-tray-pin",
+      "denominator": ["CAP-08"],
+      "requirements": ["CP03", "CP21"],
+      "checks": "tray/pin·접기·다시 열기·키보드만 조작",
+      "execution": "GTM_DEFERRED",
+      "requires": "host_ui",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다. tray와 pin은 데스크톱 앱 전용이다."}
+    },
+    {
+      "id": "set01-search-and-multi-set-view",
+      "denominator": ["SET-01"],
+      "requirements": ["CP22"],
+      "checks": "한 hold 자료의 검색·여러 세트 모아보기에서 원본 구간 반환과 AI 예산 추가 0",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "search_index",
+      "reason": "검색·모아보기는 색인과 앱 화면 연결이 필요하다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "voice01-real-ptt-recording",
+      "denominator": ["VOICE-01"],
+      "requirements": ["CP16"],
+      "checks": "9.9·10·10.1·11·30·30초 초과 실제 녹음과 PTT 단일 ASR·전체 AI 3회",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "실제 녹음 bytes와 ASR 시도 수는 runtime과 실제 마이크로 검증한다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "voice02-real-120s-memo-attempts",
+      "denominator": ["VOICE-02"],
+      "requirements": ["CP16", "CP17"],
+      "checks": "120초 메모 12 chunk·부분 실패·OCR 0/1·최종 정리 0/1의 실제 시도 14회 상한",
+      "execution": "NOT_RUN",
+      "hosts": ["ios", "android"],
+      "requires": "capture_runtime",
+      "reason": "CaptureJob의 실제 모델 시도와 chunk 단위 실패는 runtime·실제 기기 경로다.",
+      "gtmDeferred": {"hosts": ["macos", "windows"], "reason": "이번 해커톤 대상은 iOS·Android·Chrome·Chrome 확장이다. macOS·Windows 앱의 실제 캡처 연결과 수용은 GTM 단계로 이관한다."}
+    },
+    {
+      "id": "chrome-capture-scope",
+      "denominator": ["CAP-01", "CAP-02"],
+      "requirements": ["PR07"],
+      "checks": "Chrome 브라우저 표면과 Chrome 확장의 자동 기억 범위",
+      "execution": "NOT_RUN",
+      "hosts": ["chrome", "chrome_extension"],
+      "requires": "host_ui",
+      "reason": "현재 확장 manifest 권한은 activeTab·contextMenus·scripting·storage·sidePanel이고 미디어·탭 캡처 권한이 없다. 읽은 페이지·선택 문장 명시 저장이 역할이며 hold ContextSet 비대상 여부는 각 Acceptance에서 확정한다."
+    }
+  ]
+}

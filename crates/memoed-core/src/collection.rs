@@ -213,7 +213,14 @@ pub enum CollectionEvent {
     // Empty struct variants so an internally tagged event without a payload
     // still rejects unknown fields (`{"type":"release","reason":…}`).
     Tick {},
-    Release {},
+    /// `observedAtMs` is the OS time of the key-up in the spec clock domain,
+    /// when the host has it. The gate then closes at that instant instead of
+    /// at the (later) processing time, so samples acquired after the actual
+    /// release are judged late.
+    Release {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_at_ms: Option<u64>,
+    },
     Cancel {},
     EffectFailed {
         effect_id: String,
@@ -229,6 +236,9 @@ pub enum CollectionEvent {
     RetryStop {},
     Abort {
         reason: AcquisitionStop,
+        /// OS time of the lock/sleep/loss/error notification, as for release.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed_at_ms: Option<u64>,
     },
     RequestFrame {
         target_id: String,
@@ -252,9 +262,13 @@ pub enum CollectionEvent {
 pub enum AcquisitionStop {
     Cancelled,
     Locked,
+    /// System sleep, kept distinct from a screen lock (plan G.1).
+    Sleep,
     InputLost,
     KeyUpLost,
     DeviceDisconnected,
+    /// A capture device or stream error that is not a disconnection.
+    DeviceError,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -712,6 +726,33 @@ impl CollectionState {
             start_effect_id: start,
         });
     }
+    /// The cutoff of a host-observed stop. An OS event time earlier than the
+    /// processing time moves the end of the gate back to that instant, so a
+    /// sample acquired after the actual release/lock/sleep is late. The cutoff
+    /// never precedes activation or a member already admitted while the gate
+    /// was open: those admissions stay valid and their interval ends the gate.
+    /// A release observed before the 1-second threshold therefore yields an
+    /// empty interval `[active, active]` that can admit no original.
+    fn cutoff_at(&self, observed: Option<u64>, now: u64) -> CoreResult<u64> {
+        let Some(t) = observed else {
+            return Ok(now);
+        };
+        if t > now || t < self.spec.pressed_at_ms {
+            return Err(ErrorCode::InvalidField.into());
+        }
+        let admitted = self
+            .images
+            .iter()
+            .map(|i| i.asset.timing.upper_ms)
+            .chain(self.audio.iter().map(|a| a.timing.upper_ms))
+            .chain(self.events.iter().map(|e| e.timing.upper_ms))
+            .max();
+        Ok(self
+            .active_at_ms
+            .into_iter()
+            .chain(admitted)
+            .fold(t, u64::max))
+    }
     fn frame_requests(&self) -> usize {
         self.outbox
             .iter()
@@ -1126,6 +1167,7 @@ pub fn advance_collection(
     let event = match event {
         CollectionEvent::Cancel {} => CollectionEvent::Abort {
             reason: AcquisitionStop::Cancelled,
+            observed_at_ms: None,
         },
         CollectionEvent::EffectFailed { effect_id, error } => {
             if !omission_id(&effect_id) {
@@ -1168,24 +1210,35 @@ pub fn advance_collection(
         event => event,
     };
     match event {
-        CollectionEvent::Release {}
+        CollectionEvent::Release { observed_at_ms }
             if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
         {
-            s.close(now, "released")
+            let cutoff = s.cutoff_at(observed_at_ms, now)?;
+            s.close(cutoff, "released")
         }
-        CollectionEvent::Abort { reason }
-            if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) =>
-        {
+        CollectionEvent::Abort {
+            reason,
+            observed_at_ms,
+        } if matches!(s.phase, CollectionPhase::Arming | CollectionPhase::Active) => {
+            let cutoff = s.cutoff_at(observed_at_ms, now)?;
             s.close(
-                now,
+                cutoff,
                 match reason {
                     AcquisitionStop::Cancelled => "cancelled",
                     AcquisitionStop::Locked => "locked",
+                    AcquisitionStop::Sleep => "sleep",
                     AcquisitionStop::InputLost => "input_lost",
                     AcquisitionStop::KeyUpLost => "key_up_lost",
                     AcquisitionStop::DeviceDisconnected => "device_disconnected",
+                    AcquisitionStop::DeviceError => "device_error",
                 },
             )
+        }
+        CollectionEvent::Release { observed_at_ms }
+        | CollectionEvent::Abort { observed_at_ms, .. }
+            if observed_at_ms.is_some_and(|t| t > now) =>
+        {
+            return Err(ErrorCode::InvalidField.into());
         }
         CollectionEvent::Tick {}
             if s.phase == CollectionPhase::Arming && now >= s.spec.pressed_at_ms + 1000 =>
