@@ -209,7 +209,7 @@ async function main() {
   // Fixture and packet.
   // A fixture file name inside tools/chrome (route-fixture.json by default; route-fixture.ko.json for Korean).
   const fixtureName = o.fixture ?? 'route-fixture.json';
-  if (!/^route-fixture(\.[a-z]{2})?\.json$/.test(fixtureName)) throw new Error('INVALID_FIXTURE');
+  if (!/^route-fixture(\.[a-z0-9-]{2,8})?\.json$/.test(fixtureName)) throw new Error('INVALID_FIXTURE');
   const fixtureText = await readFile(join(repo, 'tools/chrome', fixtureName), 'utf8');
   const fixture = JSON.parse(fixtureText);
   const packet = o.rehearsal ? null : JSON.parse(await readFile(o.packet, 'utf8'));
@@ -345,6 +345,11 @@ async function main() {
         await popup.locator('#continue').click();
         step('continue_clicked');
         Object.assign(ui, await waitAnswer());
+        // Synthetic fixture only: the answer text and whether the original reopens.
+        ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
+        const reopened = context.waitForEvent('page', {timeout: 10_000}).catch(() => null);
+        await panel.locator('#evidence-original').click();
+        ui.originalReopened = !!(await reopened);
         break;
       }
       case 'companionStop':

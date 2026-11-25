@@ -161,14 +161,12 @@ byId<HTMLFormElement>('question-form').onsubmit = async event => {
     status.textContent = say(response.matches.length ? 'matchingEvidence' : 'noExactMatch');
     byId('companion-input').hidden = !MEMOED_COMPANION_URL;
     if (MEMOED_COMPANION_URL) byId('companion-excerpt').textContent = response.excerpt;
-    // Chrome's on-device model takes no Korean input (Prompt API languages): a Korean question
-    // offers only the consented cloud route, with the reason shown.
+    // A Korean question runs on the device through Chrome's Translator (ko<->en) and Nano; the note says
+    // the reading is translated on the device and the answer quotes the original. The consented cloud
+    // route stays available as the alternative.
     const korean = goal.locale === 'ko';
-    run.hidden = !MEMOED_COMPANION_URL || korean;
-    // The note points to the cloud option, so it shows only when that option exists.
-    localNote.hidden = !(korean && MEMOED_COMPANION_CLOUD_URL);
-    // Without a cloud route a Korean question has no answer path here: say why.
-    if (korean && !MEMOED_COMPANION_CLOUD_URL) answer.textContent = say('languageUnavailable');
+    run.hidden = !MEMOED_COMPANION_URL;
+    localNote.hidden = !(korean && MEMOED_COMPANION_URL);
     cloud.hidden = !MEMOED_COMPANION_CLOUD_URL;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-input').hidden = false;
     if (MEMOED_COMPANION_CLOUD_URL) byId('companion-excerpt').textContent = response.excerpt;
@@ -181,7 +179,7 @@ function settle(route: 'local' | 'cloud', result: GoalResult) {
   answer.dataset.outcome = result.status === 'answered' ? 'answered' : result.status + ':' + result.reason;
 }
 run.onclick = () => {
-  if (!goal || goal.locale !== 'en' || attempted || active) return;
+  if (!goal || attempted || active) return;
   attempted = true;
   run.hidden = true;
   cloudConsent.hidden = true;
@@ -196,7 +194,7 @@ run.onclick = () => {
       else if (result.status === 'cancelled') answer.textContent = say('questionStopped');
       else if (result.reason === 'companion_closed') answer.textContent = say('companionClosed');
       else if (result.reason === 'timed_out') answer.textContent = say('companionTimeout');
-      else if (result.reason === 'language') answer.textContent = say('languageUnavailable');
+      else if (result.reason === 'language') answer.textContent = say(goal?.locale === 'ko' ? 'translationUnavailable' : 'languageUnavailable');
       else if (result.reason === 'readiness') answer.textContent = say('readinessUnavailable');
       else answer.textContent = say('localUnavailable');
     });
