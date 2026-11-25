@@ -89,11 +89,12 @@ export async function createOriginalStore({ root, minFreeBytes = 0, statfsImpl =
       await mkdir(directory, { recursive: true, mode: 0o700 });
     },
     // Returns { path, bytes, existed }: existed is true when an identical file (same
-    // content hash, same scope and version) was already in place.
-    async write(target, body, { bytes, idleMs = 30_000, minBytesPerSecond = 262_144 }) {
+    // content hash, same scope and version) was already in place. skipPrepare: the caller
+    // already ran prepare() for this target (the upload route does, before the body).
+    async write(target, body, { bytes, idleMs = 30_000, minBytesPerSecond = 262_144, skipPrepare = false }) {
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxOriginalBytes) throw failure('invalid_request');
       const { directory, path } = file(target);
-      await this.prepare(target, { bytes });
+      if (!skipPrepare) await this.prepare(target, { bytes });
       const temporary = join(directory, '.upload-' + randomBytes(16).toString('hex'));
       const hash = createHash('sha256');
       let received = 0;

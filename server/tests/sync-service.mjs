@@ -52,7 +52,7 @@ export async function syncService({ limits = {}, root = freshRoot(), originalsOv
   const control = { failRecordUpload: false };
   const sync = { ...selected, recordUpload: (...args) => (control.failRecordUpload
     ? Promise.reject(Object.assign(new Error('stale_authority'), { code: 'stale_authority' })) : selected.recordUpload(...args)) };
-  const routes = createSyncRoutes({ store, authority, sync, originals, limits: { markGraceMs: 0, ...limits }, clock: now, log });
+  const routes = createSyncRoutes({ store, authority, sync, originals, limits: { markGraceMs: 0, uploadMarkGraceMs: 0, ...limits }, clock: now, log });
   const server = createAuthorityHttpServer({ authority: { execute() { throw new Error('unexpected'); } },
     authenticate() { throw new Error('unexpected'); },
     sync: { routes, async authenticateAccount({ authorization, appCheckToken }) {

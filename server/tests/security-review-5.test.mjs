@@ -71,7 +71,8 @@ test('C-1 the process safety net logs an uncaught exception and shuts down clean
   await handlers.onUncaught(Object.assign(new Error('boom with a secret'), { code: 'ERR_STREAM_DESTROYED' }));
   assert.equal(closed, 1);
   assert.equal(exitCode, 1);
-  assert.deepEqual(Object.keys(events[0]).sort(), ['at', 'error', 'event']);
+  // Sixth review (M-1) adds the handler origin and the error name.
+  assert.deepEqual(Object.keys(events[0]).sort(), ['at', 'error', 'event', 'name', 'origin']);
   assert.equal(events[0].event, 'uncaught_exception');
   assert.equal(events[0].error, 'ERR_STREAM_DESTROYED');
   assert.equal(JSON.stringify(events).includes('secret'), false);

@@ -187,21 +187,32 @@ function publicCode(error) {
 
 // Last-resort handlers: a structured log line (error code only), a bounded graceful close,
 // then exit 1 so the container restart policy starts a fresh process.
-export function installCrashHandlers({ log, close, exit = process.exit, register = (event, handler) => process.on(event, handler) }) {
+// The close timer is not unref'd: it must keep the process alive long enough to exit(1)
+// even when close() never settles. exit(1) runs whatever logging or closing throws.
+export function installCrashHandlers({ log, close, exit = process.exit, timeoutMs = 10_000,
+  register = (event, handler) => process.on(event, handler) }) {
   let crashing = false;
-  async function onUncaught(error) {
+  async function onUncaught(error, origin) {
     if (crashing) return;
     crashing = true;
-    const code = error?.code;
-    log({ event: 'uncaught_exception', at: new Date().toISOString(),
-      error: typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? code : 'unknown' });
     try {
-      await Promise.race([close(), new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
-    } catch { /* already failing */ }
-    exit(1);
+      const code = error?.code;
+      const name = error?.name;
+      try {
+        log({ event: 'uncaught_exception', at: new Date().toISOString(),
+          origin: typeof origin === 'string' && /^[A-Za-z]{1,40}$/u.test(origin) ? origin : 'unknown',
+          name: typeof name === 'string' && /^[A-Za-z]{1,40}$/u.test(name) ? name : 'unknown',
+          error: typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/u.test(code) ? code : 'unknown' });
+      } catch { /* logging must not stop the exit */ }
+      let timer;
+      await Promise.race([Promise.resolve().then(close), new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); })])
+        .catch(() => {}).finally(() => clearTimeout(timer));
+    } finally {
+      exit(1);
+    }
   }
-  register('uncaughtException', onUncaught);
-  register('unhandledRejection', onUncaught);
+  register('uncaughtException', (error, origin) => onUncaught(error, origin));
+  register('unhandledRejection', (reason) => onUncaught(reason, 'unhandledRejection'));
   return { onUncaught };
 }
 
