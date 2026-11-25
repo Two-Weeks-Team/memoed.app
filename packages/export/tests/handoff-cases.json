@@ -137,7 +137,7 @@
       "expect": {
         "status": "cancelled",
         "needsFileFallback": false,
-        "flowPhase": "unknown"
+        "flowPhase": "cancelled"
       }
     },
     {

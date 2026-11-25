@@ -988,12 +988,33 @@ fn export_contract_schema_enums_equal_the_core_enums() {
     let emitted: std::collections::BTreeSet<String> = ["cancelled", "failed", "unknown"]
         .iter()
         .map(|outcome| {
-            let verdict = check(&r, &plan, obs_for(&plan, "share_sheet", outcome, "all")).unwrap();
+            let verdict = check(&r, &plan, obs_for(&plan, "mail_compose", outcome, "all")).unwrap();
             assert_eq!(verdict["flowEvent"]["type"], "effect_failed", "{verdict}");
             verdict["flowEvent"]["error"].as_str().unwrap().to_owned()
         })
         .collect();
     assert_eq!(emitted, declared);
+    // The flowEvent kinds Core emits are exactly the schema's alternatives.
+    let kinds: std::collections::BTreeSet<String> = schema["$defs"]["handoffVerdict"]["properties"]
+        ["flowEvent"]["anyOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["properties"]["type"]["const"].as_str().map(str::to_owned))
+        .collect();
+    let declined = check(&r, &plan, obs_for(&plan, "share_sheet", "cancelled", "all")).unwrap();
+    let accepted = check(
+        &r,
+        &plan,
+        obs_for(&plan, "share_sheet", "target_chosen", "all"),
+    )
+    .unwrap();
+    let produced: std::collections::BTreeSet<String> = [&declined, &accepted]
+        .iter()
+        .map(|v| v["flowEvent"]["type"].as_str().unwrap().to_owned())
+        .chain(["effect_failed".to_owned()])
+        .collect();
+    assert_eq!(produced, kinds);
 }
 
 fn fallback_routes() -> Value {
@@ -1133,6 +1154,68 @@ fn no_new_plan_after_an_unknown_outcome_without_a_veto() {
         31,
     );
     assert_eq!(recorded["state"]["phase"], "handed_off");
+}
+
+#[test]
+fn a_share_sheet_declined_before_any_target_closes_the_export() {
+    let (r, a) = export_flow(&share_only(), true, COPY_SHA);
+    let routes = cases()["defaultRoutes"].clone();
+    let plan = plan_for(&r, &routes).unwrap();
+    let verdict = check(&r, &plan, obs_for(&plan, "share_sheet", "cancelled", "all")).unwrap();
+    assert_eq!(
+        verdict["flowEvent"]["type"], "handoff_declined",
+        "{verdict}"
+    );
+    let closed = step(
+        &r,
+        "source_transfer_advance",
+        Some(verdict["flowEvent"].clone()),
+        &a,
+        30,
+    );
+    assert_eq!(closed["state"]["phase"], "cancelled", "{closed}");
+    assert_eq!(closed["state"]["reason"], "handoff_declined_before_target");
+    // Replaying the decline is idempotent; a later handoff of the same export is refused.
+    let replay = step(
+        &closed,
+        "source_transfer_advance",
+        Some(verdict["flowEvent"].clone()),
+        &a,
+        31,
+    );
+    assert_eq!(replay["state"]["phase"], "cancelled");
+    let accepted = check(
+        &r,
+        &plan,
+        obs_for(&plan, "mail_compose", "ui_opened", "all"),
+    )
+    .unwrap();
+    let refused = try_step(
+        &replay,
+        "source_transfer_advance",
+        Some(accepted["flowEvent"].clone()),
+        &a,
+        32,
+    );
+    assert_eq!(refused["error"]["code"], "original_mismatch", "{refused}");
+    // A declined export has neither a new plan nor a check: a new transfer is needed.
+    assert_eq!(plan_for(&replay, &routes).unwrap_err(), "invalid_state");
+    assert_eq!(
+        check(
+            &replay,
+            &plan,
+            obs_for(&plan, "file_save", "file_saved", "all")
+        )
+        .unwrap_err(),
+        "invalid_state"
+    );
+    // Its protected copy is owed cleanup at once.
+    assert_eq!(replay["view"]["cleanupRequired"], true);
+    let decision = serde_json::to_value(
+        export_copy_retention(serde_json::from_value(json!({"phase":"cancelled","hasPreparedCopies":true,"copyAccepted":false,"activeReaders":false,"clockDomain":"clock1","nowMs":32,"retainUntil":null})).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decision["action"], "cleanup_now");
 }
 
 #[test]

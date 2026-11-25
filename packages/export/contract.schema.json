@@ -521,6 +521,22 @@
                 "error"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "handoff_declined"
+                },
+                "effectId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "effectId"
+              ],
+              "additionalProperties": false
             }
           ]
         }

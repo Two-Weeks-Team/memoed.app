@@ -898,6 +898,14 @@ pub fn check_export_handoff(
         _ if state.receipt_id.is_some() => (HandoffVerdictReason::EarlierHandoffStands, None),
         // After a deadline or cancel the flow no longer owes this outcome.
         _ if !awaiting => (HandoffVerdictReason::FlowNoLongerAwaitsOutcome, None),
+        // A share sheet dismissed before any target: the flow closes it as declined
+        // and owes cleanup of the protected copies at once.
+        ExportHandoffStatus::Cancelled if observation.route == HandoffRoute::ShareSheet => (
+            HandoffVerdictReason::HandoffCancelledNoResend,
+            Some(super::TransferEvent::HandoffDeclined {
+                effect_id: plan.export_id.clone(),
+            }),
+        ),
         _ => (
             match status {
                 ExportHandoffStatus::Cancelled => HandoffVerdictReason::HandoffCancelledNoResend,
