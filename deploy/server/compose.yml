@@ -1,0 +1,51 @@
+# Memoed authority service on 49.247.9.193.
+# Copy this file with .env and secrets/ to /srv/memoed-authority/ and run
+#   docker compose up -d
+# The image is built elsewhere and loaded with `docker load` (see README.md).
+name: memoed-authority
+
+services:
+  authority:
+    image: memoed-authority:${MEMOED_AUTHORITY_IMAGE_TAG:?set MEMOED_AUTHORITY_IMAGE_TAG}
+    pull_policy: never
+    container_name: memoed-authority
+    # server/src/main.mjs listens on 127.0.0.1 only. Host networking places that
+    # socket on the host loopback, where the host nginx proxies api.memoed.app.
+    network_mode: host
+    env_file: .env
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
+      MEMOED_RELAY_SIGNING_KEY_FILE: /run/secrets/relay_signing_key
+      MEMOED_POLICY_CATALOG_FILE: /run/config/policies.json
+    secrets:
+      - firebase_admin
+      - relay_signing_key
+    volumes:
+      - ./config/policies.json:/run/config/policies.json:ro
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 256
+    restart: unless-stopped
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "deploy/transport-smoke.mjs", "--probe", "http://127.0.0.1:${MEMOED_AUTHORITY_PORT:?set MEMOED_AUTHORITY_PORT}"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  firebase_admin:
+    file: ./secrets/firebase-admin.json
+  relay_signing_key:
+    file: ./secrets/relay-signing-key.pem
