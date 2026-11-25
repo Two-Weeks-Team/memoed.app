@@ -43,7 +43,17 @@ test('retention documents carry a TTL timestamp, are swept after deleteAfterMs, 
     assert.equal((await database.doc(paths('scopes', 'kept')).get()).exists, true);
 
     const scopes = ['a', 'b', 'c'].map((scopeId) => workspacePaths(owner, 'sync:workspace')('selectedSync', scopeId));
-    await store.runTransaction(async (tx) => { for (const path of scopes) tx.set(path, { scope: { ownerId: owner } }); });
+    await store.runTransaction(async (tx) => {
+      scopes.forEach((path, index) => tx.set(path, { scope: { ownerId: owner, senderDeviceId: index === 2 ? 'tablet' : 'phone',
+        recipientDeviceId: index === 0 ? 'tablet' : 'laptop' } }));
+    });
+    // sync_revoke_device: equality queries on the nested device fields.
+    const workspacePath = workspacePaths(owner, 'sync:workspace')();
+    assert.deepEqual(await store.findScopesByDevice(workspacePath, 'senderDeviceId', 'tablet', 10), [scopes[2]]);
+    assert.deepEqual(await store.findScopesByDevice(workspacePath, 'recipientDeviceId', 'tablet', 10), [scopes[0]]);
+    assert.deepEqual((await store.findScopesByDevice(workspacePath, 'senderDeviceId', 'phone', 1)).length, 1);
+    const [firstPhone] = await store.findScopesByDevice(workspacePath, 'senderDeviceId', 'phone', 1);
+    assert.equal((await store.findScopesByDevice(workspacePath, 'senderDeviceId', 'phone', 10, firstPhone)).length, 1);
     const seen = [];
     let after;
     for (;;) {

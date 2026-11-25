@@ -212,7 +212,7 @@ async function syncService({ limits = {}, statfs, log, root = freshRoot() } = {}
   const authority = createAuthority({ store, policies: [], clock: () => 25 });
   const originals = await createOriginalStore({ root, minFreeBytes: limits.minFreeBytes ?? 0, statfsImpl: statfs });
   const sync = createSelectedSync({ store, clock: () => 25 });
-  const routes = createSyncRoutes({ store, authority, sync, originals, limits, clock: () => 25 });
+  const routes = createSyncRoutes({ store, authority, sync, originals, limits: { markGraceMs: 0, ...limits }, clock: () => 25 });
   const server = createAuthorityHttpServer({ authority: { execute() { throw new Error('unexpected'); } },
     authenticate() { throw new Error('unexpected'); }, log,
     sync: { routes, async authenticateAccount({ authorization, appCheckToken }) {
@@ -366,8 +366,8 @@ test('I-5 the reconciler finishes deletions interrupted after a correction, a to
     assert.equal(files(revoked.root).length, 1);
     await revoked.routes.reconcile();
     assert.equal(files(revoked.root).length, 0);
-    const record = revoked.store.records.get(workspacePaths(ownerId, syncWorkspaceId(workspaceId))('selectedSync', 'selection'));
-    assert.equal(record.sources[0].original.phase, 'removed');
+    // A finished (revoked, no stored original) scope is deleted.
+    assert.equal(revoked.store.records.has(workspacePaths(ownerId, syncWorkspaceId(workspaceId))('selectedSync', 'selection')), false);
   } finally { await revoked.close(); }
 
   const tombstone = await syncService();

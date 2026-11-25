@@ -14,7 +14,8 @@
 // recordUpload and confirmPurge are not client operations. The upload route
 // calls recordUpload only after it has stored bytes with the declared size and
 // SHA-256, and the purge paths call confirmPurge only after deleting the file.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { PassThrough } from 'node:stream';
 
 import { workspacePaths } from './authority.mjs';
 import { createConcurrencyLimit, createKeyedLock, createRateLimiter } from './limits.mjs';
@@ -34,7 +35,7 @@ export function syncWorkspaceId(workspaceId) {
 // Conservative defaults; each is configurable (serve.mjs MEMOED_SYNC_*).
 export const defaultSyncLimits = Object.freeze({
   maxUploadBytes: 99_000_000, // below Cloudflare's 100 MB request body limit
-  maxConcurrentUploads: 2,
+  maxConcurrentUploads: 4, // global; each account holds at most one
   accountMaxBytes: 1024 * 1024 * 1024,
   accountMaxScopes: 32,
   accountMaxDevices: 8,
@@ -43,9 +44,15 @@ export const defaultSyncLimits = Object.freeze({
   // Per account, for every Sync request; writes (everything but receive/download) are tighter.
   readRate: Object.freeze({ max: 240, windowMs: 60_000, dailyMax: 20_000 }),
   writeRate: Object.freeze({ max: 60, windowMs: 60_000, dailyMax: 3_000 }),
-  // Uploads end with upload_too_slow after 30 s without data or below 256 KiB/s overall.
+  // Uploads end with upload_too_slow when the first body byte takes over 5 s, the body
+  // pauses for 30 s, or the whole body averages under 256 KiB/s (plus the 30 s allowance).
+  // A failed upload (too slow or mismatched) blocks the account's uploads for 60 s.
+  uploadFirstByteMs: 5_000,
   uploadIdleMs: 30_000,
   uploadMinBytesPerSecond: 262_144,
+  uploadFailureCooldownMs: 60_000,
+  // Dirty marks younger than this belong to requests that may still be running.
+  markGraceMs: 300_000,
   // Rotating a lost device secret needs a Google sign-in within this many seconds.
   recentLoginSeconds: 300,
 });
@@ -84,20 +91,55 @@ function exact(command) {
     || !id(command.workspaceId) || !id(command.deviceId)) throw failure('invalid_request');
 }
 
+// Waits for the first body chunk (upload_too_slow after ms) and returns the body as a
+// PassThrough that starts with that chunk. detach() stops feeding it and discards the
+// rest of the request, so a failed body can still be answered (408/409) on this socket.
+async function afterFirstChunk(request, ms) {
+  const first = await new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      request.off('readable', onReadable);
+      request.off('end', onEnd);
+      request.off('error', onError);
+    };
+    const onReadable = () => {
+      const chunk = request.read();
+      if (chunk !== null) { cleanup(); resolve(chunk); }
+    };
+    const onEnd = () => { cleanup(); resolve(null); };
+    const onError = (error) => { cleanup(); reject(error); };
+    const timer = setTimeout(() => { cleanup(); reject(failure('upload_too_slow')); }, ms);
+    request.on('readable', onReadable);
+    request.on('end', onEnd);
+    request.on('error', onError);
+    onReadable();
+  });
+  const body = new PassThrough();
+  if (first === null) body.end();
+  else {
+    request.unshift(first);
+    request.pipe(body);
+  }
+  return { body, detach() { request.unpipe(body); request.resume(); } };
+}
+
 export function createSyncRoutes({ store, authority, sync, originals, limits = {}, clock = Date.now, log = () => {} }) {
   if (typeof store?.runTransaction !== 'function' || typeof authority?.recordSource !== 'function'
     || typeof sync?.approve !== 'function' || typeof originals?.write !== 'function') throw new TypeError('invalid_sync_routes');
   const settings = { ...defaultSyncLimits, ...limits };
   for (const name of ['maxUploadBytes', 'maxConcurrentUploads', 'accountMaxBytes', 'accountMaxScopes', 'accountMaxDevices',
-    'accountMaxSources', 'uploadIdleMs', 'uploadMinBytesPerSecond', 'recentLoginSeconds']) {
+    'accountMaxSources', 'uploadIdleMs', 'uploadMinBytesPerSecond', 'recentLoginSeconds', 'uploadFirstByteMs',
+    'uploadFailureCooldownMs']) {
     if (!Number.isSafeInteger(settings[name]) || settings[name] <= 0) throw new TypeError('invalid_sync_routes');
   }
+  if (!Number.isSafeInteger(settings.markGraceMs) || settings.markGraceMs < 0) throw new TypeError('invalid_sync_routes');
   if (settings.maxUploadBytes > maxOriginalBytes) throw new TypeError('invalid_sync_routes');
   const registerLimiter = createRateLimiter({ ...settings.registerRate, clock });
   const readLimiter = createRateLimiter({ ...settings.readRate, clock });
   const writeLimiter = createRateLimiter({ ...settings.writeRate, clock });
   const uploads = createConcurrencyLimit(settings.maxConcurrentUploads);
   const accountUploads = new Set();
+  const uploadCooldowns = new Map();
   const withAccountLock = createKeyedLock();
   const accountPath = (ownerId) => 'syncAccounts/' + sha256(JSON.stringify(['sync-account', ownerId]));
   const emptyUsage = () => ({ devices: [], scopes: [], sources: [] });
@@ -115,15 +157,16 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     });
   }
 
-  // Dirty marks: written before a mutation that leaves files to delete, cleared
-  // only after the deletion is done. The periodic reconcile reads only these.
-  const dirtyPath = (mark) => 'syncDirty/' + member('sync-dirty', mark.kind, mark.ownerId, mark.workspaceId, mark.scopeId ?? null,
-    mark.sourceId ?? null);
+  // Dirty marks: one document per request, written before a mutation that may leave
+  // files to delete and removed only after the deletion is done. Concurrent requests
+  // never clear each other's marks; the reconciler leaves marks younger than markGraceMs.
   async function markDirty(mark) {
-    await store.runTransaction(async (tx) => { tx.set(dirtyPath(mark), { ...mark, markedAtMs: clock() }); });
+    const path = 'syncDirty/' + member('sync-dirty', randomUUID());
+    await store.runTransaction(async (tx) => { tx.set(path, { ...mark, markedAtMs: clock() }); });
+    return path;
   }
-  async function clearDirty(mark) {
-    await store.runTransaction(async (tx) => { tx.delete(dirtyPath(mark)); });
+  async function clearDirty(path) {
+    await store.runTransaction(async (tx) => { tx.delete(path); });
   }
 
   // Verifies the device secret issued at registration (constant-time on hashes).
@@ -155,11 +198,12 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     const key = JSON.stringify([ownerId, workspaceId, sourceId]);
     if (versions.has(key)) return;
     const record = await store.runTransaction((tx) => tx.get(workspacePaths(ownerId, workspaceId)('sources', sourceId)));
-    versions.set(key, true);
     const keep = record && !record.deleted && record.version?.accessEpoch
       ? { rowRevision: record.version.rowRevision, contentRevision: record.version.contentRevision,
         sourceEpoch: record.version.accessEpoch } : null;
     await originals.retainSource({ ownerId, workspaceId, sourceId }, keep);
+    // Cached only after the deletion succeeded, so a failed attempt is retried in the same run.
+    versions.set(key, true);
   }
 
   // Deletes files for every purging (or removed) original of a scope record, then confirms the purge.
@@ -177,21 +221,28 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     return purged;
   }
 
-  // A scope that is no longer synced and holds no stored original stops counting toward accountMaxScopes.
+  // A scope that is no longer synced and holds no stored original is deleted with its
+  // effect binding and stops counting toward accountMaxScopes, so approve/revoke cycles
+  // leave no documents behind.
   async function releaseIfFinished(ownerId, workspaceId, scopeId) {
-    const record = await store.runTransaction((tx) => tx.get(workspacePaths(ownerId, workspaceId)('selectedSync', scopeId)));
-    const finished = record && record.sync === false
-      && (record.sources ?? []).every((control) => !control.original || control.original.phase === 'removed');
-    if (!finished) return false;
+    const paths = workspacePaths(ownerId, workspaceId);
     const scope = member(workspaceId, scopeId);
-    await updateUsage(ownerId, (usage) => ({ ...usage, scopes: usage.scopes.filter((item) => item !== scope) }));
-    return true;
+    return store.runTransaction(async (tx) => {
+      const record = await tx.get(paths('selectedSync', scopeId));
+      const finished = record && record.sync === false
+        && (record.sources ?? []).every((control) => !control.original || control.original.phase === 'removed');
+      if (!finished) return false;
+      const usage = { ...emptyUsage(), ...(await tx.get(accountPath(ownerId)) ?? {}) };
+      tx.delete(paths('selectedSync', scopeId));
+      if (record.scope?.senderDeviceId && record.effectId) tx.delete(paths('selectedSyncEffects', [record.scope.senderDeviceId, record.effectId]));
+      tx.set(accountPath(ownerId), { ...usage, scopes: usage.scopes.filter((item) => item !== scope) });
+      return true;
+    });
   }
 
   // Runs a scope mutation that may leave files behind: mark, mutate, delete, unmark.
   async function withScopeCleanup(account, workspaceId, scopeId, mutate) {
-    const mark = { kind: 'scope', ownerId: account.ownerId, workspaceId, scopeId };
-    await markDirty(mark);
+    const mark = await markDirty({ kind: 'scope', ownerId: account.ownerId, workspaceId, scopeId });
     const result = await mutate();
     const record = await store.runTransaction((tx) => tx.get(workspacePaths(account.ownerId, workspaceId)('selectedSync', scopeId)));
     const purged = record ? await purgeRecord(record) : [];
@@ -238,7 +289,10 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
     // Needs the current secret, or a sign-in within recentLoginSeconds when the secret is lost.
     async sync_rotate_device_secret(account, command, secret) {
       const current = await verifySecret(account, command.workspaceId, command.deviceId, secret);
-      const recent = Number.isSafeInteger(account.authTimeSec) && clock() / 1000 - account.authTimeSec <= settings.recentLoginSeconds;
+      // auth_time must be in the past (60 s skew allowed) and within recentLoginSeconds.
+      const nowSec = clock() / 1000;
+      const recent = Number.isSafeInteger(account.authTimeSec) && account.authTimeSec <= nowSec + 60
+        && nowSec - account.authTimeSec <= settings.recentLoginSeconds;
       if (!current && !recent) throw failure('recent_login_required');
       const paths = workspacePaths(account.ownerId, command.workspaceId);
       const issued = await store.runTransaction(async (tx) => {
@@ -248,62 +302,71 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       });
       return { deviceId: command.deviceId, deviceSecret: issued };
     },
-    // Account-level recovery (Google sign-in and App Check, no device secret): stops every
-    // scope the device sends or receives, deletes their files, then removes the device,
-    // its secret and its quota slot.
+    // Account-level recovery (Google sign-in and App Check, no device secret). The secret
+    // is deleted first so the device can make no further request; then every scope it
+    // sends or receives (two equality queries) is revoked and its files deleted; then the
+    // device and its quota slot are removed. An audit line records the revocation.
     async sync_revoke_device(account, command) {
       return withAccountLock(account.ownerId, async () => {
         const paths = workspacePaths(account.ownerId, command.workspaceId);
-        const [device, credential] = await store.runTransaction(async (tx) =>
-          [await tx.get(paths('syncDevices', command.deviceId)), await tx.get(paths('syncDeviceSecrets', command.deviceId))]);
-        if (device?.ownerId !== account.ownerId && !credential) throw failure('authority_denied');
-        const scopes = [];
-        let after;
-        for (;;) {
-          const page = await store.listScopes(paths(), 100, after);
-          for (const path of page) {
-            const record = await store.runTransaction((tx) => tx.get(path));
-            const { senderDeviceId, recipientDeviceId, scopeId } = record?.scope ?? {};
-            if (record?.scope?.ownerId !== account.ownerId
-              || (senderDeviceId !== command.deviceId && recipientDeviceId !== command.deviceId)) continue;
-            await withScopeCleanup(account, command.workspaceId, scopeId, async () => {
-              if (record.sync) await sync.revoke({ ownerId: account.ownerId, requesterId: senderDeviceId }, { workspaceId: command.workspaceId, scopeId });
-              return {};
-            });
-            scopes.push(scopeId);
+        const known = await store.runTransaction(async (tx) => {
+          const device = await tx.get(paths('syncDevices', command.deviceId));
+          const credential = await tx.get(paths('syncDeviceSecrets', command.deviceId));
+          if (device?.ownerId !== account.ownerId && !credential) return false;
+          tx.delete(paths('syncDeviceSecrets', command.deviceId));
+          return true;
+        });
+        if (!known) throw failure('authority_denied');
+        const scopes = new Set();
+        for (const field of ['senderDeviceId', 'recipientDeviceId']) {
+          let after;
+          for (;;) {
+            const page = await store.findScopesByDevice(paths(), field, command.deviceId, 100, after);
+            for (const path of page) {
+              const record = await store.runTransaction((tx) => tx.get(path));
+              if (record?.scope?.ownerId !== account.ownerId || scopes.has(record.scope.scopeId)) continue;
+              const { senderDeviceId, scopeId } = record.scope;
+              await withScopeCleanup(account, command.workspaceId, scopeId, async () => {
+                if (record.sync) await sync.revoke({ ownerId: account.ownerId, requesterId: senderDeviceId }, { workspaceId: command.workspaceId, scopeId });
+                return {};
+              });
+              scopes.add(scopeId);
+            }
+            if (page.length < 100) break;
+            after = page.at(-1);
           }
-          if (page.length < 100) break;
-          after = page.at(-1);
         }
         const slot = member(command.workspaceId, command.deviceId);
         await store.runTransaction(async (tx) => {
           const usage = { ...emptyUsage(), ...(await tx.get(accountPath(account.ownerId)) ?? {}) };
-          tx.delete(paths('syncDeviceSecrets', command.deviceId));
           tx.delete(paths('syncDevices', command.deviceId));
           tx.set(accountPath(account.ownerId), { ...usage, devices: usage.devices.filter((item) => item !== slot) });
         });
-        return { revoked: true, scopes };
+        log({ event: 'sync_device_revoked', at: at(), account: sha256(JSON.stringify(['audit', account.ownerId])).slice(0, 16),
+          device: sha256(JSON.stringify(['audit', command.workspaceId, command.deviceId])).slice(0, 16), scopes: scopes.size });
+        return { revoked: true, scopes: [...scopes] };
       });
     },
     // Correction (new revision) or tombstone (deleted) of a source's metadata.
     // Files of any other source version, or all files on a tombstone, are deleted.
+    // Sources count toward accountMaxSources for life (a tombstoned source keeps its
+    // document and slot); a tombstone for a source that was never recorded is refused.
     async sync_record_source(account, command, secret) {
-      await registeredDevice(account, command.workspaceId, command.deviceId, secret);
       const sourceId = command.source?.sourceId;
       if (!id(sourceId)) throw failure('invalid_request');
       return withAccountLock(account.ownerId, async () => {
+        await registeredDevice(account, command.workspaceId, command.deviceId, secret);
         const slot = member(command.workspaceId, sourceId);
-        const usage = { ...emptyUsage(), ...(await store.runTransaction((tx) => tx.get(accountPath(account.ownerId))) ?? {}) };
+        const [usageRecord, existing] = await store.runTransaction(async (tx) =>
+          [await tx.get(accountPath(account.ownerId)), await tx.get(workspacePaths(account.ownerId, command.workspaceId)('sources', sourceId))]);
+        const usage = { ...emptyUsage(), ...(usageRecord ?? {}) };
+        if (command.deleted && !existing) throw failure('invalid_request');
         const known = usage.sources.includes(slot);
-        if (!known && !command.deleted && usage.sources.length >= settings.accountMaxSources) throw failure('sync_quota_exceeded');
-        const mark = { kind: 'source', ownerId: account.ownerId, workspaceId: command.workspaceId, sourceId };
-        await markDirty(mark);
+        if (!known && usage.sources.length >= settings.accountMaxSources) throw failure('sync_quota_exceeded');
+        const mark = await markDirty({ kind: 'source', ownerId: account.ownerId, workspaceId: command.workspaceId, sourceId });
         const result = await authority.recordSource(actorFor(account, command), { workspaceId: command.workspaceId,
           source: command.source, expectedRowRevision: command.expectedRowRevision, deleted: command.deleted });
-        if (command.deleted ? known : !known) {
-          await updateUsage(account.ownerId, (current) => ({ ...current, sources: command.deleted
-            ? current.sources.filter((item) => item !== slot) : [...new Set([...current.sources, slot])] }));
-        }
+        if (!known) await updateUsage(account.ownerId, (current) => ({ ...current, sources: [...new Set([...current.sources, slot])] }));
         await retainCurrent(account.ownerId, command.workspaceId, sourceId);
         await clearDirty(mark);
         return result;
@@ -329,21 +392,21 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       await registeredDevice(account, command.workspaceId, command.deviceId, secret);
       return sync.publish(actorFor(account, command), scopeInput(command, { effectId: command.effectId, payloadJson: command.payloadJson }));
     },
-    // A receive can move originals to purging (source changed); those files are deleted
-    // here, or by the next reconcile if that fails.
+    // A receive can move originals to purging (source changed). The mark is written
+    // before the receive commits, and removed once the files are deleted (here, or by
+    // the next reconcile).
     async sync_receive(account, command, secret) {
       await registeredDevice(account, command.workspaceId, command.deviceId, secret);
+      const mark = await markDirty({ kind: 'scope', ownerId: account.ownerId, workspaceId: command.workspaceId, scopeId: command.scopeId });
       const result = await sync.receive(actorFor(account, command), scopeInput(command));
-      if (result.authority.sources.some((projection) => projection.original === 'purging')) {
-        const mark = { kind: 'scope', ownerId: account.ownerId, workspaceId: command.workspaceId, scopeId: command.scopeId };
-        await markDirty(mark);
-        try {
+      try {
+        if (result.authority.sources.some((projection) => projection.original === 'purging')) {
           const record = await store.runTransaction((tx) => tx.get(workspacePaths(account.ownerId, command.workspaceId)('selectedSync', command.scopeId)));
           if (record) await reconcileScope(record, new Map());
-          await clearDirty(mark);
-        } catch (error) {
-          log({ event: 'sync_purge_deferred', at: at(), error: typeof error?.code === 'string' ? error.code : 'unknown' });
         }
+        await clearDirty(mark);
+      } catch (error) {
+        log({ event: 'sync_purge_deferred', at: at(), error: typeof error?.code === 'string' ? error.code : 'unknown' });
       }
       return result;
     },
@@ -387,6 +450,7 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
   async function reconcileMark(path, versions) {
     const mark = await store.runTransaction((tx) => tx.get(path));
     if (!mark) return 0;
+    if (!(clock() - mark.markedAtMs >= settings.markGraceMs)) return 0;
     let scanned = 0;
     if (mark.kind === 'source') {
       await retainCurrent(mark.ownerId, mark.workspaceId, mark.sourceId, versions);
@@ -406,9 +470,11 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       (readOperations.has(command.operation) ? readLimiter : writeLimiter).take(account.ownerId);
       return handlers[command.operation](account, namespaced(command), headers['x-memoed-device-secret']);
     },
-    // Sender upload: one slot per account, then a global slot. The declared original
-    // (size, SHA-256, phase), the account quota and the free-space floor are checked
-    // before the body is read; the body must keep the minimum transfer rate.
+    // Sender upload. The account holds one upload at a time and none during a cool-down
+    // after a failed upload. The declared original (size, SHA-256, phase), the account
+    // quota and the free-space floor are checked before the body is read. A global slot
+    // is taken only after the first body byte arrives (within uploadFirstByteMs), so
+    // header-only connections cannot hold it; the body must then keep the minimum rate.
     async upload(account, request) {
       const target = originalTarget(request.headers);
       const secret = request.headers['x-memoed-device-secret'];
@@ -416,11 +482,11 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
       if (!/^application\/octet-stream$/iu.test(request.headers['content-type'] ?? '')) throw failure('invalid_content_type');
       if (!Number.isSafeInteger(length) || length <= 0 || length > settings.maxUploadBytes) throw failure('body_too_large');
       writeLimiter.take(account.ownerId);
+      if ((uploadCooldowns.get(account.ownerId) ?? 0) > clock()) throw failure('rate_limited');
       if (accountUploads.has(account.ownerId)) throw failure('rate_limited');
       accountUploads.add(account.ownerId);
       let release;
       try {
-        release = uploads.try();
         const record = await senderScope(account, target.workspaceId, target.deviceId, target.scopeId, secret);
         const control = record.sources?.find((item) => item.source?.sourceId === target.sourceId);
         const original = control?.original;
@@ -431,8 +497,15 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
         await withAccountLock(account.ownerId, async () => {
           if (await originals.usage(account.ownerId) + length > settings.accountMaxBytes) throw failure('sync_quota_exceeded');
         });
-        await originals.write(location, request, { bytes: length, idleMs: settings.uploadIdleMs,
-          minBytesPerSecond: settings.uploadMinBytesPerSecond });
+        const { body, detach } = await afterFirstChunk(request, settings.uploadFirstByteMs);
+        try {
+          release = uploads.try();
+          await originals.write(location, body, { bytes: length, idleMs: settings.uploadIdleMs,
+            minBytesPerSecond: settings.uploadMinBytesPerSecond });
+        } catch (error) {
+          detach();
+          throw error;
+        }
         try {
           return await sync.recordUpload(actorFor(account, target), { workspaceId: target.workspaceId, scopeId: target.scopeId,
             sourceId: target.sourceId, sha256: target.sha256, bytes: length });
@@ -440,6 +513,12 @@ export function createSyncRoutes({ store, authority, sync, originals, limits = {
           await originals.remove(location);
           throw error;
         }
+      } catch (error) {
+        if (error?.code === 'upload_too_slow' || error?.code === 'sync_original_mismatch') {
+          uploadCooldowns.set(account.ownerId, clock() + settings.uploadFailureCooldownMs);
+          while (uploadCooldowns.size > 100_000) uploadCooldowns.delete(uploadCooldowns.keys().next().value);
+        }
+        throw error;
       } finally {
         release?.();
         accountUploads.delete(account.ownerId);

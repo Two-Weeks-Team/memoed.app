@@ -2,18 +2,21 @@
 // and a read counter (gets) for read-budget tests.
 export function memoryStore() {
   const records = new Map();
-  const counts = { gets: 0, getPaths: [], listings: 0, transactions: 0 };
+  const counts = { gets: 0, getPaths: [], listings: 0, transactions: 0, queries: [] };
+  // Ordered write log: { op: 'set' | 'delete', path } for ordering assertions.
+  const writes = [];
   const sorted = (filter) => [...records.keys()].filter(filter).sort();
   return {
     records,
     counts,
-    resetCounts() { counts.gets = 0; counts.getPaths = []; counts.listings = 0; counts.transactions = 0; },
+    writes,
+    resetCounts() { counts.gets = 0; counts.getPaths = []; counts.listings = 0; counts.transactions = 0; counts.queries = []; },
     runTransaction(decide) {
       counts.transactions++;
       return decide({
         get: async (path) => { counts.gets++; counts.getPaths.push(path); return structuredClone(records.get(path) ?? null); },
-        set: (path, value) => records.set(path, structuredClone(value)),
-        delete: (path) => records.delete(path),
+        set: (path, value) => { writes.push({ op: 'set', path, value: structuredClone(value) }); records.set(path, structuredClone(value)); },
+        delete: (path) => { writes.push({ op: 'delete', path }); records.delete(path); },
       });
     },
     async expiredRetention(collection, nowMs, limit) {
@@ -28,6 +31,12 @@ export function memoryStore() {
     async listScopes(workspacePath, limit, after) {
       counts.listings++;
       return sorted((path) => path.startsWith(workspacePath + '/selectedSync/'))
+        .filter((path) => after === undefined || path > after).slice(0, limit);
+    },
+    // Scopes in one workspace whose scope.<field> equals deviceId (an equality query).
+    async findScopesByDevice(workspacePath, field, deviceId, limit, after) {
+      counts.queries.push(field);
+      return sorted((path) => path.startsWith(workspacePath + '/selectedSync/') && records.get(path)?.scope?.[field] === deviceId)
         .filter((path) => after === undefined || path > after).slice(0, limit);
     },
     async listDirty(limit, after) {

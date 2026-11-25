@@ -17,6 +17,15 @@ export function createFirestoreAuthorityStore(database) {
       if (after !== undefined) query = query.startAfter(after.split('/').at(-1));
       return (await query.get()).docs.map((document) => document.ref.path);
     },
+    // Equality on scope.senderDeviceId or scope.recipientDeviceId, served by Firestore's
+    // automatic single-field indexes (no composite index).
+    async findScopesByDevice(workspacePath, field, deviceId, limit, after) {
+      if (field !== 'senderDeviceId' && field !== 'recipientDeviceId') throw new TypeError('invalid_scope_query');
+      let query = database.collection(workspacePath + '/selectedSync').where('scope.' + field, '==', deviceId)
+        .orderBy(FieldPath.documentId()).limit(limit);
+      if (after !== undefined) query = query.startAfter(after.split('/').at(-1));
+      return (await query.get()).docs.map((document) => document.ref.path);
+    },
     async listScopes(workspacePath, limit, after) {
       let query = database.collection(workspacePath + '/selectedSync').orderBy(FieldPath.documentId()).limit(limit);
       if (after !== undefined) query = query.startAfter(after.split('/').at(-1));

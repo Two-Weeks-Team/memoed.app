@@ -52,7 +52,9 @@ async function service(name) {
   const store = memoryStore();
   const authority = createAuthority({ store, policies: [], clock: () => 25 });
   const originals = await createOriginalStore({ root });
-  const routes = createSyncRoutes({ store, authority, sync: createSelectedSync({ store, clock: () => 25 }), originals });
+  // The upload cool-down is shortened so the flow can retry after a deliberate mismatch.
+  const routes = createSyncRoutes({ store, authority, sync: createSelectedSync({ store, clock: () => 25 }), originals,
+    limits: { uploadFailureCooldownMs: 1 } });
   const accounts = new Map([['google-token', { ownerId }], ['other-token', { ownerId: 'other-account' }]]);
   const server = createAuthorityHttpServer({
     authority: { execute() { throw new Error('unexpected'); } }, authenticate() { throw new Error('unexpected'); },
