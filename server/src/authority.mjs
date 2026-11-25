@@ -108,6 +108,9 @@ async function loadScope(tx, key, actor, scopeId) {
   requireAuthority(validId(scopeId));
   const scope = await tx.get(key('scopes', scopeId));
   requireAuthority(scope && scope.ownerId === actor.ownerId && scope.requesterId === actor.requesterId, 'authority_denied');
+  // A device lane uses only scopes registered in that lane (Android scopes carry no deviceLane).
+  const lane = deviceQuestionLanes[actor.role];
+  if (lane) requireAuthority(scopeLane(scope) === lane, 'authority_denied');
   return scope;
 }
 
@@ -812,11 +815,13 @@ async function relayPair(tx, key, actor) {
   return pair;
 }
 
-async function requireDeviceSession(tx, key, actor, lane) {
+async function requireDeviceSession(tx, key, actor, lane, clock) {
   requireAuthority(lane && actor.role === lane.role && validId(actor.requesterSessionId), 'authority_denied');
   const record = await tx.get(key(lane.sessions, actor.requesterSessionId));
   requireAuthority(record?.revoked === false && record.requesterId === actor.requesterId && record.generation === actor.generation,
     'authority_denied');
+  // An iOS debug session ends at expiresAtMs (Android and web sessions carry none).
+  if (record.expiresAtMs !== undefined) requireAuthority(readTime(clock) < record.expiresAtMs, 'authority_denied');
 }
 
 // A voice question binds its original recording and three ptt_goal policies. A text question binds
@@ -846,7 +851,7 @@ function deviceQuestionBinding(lane, actor, command, catalog) {
 }
 
 async function requireDeviceQuestion(tx, key, lane, actor, command, catalog, clock) {
-  await requireDeviceSession(tx, key, actor, lane);
+  await requireDeviceSession(tx, key, actor, lane, clock);
   const scopeId = command.scopeId ?? command.binding?.scopeId;
   requireAuthority(validId(scopeId), 'authority_denied');
   const grant = await tx.get(key(lane.grants, scopeId));
@@ -1400,7 +1405,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
       const fingerprint = hash(binding);
       const grantPath = key(lane.grants, binding.runId);
       async function check(tx) {
-        await requireDeviceSession(tx, key, actor, lane);
+        await requireDeviceSession(tx, key, actor, lane, clock);
         const prior = await tx.get(grantPath);
         const existing = await tx.get(key('scopes', binding.runId));
         const now = readTime(clock);

@@ -28,12 +28,14 @@ export function proofBytes(values) {
   return new TextEncoder().encode(JSON.stringify(['memoed-pair-proof@1', ...fields.map((field) => values[field])]));
 }
 
-async function loadSession(tx, paths, role, sessionId) {
+// A device session with expiresAtMs (an iOS debug session) ends at that time.
+async function loadSession(tx, paths, role, sessionId, now) {
   const lane = deviceQuestionLanes[role];
   if (lane) {
     const device = await tx.get(paths(lane.sessions, sessionId));
     if (device?.revoked !== false || !id(device.requesterId) || !time(device.generation)
-      || device.generation === 0 || !decode(device.publicKey, 160)) return null;
+      || device.generation === 0 || !decode(device.publicKey, 160)
+      || (device.expiresAtMs !== undefined && !(time(now) && now < device.expiresAtMs))) return null;
     return { keySpki: device.publicKey, keyId: hash(device.publicKey), generation: device.generation,
       requesterId: device.requesterId, firebaseAppId: device.firebaseAppId };
   }
@@ -65,7 +67,7 @@ export function createPairProofStore({ store, clock = Date.now }) {
       const nonce = randomBytes(32).toString('base64url');
       const path = paths('deviceNonces', [role, sessionId, nonce]);
       return store.runTransaction(async (tx) => {
-        const session = await loadSession(tx, paths, role, sessionId);
+        const session = await loadSession(tx, paths, role, sessionId, clock());
         const prior = await tx.get(path);
         if (!session || prior) throw proofScopeDenied();
         const issuedAtMs = clock();
@@ -90,14 +92,14 @@ export function createPairProofStore({ store, clock = Date.now }) {
           || decode(proof.nonce, 43)?.length !== 32 || !current(proof, clock())) return null;
         const { workspaceId, role, sessionId } = proof;
         const paths = workspacePaths(ownerId, workspaceId);
-        const session = await store.runTransaction((tx) => loadSession(tx, paths, role, sessionId));
+        const session = await store.runTransaction((tx) => loadSession(tx, paths, role, sessionId, clock()));
         if (!sessionMatches(session, proof)) return null;
         const keySpki = decode(session.keySpki, 160);
         const publicKey = await crypto.subtle.importKey('spki', keySpki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
         if (!await crypto.subtle.verify(algorithm, publicKey, signed, proofBytes(proof))) return null;
         const path = paths('deviceNonces', [role, sessionId, proof.nonce]);
         const accepted = await store.runTransaction(async (tx) => {
-          const latest = await loadSession(tx, paths, role, sessionId);
+          const latest = await loadSession(tx, paths, role, sessionId, clock());
           const challenge = await tx.get(path);
           const now = clock();
           if (!sessionMatches(latest, proof) || latest.keySpki !== session.keySpki

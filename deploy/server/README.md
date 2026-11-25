@@ -44,6 +44,7 @@
 | `MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS`, `MEMOED_SYNC_UPLOAD_IDLE_MS`, `MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND`, `MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS` | 아니오 | 업로드 속도 기준. 기본 5,000 ms, 30,000 ms, 262,144 B/s, 60,000 ms(아래 "업로드 속도 기준") |
 | `MEMOED_IOS_APPS` | 아니오 | 쉼표로 구분한 iOS Firebase 앱 ID(최대 8개). 각각 `MEMOED_APP_CHECK_APP_IDS`에 있어야 한다. 비어 있거나 없으면 iOS 경로를 열지 않는다. |
 | `MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT` | 아니오 | `0`(기본) 또는 `1`. `MEMOED_IOS_APPS` 없이 `1`이면 거부한다. `1`이면 debug 단계 등록과 그 세션의 질문을 받고, 시작할 때마다 `authority_warning`(`debug_ios_enrollment_allowed`)을 남긴다. `0`으로 돌리면 이미 등록한 debug 세션도 grant·영수증이 거부된다. |
+| `MEMOED_IOS_DEBUG_ALLOWED_UIDS` | 아니오 | 쉼표로 구분한 Firebase UID(최대 64개). 비어 있으면 모든 계정이 iOS debug 등록을 할 수 있다. 값이 있으면 이 계정만 challenge와 등록을 받는다(`owner_not_allowed`). 시연 기간에는 시연 기기의 익명 UID만 넣는다. `MEMOED_IOS_APPS` 없이 값이 있으면 거부한다. 이미 등록한 세션에는 소급하지 않는다(필요하면 아래 세션 폐기 도구). |
 | `MEMOED_WEB_APPS`, `MEMOED_WEB_ORIGINS` | 아니오 | 둘 다 있거나 둘 다 없어야 한다. 앱 ID는 web 플랫폼이고 App Check 목록에 있어야 한다. origin은 `https://host[:port]` 정확한 값(경로·와일드카드·중복 없음, 최대 4개)이다. |
 | `MEMOED_DEVICE_CHALLENGE_PER_MINUTE`, `MEMOED_DEVICE_CHALLENGE_PER_DAY` | 아니오 | `issue_device_challenge`의 owner별 상한. 기본 분당 60회, 24시간 3,000회 |
 | `MEMOED_SYNC_ORIGINALS_DIR` | 예 | 절대 경로의 기존 디렉터리. 읽기·쓰기가 가능해야 하고 group/other 쓰기 권한은 거부한다. |
@@ -121,13 +122,28 @@
 - **기록**: `iosDeviceSessions/{sessionId}` = `{publicKey, firebaseAppId, requesterId, generation: 1, revoked: false, attestation: {stage: "debug"}, enrolledAtMs}`, `deviceKeys/{publicKey}` = `{role: "ios_requester", sessionId}`.
 - **질문**: Android와 같은 grant·scope·lease·claim·영수증 순서다. 차이: 텍스트 질문은 원본을 읽지 않으므로 `sourceVersions`가 빈 배열이어야 하고(원본을 보내면 `invalid_request`), 빈 원본으로도 `settle_question`과 완료 snapshot이 된다. 정책은 `iosQuestion: true`인 항목만 쓴다. 기한은 50초 이내다.
 - **영수증**: 서명 대상은 `JSON.stringify(["memoed-ios-question-receipt@1", <Android와 같은 12개 값>])`이다. 응답 `observation`은 `{"evidence":"device_signed_receipt","providerUsageObservedByServer":false,"deviceKeyAttestation":"debug"}`이다.
-- **한계**: debug 단계는 키가 Secure Enclave에 있는지 확인하지 않는다. 서버가 확인하는 것은 계정, 등록된 iOS 앱의 App Check, 등록 때 쓴 같은 키의 소유다.
+- **debug 단계 상한**: 익명 계정은 만드는 비용이 없으므로 계정별 한도만으로는 debug 등록을 묶지 못한다. 그래서 서버 전체 한도를 함께 둔다.
+  - 프로세스 전체로 challenge·등록이 각각 분당 30회.
+  - 하루(UTC) 등록 challenge 300개. Firestore 문서(`deviceEnrollmentBudget`)에 세므로 재시작해도 유지되고, 이틀 뒤 스윕이 지운다. 넘으면 `rate_limited` 429.
+  - 계정별 challenge·등록 한도(분당 5회·하루 20회, Android 등록 challenge와 같은 버킷)와, 계정당 살아 있는 iOS 세션 8개.
+  - `MEMOED_IOS_DEBUG_ALLOWED_UIDS`가 있으면 그 계정만 받는다.
+- **세션 수명**: debug 세션은 등록 뒤 14일에 끝난다. 세션, `deviceKeys`, `requesterPrincipals` 기록에 `expiresAtMs`·`deleteAfterMs`를 넣는다. 만료 뒤에는 기기 proof, grant, 영수증이 거부되고, 그 세션은 계정 상한에서 빠진다. 기기는 다시 등록한다. grant 기록에는 원래부터 `deleteAfterMs`(기한 + 1일)가 있다.
+- **debug 단계 끄기**: `MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT=0`으로 다시 시작하면 challenge 발급부터 거부한다(`debug_stage_disabled`). 이미 등록한 debug 세션은 새 grant와 영수증 확인이 바로 거부된다. 남는 것은 끄기 전에 받은 grant의 꼬리다. 그 기한(최대 50초) 안에는 scope·lease·claim 명령이 통과할 수 있지만, 확정(`question_verify_*`)은 거부되므로 결과가 확정되지 않는다.
+- **세션 폐기와 상한 초기화** (운영자, 서버 호스트):
+
+  ```bash
+  docker compose exec authority node src/device-sessions.mjs --owner <uid> --workspace <workspaceId> --lane ios --session <sessionId>
+  docker compose exec authority node src/device-sessions.mjs --owner <uid> --lane ios --reset-quota
+  ```
+
+  첫 줄은 세션을 `revoked: true`로 바꿔 proof·grant·영수증을 멈추고, 계정 상한에서 그 자리를 비운다. 둘째 줄은 그 계정의 경로별 세션 목록을 지운다(살아 있는 세션은 계속 동작하므로, 막으려면 먼저 폐기한다). `--lane`은 `ios`, `web`, `android`이고 결과는 JSON 한 줄이다.
+- **한계**: debug 단계는 키가 Secure Enclave에 있는지 확인하지 않는다. 서버가 확인하는 것은 계정, 등록된 iOS 앱의 App Check, 등록 때 쓴 같은 키의 소유다. 하루 300개 challenge 예산은 서버 전체 것이라, 남용이 있으면 정상 시연 기기도 그날 등록하지 못할 수 있다. 시연 기간에는 허용 UID 목록으로 막는다.
 
 ## Web 클라우드 질문 (WebCrypto 키)
 
 계약: Chrome 작업트리 `docs/execution/v5.5/web-question-authority-contract.md`. 확인 명령은 `/v0/web-question-verification`, 기기 역할은 `web_requester`다. 텍스트 질문만 받는다.
 
-- **등록**: owner 전용 `begin_web_enrollment` `{operation, workspaceId, sessionId}` → `{nonce, issuedAtMs, expiresAtMs}`(32바이트, 30초, 한 번). `register_web_device`의 `enrollmentProof`는 base64url(JSON `{ownerId, workspaceId, sessionId, firebaseAppId, publicKey, nonce, issuedAtMs, expiresAtMs, signature}`)이고 서명 대상은 `JSON.stringify(["memoed-web-enrollment@1", <앞 8개 값>])`다. 두 명령 모두 Google 로그인 계정(`sign_in_provider: google.com`)만 받는다(`account_required` 403). 요청 App Check 토큰의 앱이 `firebaseAppId`와 같고 그 앱이 `MEMOED_WEB_APPS`에 있어야 한다. 계정당 web 세션은 8개까지다.
+- **등록**: owner 전용 `begin_web_enrollment` `{operation, workspaceId, sessionId}` → `{nonce, issuedAtMs, expiresAtMs}`(32바이트, 30초, 한 번). `register_web_device`의 `enrollmentProof`는 base64url(JSON `{ownerId, workspaceId, sessionId, firebaseAppId, publicKey, nonce, issuedAtMs, expiresAtMs, signature}`)이고 서명 대상은 `JSON.stringify(["memoed-web-enrollment@1", <앞 8개 값>])`다. 두 명령 모두 Google 로그인 계정(`sign_in_provider: google.com`)만 받는다(`account_required` 403). 요청 App Check 토큰의 앱이 `firebaseAppId`와 같고 그 앱이 `MEMOED_WEB_APPS`에 있어야 한다. 두 명령 모두 계정별 한도(분당 5회·하루 20회)를 받는다. 계정당 web 세션은 8개까지다(세션 폐기 도구로 자리를 비운다).
 - **질문**: 텍스트 grant는 원본(읽기 발췌) 1개 이상을 묶는다. 정책은 `webQuestion: true`인 `text_goal` `plan`·`explain`만 쓴다. 기한은 95초 이내다(Chrome goal 90초 + 시계 허용).
 - **영수증**: `memoed-web-question-receipt@1`, 필드는 Android와 같다. 하드웨어 수준 검사 대신 세션의 폐기 여부와 앱 허용 목록을 본다.
 - **CORS**: `OPTIONS /v0/authority`, `OPTIONS /v0/web-question-verification`은 204다. `Origin`이 `MEMOED_WEB_ORIGINS`와 정확히 같을 때만 `Access-Control-Allow-Origin: <그 origin>`, `Vary: Origin`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: authorization, content-type, x-firebase-appcheck, x-memoed-requester-proof`, `Access-Control-Max-Age: 600`을 붙인다. POST 응답에도 같은 `Access-Control-Allow-Origin`과 `Vary`를 붙인다. `Access-Control-Allow-Credentials`는 보내지 않는다. 목록 밖 origin과 `Origin` 없는 앱 요청에는 CORS 헤더가 없다. web 경로를 끄면 `OPTIONS`는 예전처럼 405다.
@@ -138,8 +154,8 @@
 `memoed-authority-export/v1`(M4-01 `route-acceptance.md`)을 Android·iOS·web 기기 질문 run에 대해 낸다.
 
 - 권위는 `permit`(reserve 승인, 시각은 permit 발급 시각), `claim`(claim_measurement·claim_dispatch의 dispatch 승인), `revoke`(scope 첫 철회)를 그 결정을 내린 트랜잭션 안에서 `authorities/<워크스페이스>/questionEvents`에 쓴다.
-- HTTP 층은 run을 이름에 담은 요청이 거부되면 기록한다. ID token과 App Check는 통과했지만 기기 증명이나 기기 역할의 앱 결속에서 막히면 `reject`, 영수증이 거부되면(`question_observation_unverified`) `reject`, 그 밖의 권위 거부는 `deny`다. 확인된 계정 아래에만 쓰고, 계정당 분당 60건·하루 2,000건, 서버 전체 분당 600건·하루 50,000건을 넘으면 기록하지 않는다. ID token이나 App Check가 없는 요청과 run이 없는 요청(`issue_device_challenge` 등)은 기록하지 않는다. 그래서 App Check 자체가 실패한 회차의 거부는 export에 나오지 않는다.
-- 문서는 30일 뒤 TTL(`deleteAt`)로 지운다. 운영자는 서버 호스트에서 읽기 전용으로 낸다.
+- HTTP 층은 run을 이름에 담은 요청이 거부되면 기록한다. ID token과 App Check는 통과했지만 기기 증명이나 기기 역할의 앱 결속에서 막히면 `reject`, 영수증이 거부되면(`question_observation_unverified`) `reject`, 그 밖의 권위 거부는 `deny`다. 확인된 계정 아래에만 쓰고, 계정당 분당 60건·하루 2,000건, 서버 전체 분당 600건·하루 50,000건을 넘으면 기록하지 않는다. 버린 수는 한도별로 1분에 한 번 `question_event_dropped`(`limit: account|all`, `dropped`)로 남긴다(계정은 남기지 않는다). ID token이나 App Check가 없는 요청과 run이 없는 요청(`issue_device_challenge` 등)은 기록하지 않는다. 그래서 App Check 자체가 실패한 회차의 거부는 export에 나오지 않는다.
+- 문서는 30일 뒤 보존 스윕이 지운다(Spark에는 TTL이 없다). 운영자는 서버 호스트에서 읽기 전용으로 낸다.
 
   ```bash
   docker compose exec authority node src/export-authority.mjs --owner <uid> --workspace <workspaceId> \
@@ -206,8 +222,9 @@
   **30일 넘게 오프라인이던 수신 기기**: 기록이 지워진 뒤에 연결하면 `sync_receive`는 `sync:false` 대신 403(`authority_denied`)을 받는다. 서버는 그 scope가 철회됐는지 더 이상 알 수 없다. 클라이언트 지침: 이미 설치한 적 있는 scope에서 403을 받으면 철회된 것으로 보고 그 scope의 projection과 원본 사본을 지운다. 처음 보는 scope의 403은 권한 오류로 다룬다.
 - **단계 분리**: 정비의 세 단계(임시 파일, 보존 스윕, reconciler)는 각각 실패를 기록하고(`maintenance_stage_failed`) 다음 단계로 넘어간다.
 - **임시 파일**: 시작할 때 포트를 열기 전에, 그리고 주기 작업마다 1시간보다 오래된 `.upload-*`를 지운다. owner 해시 디렉터리(64자 hex)만 순회하고, 읽을 수 없거나 사라진 항목(EACCES·EPERM·ENOENT)은 건너뛴다. 시작 시 정리가 실패해도 로그(`startup_cleanup_failed`)만 남기고 기동을 계속한다.
-- **보존 스윕**: 같은 주기로 `deleteAfterMs`가 지난 임시 제어 문서를 지운다. 대상 collection group은 `androidEnrollmentChallenges`, `androidEnrollmentEvidence`, `androidQuestionEffects`, `androidQuestionScopes`, `androidQuestionEvidence`, `deviceNonces`, `provisioning`, 그리고 철회 기록이 남은 `selectedSync`다(살아 있는 scope에는 `deleteAfterMs`가 없다). relay sweep과는 별개로 돈다. 스윕 쿼리(`deleteAfterMs <=`)에는 collection group 범위의 단일 필드 색인이 필요할 수 있다. 실패하면 `retention_sweep_failed`를 남기고 다음 collection으로 넘어간다.
-- **Firestore TTL**: 서버는 `deleteAfterMs`가 있는 문서에 같은 시각의 Timestamp 필드 `deleteAt`을 함께 쓴다(읽을 때는 제거한다). 위 collection group마다 TTL 정책을 켜면 Firestore도 지운다(배포 순서 참고). TTL 삭제는 무료 한도의 삭제 수에 포함된다. Spark 요금제에서 TTL을 쓸 수 있는지는 확인하지 않았다.
+- **보존 스윕 (Spark에서는 스윕이 필수)**: 같은 주기로 `deleteAfterMs`가 지난 문서를 지운다. 대상은 서버가 `deleteAfterMs`를 쓰는 모든 collection group(`server/src/maintenance.mjs`의 `retentionCollections`, 32개)이다. 철회 기록이 남은 `selectedSync`를 포함하고(살아 있는 scope에는 `deleteAfterMs`가 없다), 운영에서 라우팅하지 않는 Windows·relay 기록도 넣었다. `tests/security-review-7.test.mjs`가 소스에서 `deleteAfterMs`를 쓰는 모든 기록을 찾아 목록에 있는지 확인한다. 한 실행에서 collection마다 100개씩 반복해 지우고, 남은 것이 없거나 2,000개에 이르거나 한 배치가 아무것도 지우지 못하면 다음 collection으로 넘어간다. 10분마다 돌므로 collection 하나에서 하루 288,000개까지 지울 수 있다. 소유자 한도(기기 challenge 하루 3,000회 등)로 생기는 양보다 크다. 상한에 걸리면 `retention_sweep_capped`를 남긴다. 비용: 빈 collection도 쿼리마다 읽기 1회로 계산되므로 실행마다 최소 32회, 하루 약 4,600회 읽기다. 지운 문서마다 읽기 1회와 삭제 1회가 더 든다. relay sweep과는 별개로 돈다.
+- **색인**: 스윕 쿼리(`deleteAfterMs <=`, collection group)는 collection group마다 `deleteAfterMs` 단일 필드 색인(COLLECTION_GROUP, 오름차순)이 있어야 한다. 정의는 [server/firestore.indexes.json](../../server/firestore.indexes.json)에 있다. collection 범위의 기본 색인 3종(오름차순·내림차순·array-contains)은 그대로 둔다. 운영 DB에는 처음 8개 collection group의 색인만 있으므로 나머지는 `firebase deploy --only firestore:indexes`로 추가한다(배포 순서 8). 색인이 없으면 그 collection만 `retention_sweep_failed`(`FAILED_PRECONDITION`)를 남기고 넘어간다.
+- **Firestore TTL (결제 연결 시 선택)**: 서버는 `deleteAfterMs`가 있는 문서에 같은 시각의 Timestamp 필드 `deleteAt`을 함께 쓴다(읽을 때는 제거한다). TTL 정책은 결제가 연결된 프로젝트에서만 켤 수 있다. 운영 프로젝트(Spark)에서는 `403 has billing disabled`로 거부되었다(2026-11-25). 그래서 지금은 위 스윕이 유일한 삭제 경로다. 결제를 연결하면 TTL을 두 번째 경로로 켤 수 있다.
 
 ## 정책 파일
 
@@ -271,6 +288,8 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 | [config/policies.example.json](config/policies.example.json) | 정책 파일 예시(비밀 아님) |
 | [nginx/api.memoed.app.conf](nginx/api.memoed.app.conf) | nginx 1.18용 설정. 80→443 redirect, Origin CA, Authenticated Origin Pulls(`ssl_verify_client on`), Cloudflare real IP(직접 설정, recursive), Cloudflare 범위 밖 403, HSTS, IPv6 /64 단위 제한 키, `limit_req`·`limit_conn`, `GET /healthz`. 본문 상한은 경로별로 둔다: 기본 64 KiB, `/v0/sync` 384 KiB, `/v0/sync-original`만 99,000,000 바이트·600초·요청 버퍼링 없음. |
 | [nginx/cloudflare-ips.txt](nginx/cloudflare-ips.txt) | Cloudflare edge 범위 목록(2026-11-25). geo 허용 목록과 `set_real_ip_from`의 단일 출처 |
+| [nginx/check-default-server.sh](nginx/check-default-server.sh) | `nginx -T` 결과를 읽어, 이 vhost가 다른 server와 함께 쓰는 주소의 기본 서버이면 exit 1. 설치·reload 전에 실행한다 |
+| [../../server/firestore.indexes.json](../../server/firestore.indexes.json) | 보존 스윕 쿼리용 `deleteAfterMs` collection group 색인(스윕 대상 collection group마다 하나) |
 | [nginx/generate-cloudflare-snippets.sh](nginx/generate-cloudflare-snippets.sh) | 목록 하나에서 `memoed-cloudflare-ips.geo`와 `memoed-cloudflare-real-ip.conf`를 함께 만든다. IPv4는 /8, IPv6는 /16보다 넓은 범위를 거부한다 |
 | [transport-smoke.mjs](transport-smoke.mjs) | 자격 없이 HTTP 경계만 확인한다(9항목). `--probe <origin>`은 실행 중인 서비스를, `--self`는 운영과 같은 라우팅의 fail-closed 포트를 임시 loopback 포트에 띄워 확인한다. Firebase를 호출하지 않는다. |
 
@@ -294,7 +313,7 @@ client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
 5. **정책 파일**(`config/policies.json`)과 그 SHA-256: 위 절차를 따른다.
 6. **Firestore**: Native 모드 기본 DB를 확인하고 `server/firestore.rules`(클라이언트 전면 거부)를 배포한다. 예: `firebase deploy --only firestore:rules --project memoed-app-20261125`. 이 작업에서는 배포하지 않았다.
 7. **외부 HTTPS**: 컨테이너가 `android.googleapis.com`(폐기 목록)과 Google 인증 endpoint로 나갈 수 있어야 한다.
-8. **Firestore TTL 정책**(`deleteAt`, 8개 collection group)과, 스윕이 색인 오류를 남기면 `deleteAfterMs` collection group 단일 필드 색인
+8. **Firestore 색인**: `server/firestore.indexes.json`의 `deleteAfterMs` collection group 색인(32개)을 배포한다. 예: `cd server && firebase deploy --only firestore:indexes --project memoed-app-20261125`. 이미 있는 8개는 그대로 유지된다. TTL 정책은 결제를 연결했을 때만 선택한다. Spark에서는 스윕이 필수다.
 9. **완화 설정 확인**: `.env`의 `MEMOED_ALLOW_DEBUG_ANDROID_APP`, `MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT`. 시연 기간에 켰다면 심사 종료 뒤 "시연 뒤 debug 항목 폐기" 절차로 끈다.
 10. Cloudflare Origin CA 인증서, DNS 레코드, Configuration Rule, Rate limiting rule, Authenticated Origin Pulls 활성화와 origin pull CA 설치(아래 순서), nginx용 Cloudflare 범위 파일.
 
@@ -311,7 +330,7 @@ docker save memoed-authority:$SHA | gzip | ssh 49.247.9.193 'gunzip | docker loa
 ssh 49.247.9.193 'mkdir -p ~/memoed-authority/secrets ~/memoed-authority/config && chmod 700 ~/memoed-authority/secrets'
 scp deploy/server/compose.yml deploy/server/.env.example deploy/server/config/policies.example.json \
   deploy/server/nginx/api.memoed.app.conf deploy/server/nginx/cloudflare-ips.txt \
-  deploy/server/nginx/generate-cloudflare-snippets.sh 49.247.9.193:memoed-authority/
+  deploy/server/nginx/generate-cloudflare-snippets.sh deploy/server/nginx/check-default-server.sh 49.247.9.193:memoed-authority/
 ```
 
 호스트에서:
@@ -333,6 +352,8 @@ docker volume inspect memoed-authority-originals --format '{{ .Mountpoint }}'
 
 nginx 설치. 순서가 중요하다. 인증서·origin pull CA·snippet이 모두 놓인 뒤에 `nginx -t`를 실행한다.
 
+**기본 서버를 빼앗지 않는다.** nginx는 같은 주소·포트(`0.0.0.0:443` 등)를 쓰는 server 가운데 `default_server`로 표시한 것, 없으면 처음 읽은 것을 기본 서버로 쓴다. 기본 서버는 Host(또는 TLS SNI)가 어느 `server_name`과도 맞지 않는 요청을 모두 받는다. `sites-enabled`는 파일 이름 순서로 읽히므로 `api.memoed.app.conf`라는 이름은 다른 vhost보다 앞설 수 있다. 실제로 2026-11-25 운영 설치 때 이 vhost가 `0.0.0.0:443`의 기본 서버가 되어, 다른 호스트 이름 요청이 이 vhost의 클라이언트 인증서 요구에 걸려 42초 동안 400을 받았다. 그래서 링크 이름을 `zz-api.memoed.app.conf`로 하고, 이 설정에는 `default_server`를 쓰지 않는다. vhost 안에서는 기본 서버가 되는 것을 막을 수 없으므로, reload 전에 [nginx/check-default-server.sh](nginx/check-default-server.sh)로 `nginx -T` 결과를 검사한다. 이 vhost가 다른 server와 함께 쓰는 주소의 기본 서버이면 exit 1로 멈춘다. 배포 순서의 scp 목록에 이 스크립트를 함께 보낸다.
+
 1. Cloudflare 대시보드 → SSL/TLS → Origin Server에서 `api.memoed.app` Origin CA 인증서(PEM)를 만든다.
 2. 아래 "Authenticated Origin Pulls(영역 단위 사용자 인증서)" 절차의 1–3단계를 마친다. 그러면 `/etc/ssl/memoed/cloudflare-origin-pull-ca.pem`이 생긴다.
 3. 호스트에서:
@@ -344,19 +365,32 @@ sudo sh -c 'umask 077; cat > /etc/ssl/memoed/api.memoed.app.key'   # 개인 키 
 test -s /etc/ssl/memoed/cloudflare-origin-pull-ca.pem               # 2단계에서 설치한 CA
 sudo sh ~/memoed-authority/generate-cloudflare-snippets.sh ~/memoed-authority/cloudflare-ips.txt /etc/nginx/snippets
 sudo cp ~/memoed-authority/api.memoed.app.conf /etc/nginx/sites-available/api.memoed.app.conf
-sudo ln -s /etc/nginx/sites-available/api.memoed.app.conf /etc/nginx/sites-enabled/api.memoed.app.conf
-sudo nginx -t && sudo systemctl reload nginx
+# zz- 접두사: 이 vhost를 마지막에 읽게 해 기본 서버가 되지 않게 한다(아래 설명).
+sudo ln -s /etc/nginx/sites-available/api.memoed.app.conf /etc/nginx/sites-enabled/zz-api.memoed.app.conf
+sudo nginx -t && sudo nginx -T 2>/dev/null | sh ~/memoed-authority/check-default-server.sh && sudo systemctl reload nginx
 # origin은 Cloudflare 인증서가 없는 직접 접속을 TLS 단계에서 거절한다(기대값 400).
 curl -sk -o /dev/null -w '%{http_code}\n' --resolve api.memoed.app:443:127.0.0.1 https://api.memoed.app/healthz
 ```
 
 서비스 자체는 `docker exec memoed-authority node deploy/transport-smoke.mjs --probe http://127.0.0.1:2630`으로 확인한다. Cloudflare를 거친 정상 경로(`{"status":"ok"}`)는 DNS를 연결한 뒤 아래 "DNS와 확인"에서 본다.
 
-Firestore TTL 정책(배포 전 한 번, 로컬에서 gcloud로 실행. 이 작업에서는 실행하지 않았다):
+Firestore 색인(배포 전 한 번, 로컬에서 실행. 이 작업에서는 실행하지 않았다). 새 collection group을 스윕에 더하면 `firestore.indexes.json`도 함께 고친다(시험이 둘이 같은지 확인한다):
+
+```bash
+cd server && firebase deploy --only firestore:indexes --project memoed-app-20261125
+```
+
+Firestore TTL 정책(선택. 결제가 연결된 프로젝트에서만 된다. Spark에서는 `403 has billing disabled`로 거부되고 스윕이 필수다):
 
 ```bash
 for group in androidEnrollmentChallenges androidEnrollmentEvidence androidQuestionEffects androidQuestionScopes \
-  androidQuestionEvidence deviceNonces provisioning selectedSync; do
+  androidQuestionEvidence deviceNonces provisioning selectedSync questionEvents \
+  iosEnrollmentChallenges iosEnrollmentEvidence iosQuestionScopes iosQuestionEffects \
+  iosQuestionEvidence webEnrollmentNonces webEnrollmentEvidence webQuestionScopes webQuestionEffects \
+  webQuestionEvidence iosDeviceSessions deviceKeys requesterPrincipals deviceEnrollmentBudget \
+  deviceEnrollmentOwners androidDeviceSessions webDeviceSessions windowsQuestionScopes \
+  windowsQuestionSources windowsQuestionEffects windowsQuestionEvidence windowsQuestionRevocations \
+  relayNonces; do
   gcloud firestore fields ttls update deleteAt --collection-group="$group" --enable-ttl --project=memoed-app-20261125
 done
 ```
@@ -442,7 +476,7 @@ DNS와 확인:
 되돌리기:
 
 - `docker compose down`. 원본 volume은 남는다. 지우려면 `docker volume rm memoed-authority-originals`를 실행한다.
-- `sudo rm /etc/nginx/sites-enabled/api.memoed.app.conf && sudo nginx -t && sudo systemctl reload nginx`
+- `sudo rm /etc/nginx/sites-enabled/zz-api.memoed.app.conf && sudo nginx -t && sudo systemctl reload nginx`
 - DNS 레코드를 삭제한다.
 - 다른 vhost와 컨테이너는 건드리지 않는다.
 
@@ -523,7 +557,18 @@ compose(iOS·web 경로를 켠 합성 .env): Healthy, probe 9/9, authority_warni
 nginx 1.18.0 -t: 새 경로 정규식과 generate-cloudflare-snippets.sh 결과로 성공
 ```
 
-운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, 실제 iOS·Chrome 클라이언트와 이 서버 사이의 왕복, Cloudflare 경로는 이 검증에서 **NOT_RUN**이다.
+#188 검토 반영 뒤(같은 날, 합성 값):
+
+```console
+unit 165/165 (security-review-7 11건 RED → GREEN) · emulator 90/90 · Repository validation 7단계 exit 0
+docker test 단계: ℹ tests 165 ℹ pass 165 ℹ fail 0 · 기본 CMD exit 78 · --self 9/9
+compose(iOS·web 경로, MEMOED_IOS_DEBUG_ALLOWED_UIDS 2개): Healthy, probe 9/9, iosDebugAllowedUids 2,
+  허용 origin 사전 요청 204 + Allow-Origin, SIGTERM 후 exit 0
+nginx 1.18.0 (컨테이너의 mawk·dash): 다른 443 vhost와 함께 api.memoed.app.conf로 두면 nginx -T | check-default-server.sh
+  -> "*:443 default: api.memoed.app ... takes other sites" exit 1, zz-api.memoed.app.conf로 두면 exit 0
+```
+
+운영 Firebase, 실제 App Check token, 실제 Google 로그인 token, 실제 기기 attestation 체인, 실제 iOS·Chrome 클라이언트와 이 서버 사이의 왕복, Cloudflare 경로, 운영 색인 배포(`firestore:indexes`)는 이 검증에서 **NOT_RUN**이다.
 
 ## 미결 사항과 위험
 

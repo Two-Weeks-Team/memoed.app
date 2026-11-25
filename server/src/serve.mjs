@@ -20,7 +20,7 @@ export const serveVariables = Object.freeze([
   'MEMOED_POLICY_CATALOG_FILE', 'MEMOED_POLICY_CATALOG_SHA256', 'MEMOED_ANDROID_APPS', 'MEMOED_SYNC_ORIGINALS_DIR',
   'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
   'MEMOED_ALLOW_DEBUG_ANDROID_APP', 'MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT',
-  'MEMOED_IOS_APPS', 'MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT', 'MEMOED_WEB_APPS', 'MEMOED_WEB_ORIGINS',
+  'MEMOED_IOS_APPS', 'MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT', 'MEMOED_IOS_DEBUG_ALLOWED_UIDS', 'MEMOED_WEB_APPS', 'MEMOED_WEB_ORIGINS',
   'MEMOED_DEVICE_CHALLENGE_PER_MINUTE', 'MEMOED_DEVICE_CHALLENGE_PER_DAY', 'MEMOED_SYNC_ACCOUNT_MAX_SOURCES',
   'MEMOED_SYNC_UPLOAD_IDLE_MS', 'MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND', 'MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS',
   'MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS',
@@ -131,6 +131,11 @@ export function readServeConfig(env) {
   const iosApps = platformApps('MEMOED_IOS_APPS', 'ios');
   const allowDebugIosEnrollment = flag('MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT');
   if (allowDebugIosEnrollment && !iosApps) throw refuse('MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT');
+  // Accounts (Firebase UIDs) admitted to iOS debug enrollment; empty admits every account.
+  const allowedUidText = optional('MEMOED_IOS_DEBUG_ALLOWED_UIDS');
+  const allowedUids = allowedUidText === null ? null : allowedUidText.split(',');
+  if (allowedUids && (!iosApps || allowedUids.length > 64 || new Set(allowedUids).size !== allowedUids.length
+    || !allowedUids.every((uid) => /^[A-Za-z0-9._:-]{1,128}$/u.test(uid)))) throw refuse('MEMOED_IOS_DEBUG_ALLOWED_UIDS');
   const webApps = platformApps('MEMOED_WEB_APPS', 'web');
   const webOrigins = optional('MEMOED_WEB_ORIGINS')?.split(',') ?? null;
   if ((webOrigins === null) !== (webApps === null)) throw refuse(webApps === null ? 'MEMOED_WEB_APPS' : 'MEMOED_WEB_ORIGINS');
@@ -147,7 +152,8 @@ export function readServeConfig(env) {
     host, port: Number(portText), projectId, credentialsFile, appCheckAppIds, androidApps, originalsRoot,
     allowDebugPackage, allowUnverifiedBoot, syncLimits, minFreeBytes, deviceChallengeRate,
     // Present only when the lane is configured, so the Android-only configuration keeps its shape.
-    ...(iosApps ? { ios: { appIds: iosApps, allowDebugEnrollment: allowDebugIosEnrollment } } : {}),
+    ...(iosApps ? { ios: { appIds: iosApps, allowDebugEnrollment: allowDebugIosEnrollment,
+      ...(allowedUids ? { allowedUids } : {}) } } : {}),
     ...(webApps ? { web: { appIds: webApps, origins: webOrigins } } : {}),
     policyCatalog: { file: catalogFile, sha256: catalogSha256 },
     relaySigner: keyFile === undefined ? null : { keyFile, keyId },
@@ -199,6 +205,7 @@ export async function startAuthority({ env = process.env, log = () => {} } = {})
       ...(config.ios ? ['/v0/ios-question-verification'] : []), ...(config.web ? ['/v0/web-question-verification'] : []),
       '/v0/sync', '/v0/sync-original', '/healthz'],
     ...(config.web ? { webOrigins: config.web.origins } : {}),
+    ...(config.ios ? { iosDebugAllowedUids: config.ios.allowedUids?.length ?? 'all' } : {}),
     closed: { windowsQuestionVerification: 'not_routed', relayProvisioning: 'not_routed',
       ...(config.ios ? {} : { iosQuestionVerification: 'not_routed' }), ...(config.web ? {} : { webQuestionVerification: 'not_routed' }) },
     limits: { androidQuestionObservation: 'device_signed_receipt; provider usage not observed by the server',

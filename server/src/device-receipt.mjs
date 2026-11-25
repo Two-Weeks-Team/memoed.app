@@ -56,7 +56,8 @@ export function createDeviceReceiptVerifier({ store, role, version, attested, ob
 
   function current(session, binding) {
     return session?.revoked === false && session.requesterId === binding.requesterId
-      && session.generation === binding.generation && attested(session) === true;
+      && session.generation === binding.generation && attested(session) === true
+      && (session.expiresAtMs === undefined || clock() < session.expiresAtMs);
   }
 
   return {

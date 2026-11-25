@@ -17,16 +17,29 @@ export const questionEventKinds = Object.freeze(['permit', 'claim', 'revoke', 'd
 const retentionMs = 30 * 86_400_000;
 const id = (text) => typeof text === 'string' && text.length > 0 && text.length <= 128 && !/[^A-Za-z0-9._:-]/u.test(text);
 
-// limiter is taken per account; globalLimiter (optional) bounds all accounts together.
-export function createQuestionEventLog({ store, clock = Date.now, limiter, globalLimiter }) {
+// limiter is taken per account; globalLimiter (optional) bounds all accounts together. Events dropped by
+// either are counted and logged at most once a minute per limit (question_event_dropped), without accounts.
+export function createQuestionEventLog({ store, clock = Date.now, limiter, globalLimiter, log = () => {} }) {
   if (typeof store?.runTransaction !== 'function') throw new TypeError('invalid_question_event_log');
+  const drops = new Map([['account', { dropped: 0, loggedAtMs: null }], ['all', { dropped: 0, loggedAtMs: null }]]);
+  function dropped(limit) {
+    const entry = drops.get(limit);
+    entry.dropped += 1;
+    const now = clock();
+    if (entry.loggedAtMs !== null && now - entry.loggedAtMs < 60_000) return;
+    try { log({ event: 'question_event_dropped', at: new Date(now).toISOString(), limit, dropped: entry.dropped }); } catch { /* never fails */ }
+    entry.loggedAtMs = now;
+    entry.dropped = 0;
+  }
+  function take(source, key, limit) {
+    try { source?.take(key); return true; } catch { dropped(limit); return false; }
+  }
   return {
     // Best effort: returns false when the event is not recorded (invalid, limited or failed).
     async record({ ownerId, workspaceId, runId, kind }) {
       if (!id(ownerId) || !id(workspaceId) || !id(runId) || !['deny', 'reject'].includes(kind)) return false;
+      if (!take(limiter, ownerId, 'account') || !take(globalLimiter, 'all', 'all')) return false;
       try {
-        limiter?.take(ownerId);
-        globalLimiter?.take('all');
         const at = clock();
         if (!Number.isSafeInteger(at) || at < 0) return false;
         const path = workspacePaths(ownerId, workspaceId)('questionEvents', [runId, kind, at, randomUUID()]);

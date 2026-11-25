@@ -48,7 +48,7 @@ export function registrationProofBytes(intent, role) {
 }
 
 // Enrolled device lanes: session records, single-use evidence and the app ID shape.
-const enrollmentLanes = new Map([
+export const enrollmentLanes = new Map([
   ['android_requester', { sessions: 'androidDeviceSessions', evidence: 'androidEnrollmentEvidence',
     appId: /^1:[0-9]+:android:[a-fA-F0-9]+$/u }],
   ['ios_requester', { sessions: 'iosDeviceSessions', evidence: 'iosEnrollmentEvidence', appId: /^1:[0-9]+:ios:[0-9a-f]+$/u }],
@@ -59,16 +59,32 @@ function deviceQuotaExceeded() {
   return Object.assign(new Error('device_quota_exceeded'), { code: 'device_quota_exceeded' });
 }
 
+// One document per account and lane lists the sessions that count against maxSessionsPerOwner.
+export function deviceQuotaPath(ownerId, role) {
+  return 'deviceEnrollmentOwners/' + hash([ownerId, role]);
+}
+
+// Sessions still counted: not revoked by an operator (removed from the list) and not expired.
+export function activeQuotaSessions(quota, now) {
+  const sessions = Array.isArray(quota?.sessions) ? quota.sessions : [];
+  return sessions.filter((entry) => entry && (entry.expiresAtMs === null || entry.expiresAtMs > now));
+}
+
 export function createAndroidDeviceEnrollment({ store, verifyEnrollment, clock = Date.now }) {
   return createDeviceEnrollment({ store, verifyEnrollment, clock, role: 'android_requester' });
 }
 
-// maxSessionsPerOwner (optional) caps the sessions one account enrolls in this lane, across
-// workspaces; enrollment never frees a slot. Android keys are hardware-attested and uncapped.
-export function createDeviceEnrollment({ store, verifyEnrollment, clock = Date.now, role, maxSessionsPerOwner }) {
+// maxSessionsPerOwner (optional) caps the live sessions one account holds in this lane, across
+// workspaces; an expired session, or one an operator revoked (device-sessions.mjs), frees its slot.
+// Android keys are hardware-attested and uncapped. sessionLifetimeMs (optional) ends a session: its
+// session, key and principal records then carry expiresAtMs/deleteAfterMs and the retention sweep
+// removes them.
+export function createDeviceEnrollment({ store, verifyEnrollment, clock = Date.now, role, maxSessionsPerOwner,
+  sessionLifetimeMs }) {
   const lane = enrollmentLanes.get(role);
   requireProvisioning(typeof verifyEnrollment === 'function' && lane
-    && (maxSessionsPerOwner === undefined || (Number.isSafeInteger(maxSessionsPerOwner) && maxSessionsPerOwner > 0)));
+    && (maxSessionsPerOwner === undefined || (Number.isSafeInteger(maxSessionsPerOwner) && maxSessionsPerOwner > 0))
+    && (sessionLifetimeMs === undefined || (Number.isSafeInteger(sessionLifetimeMs) && sessionLifetimeMs > 0)));
   return async (authenticated, input) => {
     const { ownerId } = authenticated;
     const selection = structuredClone(input);
@@ -93,27 +109,33 @@ export function createDeviceEnrollment({ store, verifyEnrollment, clock = Date.n
     const keyPath = paths('deviceKeys', spki);
     const evidencePath = paths(lane.evidence, approval.evidenceId);
     const principalPath = paths('requesterPrincipals', requesterId);
-    const quotaPath = 'deviceEnrollmentOwners/' + hash([ownerId, role]);
+    const quotaPath = deviceQuotaPath(ownerId, role);
     return store.runTransaction(async (tx) => {
       const prior = await Promise.all([sessionPath, keyPath, evidencePath, principalPath].map((path) => tx.get(path)));
       const quota = maxSessionsPerOwner === undefined ? null : await tx.get(quotaPath);
       const now = clock();
       requireProvisioning(prior.every((record) => !record) && time(now)
         && now < approval.expiresAtMs && approval.expiresAtMs - now <= lifetimeMs);
+      const expiresAtMs = sessionLifetimeMs === undefined ? null : now + sessionLifetimeMs;
+      const expiry = expiresAtMs === null ? {} : { expiresAtMs, deleteAfterMs: expiresAtMs };
       if (maxSessionsPerOwner !== undefined) {
-        const enrolled = quota?.sessions ?? 0;
-        if (!Number.isSafeInteger(enrolled) || enrolled >= maxSessionsPerOwner) throw deviceQuotaExceeded();
-        tx.set(quotaPath, { sessions: enrolled + 1 });
+        const active = activeQuotaSessions(quota, now);
+        if (active.length >= maxSessionsPerOwner) throw deviceQuotaExceeded();
+        const sessions = [...active, { workspaceId, sessionId, expiresAtMs }];
+        // The list document expires with its last expiring session; one with a lifetime-less session stays.
+        const last = sessions.every((entry) => entry.expiresAtMs !== null)
+          ? Math.max(...sessions.map((entry) => entry.expiresAtMs)) : null;
+        tx.set(quotaPath, { sessions, ...(last === null ? {} : { deleteAfterMs: last }) });
       }
       const generation = 1;
       // A production verifier also returns what the hardware attested (security level, package)
       // or the enrollment stage; the question verifier requires it before granting a scope.
       tx.set(sessionPath, { publicKey: spki, firebaseAppId, requesterId, generation, revoked: false,
         ...(approval.attestation ? { attestation: structuredClone(approval.attestation) } : {}),
-        ...(role === 'android_requester' ? {} : { enrolledAtMs: now }) });
-      tx.set(keyPath, { role, sessionId });
+        ...(role === 'android_requester' ? {} : { enrolledAtMs: now }), ...expiry });
+      tx.set(keyPath, { role, sessionId, ...expiry });
       tx.set(evidencePath, { deleteAfterMs: approval.expiresAtMs });
-      tx.set(principalPath, { requesterSessionId: sessionId });
+      tx.set(principalPath, { requesterSessionId: sessionId, ...expiry });
       return { workspaceId, sessionId, firebaseAppId, requesterId, generation };
     });
   };

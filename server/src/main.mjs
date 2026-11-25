@@ -362,16 +362,22 @@ const enrollmentChallengeRate = Object.freeze({ max: 5, windowMs: 60_000, dailyM
 // export is incomplete for that account rather than the store being written without bound.
 const refusalEventRate = Object.freeze({ max: 60, windowMs: 60_000, dailyMax: 2_000 });
 const allRefusalEventRate = Object.freeze({ max: 600, windowMs: 60_000, dailyMax: 50_000 });
-// Sessions one account may enroll per iOS or web lane (keys without hardware attestation).
+// Sessions one account may hold per iOS or web lane (keys without hardware attestation).
 export const defaultDeviceSessionsPerOwner = 8;
+// An iOS debug-stage session ends after 14 days; the device enrolls again.
+export const iosDebugSessionLifetimeMs = 14 * 86_400_000;
+// iOS debug enrollment across all accounts (anonymous accounts are free to create): challenges and
+// registrations per minute in this process; the daily challenge budget is counted in Firestore.
+const iosEnrollmentRate = Object.freeze({ max: 30, windowMs: 60_000, dailyMax: 1_000 });
 
 function enrollmentDenied() {
   return Object.assign(new Error('provisioning_denied'), { code: 'provisioning_denied' });
 }
 
-// iOS and web lanes. ios: { appIds, allowDebugEnrollment, maxSessionsPerOwner }; web: { appIds, origins,
-// maxSessionsPerOwner }. Each lane's enrollment binds the request's App Check token to the named app.
-function deviceLaneRoutes({ ports, clock, ios, web, limited }) {
+// iOS and web lanes. ios: { appIds, allowDebugEnrollment, allowedUids, maxSessionsPerOwner, dailyChallengeMax };
+// web: { appIds, origins, maxSessionsPerOwner }. Each lane's enrollment binds the request's App Check token
+// to the named app; every enrollment route is rate limited per owner (limited).
+export function deviceLaneRoutes({ ports, clock, ios, web, limited }) {
   const routes = new Map();
   const lanes = {};
   const bindAppCheck = (role, enroll) => async (actor, command, request) => {
@@ -382,11 +388,14 @@ function deviceLaneRoutes({ ports, clock, ios, web, limited }) {
   };
   if (ios) {
     const enrollment = createIosEnrollment({ store: ports.store, appIds: ios.appIds, clock,
-      allowDebugEnrollment: ios.allowDebugEnrollment === true });
+      allowDebugEnrollment: ios.allowDebugEnrollment === true, allowedUids: ios.allowedUids ?? [],
+      ...(ios.dailyChallengeMax ? { dailyChallengeMax: ios.dailyChallengeMax } : {}),
+      globalLimiter: createRateLimiter({ ...iosEnrollmentRate, clock }) });
     const enroll = createDeviceEnrollment({ store: ports.store, clock, role: 'ios_requester',
-      verifyEnrollment: enrollment.verifyEnrollment, maxSessionsPerOwner: ios.maxSessionsPerOwner ?? defaultDeviceSessionsPerOwner });
+      verifyEnrollment: enrollment.verifyEnrollment, maxSessionsPerOwner: ios.maxSessionsPerOwner ?? defaultDeviceSessionsPerOwner,
+      sessionLifetimeMs: iosDebugSessionLifetimeMs });
     routes.set('issue_ios_enrollment_challenge', { ownerOnly: true, execute: limited((actor, command) => enrollment.issueChallenge(actor, command)) });
-    routes.set('register_ios_device', { ownerOnly: true, execute: bindAppCheck('ios_requester', enroll) });
+    routes.set('register_ios_device', { ownerOnly: true, execute: limited(bindAppCheck('ios_requester', enroll)) });
     lanes.ios = createIosQuestionVerifier({ store: ports.store, appIds: ios.appIds, clock,
       allowDebugEnrollment: ios.allowDebugEnrollment === true });
   }
@@ -397,7 +406,7 @@ function deviceLaneRoutes({ ports, clock, ios, web, limited }) {
     // Web enrollment needs a Google sign-in account (contract §2).
     routes.set('begin_web_enrollment', { ownerOnly: true, account: true,
       execute: limited((actor, command) => enrollment.beginEnrollment(actor, command)) });
-    routes.set('register_web_device', { ownerOnly: true, account: true, execute: bindAppCheck('web_requester', enroll) });
+    routes.set('register_web_device', { ownerOnly: true, account: true, execute: limited(bindAppCheck('web_requester', enroll)) });
     lanes.web = createWebQuestionVerifier({ store: ports.store, appIds: web.appIds, clock });
   }
   return { routes, lanes };
@@ -434,7 +443,7 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
     for (const [operation, route] of ownerRoutes) relayRoutes.set(operation, { ownerOnly: true, execute: limited(route) });
     const questionEvents = createQuestionEventLog({ store: ports.store, clock,
       limiter: refusalLimiter ?? createRateLimiter({ ...refusalEventRate, clock }),
-      globalLimiter: createRateLimiter({ ...allRefusalEventRate, clock }) });
+      globalLimiter: createRateLimiter({ ...allRefusalEventRate, clock }), log });
     const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
       iosQuestionVerification: lanes.lanes.ios, webQuestionVerification: lanes.lanes.web, webOrigins: web?.origins ?? [],
       questionEvents, windowsQuestionRoute, healthPath, sync, requestTimeoutMs, log,
