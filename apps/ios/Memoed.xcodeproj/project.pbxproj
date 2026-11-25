@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AB5FA3300000000000000018 /* RouteRehearsalOperator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000019 /* RouteRehearsalOperator.swift */; };
+		AB5FA3300000000000000010 /* IOSCloudQuestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000011 /* IOSCloudQuestions.swift */; };
+		AB5FA3300000000000000012 /* IOSCloudHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000013 /* IOSCloudHost.swift */; };
+		AB5FA3300000000000000014 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000015 /* Settings.bundle */; };
+		AB5FA3300000000000000016 /* IOSCloudQuestionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000017 /* IOSCloudQuestionsTests.swift */; };
+		AB5FA3300000000000000001 /* LocalFirebaseBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000002 /* LocalFirebaseBootstrap.swift */; };
+		AB5FA3300000000000000003 /* LocalFirebaseBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5FA3300000000000000004 /* LocalFirebaseBootstrapTests.swift */; };
 		1226E44F40AFCC51996E78E7 /* MemoedNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56BC13ADAD917AF5A2F995BC /* MemoedNative.swift */; };
 		1E7E5498EE4230C9DD72B03C /* CorrectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AC924E8528B73A93F6945D5 /* CorrectionView.swift */; };
 		21BC27FB7BFEC0BF5C788139 /* FirstValueJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5891A0F0E229155B67E8B221 /* FirstValueJourneyTests.swift */; };
@@ -51,6 +58,13 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AB5FA3300000000000000019 /* RouteRehearsalOperator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteRehearsalOperator.swift; sourceTree = "<group>"; };
+		AB5FA3300000000000000011 /* IOSCloudQuestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSCloudQuestions.swift; sourceTree = "<group>"; };
+		AB5FA3300000000000000013 /* IOSCloudHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSCloudHost.swift; sourceTree = "<group>"; };
+		AB5FA3300000000000000015 /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
+		AB5FA3300000000000000017 /* IOSCloudQuestionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSCloudQuestionsTests.swift; sourceTree = "<group>"; };
+		AB5FA3300000000000000002 /* LocalFirebaseBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFirebaseBootstrap.swift; sourceTree = "<group>"; };
+		AB5FA3300000000000000004 /* LocalFirebaseBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFirebaseBootstrapTests.swift; sourceTree = "<group>"; };
 		02902081FBA06F1CFC2FC59E /* MemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryView.swift; sourceTree = "<group>"; };
 		0A6491082DB8AB30F9C5FC86 /* MemoedUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MemoedUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0D7356584E8C22D528904CE8 /* OriginalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalView.swift; sourceTree = "<group>"; };
@@ -109,6 +123,10 @@
 		3C1CDD0BE679A6D4BFA9615A /* Memoed */ = {
 			isa = PBXGroup;
 			children = (
+				AB5FA3300000000000000002 /* LocalFirebaseBootstrap.swift */,
+				AB5FA3300000000000000011 /* IOSCloudQuestions.swift */,
+				AB5FA3300000000000000013 /* IOSCloudHost.swift */,
+				AB5FA3300000000000000015 /* Settings.bundle */,
 				F7AA77EE70499F8388E621BA /* CaptureHomeView.swift */,
 				7D6F0F62952DF334C8815AE4 /* CaptureMediaPresenter.swift */,
 				28690F9180C9A1FE17E6502A /* MemoryFeedView.swift */,
@@ -145,6 +163,7 @@
 			isa = PBXGroup;
 			children = (
 				5891A0F0E229155B67E8B221 /* FirstValueJourneyTests.swift */,
+				AB5FA3300000000000000019 /* RouteRehearsalOperator.swift */,
 			);
 			path = MemoedUITests;
 			sourceTree = "<group>";
@@ -152,6 +171,8 @@
 		94EE419EBF4CB6F4E6E3D08F /* MemoedTests */ = {
 			isa = PBXGroup;
 			children = (
+				AB5FA3300000000000000004 /* LocalFirebaseBootstrapTests.swift */,
+				AB5FA3300000000000000017 /* IOSCloudQuestionsTests.swift */,
 				E3BDAB79EA76849098D405F0 /* FirstValueTests.swift */,
 			);
 			path = MemoedTests;
@@ -222,6 +243,7 @@
 				A69D02C1BB8FDE6E631291E6 /* Sources */,
 				390BBD2D780F825DA07E25DA /* Resources */,
 				C87CB1A8F3D171480E2F493A /* Frameworks */,
+				AB5FA3300000000000000005 /* Optional local Firebase configuration */,
 			);
 			buildRules = (
 			);
@@ -282,6 +304,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				381594548877F81562EBCC87 /* InfoPlist.strings in Resources */,
+				AB5FA3300000000000000014 /* Settings.bundle in Resources */,
 				94EA22518F7826C63D07833E /* Assets.xcassets in Resources */,
 				A0CA0F950118644EFC439AD7 /* NanumMyeongjo-Regular.ttf in Resources */,
 				B937A95BB24A8AAFEF7F86D1 /* OFL.txt in Resources */,
@@ -291,11 +314,28 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		AB5FA3300000000000000005 /* Optional local Firebase configuration */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/LocalFirebase",);
+			name = "Optional local Firebase configuration";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nsource=\"${SCRIPT_INPUT_FILE_0}/GoogleService-Info.plist\"\ndestination=\"${SCRIPT_OUTPUT_FILE_0}\"\nrm -f \"${destination}\"\nif [ \"${CONFIGURATION}\" = Debug ] && [ -f \"${source}\" ]; then\n    cp \"${source}\" \"${destination}\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		754D9FFE5876B5691D8DCF86 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AB5FA3300000000000000003 /* LocalFirebaseBootstrapTests.swift in Sources */,
+				AB5FA3300000000000000016 /* IOSCloudQuestionsTests.swift in Sources */,
 				2C9E079DBDF5B48DA97459F3 /* FirstValueTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -304,6 +344,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AB5FA3300000000000000001 /* LocalFirebaseBootstrap.swift in Sources */,
+				AB5FA3300000000000000010 /* IOSCloudQuestions.swift in Sources */,
+				AB5FA3300000000000000012 /* IOSCloudHost.swift in Sources */,
 				4276538A19FAD1EAFB8264C5 /* CaptureHomeView.swift in Sources */,
 				3CFC93DB64D27561304FE900 /* CaptureMediaPresenter.swift in Sources */,
 				6D48DEF34D25A409CB3F0528 /* MemoryFeedView.swift in Sources */,
@@ -327,6 +370,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				21BC27FB7BFEC0BF5C788139 /* FirstValueJourneyTests.swift in Sources */,
+				AB5FA3300000000000000018 /* RouteRehearsalOperator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

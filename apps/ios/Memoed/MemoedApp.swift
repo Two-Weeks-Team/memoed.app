@@ -155,7 +155,7 @@ final class MemoryModel {
     private let questionRoute: AppServices.QuestionRouteProvider?
     private let storeRoot: URL?
 
-    init(questionRoute: AppServices.QuestionRouteProvider? = nil, storeRoot: URL? = nil) {
+    init(questionRoute: AppServices.QuestionRouteProvider? = IOSCloudQuestions.defaultRoute, storeRoot: URL? = nil) {
         self.questionRoute = questionRoute
         self.storeRoot = storeRoot
     }

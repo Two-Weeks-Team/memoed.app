@@ -1,0 +1,4 @@
+"Questions" = "Questions";
+"Cloud AI questions" = "Cloud AI questions";
+"On-device only" = "On-device only";
+"Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available." = "Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available.";

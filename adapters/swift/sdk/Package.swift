@@ -6,5 +6,6 @@ let package = Package(name: "MemoedFirebase", platforms: [.macOS(.v15), .iOS(.v1
     targets: [.target(name: "MemoedFirebase", dependencies: [
         .product(name: "FirebaseAILogic", package: "firebase-ios-sdk"),
         .product(name: "FirebaseCore", package: "firebase-ios-sdk"),
-        .product(name: "FirebaseAppCheck", package: "firebase-ios-sdk")
+        .product(name: "FirebaseAppCheck", package: "firebase-ios-sdk"),
+        .product(name: "FirebaseAuth", package: "firebase-ios-sdk")
     ]), .testTarget(name: "MemoedFirebaseTests", dependencies: ["MemoedFirebase"])])
