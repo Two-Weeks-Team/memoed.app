@@ -1,7 +1,9 @@
 # Memoed authority service on 49.247.9.193.
-# Copy this file with .env and secrets/ to /srv/memoed-authority/ and run
-#   docker compose up -d
+# Copy this file with .env, secrets/ and config/ to ~/memoed-authority/ and run
+#   docker compose up -d --wait
 # The image is built elsewhere and loaded with `docker load` (see README.md).
+# .env is read by compose for ${...} interpolation only. The container receives
+# exactly the variables listed under `environment`; serve.mjs refuses unknown MEMOED_* keys.
 name: memoed-authority
 
 services:
@@ -9,17 +11,20 @@ services:
     image: memoed-authority:${MEMOED_AUTHORITY_IMAGE_TAG:?set MEMOED_AUTHORITY_IMAGE_TAG}
     pull_policy: never
     container_name: memoed-authority
-    # server/src/main.mjs listens on 127.0.0.1 only. Host networking places that
-    # socket on the host loopback, where the host nginx proxies api.memoed.app.
-    network_mode: host
-    env_file: .env
+    # serve.mjs listens on all container interfaces; Docker publishes the port on the
+    # host loopback only, where the host nginx proxies api.memoed.app.
+    ports:
+      - "127.0.0.1:${MEMOED_AUTHORITY_PORT:?set MEMOED_AUTHORITY_PORT}:${MEMOED_AUTHORITY_PORT}"
     environment:
-      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
-      MEMOED_RELAY_SIGNING_KEY_FILE: /run/secrets/relay_signing_key
+      MEMOED_AUTHORITY_HOST: 0.0.0.0
+      MEMOED_AUTHORITY_PORT: ${MEMOED_AUTHORITY_PORT}
+      MEMOED_FIREBASE_PROJECT_ID: ${MEMOED_FIREBASE_PROJECT_ID:?set MEMOED_FIREBASE_PROJECT_ID}
+      MEMOED_APP_CHECK_APP_IDS: ${MEMOED_APP_CHECK_APP_IDS:?set MEMOED_APP_CHECK_APP_IDS}
       MEMOED_POLICY_CATALOG_FILE: /run/config/policies.json
+      MEMOED_POLICY_CATALOG_SHA256: ${MEMOED_POLICY_CATALOG_SHA256:?set MEMOED_POLICY_CATALOG_SHA256}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase_admin
     secrets:
       - firebase_admin
-      - relay_signing_key
     volumes:
       - ./config/policies.json:/run/config/policies.json:ro
     init: true
@@ -33,7 +38,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "node", "deploy/transport-smoke.mjs", "--probe", "http://127.0.0.1:${MEMOED_AUTHORITY_PORT:?set MEMOED_AUTHORITY_PORT}"]
+      test: ["CMD", "node", "deploy/transport-smoke.mjs", "--probe", "http://127.0.0.1:${MEMOED_AUTHORITY_PORT}"]
       interval: 30s
       timeout: 10s
       start_period: 20s
@@ -47,5 +52,3 @@ services:
 secrets:
   firebase_admin:
     file: ./secrets/firebase-admin.json
-  relay_signing_key:
-    file: ./secrets/relay-signing-key.pem

@@ -1,14 +1,18 @@
 // HTTP boundary check for the authority service. It never sends credentials
 // and every request is rejected before Firebase is consulted.
 //   --probe <origin>  check a running service (compose healthcheck, post-deploy)
-//   --self            start the real HTTP layer with fail-closed ports, then probe it
+//   --self            start the real HTTP layer with fail-closed ports on an ephemeral
+//                     loopback port, then probe it (no Firebase, no configuration)
 import { existsSync } from 'node:fs';
 
+// [method, path, content type, body, status, error code or health status]
 const checks = [
+  ['GET', '/healthz', undefined, undefined, 200, 'ok'],
   ['GET', '/v0/authority', undefined, undefined, 405, 'method_not_allowed'],
   ['POST', '/v0/authority', 'text/plain', 'x', 415, 'invalid_content_type'],
   ['POST', '/v0/authority', 'application/json', '{"operation":"snapshot"}', 401, 'authentication_required'],
-  ['GET', '/healthz', undefined, undefined, 404, 'route_not_found'],
+  ['POST', '/v0/android-question-verification', 'application/json', '{"operation":"question_scope_ready"}', 401, 'authentication_required'],
+  ['POST', '/v0/windows-question-verification', 'application/json', '{"operation":"question_scope_ready"}', 404, 'route_not_found'],
 ];
 
 async function probe(origin) {
@@ -18,7 +22,7 @@ async function probe(origin) {
       method, body, headers: type ? { 'content-type': type } : {}, signal: AbortSignal.timeout(3_000),
     });
     const payload = await response.json().catch(() => null);
-    const ok = response.status === status && payload?.error === error;
+    const ok = response.status === status && (payload?.error ?? payload?.status) === error;
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${method} ${path} -> ${response.status} ${JSON.stringify(payload)}`);
     if (!ok) failures.push(path);
   }
@@ -30,12 +34,15 @@ async function self() {
   const main = candidates.find((url) => existsSync(url));
   const { createAuthorityHttpServer } = await import(main);
   const deny = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  // Same routing as createProductionAuthorityService: health on, Windows verifier unrouted.
   const server = createAuthorityHttpServer({
     authority: { execute: deny('authority_denied') },
     authenticate: deny('authentication_required'),
     authenticateOwner: deny('authentication_required'),
+    windowsQuestionRoute: false,
+    healthPath: '/healthz',
   });
-  const origin = await server.listen(Number(process.env.MEMOED_AUTHORITY_PORT ?? 0));
+  const origin = await server.listen(0);
   console.log('self-test listening on ' + origin);
   try { return await probe(origin); }
   finally { await server.close(); }

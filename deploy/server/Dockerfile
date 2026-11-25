@@ -29,6 +29,7 @@ COPY server/src ./src
 COPY deploy/server/transport-smoke.mjs ./deploy/transport-smoke.mjs
 # Files stay root-owned and read-only to the service user.
 USER node
-# server/src/serve.mjs is the production composition root that does not exist yet
-# (see deploy/server/README.md, "P0"). Until it lands this command exits on start.
+# Production entrypoint. It reads only environment variables (deploy/server/.env.example),
+# refuses to start (exit 78) on missing or invalid configuration, and exits 0 on SIGTERM.
+STOPSIGNAL SIGTERM
 CMD ["node", "src/serve.mjs"]
