@@ -32,6 +32,7 @@ internal class OriginalDetailView(
     private val onBack: () -> Unit,
     private val onAddToPlan: (AppServices.LatestRecord) -> Unit,
     private val onCorrect: (AppServices.LatestRecord) -> Unit,
+    private val onAnalyze: (AppServices.LatestRecord) -> Unit,
 ) : LinearLayout(context) {
     private val contentHost = LinearLayout(context).apply {
         orientation = VERTICAL
@@ -52,6 +53,16 @@ internal class OriginalDetailView(
     private var progressTick: Runnable? = null
     private var activeRecord: AppServices.LatestRecord? = null
     private var busy = false
+    private var analysisRunning = false
+
+    fun setAnalysisRunning(value: Boolean) {
+        analysisRunning = value
+        bottomBar.findViewById<LinearLayout>(R.id.original_analyze_action)?.apply {
+            for (index in 0 until childCount) (getChildAt(index) as? TextView)?.setText(
+                if (value) R.string.analysis_cancel else R.string.analysis_action)
+            isEnabled = value || !busy
+        }
+    }
 
     val currentRecordId: String? get() = activeRecord?.id
 
@@ -59,7 +70,12 @@ internal class OriginalDetailView(
         busy = value
         for (i in 0 until bottomBar.childCount) {
             val child = bottomBar.getChildAt(i)
-            child.isEnabled = !value
+            if (analysisRunning && child.id == R.id.original_analyze_action) {
+                child.isEnabled = true
+                child.alpha = 1f
+                continue
+            }
+            child.isEnabled = !value || (analysisRunning && child.id == R.id.original_analyze_action)
             if (child.id != R.id.original_correct_action || !value) {
                 child.alpha = if (value) 0.45f else if (child.tag == "correct_disabled") 0.62f else 1f
             }
@@ -560,6 +576,15 @@ internal class OriginalDetailView(
         bottomBar.addView(correctBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             marginStart = palette.dp(10)
         })
+        if (record.media != null && record.originalBody.isNullOrBlank() && record.kind in setOf("audio", "photo")) {
+            val analyze = palette.textActionButton(context.getString(if (analysisRunning) R.string.analysis_cancel else R.string.analysis_action)) {
+                onAnalyze(record)
+            }.apply {
+                id = R.id.original_analyze_action
+                isEnabled = analysisRunning || !busy
+            }
+            bottomBar.addView(analyze, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = palette.dp(10) })
+        }
     }
 
     private fun unavailableText(): TextView = TextView(context).apply {

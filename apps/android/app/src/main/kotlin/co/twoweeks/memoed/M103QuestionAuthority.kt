@@ -44,6 +44,32 @@ internal class M103QuestionAuthority(
             requireCurrentConsent)
     }
 
+    suspend fun openCaptureRun(
+        workspaceId: String,
+        ownerId: String,
+        request: Questions.RouteRequest,
+        policyIds: List<String>,
+    ): VoiceRun {
+        val manifest = JSONObject(requireNotNull(request.captureMedia))
+        require(request.pttAudio == null && request.textInputSha256 == null && request.sourceVersions.isEmpty())
+        request.restoreSpec?.let { raw ->
+            val spec = JSONObject(raw)
+            require(spec.getString("runId") == request.runId && spec.getString("kind") == "capture" && spec.getBoolean("analysisOnly") &&
+                spec.getString("ownerId") == ownerId && spec.getLong("deadlineMs") == request.deadlineMs &&
+                spec.getJSONObject("scope").getString("digest") == request.scopeDigest &&
+                dev.memoed.core.firebaseWireDigest(spec.getJSONObject("media")) == dev.memoed.core.firebaseWireDigest(manifest))
+            request.requireCurrentConsent()
+            val current = JSONObject(snapshot(workspaceId, request.runId, request))
+            val generation = spec.getJSONObject("lease").getLong("generation")
+            requireVoiceScope(current, ownerId, request, generation)
+            request.requireCurrentConsent()
+            return VoiceRun(spec.getJSONObject("scope"), ProtectedStore.QuestionAuthority(ownerId, generation,
+                spec.getJSONObject("lease").getLong("expiresAtMs"), request.deadlineMs, request.scopeDigest))
+        }
+        return openRun(workspaceId, ownerId, request, policyIds, "capture",
+            "captureMediaSha256" to dev.memoed.core.firebaseWireDigest(manifest), request.requireCurrentConsent)
+    }
+
     private suspend fun openRun(
         workspaceId: String,
         ownerId: String,
@@ -66,11 +92,15 @@ internal class M103QuestionAuthority(
         requireVoiceScope(registered, ownerId, question, 0)
 
         requireCurrentConsent()
-        val granted = submit(command("acquire_lease", workspaceId, runId, runId)
-            .put("workflow", workflow)
-            .put("requestKey", runId)
-            .put("goalId", runId)
-            .put("deadlineMs", question.deadlineMs))
+        val acquire = command("acquire_lease", workspaceId, runId, runId)
+            .put("workflow", workflow).put("requestKey", runId).put("goalId", runId)
+            .put("deadlineMs", question.deadlineMs)
+        if (workflow == "capture") {
+            val media = JSONObject(requireNotNull(question.captureMedia))
+            acquire.put("analysisOnly", true).put("grantId", runId).put("audioChunks", media.getJSONArray("audioSegments").length())
+                .put("includeVision", media.getJSONArray("frames").length() > 0)
+        }
+        val granted = submit(acquire)
         check(granted.getString("runId") == runId && granted.getLong("deadlineMs") == question.deadlineMs)
         val lease = ProtectedStore.QuestionAuthority(ownerId, granted.getLong("generation"),
             granted.getLong("expiresAtMs"), question.deadlineMs, question.scopeDigest)

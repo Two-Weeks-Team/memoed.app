@@ -106,6 +106,13 @@ internal class M103VoiceHost(
         val command = command(operation, id).put("effectSha256", firebaseWireDigest(effect))
             .put("mediaSha256", request.optJSONObject("media")?.let(::firebaseWireDigest))
             .put("textInputSha256", boundInput(request))
+        if (question.captureMedia != null) {
+            val selected = AndroidCaptureInputs.claim(question.runId, question.captureMedia, request)
+            if (operation == "claim_measurement") {
+                command.remove("mediaSha256")
+                command.put("capture", selected)
+            }
+        }
         if (operation == "claim_measurement") {
             command.put("binding", binding(id, request, payload, policy))
                 .put("sourceVersions", request.getJSONArray("sourceVersions")).put("policyId", policy.id)
@@ -130,13 +137,18 @@ internal class M103VoiceHost(
                 val policy = policies.getValue(intent.getString("task"))
                 val binding = binding(id, intent, intent.getString("payloadSha256"), policy)
                 val expiry = input.getLong("permitExpiresAtMs")
-                val permit = authority.submit(command("reserve", id).put("coreReservationId", id)
+                val reservation = command("reserve", id).put("coreReservationId", id)
                     .put("binding", binding).put("policyId", policy.id)
                     .put("sourceVersions", intent.getJSONArray("sourceVersions"))
                     .put("mediaSha256", intent.optString("mediaSha256").takeUnless { intent.isNull("mediaSha256") })
                     .put("textInputSha256", question.textInputSha256)
                     .put("attempts", input.getInt("attempts")).put("cloudAttempts", input.getInt("cloudAttempts"))
-                    .put("permitExpiresAtMs", expiry))
+                    .put("permitExpiresAtMs", expiry)
+                if (question.captureMedia != null) {
+                    reservation.remove("mediaSha256")
+                    reservation.put("capture", AndroidCaptureInputs.claim(question.runId, question.captureMedia, intent))
+                }
+                val permit = authority.submit(reservation)
                 check(permit.getString("ownerId") == run.lease.ownerId && permit.getString("reservationId") == id &&
                     firebaseWireDigest(permit.getJSONObject("binding")) == firebaseWireDigest(binding) &&
                     authority.hasTimeBefore(permit.getLong("expiresAtMs")) &&

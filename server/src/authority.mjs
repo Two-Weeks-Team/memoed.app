@@ -83,15 +83,16 @@ function sourceVersions(values) {
   });
 }
 
-function stepsFor({ workflow, audioChunks = 0, includeVision = false }) {
+function stepsFor({ workflow, audioChunks = 0, includeVision = false, analysisOnly = false }) {
   if (workflow === 'text_goal') return ['plan', 'explain'];
   if (workflow === 'ptt_goal') return ['ptt_asr', 'plan', 'explain'];
   if (workflow === 'prepare') return ['plan'];
   if (workflow === 'extract') return ['extract'];
-  requireAuthority(workflow === 'capture' && counter(audioChunks) && audioChunks <= 12 && typeof includeVision === 'boolean');
+  requireAuthority(workflow === 'capture' && counter(audioChunks) && audioChunks <= 12 && typeof includeVision === 'boolean'
+    && typeof analysisOnly === 'boolean' && (!analysisOnly || audioChunks > 0 || includeVision));
   const steps = Array(audioChunks).fill('capture_asr');
   if (includeVision) steps.push('vision');
-  steps.push('memo');
+  if (!analysisOnly) steps.push('memo');
   return steps;
 }
 
@@ -204,7 +205,8 @@ async function recordSource(tx, key, input) {
 }
 
 async function registerScope(tx, key, actor, command, workspace, now, policies) {
-  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio, textInputSha256 } = command;
+  const { scopeId, scopeDigest, sourceRevision, cloudAi, sync, share, policyIds, pttAudio, textInputSha256,
+    captureMediaSha256 } = command;
   requireAuthority(validId(scopeId) && digest(scopeDigest) && counter(sourceRevision) && sourceRevision > 0);
   requireAuthority([cloudAi, sync, share].every((value) => typeof value === 'boolean'));
   requireAuthority(Array.isArray(policyIds) && policyIds.length <= 8 && policyIds.every((id) => policies.has(id)));
@@ -214,6 +216,8 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
   if (textInputSha256 !== undefined) {
     requireAuthority(lane && pttAudio === undefined && digest(textInputSha256), 'authority_denied');
   }
+  if (captureMediaSha256 !== undefined) requireAuthority(lane?.role === 'android_requester'
+    && pttAudio === undefined && textInputSha256 === undefined && digest(captureMediaSha256), 'authority_denied');
   const question = await tx.get(key('windowsQuestionScopes', scopeId));
   const questionLane = question || policyIds.some((id) => policies.get(id).windowsQuestion === true);
   const registration = {
@@ -222,6 +226,7 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
       mediaSha256: hash(pttAudio), audioMs: pttAudio.audioSegments[0].endMs - pttAudio.audioSegments[0].startMs,
     } }),
     ...(textInputSha256 === undefined ? {} : { textInputSha256 }),
+    ...(captureMediaSha256 === undefined ? {} : { captureMediaSha256 }),
     // Android scopes keep their original shape; the other device lanes name themselves.
     ...(lane && lane.role !== 'android_requester' ? { deviceLane: lane.platform } : {}),
     scopeId, ownerId: actor.ownerId, requesterId: actor.requesterId, scopeDigest, sourceRevision,
@@ -829,7 +834,44 @@ async function requireDeviceSession(tx, key, actor, lane, clock) {
 // the digest of its typed input, the consented originals it may read and the two text_goal policies;
 // it never carries original audio. On Android and the web a text question without an original has
 // nothing to ground; an iOS text question reads no original and binds none.
+// Android media analysis reuses the bounded Capture job and enrolled device proof.
+// It cannot borrow a question grant: its selected immutable members and task policies
+// are fixed in a separate fresh run before the normal scope/lease/claim sequence.
+function androidCaptureBinding(lane, actor, command, catalog) {
+  requireAuthority(lane.role === 'android_requester', 'authority_denied');
+  const {runId, scopeId, scopeDigest, deadlineMs, policyIds, media} = command;
+  requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest) && counter(deadlineMs)
+    && command.textInputSha256 === undefined && command.pttAudioSha256 === undefined
+    && command.sourceVersions === undefined, 'authority_denied');
+  requireAuthority(media && Array.isArray(media.audioSegments) && media.audioSegments.length <= 12
+    && Array.isArray(media.frames) && media.frames.length <= 3, 'invalid_capture_manifest');
+  // The existing input validator checks a single SDK segment. Apply it to each
+  // selected chunk and to the selected frames without broadening that wire.
+  const members = captureMembers([
+    ...media.audioSegments.flatMap(segment => captureManifestMembers({...media,audioSegments:[segment],frames:[]}, runId)),
+    ...captureManifestMembers({...media,audioSegments:[]}, runId),
+  ]);
+  const audioChunks = members.filter(member => member.kind === 'audio_chunk').length;
+  const includeVision = members.some(member => member.kind === 'image');
+  requireAuthority(members.length > 0, 'invalid_capture_manifest');
+  const tasks = [...(audioChunks ? ['capture_asr'] : []), ...(includeVision ? ['vision'] : [])];
+  requireAuthority(Array.isArray(policyIds) && policyIds.length === tasks.length
+    && policyIds.every(id => validId(id)) && new Set(policyIds).size === policyIds.length, 'policy_denied');
+  const orderedIds = [...policyIds].sort(), policies = orderedIds.map(id => catalog.get(id));
+  const capturePolicyId = policies[0]?.capturePolicyId;
+  requireAuthority(validId(capturePolicyId) && policies.every(policy => policy?.androidQuestion === true
+    && policy.workflow === 'capture' && policy.capturePolicyId === capturePolicyId && tasks.includes(policy.task))
+    && new Set(policies.map(policy => policy.task)).size === tasks.length
+    && new Set(policies.map(policy => policy.digest)).size === tasks.length, 'policy_denied');
+  return {ownerId:actor.ownerId,workspaceId:actor.workspaceId,requesterId:actor.requesterId,
+    requesterSessionId:actor.requesterSessionId,generation:actor.generation,runId,scopeDigest,workflow:'capture',
+    captureMediaSha256:hash(media),captureMembers:members,capturePolicyId,audioChunks,includeVision,analysisOnly:true,
+    attempts:audioChunks+(includeVision ? 1 : 0),deadlineMs,
+    policyIds:orderedIds,policyDigests:policies.map(policy => policy.digest)};
+}
+
 function deviceQuestionBinding(lane, actor, command, catalog) {
+  if (command.operation === 'capture_scope_ready') return androidCaptureBinding(lane, actor, command, catalog);
   const { runId, scopeId, scopeDigest, pttAudioSha256, textInputSha256, deadlineMs, policyIds } = command;
   const text = textInputSha256 !== undefined;
   const workflow = text ? 'text_goal' : 'ptt_goal';
@@ -868,21 +910,28 @@ async function requireDeviceQuestion(tx, key, lane, actor, command, catalog, clo
     }), 'policy_denied');
   }
   const text = grant.textInputSha256 !== undefined;
+  const capture = grant.workflow === 'capture';
   if (command.operation === 'register_scope') {
     // A text scope names exactly the originals its grant bound; a voice scope names none.
-    const input = text
+    const input = capture
+      ? command.pttAudio === undefined && command.textInputSha256 === undefined
+        && command.captureMediaSha256 === grant.captureMediaSha256
+        && Array.isArray(command.sourceVersions) && command.sourceVersions.length === 0
+      : command.captureMediaSha256 === undefined && (text
       ? command.pttAudio === undefined && command.textInputSha256 === grant.textInputSha256
         && canonical(sourceVersions(command.sourceVersions)) === canonical(grant.sourceVersions ?? null)
       : command.textInputSha256 === undefined && validPttAudioManifest(command.pttAudio)
         && hash(command.pttAudio) === grant.pttAudioSha256
-        && Array.isArray(command.sourceVersions) && command.sourceVersions.length === 0;
+        && Array.isArray(command.sourceVersions) && command.sourceVersions.length === 0);
     requireAuthority(actor.explicitRequest && command.scopeDigest === grant.scopeDigest && command.cloudAi === true
       && command.sync === false && command.share === false && command.sourceRevision === 1
       && Array.isArray(command.policyIds) && canonical([...command.policyIds].sort()) === canonical(grant.policyIds)
       && input, 'authority_denied');
   } else if (command.operation === 'acquire_lease') {
     requireAuthority(command.runId === scopeId && command.goalId === scopeId && command.requestKey === scopeId
-      && command.workflow === (text ? 'text_goal' : 'ptt_goal') && command.deadlineMs === grant.deadlineMs, 'authority_denied');
+      && command.workflow === (capture ? 'capture' : text ? 'text_goal' : 'ptt_goal')
+      && (!capture || (command.grantId === scopeId && command.audioChunks === grant.audioChunks
+        && command.includeVision === grant.includeVision && command.analysisOnly === true)) && command.deadlineMs === grant.deadlineMs, 'authority_denied');
   }
   return grant;
 }
@@ -1228,7 +1277,9 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     const lanes = Object.values(deviceQuestionLanes).filter((lane) => policy[lane.policyFlag] === true);
     requireAuthority(lanes.length <= 1, 'policy_denied');
     if (lanes.length === 1) requireAuthority(((lanes[0].voice && workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task))
-      || (workflow === 'text_goal' && ['plan', 'explain'].includes(task)))
+      || (workflow === 'text_goal' && ['plan', 'explain'].includes(task))
+      || (lanes[0].role === 'android_requester' && workflow === 'capture'
+        && ['capture_asr', 'vision', 'memo'].includes(task) && validId(policy.capturePolicyId)))
       && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
     return [id, structuredClone(policy)];
   }));
@@ -1410,7 +1461,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
         const prior = await tx.get(grantPath);
         const existing = await tx.get(key('scopes', binding.runId));
         const now = readTime(clock);
-        requireAuthority(binding.deadlineMs > now && binding.deadlineMs - now <= lane.maxMs, 'expired');
+        requireAuthority(binding.deadlineMs > now && binding.deadlineMs - now <= (binding.workflow === 'capture' ? CAPTURE_MS : lane.maxMs), 'expired');
         requireAuthority(prior ? prior.fingerprint === fingerprint : !existing, 'authority_denied');
         return prior;
       }
@@ -1418,6 +1469,14 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
       requireAuthority(await approveScope(structuredClone(binding)) === true, 'authority_denied');
       return store.runTransaction(async (tx) => {
         const prior = await check(tx);
+        if (!prior && binding.workflow === 'capture') {
+          // All decisions still precede publication in the same transaction. No
+          // client command can substitute members after this approved binding.
+          await registerCaptureGrant(tx, key, {scopeId:binding.runId,requesterId:binding.requesterId,
+            cloudAi:true,revoked:false,registeredAtMs:readTime(clock),expiresAtMs:binding.deadlineMs,policyIds:binding.policyIds},
+          {contextSetId:binding.runId,grantId:binding.runId,policyId:binding.capturePolicyId,
+            attempts:binding.attempts,members:binding.captureMembers}, clock, catalog);
+        }
         if (!prior) tx.set(grantPath, { ...binding, fingerprint, deleteAfterMs: binding.deadlineMs + DAY_MS });
         return questionResult(command);
       });

@@ -70,6 +70,10 @@ open class MemoedApplication internal constructor(
             current to if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence)
         }
 
+    internal suspend fun analyzeMedia(record: AppServices.LatestRecord, locale: String) = withContext(Dispatchers.IO) {
+        useStore { mediaAnalysis }.run(record, locale)
+    }
+
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
         useStore {
@@ -196,6 +200,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
     val questions = Questions(store, questionHost.online, questionHost.localText,
         lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal,
         routeFor = questionHost.routeFor, completedSnapshot = questionHost.completedSnapshot)
+    val mediaAnalysis = AndroidMediaAnalysis(store, questionHost)
     val excerptShare = ExcerptShare(store)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
@@ -356,7 +361,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
         val (id, generation, kind, time, size, digest) = capture
         val source = json(
             "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind,
-            "origin" to if (capture.ownCapture || kind == MediaKind.AUDIO.wire) "own_capture" else "unknown_import",
+            "origin" to if (capture.ownCapture) "own_capture" else "unknown_import",
             "isSample" to false, "status" to "active", "uploadStatus" to "pending",
             "rowRevision" to 1, "contentRevision" to 1, "sourceEpoch" to 1,
             "original" to json("sha256" to digest, "bytes" to size, "availability" to "local", "handle" to id),
@@ -787,7 +792,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     suspend fun correctRecord(record: LatestRecord, body: String) {
-        check(record.media == null) { "INVALID_CORRECTION" }
+        check(record.media == null || !record.originalBody.isNullOrBlank()) { "INVALID_CORRECTION" }
         correctSource(record.id, record.generation, JSONObject(record.version), body)
     }
 

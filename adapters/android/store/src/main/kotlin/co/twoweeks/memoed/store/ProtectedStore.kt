@@ -597,7 +597,12 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         val row=stored("media",o.getString("handle"));requireStore(row?.getString("sourceId")==sourceId,"FOREIGN_ORIGINAL")
         val bytes=originalLocked(o.getString("handle"));requireStore(bytes!=null&&hash(bytes)==o.getString("sha256")&&bytes.size==o.getInt("bytes"),"ORIGINAL_INTEGRITY_FAILED");return bytes!!
     }
-    fun execute(effect: String,sourceId: String,generation: Long,originalBytes: ByteArray?=null): String = transaction {
+    fun execute(effect: String,sourceId: String,generation: Long,originalBytes: ByteArray?=null,
+        expectedCloudConsentRevision: Long? = null): String = transaction {
+        if (expectedCloudConsentRevision != null && JSONObject(effect).optString("kind") == "commit_source") {
+            val consent = purposeConsentLocked()
+            requireStore(consent.cloudAi && consent.revision == expectedCloudConsentRevision, "ANALYSIS_SCOPE_DENIED")
+        }
         checkGeneration(generation);opaque(sourceId)
         val e=JSONObject(effect);val kind=e.getString("kind");val key=opaque(e.getString("idempotencyKey"));val id=opaque(e.getString("id"))
         if(kind=="query_receipt") {
@@ -1772,21 +1777,23 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         private val runId: String,
         private val generation: Long,
         private val authority: QuestionAuthority?,
+        private val sourceId: String = runId,
+        private val latestQuestion: Boolean = true,
     ) {
-        private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, runId, generation, input,
+        private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, sourceId, generation, input,
             false, true, questionAuthority = authority)
         fun commit(expectedRevision: Long, result: String, initialAudio: ByteArray? = null, consentRevision: Long? = null,
             registrationDigest: String? = null) =
-            journalOperation("commit", runId, runId, generation, obj("expected" to expectedRevision,
+            journalOperation("commit", runId, sourceId, generation, obj("expected" to expectedRevision,
                 "result" to JSONObject(result)), false, true, initialAudio, consentRevision, authority,
-                registrationDigest) as Boolean
+                registrationDigest, publishQuestionPointer = latestQuestion) as Boolean
         fun load() = operation("load", JSONObject()) as String?
         fun matchesPending(effect: String): Boolean =
             load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
         fun claim(effectId: String, expectedRevision: Long) =
             operation("claim", obj("effectId" to effectId, "expected" to expectedRevision)) as Boolean
         fun recordOutcome(effect: String, event: String, consentRevision: Long? = null) {
-            journalOperation("recordOutcome", runId, runId, generation,
+            journalOperation("recordOutcome", runId, sourceId, generation,
                 obj("effect" to JSONObject(effect), "event" to JSONObject(event)), false, true,
                 questionConsentRevision = consentRevision, questionAuthority = authority)
         }
@@ -1796,6 +1803,17 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     fun questionJournal(runId: String, generation: Long, authority: QuestionAuthority? = null) =
         QuestionJournal(opaque(runId), generation, authority)
+
+    /** Source-bound analysis rows purge with their media and never replace the latest question. */
+    fun mediaAnalysisJournal(runId: String, sourceId: String, generation: Long, authority: QuestionAuthority? = null) =
+        QuestionJournal(opaque(runId), generation, authority, opaque(sourceId), false)
+
+    fun mediaAnalysisRun(sourceId: String, generation: Long): String? = transaction {
+        checkGeneration(generation)
+        val row = stored("analysis_pointer", opaque(sourceId)) ?: return@transaction null
+        requireStore(row.getString("sourceId") == sourceId && row.getLong("generation") == generation, "FOREIGN_JOURNAL")
+        opaque(JSONObject(unseal(row).decodeToString()).getString("runId"))
+    }
 
     data class PurposeConsent(
         val revision: Long,
@@ -2143,7 +2161,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
         collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null,
         questionConsentRevision: Long? = null, questionAuthority: QuestionAuthority? = null,
-        questionRegistrationDigest: String? = null): Any? = transaction {
+        questionRegistrationDigest: String? = null, publishQuestionPointer: Boolean = true): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
         fun requireCurrentQuestionConsent() {
@@ -2216,13 +2234,16 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
                 requireStore(questionConsentRevision != null && questionRegistrationDigest.matches(Regex("[0-9a-f]{64}")),
                     "QUESTION_SCOPE_DENIED")
                 requireCurrentQuestionConsent()
-                put("question_cloud_consent", runId, runId, 1L, canonical(obj(
+                put("question_cloud_consent", runId, sourceId, 1L, canonical(obj(
                     "cloudAiRevision" to purposeConsentLocked().cloudAiRevision,
                     "registrationDigest" to questionRegistrationDigest)).encodeToByteArray())
             }
             write("journal",runId,revision,result)
-            if (question && expected == 0L && draft == null) put("question_pointer", ownerId, ownerId, 1,
-                canonical(obj("runId" to runId)).encodeToByteArray())
+            if (question && expected == 0L && draft == null) {
+                if (publishQuestionPointer) put("question_pointer", ownerId, ownerId, 1,
+                    canonical(obj("runId" to runId)).encodeToByteArray())
+                else put("analysis_pointer", sourceId, sourceId, 1, canonical(obj("runId" to runId)).encodeToByteArray())
+            }
             return@transaction true
         }
         val effect=input.optJSONObject("effect");val id=opaque(input.optString("effectId",effect?.getString("id") ?: ""));requireStore(id.startsWith(runId+":"),"FOREIGN_EFFECT")

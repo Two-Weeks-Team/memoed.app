@@ -45,6 +45,10 @@ internal class Questions(
          * A voice question binds none.
          */
         val sourceVersions: List<String> = emptyList(),
+        /** A completed, selected media manifest for a separate bounded Capture analysis (never PTT). */
+        val captureMedia: String? = null,
+        /** A restore reads the original run; it never opens a new scope, lease or budget. */
+        val restoreSpec: String? = null,
         val requireCurrentConsent: suspend () -> Unit,
     )
 

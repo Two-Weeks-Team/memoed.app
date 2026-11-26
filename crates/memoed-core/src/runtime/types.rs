@@ -98,6 +98,10 @@ pub struct RunSpec {
     pub audio_chunks: u8,
     #[serde(default)]
     pub include_vision: bool,
+    /// Extract selected media for a Source index without requesting a memo draft.
+    /// Existing Capture callers retain their final memo stage by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub analysis_only: bool,
     #[serde(default)]
     pub media: Option<MediaInputs>,
     /// Capture memo targets with the revision fixed when the run started

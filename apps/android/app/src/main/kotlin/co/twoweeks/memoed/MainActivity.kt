@@ -367,6 +367,7 @@ class MainActivity : Activity() {
             onBack = ::closeOriginalDetail,
             onAddToPlan = ::openAddRecordToPlanSheet,
             onCorrect = ::openCorrectionForRecord,
+            onAnalyze = ::confirmMediaAnalysis,
         )
 
         val stage = FrameLayout(this).apply {
@@ -1403,6 +1404,47 @@ class MainActivity : Activity() {
         openPlanId = null
         planDetailView.close()
         renderChrome()
+    }
+
+    private var mediaAnalysisJob: kotlinx.coroutines.Job? = null
+
+    private fun confirmMediaAnalysis(record: AppServices.LatestRecord) {
+        mediaAnalysisJob?.let { it.cancel(); return }
+        if (busy || voiceCapture != null) return
+        AlertDialog.Builder(this).setTitle(R.string.analysis_action).setMessage(R.string.analysis_scope)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.analysis_action) { _, _ ->
+                if (busy) return@setPositiveButton
+                originalDetailView.setAnalysisRunning(true)
+                setAllBusy(true)
+                val job = screenScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    try {
+                        val result = memoed.analyzeMedia(record, resources.configuration.locales[0].language)
+                        check(result.attached) { "ANALYSIS_INCOMPLETE" }
+                        refreshAllData()
+                        if (foreground && originalOpen && originalDetailView.currentRecordId == record.id) {
+                            val fresh = memoed.useStore { currentRecord(record.id) }
+                            if (fresh != null && fresh.media != null) {
+                                val reader = memoed.useStore { openMedia(fresh.media, JSONObject(fresh.version)) }
+                                if (foreground && originalOpen && originalDetailView.currentRecordId == record.id)
+                                    originalDetailView.showMediaOriginal(fresh, fresh.media.kind, reader, largerReadingText)
+                                else reader.close()
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        if (foreground) AlertDialog.Builder(this@MainActivity).setTitle(R.string.analysis_unavailable)
+                            .setMessage(R.string.analysis_unavailable_reason).setPositiveButton(android.R.string.ok, null).show()
+                    } finally {
+                        mediaAnalysisJob = null
+                        originalDetailView.setAnalysisRunning(false)
+                        setAllBusy(false)
+                    }
+                }
+                mediaAnalysisJob = job
+                job.start()
+            }.show()
     }
 
     private fun openCorrectionForRecord(record: AppServices.LatestRecord) {

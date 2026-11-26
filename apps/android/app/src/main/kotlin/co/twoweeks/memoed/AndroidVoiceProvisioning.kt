@@ -16,6 +16,7 @@ internal object AndroidVoiceProvisioning {
     private val id = Regex("[A-Za-z0-9._:-]{1,128}")
     private val tasks = setOf("ptt_asr", "plan", "explain")
     private val textTasks = setOf("plan", "explain")
+    private val captureTasks = setOf("capture_asr", "vision")
     private val baseFields = setOf("schemaVersion", "authorityOrigin", "firebaseAppId", "ownerId", "workspaceId",
         "requesterId", "sessionId", "policies")
 
@@ -29,6 +30,7 @@ internal object AndroidVoiceProvisioning {
         val policies: Map<String, M103VoiceHost.Policy>,
         /** Schema version 2 adds the text_goal policies for typed questions; version 1 registers voice only. */
         val textPolicies: Map<String, M103VoiceHost.Policy> = emptyMap(),
+        val capturePolicies: Map<String, M103VoiceHost.Policy> = emptyMap(),
     ) {
         val keyAlias get() = "memoed.voice.requester.$sessionId"
     }
@@ -48,8 +50,11 @@ internal object AndroidVoiceProvisioning {
         if (!file.isFile || file.length() !in 1..8_192) return null
         val config = JSONObject(file.readText(Charsets.UTF_8))
         val version = config.getInt("schemaVersion")
-        check(version in 1..2 &&
-            config.keys().asSequence().toSet() == if (version == 1) baseFields else baseFields + "textPolicies")
+        check(version in 1..3 && config.keys().asSequence().toSet() == when (version) {
+            1 -> baseFields
+            2 -> baseFields + "textPolicies"
+            else -> baseFields + setOf("textPolicies", "capturePolicies")
+        })
         val origin = URI(config.getString("authorityOrigin")).also {
             check(AndroidVoiceAuthority.isHttpsOrigin(it) || allowLoopbackOrigin && MemoedServer.isLoopbackHttp(it))
         }
@@ -65,12 +70,13 @@ internal object AndroidVoiceProvisioning {
             }
         }
         val bindings = policies("policies", tasks)
-        val text = if (version == 2) policies("textPolicies", textTasks) else emptyMap()
-        val all = bindings.values + text.values
+        val text = if (version >= 2) policies("textPolicies", textTasks) else emptyMap()
+        val capture = if (version == 3) policies("capturePolicies", captureTasks) else emptyMap()
+        val all = bindings.values + text.values + capture.values
         check(all.map { it.id }.toSet().size == all.size)
         fun identifier(field: String) = config.getString(field).also { check(id.matches(it)) }
         Binding(origin, firebaseAppId, identifier("ownerId"), identifier("workspaceId"), identifier("requesterId"),
-            identifier("sessionId"), bindings, text)
+            identifier("sessionId"), bindings, text, capture)
     }.getOrNull()
 
     fun connection(
@@ -88,7 +94,8 @@ internal object AndroidVoiceProvisioning {
             .takeIf { registrationIsCurrent(context, binding, key) }
     }) { request ->
         val binding = readRegistration(context) ?: return@AndroidVoiceQuestions null
-        val text = request.pttAudio == null
+        val capture = request.captureMedia != null
+        val text = request.pttAudio == null && !capture
         if (text && (binding.textPolicies.isEmpty() || request.textInputSha256 == null || request.sourceVersions.isEmpty())) {
             return@AndroidVoiceQuestions null
         }
@@ -104,9 +111,20 @@ internal object AndroidVoiceProvisioning {
         }
         val opening = JSONObject().put("deadlineMs", request.deadlineMs)
         // The grant binds this input digest; every signed receipt for the run repeats it.
-        val inputSha256 = if (text) requireNotNull(request.textInputSha256)
-            else firebaseWireDigest(JSONObject(requireNotNull(request.pttAudio)))
-        if (text) {
+        val inputSha256 = when {
+            capture -> firebaseWireDigest(JSONObject(requireNotNull(request.captureMedia)))
+            text -> requireNotNull(request.textInputSha256)
+            else -> firebaseWireDigest(JSONObject(requireNotNull(request.pttAudio)))
+        }
+        // Older registrations already own the enrolled signing key. A fresh explicit
+        // Capture scope still pins these distinct policies against the server catalog.
+        val registeredCapture = binding.capturePolicies.ifEmpty { AndroidEnrollment.CAPTURE_POLICIES }
+        val capturePolicies = if (capture) AndroidCaptureInputs.tasks(JSONObject(requireNotNull(request.captureMedia)))
+            .associateWith { registeredCapture.getValue(it) } else emptyMap()
+        if (capture) {
+            opening.put("media", JSONObject(requireNotNull(request.captureMedia)))
+                .put("policyIds", JSONArray(capturePolicies.values.map { it.id }))
+        } else if (text) {
             opening.put("textInputSha256", inputSha256)
                 .put("sourceVersions", JSONArray(request.sourceVersions.map(::JSONObject)))
                 .put("policyIds", JSONArray(binding.textPolicies.values.map { it.id }))
@@ -114,7 +132,9 @@ internal object AndroidVoiceProvisioning {
             opening.put("pttAudioSha256", inputSha256)
                 .put("policyIds", JSONArray(binding.policies.values.map { it.id }))
         }
-        verify("question_scope_ready", opening)
+        if (!capture || request.restoreSpec == null) {
+            verify(if (capture) "capture_scope_ready" else "question_scope_ready", opening)
+        }
         AndroidVoiceQuestions.Registration(M103QuestionAuthority(beforeExpiry = transport::beforeExpiry, post = transport::post), binding.ownerId, binding.workspaceId,
             binding.requesterId, binding.policies, configuration(),
             verify = { operation, raw, outcome ->
@@ -139,7 +159,7 @@ internal object AndroidVoiceProvisioning {
                     .put("receiptSha256", AndroidQuestionReceipt.sha256Hex(receipt)).put("deviceReceipt", receipt)
                 verify(if (measurement) "question_verify_measurement" else "question_verify_invocation", extra, effectId)
             }, registrationDigest = registrationDigest(binding, key), textPolicies = binding.textPolicies,
-            invoke = session.invoke)
+            capturePolicies = capturePolicies, invoke = session.invoke)
     }
 
     private fun requesterKeyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

@@ -75,4 +75,5 @@
     <item name="original_correct_action" type="id" />
     <item name="media_correction_notice" type="id" />
     <item name="settings_licenses_row" type="id" />
+    <item name="original_analyze_action" type="id" />
 </resources>
