@@ -50,6 +50,28 @@
       "task": "explain",
       "countTokens": true,
       "androidQuestion": true
+    },
+    {
+      "id": "capture-asr-policy",
+      "digest": "6666666666666666666666666666666666666666666666666666666666666666",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "capture",
+      "task": "capture_asr",
+      "countTokens": true,
+      "androidQuestion": true,
+      "capturePolicyId": "android-capture-v1"
+    },
+    {
+      "id": "capture-vision-policy",
+      "digest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "capture",
+      "task": "vision",
+      "countTokens": true,
+      "androidQuestion": true,
+      "capturePolicyId": "android-capture-v1"
     }
   ]
 }

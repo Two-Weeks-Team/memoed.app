@@ -112,6 +112,22 @@ fn model_times_cannot_open_an_original_without_acquisition_evidence() {
 }
 
 #[test]
+fn whole_recording_anchor_requires_host_byte_and_duration_verification() {
+    let mut audio = source("synthetic original", "gate code 8462", 0);
+    audio["kind"] = json!("audio");
+    audio["content"]["method"] = json!("asr");
+    audio["content"]["anchor"] = json!({"kind":"audio","startMs":0,"endMs":1000});
+    let mut open = request(&audio, "8462", "synthetic original");
+    open["originalText"] = Value::Null;
+    assert_eq!(
+        call(open.clone())["result"],
+        json!({"status":"audio_original_required","startMs":0,"endMs":1000})
+    );
+    open["currentGeneration"] = json!(4);
+    assert_eq!(call(open)["result"], json!({"status":"stale"}));
+}
+
+#[test]
 fn raw_original_transport_retains_utf8_validation_hash_and_input_bounds() {
     let original = "\u{feff}앞😀 Cafe\u{301} 주차 뒤";
     let source = source(original, "Cafe\u{301} 주차", 11);

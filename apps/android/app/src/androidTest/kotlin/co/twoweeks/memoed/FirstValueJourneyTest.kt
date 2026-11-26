@@ -76,6 +76,361 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         withStoreFixture { context -> checkStoreReopen(context) }
     }
 
+    fun testMediaAnalysisIndexesPhotoAndAudioWithoutChangingOriginals() = runBlocking {
+        for (kind in listOf(MediaKind.PHOTO, MediaKind.AUDIO)) withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic gate code 8462")
+            val raw = if (kind == MediaKind.PHOTO) {
+                ByteArrayOutputStream().use { output ->
+                    Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).let { bitmap ->
+                        try { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                        finally { bitmap.recycle() }
+                    }
+                    output.toByteArray()
+                }
+            } else recordingWavHeader(320_002) + ByteArray(320_002)
+            val id: String
+            var analysisId = ""
+            var previousQuestionId = ""
+            AppServices.open(context, cloud.host()).use { services ->
+                id = services.saveMedia(kind, ownCapture = kind == MediaKind.AUDIO) { it.write(raw) }
+                val record = checkNotNull(services.currentRecord(id))
+                assertNull(record.originalBody)
+                val previousQuestion = services.questions.text("synthetic previous question", "en")
+                previousQuestionId = previousQuestion.id
+                services.setPurposeConsent("cloudAi", true)
+                val result = services.mediaAnalysis.run(record, "en")
+                analysisId = result.runId
+                val diagnostic = if (result.status == "completed") "completed" else ProtectedStore(context, AppServices.OWNER).use { store ->
+                    val state = JSONObject(checkNotNull(store.mediaAnalysisJournal(result.runId, id, record.generation).load()))
+                        .getJSONObject("state")
+                    "reason=${state.opt("reason")} host=${state.opt("hostFailures")} inference=${state.opt("inferenceError")}"
+                }
+                assertEquals(diagnostic, "completed", result.status)
+                assertTrue(result.attached)
+                assertEquals(1, cloud.scopeOpens)
+                assertEquals(if (kind == MediaKind.AUDIO) 2 else 1, cloud.generations)
+                assertEquals(cloud.generations, cloud.measurements)
+                assertEquals(cloud.generations, cloud.resolved.toSet().size)
+                val card = services.search("8462").cards.single()
+                assertEquals(id, card.sourceId)
+                assertEquals(if (kind == MediaKind.AUDIO) "own_record" else "reference", card.purpose)
+                val attached = checkNotNull(services.currentRecord(id))
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(attached.media))))
+                assertEquals(1, JSONObject(attached.version).getInt("contentRevision"))
+                assertEquals(2, JSONObject(attached.version).getInt("rowRevision"))
+                val opened = services.readEvidenceOriginal(card, false)
+                assertNull("Derived text must not replace the original media", opened.text)
+                val openedBytes = checkNotNull(opened.media).use { reader ->
+                    ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
+                }
+                assertTrue(raw.contentEquals(openedBytes))
+                assertEquals(kind.wire, JSONObject(checkNotNull(opened.target)).getString("kind"))
+                services.prepare(card)
+                services.correctRecord(attached, "synthetic gate code 9231")
+                assertTrue(runCatching { services.readEvidenceOriginal(card, false).media?.close() }.isFailure)
+                assertTrue(services.search("8462").cards.isEmpty())
+                assertEquals(id, services.search("9231").cards.single().sourceId)
+                assertTrue(services.preparations().isEmpty())
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+                assertTrue(runCatching { services.mediaAnalysis.run(checkNotNull(services.currentRecord(id)), "en") }.isFailure)
+                assertEquals(if (kind == MediaKind.AUDIO) 2 else 1, cloud.generations)
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                assertEquals(previousQuestionId, store.latestQuestion(store.generation()))
+                assertEquals(analysisId, store.mediaAnalysisRun(id, store.generation()))
+            }
+            AppServices.open(context).use { services ->
+                assertEquals(id, services.search("9231").cards.single().sourceId)
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+            }
+        }
+    }
+
+    fun testMediaAnalysisBlocksCloudOffAndRevokedLateResultWithoutFreshDispatch() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("withheld synthetic transcription 8462")
+            AppServices.open(context, cloud.host()).use { services ->
+                val raw = recordingWavHeader(320) + ByteArray(320)
+                val id = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+                val record = checkNotNull(services.currentRecord(id))
+                assertTrue(runCatching { services.mediaAnalysis.run(record, "en") }.isFailure)
+                assertEquals(0, cloud.scopeOpens)
+                assertEquals(0, cloud.measurements)
+                assertEquals(0, cloud.generations)
+                services.setPurposeConsent("cloudAi", true)
+                cloud.beforeReturn = { services.setPurposeConsent("cloudAi", false) }
+                runCatching { services.mediaAnalysis.run(record, "en") }
+                assertEquals(1, cloud.generations)
+                assertNull(services.currentRecord(id)?.originalBody)
+                assertTrue(services.search("8462").cards.isEmpty())
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(record.media))))
+                services.setPurposeConsent("cloudAi", true)
+                cloud.beforeReturn = null
+                runCatching { services.mediaAnalysis.run(record, "en") }
+                assertEquals("An old request must not become a fresh scope", 1, cloud.scopeOpens)
+                assertEquals(1, cloud.generations)
+                assertNull(services.currentRecord(id)?.originalBody)
+            }
+        }
+    }
+
+    fun testMediaAttachmentRechecksConsentInsideTheCanonicalCommit() = runBlocking {
+        withStoreFixture { context ->
+            val raw = recordingWavHeader(320) + ByteArray(320)
+            val id = AppServices.open(context).use { services ->
+                services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val source = JSONObject(checkNotNull(store.source(id)))
+                val generation = store.generation()
+                val consent = store.setPurposeConsent("cloudAi", true)
+                val content = JSONObject().put("schemaVersion", 1).put("contentRevision", 1).put("purpose", "own_record")
+                    .put("originalSha256", source.getJSONObject("original").getString("sha256"))
+                    .put("body", "withheld synthetic code 8462").put("method", "asr").put("methodVersion", "fixture-asr-v1")
+                    .put("anchor", JSONObject().put("kind", "audio").put("startMs", 0).put("endMs", 10))
+                var rejected = false
+                val ports = object : MemoedPorts {
+                    override suspend fun authority() = store.authority(id, source.getLong("sourceEpoch"), SystemClock.elapsedRealtime())
+                    override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                        if (JSONObject(effect).getString("kind") == "commit_source") store.setPurposeConsent("cloudAi", false)
+                        return try { store.execute(effect, id, generation, expectedCloudConsentRevision = consent.revision) }
+                        catch (failure: StoreException) { rejected = failure.code == "ANALYSIS_SCOPE_DENIED"; throw failure }
+                    }
+                }
+                val runId = UUID.randomUUID().toString()
+                val runtime = MemoedRuntime({ MemoedCore.process(it.encodeToByteArray()).decodeToString() }, ports,
+                    MemoedStoreJournal(store.journal(runId, id, generation)), this, engine = MemoedEngine.SOURCE,
+                    clockDomain = "android-boot-elapsed-v1", clock = SystemClock::elapsedRealtime)
+                val now = SystemClock.elapsedRealtime()
+                runtime.start(JSONObject().put("runId", runId).put("clockDomain", "android-boot-elapsed-v1")
+                    .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", JSONObject()
+                        .put("type", "attach_derived_content").put("source", source).put("content", content)
+                        .put("recordedAtMs", source.getLong("recordedAtMs"))).toString())
+                runtime.run()
+                assertTrue("Canonical commit must refuse a consent withdrawal after host authorization", rejected)
+                assertTrue(JSONObject(checkNotNull(store.source(id))).isNull("content"))
+                assertEquals(1, JSONObject(checkNotNull(store.source(id))).getInt("rowRevision"))
+                assertTrue(raw.contentEquals(store.original(id)))
+            }
+        }
+    }
+
+    fun testMediaAnalysisDoesNotPublishVisualDescriptionAsOcr() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic visual interpretation").apply { visionMethod = "visual_description" }
+            val raw = ByteArrayOutputStream().use { output ->
+                Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).let { bitmap ->
+                    try { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    finally { bitmap.recycle() }
+                }
+                output.toByteArray()
+            }
+            AppServices.open(context, cloud.host()).use { services ->
+                val id = services.saveMedia(MediaKind.PHOTO) { it.write(raw) }
+                val record = checkNotNull(services.currentRecord(id))
+                services.setPurposeConsent("cloudAi", true)
+                runCatching { services.mediaAnalysis.run(record, "en") }
+                assertEquals(1, cloud.generations)
+                assertNull("A visual interpretation is not extracted visible text", services.currentRecord(id)?.originalBody)
+                assertTrue(services.search("interpretation").cards.isEmpty())
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(record.media))))
+            }
+        }
+    }
+
+    fun testMediaAnalysisManualRetryStartsANewGrantOnlyAfterKnownUnusedFailure() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic retry code 8462").apply { failMeasurements = 1 }
+            var firstId = ""
+            var secondId = ""
+            var sourceId = ""
+            AppServices.open(context, cloud.host()).use { services ->
+                val raw = recordingWavHeader(320) + ByteArray(320)
+                sourceId = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+                val record = checkNotNull(services.currentRecord(sourceId))
+                services.setPurposeConsent("cloudAi", true)
+                val first = services.mediaAnalysis.run(record, "en")
+                firstId = first.runId
+                assertFalse(first.attached)
+                assertEquals(0, cloud.generations)
+                val second = services.mediaAnalysis.run(record, "en")
+                secondId = second.runId
+                assertTrue("An explicit retry after a known-unused terminal failure must work", second.attached)
+                assertFalse(firstId == secondId)
+                assertEquals(2, cloud.scopeOpens)
+                assertEquals(2, cloud.measurements)
+                assertEquals(1, cloud.generations)
+                assertEquals(sourceId, services.search("8462").cards.single().sourceId)
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(sourceId)?.media))))
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val generation = store.generation()
+                assertEquals(secondId, store.mediaAnalysisRun(sourceId, generation))
+                assertNotNull("The prior run and its original failure stay protected", store.mediaAnalysisJournal(firstId, sourceId, generation).load())
+            }
+        }
+    }
+
+    fun testMediaAnalysisManualRetryCannotFreshenUnknownGeneration() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic unknown result").apply { unknownGeneration = true }
+            AppServices.open(context, cloud.host()).use { services ->
+                val id = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(recordingWavHeader(320) + ByteArray(320)) }
+                val record = checkNotNull(services.currentRecord(id))
+                services.setPurposeConsent("cloudAi", true)
+                val first = services.mediaAnalysis.run(record, "en")
+                assertFalse(first.attached)
+                cloud.unknownGeneration = false
+                runCatching { services.mediaAnalysis.run(record, "en") }.onSuccess { assertFalse(it.attached) }
+                assertEquals(1, cloud.scopeOpens)
+                assertEquals(1, cloud.generations)
+                assertNull(services.currentRecord(id)?.originalBody)
+            }
+        }
+    }
+
+    fun testMediaAnalysisRestartsExpiredPreDispatchRunWithoutReusingItsLease() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic recovered code 8462")
+            val raw = recordingWavHeader(320) + ByteArray(320)
+            val sourceId = AppServices.open(context).use { services ->
+                services.setPurposeConsent("cloudAi", true)
+                services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+            }
+            val oldId = UUID.randomUUID().toString()
+            val started = System.currentTimeMillis() - 125_000
+            val deadline = started + 120_000
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val scope = JSONObject().put("digest", "b".repeat(64)).put("epoch", 1).put("sourceRevision", 1)
+                    .put("serverSequence", 1).put("cloudAi", true).put("sync", false).put("share", false)
+                    .put("sources", JSONArray()).put("sourceVersions", JSONArray())
+                val media = JSONObject().put("contextRef", oldId).put("clockDomain", "original-pcm-samples")
+                    .put("acquisitionStartMs", 0).put("acquisitionEndMs", 10).put("frames", JSONArray())
+                    .put("audioSegments", JSONArray().put(JSONObject().put("id", "$oldId:audio:0")
+                        .put("sha256", MessageDigest.getInstance("SHA-256").digest(raw).toHexString())
+                        .put("mimeType", "audio/wav").put("startMs", 0).put("endMs", 10).put("serializedBytes", raw.size)))
+                val spec = JSONObject().put("runId", oldId).put("requestKey", oldId).put("ownerId", "synthetic-media-owner")
+                    .put("kind", "capture").put("analysisOnly", true).put("locale", "en").put("scope", scope)
+                    .put("lease", JSONObject().put("generation", 3).put("expiresAtMs", deadline - 1_000))
+                    .put("nowMs", started).put("deadlineMs", deadline).put("stopAtMs", deadline)
+                    .put("inputRef", oldId).put("media", media).put("audioChunks", 1).put("includeVision", false)
+                    .put("records", JSONArray())
+                val response = JSONObject(MemoedCore.process(JSONObject().put("schemaVersion", 1).put("operation", "runtime_begin")
+                    .put("spec", spec).put("configuration", AndroidVoiceQuestions.captureConfiguration())
+                    .toString().encodeToByteArray()).decodeToString())
+                assertTrue(response.toString(), response.getBoolean("ok"))
+                val authority = ProtectedStore.QuestionAuthority("synthetic-media-owner", 3, deadline - 1_000, deadline, "b".repeat(64))
+                assertTrue(store.mediaAnalysisJournal(oldId, sourceId, store.generation(), authority).commit(0,
+                    response.getJSONObject("result").toString(), consentRevision = store.purposeConsent().revision,
+                    registrationDigest = "b".repeat(64)))
+            }
+            AppServices.open(context, cloud.host()).use { services ->
+                val result = services.mediaAnalysis.run(checkNotNull(services.currentRecord(sourceId)), "en")
+                assertTrue(result.attached)
+                assertFalse(oldId == result.runId)
+                assertEquals(1, cloud.scopeOpens)
+                assertEquals(1, cloud.generations)
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val prior = JSONObject(checkNotNull(store.mediaAnalysisJournal(oldId, sourceId, store.generation()).load()))
+                    .getJSONObject("state")
+                assertEquals(deadline, prior.getJSONObject("spec").getLong("deadlineMs"))
+                assertEquals(deadline - 1_000, prior.getJSONObject("spec").getJSONObject("lease").getLong("expiresAtMs"))
+                assertEquals(0, prior.getJSONObject("ledger").getInt("unknown"))
+            }
+        }
+    }
+
+    fun testAudioSearchOpensTheCheckedChunkStartAndCorrectionKeepsTheWholeOriginal() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("unused").apply {
+                stepTexts[0] = "first section without the code"
+                stepTexts[1] = "synthetic booking code 8462"
+            }
+            val raw = recordingWavHeader(640_000) + ByteArray(640_000)
+            AppServices.open(context, cloud.host()).use { services ->
+                val id = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+                services.setPurposeConsent("cloudAi", true)
+                assertTrue(services.mediaAnalysis.run(checkNotNull(services.currentRecord(id)), "en").attached)
+                val evidence = services.search("8462").cards.single()
+                val original = services.readEvidenceOriginal(evidence, false)
+                val target = JSONObject(checkNotNull(original.target))
+                assertEquals(10_000, target.getInt("seekMs"))
+                assertEquals(20_000, target.getInt("durationMs"))
+                val opened = checkNotNull(original.media).use { reader ->
+                    ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
+                }
+                assertTrue(raw.contentEquals(opened))
+                services.correctRecord(checkNotNull(services.currentRecord(id)), "synthetic corrected code 9231")
+                val corrected = services.readEvidenceOriginal(services.search("9231").cards.single(), false)
+                assertEquals("A correction has no invented word-to-audio alignment", 0,
+                    JSONObject(checkNotNull(corrected.target)).getInt("seekMs"))
+                corrected.media?.close()
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+                assertEquals(2, cloud.generations)
+            }
+        }
+    }
+
+    fun testAnalyzedMediaAndCorrectionsRemainVerifiedQuestionSources() = runBlocking {
+        for (kind in listOf(MediaKind.PHOTO, MediaKind.AUDIO)) withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic gate code 8462")
+            val capture = cloud.host()
+            val requested = mutableListOf<List<String>>()
+            val host = Questions.Host(online = { true }, routeFor = { request ->
+                if (request.captureMedia != null) capture.routeFor(request) else {
+                    requested.add(request.sourceVersions)
+                    null // Inspect admission only; this fixture never dispatches a question model.
+                }
+            })
+            val raw = if (kind == MediaKind.PHOTO) ByteArrayOutputStream().use { output ->
+                Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).let { bitmap ->
+                    try { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    finally { bitmap.recycle() }
+                }
+                output.toByteArray()
+            } else recordingWavHeader(320) + ByteArray(320)
+            val id: String
+            val originalCard: AppServices.Evidence
+            AppServices.open(context, host).use { services ->
+                id = services.saveMedia(kind, ownCapture = kind == MediaKind.AUDIO) { it.write(raw) }
+                services.setPurposeConsent("cloudAi", true)
+                assertTrue(services.mediaAnalysis.run(checkNotNull(services.currentRecord(id)), "en").attached)
+                originalCard = services.search("8462").cards.single()
+                assertEquals("Verified analyzed media must be available to normal questions", listOf(id),
+                    services.questionOriginals("8462", JSONObject(originalCard.access).getLong("generation")).map { it.sourceId })
+                services.questions.text("8462", "en") { services.questionOriginals("8462", it) }
+                assertEquals(1, requested.single().size)
+            }
+            fun projection(card: AppServices.Evidence): JSONObject = ProtectedStore(context, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                val snapshot = checkNotNull(store.questionTextSource(card.access, card.card,
+                    { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+                    { request, bytes -> MemoedCore.processOriginal(request.encodeToByteArray(), bytes).decodeToString() }))
+                JSONObject(snapshot.record).getJSONObject("content")
+            }
+            assertEquals(if (kind == MediaKind.PHOTO) "ocr" else "asr", projection(originalCard).getString("method"))
+            val corrected: AppServices.Evidence
+            AppServices.open(context, host).use { services ->
+                services.correctRecord(checkNotNull(services.currentRecord(id)), "synthetic corrected code 9231")
+                corrected = services.search("9231").cards.single()
+                assertEquals(listOf(id), services.questionOriginals("9231", JSONObject(corrected.access).getLong("generation")).map { it.sourceId })
+                services.questions.text("9231", "en") { services.questionOriginals("9231", it) }
+                assertEquals(2, requested.size)
+                assertEquals(1, requested.last().size)
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+                assertTrue(runCatching { services.readEvidenceOriginal(originalCard, false).media?.close() }.isFailure)
+                assertEquals(1, cloud.generations)
+            }
+            val content = projection(corrected)
+            assertEquals("user_correction", content.getString("method"))
+            assertEquals("synthetic corrected code 9231", content.getString("body"))
+            assertEquals("user_correction", content.getJSONObject("anchor").getString("kind"))
+            assertTrue(JSONObject(requested.first().single()).getString("contentDigest") !=
+                JSONObject(requested.last().single()).getString("contentDigest"))
+        }
+    }
+
     private suspend fun checkStoreReopen(context: Context) {
         val token = "memoed" + UUID.randomUUID().toString().take(8)
         val body = "합성 메모 🏖️ é $token"

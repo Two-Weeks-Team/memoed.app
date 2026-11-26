@@ -166,7 +166,7 @@
     <string name="purpose_ai">클라우드 AI</string>
     <string name="purpose_share">공유</string>
     <string name="purpose_sync_reason">허용된 데이터를 기기 간에 동기화합니다. 이 빌드에서는 동기화할 수 없어요.</string>
-    <string name="purpose_ai_reason">승인한 질문을 클라우드 AI로 처리합니다. 이 빌드에서는 클라우드 분석을 사용할 수 없어요.</string>
+    <string name="purpose_ai_reason">명시적으로 선택한 미디어와 허용한 질문 자료를 Google 클라우드 AI로 분석하고 토큰을 측정하도록 허용합니다. 동기화를 따로 켜지 않으면 원본은 이 기기에 보관됩니다.</string>
     <string name="purpose_share_reason">선택한 데이터를 지정한 상대와 공유합니다. 이 빌드에서는 공유할 수 없어요.</string>
     <string name="purpose_state">%1$s: %2$s</string>
     <string name="purpose_allowed">허용</string>
@@ -190,4 +190,9 @@
     <string name="correction_media_unavailable_reason">촬영·녹음한 원본 미디어는 그대로 보관됩니다. 정정은 메모·읽은 글이나 전사·분석 텍스트가 생성된 자료에서만 사용할 수 있습니다.</string>
     <string name="settings_section_reading">읽기 화면</string>
     <string name="settings_section_privacy">보관 및 권한</string>
+    <string name="analysis_action">원본 분석</string>
+    <string name="analysis_cancel">분석 취소</string>
+    <string name="analysis_scope">선택한 사진 또는 녹음을 Google 클라우드 AI로 분석합니다. 이번 요청에 필요한 원본과 토큰 측정만 전송하며 원본은 이 기기에 보관합니다. 클라우드 AI 권한이 먼저 켜져 있어야 합니다.</string>
+    <string name="analysis_unavailable">분석을 마치지 못했습니다</string>
+    <string name="analysis_unavailable_reason">원본은 이 기기에 안전하게 보관되어 있습니다. 클라우드 AI 권한·네트워크·기기 등록을 확인하세요. JPEG/PNG 사진과 120초 이하 PCM 녹음을 지원하며 자동 재시도하지 않습니다.</string>
 </resources>

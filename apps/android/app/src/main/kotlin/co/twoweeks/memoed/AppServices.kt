@@ -65,10 +65,11 @@ open class MemoedApplication internal constructor(
         useStore { openOriginalText(record) }
 
     internal open suspend fun readEvidenceOriginal(evidence: AppServices.Evidence, allowExcerptWithoutOriginal: Boolean) =
-        useStore {
-            val current = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
-            current to if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence)
-        }
+        useStore { readEvidenceOriginal(evidence, allowExcerptWithoutOriginal) }
+
+    internal suspend fun analyzeMedia(record: AppServices.LatestRecord, locale: String) = withContext(Dispatchers.IO) {
+        useStore { mediaAnalysis }.run(record, locale)
+    }
 
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
@@ -196,6 +197,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
     val questions = Questions(store, questionHost.online, questionHost.localText,
         lookupForRestore = ::restoreQuestionOriginals, wrapJournal = questionHost.wrapJournal,
         routeFor = questionHost.routeFor, completedSnapshot = questionHost.completedSnapshot)
+    val mediaAnalysis = AndroidMediaAnalysis(store, questionHost)
     val excerptShare = ExcerptShare(store)
     fun purposeConsent() = store.purposeConsent()
     fun setPurposeConsent(purpose: String, allowed: Boolean) = store.setPurposeConsent(purpose, allowed)
@@ -208,6 +210,13 @@ internal class AppServices private constructor(private val store: ProtectedStore
     ) {
         internal val version get() = JSONObject(card).getJSONObject("version")
     }
+
+    data class EvidenceOriginal(
+        val record: LatestRecord,
+        val text: String?,
+        val media: ProtectedStore.MediaReader? = null,
+        val target: String? = null,
+    )
 
     data class Lookup(
         val cards: List<Evidence>,
@@ -356,7 +365,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
         val (id, generation, kind, time, size, digest) = capture
         val source = json(
             "schemaVersion" to 1, "id" to id, "ownerId" to OWNER, "kind" to kind,
-            "origin" to if (capture.ownCapture || kind == MediaKind.AUDIO.wire) "own_capture" else "unknown_import",
+            "origin" to if (capture.ownCapture) "own_capture" else "unknown_import",
             "isSample" to false, "status" to "active", "uploadStatus" to "pending",
             "rowRevision" to 1, "contentRevision" to 1, "sourceEpoch" to 1,
             "original" to json("sha256" to digest, "bytes" to size, "availability" to "local", "handle" to id),
@@ -630,7 +639,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun questionOriginals(input: String, generation: Long): List<Evidence> {
         return search(questionSearchText(input)).cards.filter { evidence ->
-            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
+            evidence.generation == generation && runCatching { readEvidenceOriginal(evidence, false).media?.close() }.isSuccess
         }
     }
 
@@ -666,6 +675,57 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun openOriginalText(evidence: Evidence): String = readResolvedOriginalText(resolveOriginalText(evidence))
 
+    fun readEvidenceOriginal(evidence: Evidence, allowExcerptWithoutOriginal: Boolean): EvidenceOriginal {
+        val record = currentRecord(evidence.sourceId) ?: throw StoreException("ORIGINAL_UNAVAILABLE")
+        val selection = record.media ?: return EvidenceOriginal(record,
+            if (allowExcerptWithoutOriginal) openOriginalForExcerpt(evidence) else openOriginalText(evidence))
+        val (response, bytes) = verifyOriginal {
+            when (selection.kind) {
+                MediaKind.PHOTO -> store.openPhotoOriginal(evidence.access, evidence.card, ::processCore).let { it.response to it.original }
+                MediaKind.AUDIO -> store.openAudioOriginal(evidence.access, evidence.card, ::processCore).let { it.response to it.original }
+                MediaKind.VIDEO -> store.openVideoOriginal(evidence.access, evidence.card, ::processCore).let { it.response to it.original }
+            }
+        }
+        try {
+            val result = coreResult(JSONObject(response))
+            if (allowExcerptWithoutOriginal && result.getString("status") in setOf("missing", "other_device"))
+                return EvidenceOriginal(record, null)
+            if (result.getString("status") != "local") {
+                // Keep the same refusal semantics as text originals.
+                readResolvedOriginalText(result)
+                error("MEDIA_ORIGINAL_NOT_VERIFIED")
+            }
+            checkNotNull(bytes) { "MEDIA_ORIGINAL_NOT_VERIFIED" }
+            val target = result.getJSONObject("target")
+            check(target.getString("kind") == selection.kind.wire) { "FOREIGN_ORIGINAL_TARGET" }
+            if (selection.kind == MediaKind.AUDIO) target.put("seekMs", audioEvidenceStart(record, evidence, target.getLong("durationMs")))
+            return EvidenceOriginal(record, null, openMedia(selection, evidence.version), target.toString())
+        } finally { bytes?.fill(0) }
+    }
+
+    /** A checked ASR chunk start, never a word timestamp invented from the model text. */
+    private fun audioEvidenceStart(record: LatestRecord, evidence: Evidence, duration: Long): Long {
+        if (record.correctionBody != null || JSONObject(evidence.card).getString("matchOrigin") != "extraction") return 0
+        val run = store.mediaAnalysisRun(record.id, record.generation) ?: return 0
+        val saved = store.mediaAnalysisJournal(run, record.id, record.generation).load()?.let(::JSONObject) ?: return 0
+        val transcripts = saved.getJSONObject("state").getJSONObject("artifact").getJSONArray("transcripts")
+        if (transcripts.length() == 0) return 0
+        val parts = (0 until transcripts.length()).map { transcripts.getJSONObject(it) }
+        if (parts.any { it.optString("method") != "capture_asr" } || parts.joinToString("\n") { it.getString("text") } != record.originalBody)
+            return 0
+        val at = JSONObject(evidence.card).getJSONObject("matchRange").getLong("startByte")
+        var offset = 0L
+        for (part in parts) {
+            val end = offset + part.getString("text").encodeToByteArray().size
+            if (at in offset until end) {
+                val anchor = part.getJSONObject("anchor")
+                return anchor.getLong("startMs").takeIf { it >= 0 && it < anchor.getLong("endMs") && anchor.getLong("endMs") <= duration } ?: 0
+            }
+            offset = end + 1
+        }
+        return 0
+    }
+
     fun openOriginalForExcerpt(evidence: Evidence): String? {
         val result = resolveOriginalText(evidence)
         return when (result.getString("status")) {
@@ -686,7 +746,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     fun prepare(evidence: Evidence) {
-        openOriginalText(evidence)
+        readEvidenceOriginal(evidence, false).media?.close()
         store.recordLocalPreparation(evidence.sourceId, evidence.generation, evidence.version.toString())
     }
 
@@ -787,7 +847,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     suspend fun correctRecord(record: LatestRecord, body: String) {
-        check(record.media == null) { "INVALID_CORRECTION" }
+        check(record.media == null || !record.originalBody.isNullOrBlank()) { "INVALID_CORRECTION" }
         correctSource(record.id, record.generation, JSONObject(record.version), body)
     }
 
@@ -824,6 +884,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
         check(response.getBoolean("ok")) { response.getJSONObject("error").getString("code") }
         return response.getJSONObject("result")
     }
+
+    private fun processCore(request: String) = MemoedCore.process(request.encodeToByteArray()).decodeToString()
 
     override fun close() = store.close()
 

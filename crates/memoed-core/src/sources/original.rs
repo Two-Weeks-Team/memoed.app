@@ -29,6 +29,10 @@ pub enum OriginalResolution {
     VideoOriginalRequired {
         at_ms: u32,
     },
+    AudioOriginalRequired {
+        start_ms: u32,
+        end_ms: u32,
+    },
     ContextMemberRequired {
         handle: String,
         bytes: u64,
@@ -122,6 +126,22 @@ pub fn resolve_original(
         OriginalAvailability::OtherDevice => return Ok(OriginalResolution::OtherDevice),
         OriginalAvailability::Missing => return Ok(OriginalResolution::Missing),
         OriginalAvailability::Local => {}
+    }
+    if let (
+        SourceKind::Audio,
+        EvidenceAnchor::Audio {
+            start_ms: 0,
+            end_ms,
+        },
+    ) = (&source.kind, &content.anchor)
+    {
+        verify_media_card(source, card)?;
+        // The host must verify immutable bytes and that this is the complete
+        // recording duration. A model's arbitrary timestamp cannot open audio.
+        return Ok(OriginalResolution::AudioOriginalRequired {
+            start_ms: 0,
+            end_ms: *end_ms,
+        });
     }
     if source.kind == SourceKind::Photo {
         let pixel_range = match &content.anchor {

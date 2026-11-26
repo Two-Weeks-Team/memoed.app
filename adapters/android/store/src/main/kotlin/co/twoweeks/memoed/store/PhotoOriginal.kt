@@ -16,6 +16,13 @@ private const val MaxPhotoPixels = 50_000_000L
 private const val ValidationEdge = 1024
 
 internal fun photoTarget(raw: ByteArray, selection: Any?): JSONObject? {
+    if (raw.size >= 8 && raw[0] == 137.toByte() && raw[1] == 'P'.code.toByte()) {
+        if (selection != null && selection != JSONObject.NULL) return null
+        val (width, height) = decodePng(raw, MaxPhotoOriginalBytes) ?: return null
+        val range = obj("x" to 0, "y" to 0, "width" to width, "height" to height)
+        return obj("kind" to "photo", "mimeType" to "image/png", "orientation" to "from-image",
+            "coordinateSpace" to "oriented_image_pixels", "rasterWidth" to width, "rasterHeight" to height, "pixelRange" to range)
+    }
     if (raw.size !in 4..MaxPhotoOriginalBytes || raw[0] != 0xff.toByte() || raw[1] != 0xd8.toByte() ||
         raw[raw.size - 2] != 0xff.toByte() || raw.last() != 0xd9.toByte()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true; inScaled = false }

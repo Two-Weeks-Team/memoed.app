@@ -451,3 +451,103 @@ test('iOS and web steps accept the clients\' explicit null query and media diges
     { code: 'invalid_request' });
   }
 });
+
+// A collected image is a Capture analysis, never a voice/text question grant.
+test('Android Capture grants bind the selected image, exact tasks and lease before dispatch', async () => {
+  const store = memoryStore(), now = 10_000;
+  const policies = lanePolicies('androidQuestion', ['vision'], 'capture', 1)
+    .map(policy => ({...policy, capturePolicyId:'android-capture-v1'}));
+  const authority = createAuthority({store, policies, clock:()=>now});
+  const actor = {ownerId, workspaceId, requesterSessionId:'android-capture-session', requesterId:'android-capture-device',
+    generation:1, role:'android_requester', explicitRequest:true};
+  const paths = workspacePaths(ownerId, workspaceId), runId='selected-photo-analysis';
+  store.records.set(paths('androidDeviceSessions',actor.requesterSessionId),
+    {requesterId:actor.requesterId,generation:1,revoked:false});
+  const media = {contextRef:runId,clockDomain:'android-analysis-uptime',acquisitionStartMs:1000,acquisitionEndMs:1001,
+    audioSegments:[],frames:[{id:'selected-photo',sha256:'a'.repeat(64),mimeType:'image/png',
+      acquiredStartMs:1000,acquiredEndMs:1000,serializedBytes:512}]};
+  const canonical = value => value===null||typeof value!=='object' ? JSON.stringify(value)
+    : Array.isArray(value) ? '['+value.map(canonical).join(',')+']'
+      : '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';
+  const mediaSha256=sha256(canonical(media)),scopeDigest='b'.repeat(64),deadlineMs=now+120_000;
+  const opening={operation:'capture_scope_ready',workspaceId,scopeId:runId,runId,scopeDigest,deadlineMs,
+    policyIds:policies.map(policy=>policy.id),media};
+  let approved;
+  await authority.approveDeviceQuestionScope(actor,opening,async binding=>{approved=binding;return true;});
+  assert.equal(approved.captureMediaSha256,mediaSha256);
+  assert.equal(approved.workflow,'capture');
+  await assert.rejects(authority.approveDeviceQuestionScope({...actor,role:'ios_requester'},opening,async()=>true),
+    {code:'authority_denied'});
+  const registration={operation:'register_scope',workspaceId,scopeId:runId,scopeDigest,sourceRevision:1,
+    sourceVersions:[],cloudAi:true,sync:false,share:false,policyIds:opening.policyIds,captureMediaSha256:mediaSha256};
+  await assert.rejects(authority.execute(actor,{...registration,captureMediaSha256:'c'.repeat(64)}),{code:'authority_denied'});
+  await authority.execute(actor,registration);
+  const capture=store.records.get(paths('capture_grants',runId));
+  assert.equal(capture.publicGrant.attempts,1);
+  assert.equal(capture.publicGrant.contextSetId,runId);
+  assert.deepEqual(capture.images,[{memberId:'selected-photo',kind:'image',sha256:'a'.repeat(64)}]);
+  const lease={operation:'acquire_lease',workspaceId,scopeId:runId,runId,goalId:runId,requestKey:runId,
+    workflow:'capture',grantId:runId,audioChunks:0,includeVision:true,analysisOnly:true,deadlineMs};
+  await assert.rejects(authority.execute(actor,{...lease,workflow:'ptt_goal'}),{code:'authority_denied'});
+  await assert.rejects(authority.execute(actor,{...lease,includeVision:false}),{code:'authority_denied'});
+  await assert.rejects(authority.execute(actor,{...lease,analysisOnly:false}),{code:'authority_denied'});
+  const granted=await authority.execute(actor,lease);
+  assert.equal(granted.deadlineMs,deadlineMs);
+  assert.equal(store.records.get(paths('runs',runId)).maxAttempts,1);
+  assert.deepEqual(store.records.get(paths('runs',runId)).steps,['vision']);
+  const current=await authority.execute(actor,{operation:'snapshot',workspaceId,scopeId:runId,runId});
+  const policy=policies.find(policy=>policy.task==='vision');
+  const binding={workspaceId,scopeId:runId,requestKey:runId,requesterId:actor.requesterId,runId,
+    effectId:runId+':measure',stepIndex:0,leaseGeneration:granted.generation,epoch:current.epoch,
+    sourceRevision:1,serverSequence:current.serverSequence,deadlineMs,scopeDigest,
+    policyDigest:policy.digest,payloadSha256:'d'.repeat(64)};
+  const measurement={operation:'claim_measurement',workspaceId,scopeId:runId,binding,sourceVersions:[],
+    idempotencyKey:'capture-measure',effectSha256:'e'.repeat(64),policyId:policy.id,
+    capture:{grantId:runId,mediaSha256,members:capture.images,manifest:media}};
+  const foreign={...media,frames:[{...media.frames[0],sha256:'f'.repeat(64)}]};
+  await assert.rejects(authority.execute(actor,{...measurement,capture:{...measurement.capture,
+    manifest:foreign,mediaSha256:sha256(canonical(foreign))}}),{code:'capture_binding_mismatch'});
+  assert.equal(store.records.get(paths('measurements',[runId,0])),undefined);
+  assert.equal((await authority.execute(actor,measurement)).dispatch,true);
+  assert.equal((await authority.execute(actor,measurement)).dispatch,false);
+});
+
+test('Android saved audio approves two immutable chunks but each measurement binds only its selected chunk', async () => {
+  const store=memoryStore(),now=10_000,runId='saved-audio-analysis',scopeDigest='b'.repeat(64),deadlineMs=now+120_000;
+  const policies=lanePolicies('androidQuestion',['capture_asr'],'capture',1)
+    .map(policy=>({...policy,capturePolicyId:'android-capture-v1'}));
+  const authority=createAuthority({store,policies,clock:()=>now}),paths=workspacePaths(ownerId,workspaceId);
+  const actor={ownerId,workspaceId,requesterSessionId:'saved-audio-session',requesterId:'saved-audio-device',
+    generation:1,role:'android_requester',explicitRequest:true};
+  store.records.set(paths('androidDeviceSessions',actor.requesterSessionId),
+    {requesterId:actor.requesterId,generation:1,revoked:false});
+  const media={contextRef:runId,clockDomain:'original-pcm-samples',acquisitionStartMs:0,acquisitionEndMs:10_001,
+    audioSegments:[{id:'audio-0',sha256:'a'.repeat(64),mimeType:'audio/wav',startMs:0,endMs:10_000,serializedBytes:320_044},
+      {id:'audio-1',sha256:'c'.repeat(64),mimeType:'audio/wav',startMs:10_000,endMs:10_001,serializedBytes:46}],frames:[]};
+  const canonical=value=>value===null||typeof value!=='object'?JSON.stringify(value):Array.isArray(value)
+    ?'['+value.map(canonical).join(',')+']':'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';
+  await authority.approveDeviceQuestionScope(actor,{operation:'capture_scope_ready',workspaceId,scopeId:runId,runId,
+    scopeDigest,deadlineMs,policyIds:policies.map(policy=>policy.id),media},async()=>true);
+  await authority.execute(actor,{operation:'register_scope',workspaceId,scopeId:runId,scopeDigest,sourceRevision:1,
+    sourceVersions:[],cloudAi:true,sync:false,share:false,policyIds:policies.map(policy=>policy.id),captureMediaSha256:sha256(canonical(media))});
+  const lease=await authority.execute(actor,{operation:'acquire_lease',workspaceId,scopeId:runId,runId,goalId:runId,
+    requestKey:runId,workflow:'capture',grantId:runId,audioChunks:2,includeVision:false,analysisOnly:true,deadlineMs});
+  assert.deepEqual(store.records.get(paths('runs',runId)).steps,['capture_asr','capture_asr']);
+  assert.equal(store.records.get(paths('runs',runId)).maxAttempts,2);
+  const grant=store.records.get(paths('capture_grants',runId));
+  assert.deepEqual(grant.audio.map(member=>member.memberId),['audio-0','audio-1']);
+  const current=await authority.execute(actor,{operation:'snapshot',workspaceId,scopeId:runId,runId});
+  const selected={...media,audioSegments:[media.audioSegments[0]]};
+  const binding={workspaceId,scopeId:runId,requestKey:runId,requesterId:actor.requesterId,runId,effectId:runId+':measure',
+    stepIndex:0,leaseGeneration:lease.generation,epoch:current.epoch,sourceRevision:1,serverSequence:current.serverSequence,
+    deadlineMs,scopeDigest,policyDigest:policies[0].digest,payloadSha256:'d'.repeat(64)};
+  const measurement={operation:'claim_measurement',workspaceId,scopeId:runId,binding,sourceVersions:[],
+    idempotencyKey:'saved-audio-measure',effectSha256:'e'.repeat(64),policyId:policies[0].id,
+    capture:{grantId:runId,mediaSha256:sha256(canonical(selected)),members:[grant.audio[0]],manifest:selected}};
+  await assert.rejects(authority.execute(actor,{...measurement,capture:{...measurement.capture,
+    manifest:media,mediaSha256:sha256(canonical(media)),members:grant.audio}}),{code:'capture_binding_mismatch'});
+  const foreign={...media,audioSegments:[media.audioSegments[1]]};
+  await assert.rejects(authority.execute(actor,{...measurement,capture:{...measurement.capture,
+    manifest:foreign,mediaSha256:sha256(canonical(foreign)),members:[grant.audio[1]]}}),{code:'capture_binding_mismatch'});
+  assert.equal((await authority.execute(actor,measurement)).dispatch,true);
+});

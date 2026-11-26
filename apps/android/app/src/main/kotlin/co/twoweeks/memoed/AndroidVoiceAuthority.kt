@@ -156,10 +156,10 @@ internal class AndroidVoiceAuthority(
         const val VERIFICATION_PATH = "/v0/android-question-verification"
         private const val ROLE = "android_requester"
         private const val MAX_SERVER_AHEAD_MS = 5_000L
-        private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready")
+        private val EXPLICIT_OPERATIONS = setOf("register_scope", "acquire_lease", "question_scope_ready", "capture_scope_ready")
         private val CONTROL_OPERATIONS = setOf("register_scope", "acquire_lease", "snapshot", "completed_question_snapshot", "register_ptt_query",
             "claim_measurement", "reserve", "claim_dispatch", "release", "settle_question")
-        private val VERIFY_OPERATIONS = setOf("question_scope_ready", "question_verify_measurement", "question_verify_invocation")
+        private val VERIFY_OPERATIONS = setOf("question_scope_ready", "capture_scope_ready", "question_verify_measurement", "question_verify_invocation")
 
         fun observedServerTimeIsFresh(observedAtMs: Long, now: Long): Boolean =
             observedAtMs in (now - 30_000)..(now + MAX_SERVER_AHEAD_MS)

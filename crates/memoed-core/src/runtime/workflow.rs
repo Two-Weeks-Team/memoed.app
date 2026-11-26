@@ -87,7 +87,9 @@ pub(super) fn step_tasks(s: &RunSpec) -> Vec<Task> {
             if s.include_vision {
                 tasks.push(Task::Vision)
             }
-            tasks.push(Task::Memo);
+            if !s.analysis_only {
+                tasks.push(Task::Memo);
+            }
             tasks
         }
         WorkflowKind::Extract => vec![Task::Extract],
@@ -131,6 +133,10 @@ fn validate_spec(s: &RunSpec) -> CoreResult<()> {
         || !valid_number(s.scope.server_sequence)
         || s.policies.len() > 8
         || s.audio_chunks > 12
+        || (s.analysis_only
+            && (s.kind != WorkflowKind::Capture
+                || (s.audio_chunks == 0 && !s.include_vision)
+                || !s.memo_targets.is_empty()))
         || (s.kind != WorkflowKind::Capture && (s.audio_chunks != 0 || s.include_vision))
         || s.policies
             .iter()

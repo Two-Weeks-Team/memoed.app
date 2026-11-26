@@ -20,15 +20,29 @@ internal class AndroidVoiceQuestions(
         val registrationDigest: String? = null,
         /** The registered text_goal policies; a registration without them has no text route. */
         val textPolicies: Map<String, M103VoiceHost.Policy> = emptyMap(),
+        val capturePolicies: Map<String, M103VoiceHost.Policy> = emptyMap(),
         val invoke: suspend (effect: String, resolveMedia: (String) -> ByteArray, authorize: suspend () -> Unit) -> String,
     ) {
         init {
             require(policies.keys == setOf("ptt_asr", "plan", "explain"))
             require(textPolicies.isEmpty() || textPolicies.keys == setOf("plan", "explain"))
+            require(capturePolicies.isEmpty() || (capturePolicies.keys.size in 1..2 &&
+                capturePolicies.keys.all { it in setOf("capture_asr", "vision") }))
         }
     }
 
     suspend fun route(request: Questions.RouteRequest): Questions.Route? {
+        if (request.captureMedia != null) {
+            request.requireCurrentConsent()
+            val connection = registration(request)?.takeIf { it.capturePolicies.isNotEmpty() } ?: return null
+            val tasks = AndroidCaptureInputs.tasks(JSONObject(request.captureMedia))
+            check(connection.capturePolicies.keys == tasks) { "CAPTURE_POLICY_SCOPE" }
+            val run = connection.authority.openCaptureRun(connection.workspaceId, connection.ownerId,
+                request, connection.capturePolicies.values.map { it.id })
+            return M103VoiceHost(connection.authority, connection.workspaceId, connection.requesterId,
+                request, run, connection.capturePolicies).route(captureConfiguration(), connection.verify,
+                connection.registrationDigest, connection.invoke)
+        }
         if (request.pttAudio == null) return textRoute(request)
         request.requireCurrentConsent()
         val connection = registration(request) ?: return null
@@ -60,6 +74,20 @@ internal class AndroidVoiceQuestions(
 
     companion object {
         const val TEXT_TRANSPORT = "android-text-firebase-v1"
+
+        fun captureConfiguration() = JSONObject("""{
+          "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",
+            "localApi":false,"localReady":false,"secureContext":true,"userActivation":false,
+            "noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
+          "mode":"only_in_cloud","localAllowed":false,"transportId":"android-capture-firebase-v1",
+          "modelProfile":{"id":"android-capture-firebase-v1","cloudModel":"gemini-3.5-flash-lite","localModel":null,
+            "configDigest":"android-capture-firebase-v1","evidenceId":"android-capture-firebase-v1",
+            "inputTokenLimit":4096,"outputTokenLimit":1024,"modalities":["text","audio","image"],"features":[],
+            "thinkingLevel":"MINIMAL","languages":["en","ko"]},
+          "bounds":[{"mode":"only_in_cloud","maximum":1,"cloudMaximum":1,"evidenceId":"android-capture-firebase-v1",
+            "configDigest":"android-capture-firebase-v1"}]
+        }""")
+
 
         /**
          * PREFER_ON_DEVICE for a text question whose on-device model was not ready when it started. The local route

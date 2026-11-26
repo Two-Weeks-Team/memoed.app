@@ -19,7 +19,7 @@ import java.util.Base64
  *    challenge as its attestation challenge.
  * 3. `register_android_device` sends the attestation chain (leaf first, unpadded base64url DER joined by `.`) and
  *    the key's SPKI. The server verifies the chain to a Google root and records the session (generation 1).
- * 4. The registration file (schema version 2) is written for [AndroidVoiceProvisioning.readRegistration]. Its
+ * 4. The registration file (schema version 3) is written for [AndroidVoiceProvisioning.readRegistration]. Its
  *    `authorityOrigin` is the origin the enrollment actually talked to ([MemoedServerApi.origin]).
  *
  * [registrationFile] is the product file ([AndroidVoiceProvisioning.REGISTRATION_FILE]) unless the debug harness
@@ -60,11 +60,13 @@ internal class AndroidEnrollment(
         val policies: Map<String, M103VoiceHost.Policy> = VOICE_POLICIES,
         val textPolicies: Map<String, M103VoiceHost.Policy> = TEXT_POLICIES,
         val replaceExisting: Boolean = false,
+        val capturePolicies: Map<String, M103VoiceHost.Policy> = CAPTURE_POLICIES,
     ) {
         init {
             require(ID.matches(workspaceId) && ID.matches(sessionId)) { "ENROLLMENT_ID" }
             require(firebaseAppId.matches(Regex("1:[0-9]+:android:[0-9a-fA-F]+")) && firebaseAppId.length <= 128) { "ENROLLMENT_APP_ID" }
-            require(policies.keys == setOf("ptt_asr", "plan", "explain") && textPolicies.keys == setOf("plan", "explain")) {
+            require(policies.keys == setOf("ptt_asr", "plan", "explain") && textPolicies.keys == setOf("plan", "explain") &&
+                capturePolicies.keys == setOf("capture_asr", "vision")) {
                 "ENROLLMENT_POLICIES"
             }
         }
@@ -128,7 +130,7 @@ internal class AndroidEnrollment(
             val generation = registered.getLong("generation").also { check(it >= 1) { "ENROLLMENT_GENERATION" } }
 
             val expected = AndroidVoiceProvisioning.Binding(origin, request.firebaseAppId, account.uid,
-                request.workspaceId, requesterId, request.sessionId, request.policies, request.textPolicies)
+                request.workspaceId, requesterId, request.sessionId, request.policies, request.textPolicies, request.capturePolicies)
             registrationWritten = true
             writeRegistration(file, registrationBytes(expected))
             check(readRegistration(file) == expected) { "ENROLLMENT_REGISTRATION_UNREADABLE" }
@@ -155,7 +157,7 @@ internal class AndroidEnrollment(
             values.forEach { (task, policy) -> put(task, JSONObject().put("id", policy.id).put("digest", policy.digest)) }
         }
         val json = JSONObject()
-            .put("schemaVersion", 2)
+            .put("schemaVersion", 3)
             .put("authorityOrigin", binding.origin.toString())
             .put("firebaseAppId", binding.firebaseAppId)
             .put("ownerId", binding.ownerId)
@@ -164,6 +166,7 @@ internal class AndroidEnrollment(
             .put("sessionId", binding.sessionId)
             .put("policies", policies(binding.policies))
             .put("textPolicies", policies(binding.textPolicies))
+            .put("capturePolicies", policies(binding.capturePolicies))
             .toString()
         return json.encodeToByteArray().also { check(it.size <= 8_192) { "ENROLLMENT_REGISTRATION_SIZE" } }
     }
@@ -221,6 +224,11 @@ internal class AndroidEnrollment(
         val TEXT_POLICIES = mapOf(
             "plan" to M103VoiceHost.Policy("text-plan-policy", "4".repeat(64)),
             "explain" to M103VoiceHost.Policy("text-explain-policy", "5".repeat(64)),
+        )
+
+        val CAPTURE_POLICIES = mapOf(
+            "capture_asr" to M103VoiceHost.Policy("capture-asr-policy", "6".repeat(64)),
+            "vision" to M103VoiceHost.Policy("capture-vision-policy", "7".repeat(64)),
         )
 
         private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)

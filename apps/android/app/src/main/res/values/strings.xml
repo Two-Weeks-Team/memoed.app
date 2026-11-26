@@ -168,7 +168,7 @@
     <string name="purpose_ai">Cloud AI</string>
     <string name="purpose_share">Share</string>
     <string name="purpose_sync_reason">Allow eligible data to sync between your devices. Sync is unavailable in this build.</string>
-    <string name="purpose_ai_reason">Allow approved question data to be processed by Cloud AI. Cloud analysis is unavailable in this build.</string>
+    <string name="purpose_ai_reason">Allow explicitly selected media and approved question data to be analyzed by Google Cloud AI, including token measurement. Originals stay on this device unless you separately enable Sync.</string>
     <string name="purpose_share_reason">Allow selected data to be shared with recipients you choose. Sharing is unavailable in this build.</string>
     <string name="purpose_state">%1$s: %2$s</string>
     <string name="purpose_allowed">Allowed</string>
@@ -192,4 +192,9 @@
     <string name="correction_media_unavailable_reason">Original media is preserved as captured. Text correction is only available for notes, saved readings, or media that already has transcribed or analyzed text.</string>
     <string name="settings_section_reading">Reading</string>
     <string name="settings_section_privacy">Storage &amp; permissions</string>
+    <string name="analysis_action">Analyze original</string>
+    <string name="analysis_cancel">Cancel analysis</string>
+    <string name="analysis_scope">Analyze this selected photo or recording with Google Cloud AI. Its bytes and token measurements are sent only for this request; the original stays on this device. Cloud AI permission must already be enabled.</string>
+    <string name="analysis_unavailable">Analysis did not finish</string>
+    <string name="analysis_unavailable_reason">The original is still safe on this device. Check Cloud AI permission, network and device registration. JPEG/PNG photos and PCM recordings up to 120 seconds are supported; analysis is never retried automatically.</string>
 </resources>

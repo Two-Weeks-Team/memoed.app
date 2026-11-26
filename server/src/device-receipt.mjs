@@ -36,7 +36,7 @@ function decode(text, max) {
 }
 
 function inputDigest(grant) {
-  return grant.textInputSha256 ?? grant.pttAudioSha256;
+  return grant.captureMediaSha256 ?? grant.textInputSha256 ?? grant.pttAudioSha256;
 }
 
 // role selects the lane's session and grant records; version is the receipt's signed label;
@@ -64,7 +64,7 @@ export function createDeviceReceiptVerifier({ store, role, version, fields = rec
     observationLimits: Object.freeze({ ...observationLimits }),
     async approveScope(binding) {
       const { session } = await load(binding);
-      const input = binding.textInputSha256 ?? binding.pttAudioSha256;
+      const input = inputDigest(binding);
       return current(session, binding) && typeof input === 'string' && /^[0-9a-f]{64}$/u.test(input)
         && Array.isArray(binding.policyIds) && binding.policyIds.length === binding.policyDigests?.length
         && Number.isSafeInteger(binding.deadlineMs) && binding.deadlineMs > clock();

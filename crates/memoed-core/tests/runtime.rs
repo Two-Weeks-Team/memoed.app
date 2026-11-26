@@ -1333,6 +1333,25 @@ fn capture_spec() -> Value {
     spec
 }
 #[test]
+fn extraction_only_capture_omits_unrequested_memo_and_keeps_the_existing_budget() {
+    let mut req = capture_spec();
+    req["operation"] = json!("runtime_begin");
+    req["spec"].as_object_mut().unwrap().remove("policies");
+    req["spec"]["analysisOnly"] = json!(true);
+    req["configuration"] = configuration();
+    let r = run(&req);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["result"]["view"]["totalSteps"], 2);
+    assert_eq!(r["result"]["view"]["ledger"]["limit"], 14);
+    let tasks = r["result"]["state"]["spec"]["policies"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["task"], "capture_asr");
+    let mut wrong = start_spec();
+    wrong["spec"]["analysisOnly"] = json!(true);
+    assert_eq!(run(&wrong)["ok"], false);
+}
+
+#[test]
 fn capture_dispatch_binds_each_actual_chunk_instead_of_repeating_one_input() {
     let r = flight_from_spec(capture_spec());
     assert_eq!(r["result"]["effect"]["inputRef"], "chunk-1");
