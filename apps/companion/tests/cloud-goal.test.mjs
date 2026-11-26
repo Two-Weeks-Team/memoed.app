@@ -43,6 +43,7 @@ test('cloud Goal: grant, scope, lease, permit and claims precede the one cloud g
  assert.deepEqual(result,{status:'answered',lines:['Reference with no confirmed visit: Check the parking sign before dawn.']});
  assert.equal(stub.calls.generateContent,1);assert.equal(stub.calls.countTokens,1);
  assert.equal(t.dispatches,1);assert.equal(t.provenance,'in_cloud');assert.equal(t.model,CLOUD_MODEL);
+ assert.equal(t.answerStatus,'grounded_evidence');assert.equal(t.answerReason,null);
  // The authority keys this run by the Goal id; the trace carries it so evidence can be linked to the server export.
  assert.equal(t.runId,goal.id);
  assert.ok(t.permits>=1);assert.equal(t.claims,2);assert.equal(t.verified,2);assert.equal(s.server.receipts,2);assert.equal(t.settled,true);

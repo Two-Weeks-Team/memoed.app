@@ -127,6 +127,10 @@ export function createWebAuthority(options: WebAuthorityOptions) {
   if (![ownerId, workspaceId, sessionId].every(value => ID.test(value))) throw new TypeError('INVALID_WEB_AUTHORITY_IDENTITY');
   let serverClock: { latestAtReceiptMs: number; receivedAt: number } | null = null;
   const keyId = keyIdOf(key.publicKey);
+  // Reuse adjacent reads within Android A3's narrow bounds, never a challenge or admission.
+  let mutationGeneration = 0;
+  let cachedSnapshot: {body: string; result: Dict; generation: number; receivedAt: number} | null = null;
+  const invalidateSnapshot = () => { mutationGeneration++; cachedSnapshot = null; };
 
   const fresh = (observedAtMs: number, now: number) => observedAtMs >= now - 30_000 && observedAtMs <= now + MAX_SERVER_AHEAD_MS;
   function beforeExpiry(expiresAtMs: number) {
@@ -135,7 +139,7 @@ export function createWebAuthority(options: WebAuthorityOptions) {
   }
   async function current(operation: string) { await options.requireCurrent(operation); }
 
-  async function post(path: string, body: string): Promise<string> {
+  async function signedPost(path: string, body: string): Promise<string> {
     const command = JSON.parse(body);
     const operation = command?.operation;
     if (command?.workspaceId !== workspaceId || Object.hasOwn(command, 'ownerId')
@@ -169,13 +173,35 @@ export function createWebAuthority(options: WebAuthorityOptions) {
     return send(path, body, credentials, proof);
   }
 
+  async function post(path: string, body: string): Promise<string> {
+    const mutation = JSON.parse(body)?.operation !== 'snapshot';
+    if (mutation) invalidateSnapshot();
+    try { return await signedPost(path, body); }
+    finally { if (mutation) invalidateSnapshot(); }
+  }
+
   /** Control operations; scope reads are clamped to this device's clock like Android. */
   async function submit(command: Dict): Promise<Dict> {
-    const result = parseEnvelope(await post(CONTROL_PATH, JSON.stringify(command)));
+    const body = JSON.stringify(command);
+    const snapshot = command.operation === 'snapshot';
+    if (snapshot && cachedSnapshot?.body === body) {
+      await current('snapshot'); // Consent/identity still hold on every read.
+      const cached = cachedSnapshot;
+      if (cached && cached.generation === mutationGeneration) {
+        const age = monotonic() - cached.receivedAt;
+        const observedAge = clock() - cached.result.observedAtMs;
+        if (age >= 0 && age < 5_000 && observedAge >= 0 && observedAge <= 25_000) return structuredClone(cached.result);
+      }
+    }
+    const generation = mutationGeneration;
+    const result = parseEnvelope(await post(CONTROL_PATH, body));
     if (['register_scope', 'snapshot', 'completed_question_snapshot'].includes(command.operation)) {
       const now = clock();
       if (!Number.isSafeInteger(result.observedAtMs) || !fresh(result.observedAtMs, now)) fail('QUESTION_SCOPE_DENIED');
       if (result.observedAtMs > now) result.observedAtMs = now;
+    }
+    if (snapshot && generation === mutationGeneration && clock() - result.observedAtMs <= 25_000) {
+      cachedSnapshot = {body, result: structuredClone(result), generation, receivedAt: monotonic()};
     }
     return result;
   }

@@ -87,6 +87,9 @@ export interface CloudTrace {
   fallbackObserved?: boolean | null;
   /** Local model state observed before the hybrid run (`available`, `downloadable`, `api_missing`, ...). */
   localAvailability?: string | null;
+  /** The Core's published semantic answer, distinct from successful SDK routing. No answer text is recorded. */
+  answerStatus?: string | null;
+  answerReason?: string | null;
 }
 
 export const cloudConfiguration = (sdkVersion: string) => ({
@@ -373,11 +376,14 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       if (signal.aborted) return { status: 'cancelled', reason: 'cancelled' };
       if (!host.consented()) return { status: 'cancelled', reason: 'consent_withdrawn' };
       const local = view.ledger?.observedLocal, cloud = view.ledger?.observedCloud;
+      trace.answerStatus = view.artifact?.answer?.status ?? null;
+      trace.answerReason = view.artifact?.answer?.reason ?? null;
       // Cloud-only: one cloud answer and nothing local. Hybrid: whichever branch the SDK took.
       const answeredBy = route === 'prefer_on_device' ? local + cloud >= 1 : cloud >= 1 && local === 0;
       if (!['completed', 'partial'].includes(view.status) || !answeredBy) {
         return { status: 'deferred', reason: trace.error && DENIALS.has(trace.error) ? 'authority_denied' : 'no_cloud_answer' };
       }
+      if (view.artifact?.answer?.status === 'insufficient_evidence') return {status: 'deferred', reason: 'no_grounded_answer'};
       // Only Core's published, checked lines cross back; raw output never does.
       const lines = (view.artifact?.explanations ?? []).map((row: { body?: string }) => row.body)
         .filter((line: unknown): line is string => typeof line === 'string' && !!line);

@@ -2452,6 +2452,16 @@ pub fn advance_run(
                         && policy.host.platform == super::Platform::Android
                         && policy.host.surface == super::Surface::FirebaseAndroid
                 });
+            // The normal Chrome Companion also answers a question over an explicitly offered reading.
+            // Reuse the checked source projection; a reference needs no invented place or visit.
+            let grounded_text_question = android_text_question
+                || (s.spec.kind == WorkflowKind::TextGoal
+                    && s.spec.policies.iter().any(|policy| {
+                        policy.task == Task::Plan
+                            && policy.host.platform == super::Platform::Chrome
+                            && policy.host.surface == super::Surface::FirebaseWeb
+                            && policy.transport_id == "web-fetch-single"
+                    }));
             let typed_local_question = android_text_question
                 && s.spec.policies.iter().any(|policy| {
                     policy.task == Task::Plan
@@ -2509,8 +2519,8 @@ pub fn advance_run(
                 )?;
                 if let Some(packet) = &s.artifact.explain_packet {
                     s.artifact.explanations = super::template_lines(packet);
-                    // Its focus cards conclude an Android text answer, on the device or through Cloud AI.
-                    if android_text_question
+                    // Only actually read focus cards conclude these source-grounded text answers.
+                    if grounded_text_question
                         && answer.status == crate::AnswerStatus::InsufficientEvidence
                     {
                         let focused = packet
