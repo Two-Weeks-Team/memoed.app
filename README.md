@@ -2,7 +2,9 @@
 
 A personal memory agent connecting lived experiences and saved knowledge to evidence-based preparation.
 
-Memoed separates what you experienced from what you read, links answers to their original media, and updates preparation when you correct a memory. The product targets equivalent iOS and Android workflows with Chrome, macOS and Windows workspaces.
+Memoed separates what you experienced from what you read, links answers to their original media, and updates preparation when you correct a memory.
+
+**#BuildHybridAI 2026 scope.** The hackathon submission covers iOS, Android, the Chrome web app (Companion) and the Chrome extension. Every AI inference goes through Firebase AI Logic: Gemini Nano 4 on device for Android and Chrome, Apple Foundation Models on device for iOS 27+, and cloud Gemini through Firebase AI Logic with user consent and App Check. macOS and Windows workspaces are post-hackathon (go-to-market) work and are not part of the submission.
 
 ## Explore the project
 
