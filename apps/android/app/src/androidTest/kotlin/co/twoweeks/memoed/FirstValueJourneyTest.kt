@@ -19,7 +19,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.ai.FirebaseAI
 import com.google.firebase.ai.InferenceMode
-import com.google.firebase.ai.OnDeviceConfig
 import com.google.firebase.ai.OnDeviceModelStatus
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.PublicPreviewAPI
@@ -2684,7 +2683,7 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
         val local = FirebaseAI.getInstance(FirebaseApp.getInstance(), GenerativeBackend.googleAI()).generativeModel(
             modelName = "gemini-3.5-flash-lite",
-            onDeviceConfig = OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE),
+            onDeviceConfig = MemoedFirebaseSdkPort.onDeviceConfiguration(InferenceMode.ONLY_ON_DEVICE),
         ).onDeviceExtension
         val status = local?.checkStatus()
         val modelName = if (status == OnDeviceModelStatus.AVAILABLE) local.getModelName() else null
