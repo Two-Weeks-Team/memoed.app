@@ -171,7 +171,12 @@ internal object AndroidVoiceProvisioning {
         consent: suspend () -> Unit): AndroidVoiceAuthority =
         AndroidVoiceAuthority(binding.ownerId, binding.workspaceId, binding.sessionId, key.certificate.publicKey, key.privateKey,
             requireRegistration = { check(registrationIsCurrent(context, binding, key)) { "QUESTION_REGISTRATION_CHANGED" } },
-            consent = consent, tokens = session.credentials, send = AndroidVoiceAuthority.https(binding.origin))
+            consent = consent, tokens = session.credentials,
+            timing = { operation, phase, elapsedMs ->
+                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.DEBUG)) {
+                    android.util.Log.d("MemoedQuestionTiming", "operation=$operation phase=$phase elapsedMs=$elapsedMs")
+                }
+            }, send = AndroidVoiceAuthority.https(binding.origin))
 
     private fun firebaseSession(binding: Binding): Session? {
         val firebase = FirebaseVoiceSession.open(binding.firebaseAppId, binding.ownerId) ?: return null
@@ -180,8 +185,17 @@ internal object AndroidVoiceProvisioning {
             AndroidVoiceAuthority.Credentials(tokens.idToken, tokens.appCheckToken)
         }) { effect, media, authorize ->
             val port = firebase.sdk(media)
-            if (JSONObject(effect).getString("kind") == "measure_input") port.measure(effect, authorize)
-            else port.invoke(effect, authorizeDispatch = authorize)
+            val kind = JSONObject(effect).getString("kind")
+            val started = android.os.SystemClock.elapsedRealtime()
+            try {
+                if (kind == "measure_input") port.measure(effect, authorize)
+                else port.invoke(effect, authorizeDispatch = authorize)
+            } finally {
+                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.DEBUG)) {
+                    android.util.Log.d("MemoedQuestionTiming",
+                        "operation=$kind phase=sdk elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
+                }
+            }
         }
     }
 

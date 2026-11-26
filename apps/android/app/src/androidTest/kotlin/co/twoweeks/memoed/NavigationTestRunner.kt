@@ -28,6 +28,8 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         private set
     var voiceIntegration: String? = null
         private set
+    var questionDiagnostics: Boolean = false
+        private set
 
     override fun onCreate(arguments: Bundle) {
         expectedLanguage = arguments.getString("expectedLanguage")
@@ -35,6 +37,7 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         expectFirebaseDefault = arguments.getString("expectFirebaseDefault") == "true"
         fold8TypedPlanReal = arguments.getString("fold8TypedPlanReal") == "true"
         voiceIntegration = arguments.getString("voiceIntegration")
+        questionDiagnostics = arguments.getString("questionDiagnostics") == "true"
         super.onCreate(arguments)
     }
 

@@ -4,11 +4,14 @@ import co.twoweeks.memoed.store.ProtectedStore
 import example.memoed.MemoedAuthorityException
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 internal class M103QuestionAuthority(
     private val beforeExpiry: (Long) -> Boolean = { System.currentTimeMillis() < it },
     private val post: suspend (path: String, body: String) -> String,
 ) {
+    private val mutations = AtomicLong()
+    val mutationGeneration: Long get() = mutations.get()
     data class VoiceRun(val scope: JSONObject, val lease: ProtectedStore.QuestionAuthority)
 
     suspend fun openVoiceRun(
@@ -136,16 +139,23 @@ internal class M103QuestionAuthority(
     fun hasTimeBefore(expiresAtMs: Long): Boolean = beforeExpiry(expiresAtMs)
 
     suspend fun submit(body: JSONObject): JSONObject {
-        val envelope = JSONObject(post("/v0/authority", body.toString()))
-        if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
-        return envelope.getJSONObject("result").apply {
-            if (body.getString("operation") in setOf("register_scope", "snapshot", "completed_question_snapshot")) {
-                val now = System.currentTimeMillis()
-                val observed = getLong("observedAtMs")
-                check(AndroidVoiceAuthority.observedServerTimeIsFresh(observed, now)) { "QUESTION_SCOPE_DENIED" }
-                // Core's freshness check uses the device clock. A response already received cannot be in its future.
-                if (observed > now) put("observedAtMs", now)
+        val operation = body.getString("operation")
+        val mutating = operation !in setOf("snapshot", "completed_question_snapshot")
+        if (mutating) mutations.incrementAndGet()
+        try {
+            val envelope = JSONObject(post("/v0/authority", body.toString()))
+            if (envelope.has("error")) throw MemoedAuthorityException(envelope.getString("error"))
+            return envelope.getJSONObject("result").apply {
+                if (operation in setOf("register_scope", "snapshot", "completed_question_snapshot")) {
+                    val now = System.currentTimeMillis()
+                    val observed = getLong("observedAtMs")
+                    check(AndroidVoiceAuthority.observedServerTimeIsFresh(observed, now)) { "QUESTION_SCOPE_DENIED" }
+                    // Core's freshness check uses the device clock. A response already received cannot be in its future.
+                    if (observed > now) put("observedAtMs", now)
+                }
             }
+        } finally {
+            if (mutating) mutations.incrementAndGet()
         }
     }
 }
