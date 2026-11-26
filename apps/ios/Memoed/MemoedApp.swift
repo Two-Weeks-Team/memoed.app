@@ -73,6 +73,7 @@ struct MemoedApp: App {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background {
                     model.dismissSharePreview()
+                    model.hideQuestionAnswer()
                     model.cancelQuestion()
                 }
                 if phase != .active && model.capture.isRecording {
@@ -181,6 +182,7 @@ final class MemoryModel {
         let id = UUID()
         let content: Content
         var source: Source? = nil
+        var audioStartAtMs = 0
     }
 
     private struct MediaSelection {
@@ -198,6 +200,13 @@ final class MemoryModel {
             && editor == nil && opened == nil
     }
     private(set) var questionMessage: LocalizedStringKey?
+    private(set) var questionAnswer: String?
+    private(set) var questionEvidence: [AppServices.Evidence] = []
+
+    private func clearQuestionAnswer() {
+        questionAnswer = nil
+        questionEvidence = []
+    }
     private(set) var questionBusy = false
     /// The question in flight may use the cloud route: consent on, not on-device only, route configured.
     private(set) var cloudQuestionActive = false
@@ -415,6 +424,7 @@ final class MemoryModel {
         guard let services, connected == true, connection != .checking else { return }
         connection = .checking
         withholdsResults = true
+        clearQuestionAnswer()
         let epoch = UUID()
         connectionEpoch = epoch
         searchToken = UUID()
@@ -552,6 +562,7 @@ final class MemoryModel {
                 searchToken = UUID()
                 lookup = nil
                 completedSearch = nil
+                clearQuestionAnswer()
                 try await services.correct(evidence, body: text)
             } else {
                 _ = try await services.saveNote(text, purpose: editor.purpose, draftID: editor.id)
@@ -576,9 +587,17 @@ final class MemoryModel {
         guard let services, !captureActive, !withholdsResults else { return }
         let epoch = connectionEpoch
         do {
-            let text = try await services.openOriginalText(evidence)
+            let record = try await services.evidenceOriginal(evidence)
+            let content: Opened.Content
+            if evidence.kind == .note || evidence.kind == .web {
+                content = .text(try await services.openOriginalText(evidence))
+            } else {
+                content = .media(record)
+            }
             guard !captureActive, !Task.isCancelled, epoch == connectionEpoch else { return }
-            opened = Opened(content: .text(text), source: .search(evidence))
+            let start = try await services.mediaOriginalPosition(evidence)
+            guard epoch == connectionEpoch, !Task.isCancelled else { return }
+            opened = Opened(content: content, source: .search(evidence), audioStartAtMs: start)
         } catch {
             message = "This original is unavailable. Search again for the latest memory."
         }
@@ -708,6 +727,7 @@ final class MemoryModel {
         }
         questionBusy = true
         questionMessage = nil
+        clearQuestionAnswer()
         beginCloudQuestion()
         let task = Task {
             defer { finishQuestionTask() }
@@ -731,6 +751,29 @@ final class MemoryModel {
         }
     }
 
+    func analyzeOriginal(_ record: AppServices.Record) async -> Bool {
+        guard let services, ready, !questionBusy, !saving, !withholdsResults else { return false }
+        questionBusy = true
+        clearQuestionAnswer()
+        beginCloudQuestion()
+        var attached = false
+        let task = Task {
+            defer { finishQuestionTask() }
+            do {
+                let result = try await services.analyzeMedia(record, locale: .current)
+                if cloudConsentWithdrawn { throw IOSAuthorityError.client("consent_withdrawn") }
+                attached = result.attached
+                try await refresh(services)
+                await search()
+            } catch { attached = false }
+        }
+        questionTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        return attached
+    }
+
+    func hideQuestionAnswer() { clearQuestionAnswer() }
+
     func cancelQuestion() {
         questionTask?.cancel()
     }
@@ -741,6 +784,7 @@ final class MemoryModel {
         guard offersCloudWithdrawal, let services else { return }
         IOSCloudQuestions.withdrawConsent()
         cloudConsentWithdrawn = true
+        clearQuestionAnswer()
         services.withdrawCloudQuestion()
         questionTask?.cancel()
     }
@@ -858,6 +902,11 @@ final class MemoryModel {
     }
 
     private func showQuestion(_ question: AppServices.QuestionRun) {
+        clearQuestionAnswer()
+        if !withholdsResults {
+            questionAnswer = question.answer
+            questionEvidence = question.evidence
+        }
         switch question.status {
         case "completed":
             questionMessage = "Question analysis finished."

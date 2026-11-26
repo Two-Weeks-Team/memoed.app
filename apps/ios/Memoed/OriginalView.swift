@@ -20,6 +20,9 @@ struct OriginalView: View {
     @State private var mediaRequest = UUID()
     @State private var addingToPreparation = false
     @State private var preparationFailed = false
+    @State private var confirmAnalysis = false
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var analysisMessage: LocalizedStringKey?
 
     var body: some View {
         NavigationStack {
@@ -36,6 +39,31 @@ struct OriginalView: View {
                         Divider()
                     }
                     content
+                    if case let .media(record) = item.content {
+                        if let text = record.extractedBody {
+                            Text("Extracted text").font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: text).textSelection(.enabled)
+                            if let correction = record.correctedBody {
+                                Text("Your correction").font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: correction).textSelection(.enabled)
+                            }
+                        } else {
+                            Text("This original has not been analysed.").foregroundStyle(.secondary)
+                            if analysisTask != nil {
+                                ProgressView("Analysing selected original")
+                                Button("Cancel analysis") { analysisTask?.cancel(); model.cancelQuestion() }
+                                if model.offersCloudWithdrawal {
+                                    Button("Withdraw cloud consent", role: .destructive) { model.withdrawCloudConsent() }
+                                }
+                            } else if record.kind == .audio || record.kind == .photo {
+                                Button("Analyse original", systemImage: "text.magnifyingglass") { confirmAnalysis = true }
+                                    .disabled(model.questionBusy || model.withholdsResults ||
+                                              AppServices.QuestionMode.current == .onDeviceOnly)
+                                    .accessibilityIdentifier("memory.original.analyze")
+                            }
+                        }
+                    }
+                    if let analysisMessage { Text(analysisMessage).foregroundStyle(.secondary) }
                     if playbackFailed || audioPlayback.failed {
                         Text("The original could not be displayed or played.").foregroundStyle(.secondary)
                     }
@@ -67,13 +95,35 @@ struct OriginalView: View {
                 }
             }
         }
-        .onDisappear(perform: stopPlayback)
+        .confirmationDialog("Analyse this original with Cloud AI?", isPresented: $confirmAnalysis, titleVisibility: .visible) {
+            Button("Allow Cloud AI and analyse") {
+                UserDefaults.standard.set(true, forKey: IOSCloudQuestions.consentKey)
+                analysisMessage = nil
+                analysisTask = Task {
+                    let attached: Bool
+                    if case let .media(record) = item.content { attached = await model.analyzeOriginal(record) }
+                    else { attached = false }
+                    if attached {
+                        analysisMessage = "Analysis saved. Reopen this memory or search its extracted text."
+                    } else if Task.isCancelled {
+                        analysisMessage = "Analysis stopped. An unconfirmed request will not be repeated."
+                    } else {
+                        analysisMessage = "Analysis could not be confirmed. The original is unchanged."
+                    }
+                    analysisTask = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Only this selected photo or recording is sent for text extraction. Sync and sharing remain separate. Extracted text can be corrected without changing the original.")
+        }
+        .onDisappear { stopPlayback(); analysisTask?.cancel(); model.cancelQuestion() }
         .task(id: scenePhase) {
             guard scenePhase == .active, case let .media(record) = item.content, record.kind == .photo else { return }
             await openMedia(record)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { stopPlayback() }
+            if phase != .active { stopPlayback(); analysisTask?.cancel(); model.cancelQuestion() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
             .receive(on: RunLoop.main)) { event in
@@ -102,6 +152,10 @@ struct OriginalView: View {
                 ProgressView()
             }
         case .audio:
+            if item.audioStartAtMs > 0 {
+                Text("Verified recording chunk: \(item.audioStartAtMs / 1_000) seconds")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if audioPlayback.isPlaying {
                 Button("Stop playback", systemImage: "stop.circle") { stopPlayback() }
                     .accessibilityIdentifier("memory.original.audio.stop")
@@ -171,7 +225,7 @@ struct OriginalView: View {
     }
 
     private func playAudio(_ data: Data) throws {
-        try audioPlayback.play(data)
+        try audioPlayback.play(data, startAtMs: item.audioStartAtMs)
     }
 
     private func openVideo(_ data: Data) throws {
@@ -275,11 +329,13 @@ final class OriginalAudioPlayback {
         self.startPlayer = startPlayer
     }
 
-    func play(_ data: Data) throws {
+    func play(_ data: Data, startAtMs: Int = 0) throws {
         stop()
         failed = false
         do {
             let player = try AVAudioPlayer(data: data)
+            guard startAtMs >= 0, Double(startAtMs) < player.duration * 1_000 else { throw AppServices.Error.invalidInput }
+            player.currentTime = Double(startAtMs) / 1_000
             try activateSession()
             sessionActive = true
             let id = playbackID

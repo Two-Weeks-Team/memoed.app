@@ -17,6 +17,7 @@ import { createQuestionEventLog, exportQuestionEvents } from '../src/question-ev
 import { readServeConfig } from '../src/serve.mjs';
 import { createWebQuestionVerifier, webReceiptBytes } from '../src/web-receipt.mjs';
 import { deviceReceiptBytes } from '../src/device-receipt.mjs';
+import { createDeviceQuestionVerification } from '../src/device-question.mjs';
 import { androidTextPolicies, asrOnlyVoiceRun, planOnlyRun } from './android-text-fixture.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -156,8 +157,9 @@ test('each lane binds only its own sources, workflows, policies, deadlines and g
     scopeDigest: 'd'.repeat(64), deadlineMs: 40_000, textInputSha256: sha256(runId), sourceVersions: [],
     policyIds: policies.map(({ id }) => id), ...extra });
   const approve = (h, command) => h.authority.approveDeviceQuestionScope(h.actor, command, () => true);
-  // iOS reads no original; the web binds at least one; the web has no voice lane.
-  await assert.rejects(approve(ios, opening('ios-a', iosText, { sourceVersions: [original] })), { code: 'invalid_request' });
+  // iOS accepts bound originals and legacy empty scopes; every named version is validated.
+  await assert.rejects(approve(ios, opening('ios-a', iosText, { sourceVersions: [original,original] })), { code: 'invalid_request' });
+  // The web binds at least one original and has no voice lane.
   await assert.rejects(approve(web, opening('web-a', webText)), { code: 'invalid_request' });
   const { textInputSha256: _text, sourceVersions: _sources, ...voice } = opening('web-b', webText);
   await assert.rejects(approve(web, { ...voice, pttAudioSha256: 'a'.repeat(64),
@@ -453,15 +455,16 @@ test('iOS and web steps accept the clients\' explicit null query and media diges
 });
 
 // A collected image is a Capture analysis, never a voice/text question grant.
-test('Android Capture grants bind the selected image, exact tasks and lease before dispatch', async () => {
+for (const role of ['android_requester', 'ios_requester']) test(`${role} Capture grants bind the selected image, exact tasks and lease before dispatch`, async () => {
+  const lane = deviceQuestionLanes[role];
   const store = memoryStore(), now = 10_000;
-  const policies = lanePolicies('androidQuestion', ['vision'], 'capture', 1)
-    .map(policy => ({...policy, capturePolicyId:'android-capture-v1'}));
+  const policies = lanePolicies(lane.policyFlag, ['vision'], 'capture', 1)
+    .map(policy => ({...policy, capturePolicyId:lane.platform+'-capture-v1'}));
   const authority = createAuthority({store, policies, clock:()=>now});
   const actor = {ownerId, workspaceId, requesterSessionId:'android-capture-session', requesterId:'android-capture-device',
-    generation:1, role:'android_requester', explicitRequest:true};
+    generation:1, role, explicitRequest:true};
   const paths = workspacePaths(ownerId, workspaceId), runId='selected-photo-analysis';
-  store.records.set(paths('androidDeviceSessions',actor.requesterSessionId),
+  store.records.set(paths(lane.sessions,actor.requesterSessionId),
     {requesterId:actor.requesterId,generation:1,revoked:false});
   const media = {contextRef:runId,clockDomain:'android-analysis-uptime',acquisitionStartMs:1000,acquisitionEndMs:1001,
     audioSegments:[],frames:[{id:'selected-photo',sha256:'a'.repeat(64),mimeType:'image/png',
@@ -473,10 +476,11 @@ test('Android Capture grants bind the selected image, exact tasks and lease befo
   const opening={operation:'capture_scope_ready',workspaceId,scopeId:runId,runId,scopeDigest,deadlineMs,
     policyIds:policies.map(policy=>policy.id),media};
   let approved;
-  await authority.approveDeviceQuestionScope(actor,opening,async binding=>{approved=binding;return true;});
+  await createDeviceQuestionVerification({authority, role, verification:{
+    approveScope:async binding=>{approved=binding;return true;},readObservation:async()=>null}})(actor,opening);
   assert.equal(approved.captureMediaSha256,mediaSha256);
   assert.equal(approved.workflow,'capture');
-  await assert.rejects(authority.approveDeviceQuestionScope({...actor,role:'ios_requester'},opening,async()=>true),
+  await assert.rejects(authority.approveDeviceQuestionScope({...actor,role:'web_requester'},opening,async()=>true),
     {code:'authority_denied'});
   const registration={operation:'register_scope',workspaceId,scopeId:runId,scopeDigest,sourceRevision:1,
     sourceVersions:[],cloudAi:true,sync:false,share:false,policyIds:opening.policyIds,captureMediaSha256:mediaSha256};
@@ -550,4 +554,11 @@ test('Android saved audio approves two immutable chunks but each measurement bin
   await assert.rejects(authority.execute(actor,{...measurement,capture:{...measurement.capture,
     manifest:foreign,mediaSha256:sha256(canonical(foreign)),members:[grant.audio[1]]}}),{code:'capture_binding_mismatch'});
   assert.equal((await authority.execute(actor,measurement)).dispatch,true);
+});
+
+test('iOS text questions bind consented originals through their existing lane', async () => {
+  const h=laneHarness('ios_requester');
+  await planOnlyRun({authority:h.authority,actor:h.actor,workspaceId,runId:'ios-bound-original',
+    now:h.clock.get,policies:iosText,sources:[original],reconcile:false});
+  assert.deepEqual(h.store.records.get(workspacePaths(ownerId,workspaceId)('iosQuestionScopes','ios-bound-original')).sourceVersions,[original]);
 });

@@ -14,6 +14,7 @@ enum Host {
     Android,
     Windows,
     Chrome,
+    Ios,
 }
 
 fn policy(host: Host, task: &str) -> Value {
@@ -31,6 +32,7 @@ fn policy(host: Host, task: &str) -> Value {
             "chrome-document-companion-v1",
         ),
         Host::Chrome => ("chrome", "firebase_web", "13.3.0", "web-fetch-single"),
+        Host::Ios => ("ios", "firebase_apple", "13.2.0", "ios-question-native-v1"),
     };
     let mut p = json!({"host":{"platform":platform,"surface":surface,"sdkVersion":sdk,"localApi":false,"localReady":false,
             "secureContext":true,"userActivation":false,"noCloudGuardVerified":false,"cloudApi":true,"appCheckReady":true},
@@ -191,6 +193,20 @@ fn an_android_cloud_text_answer_concludes_with_the_original_it_read() {
         "{answer}"
     );
     assert!(answer["reason"].is_null(), "{answer}");
+}
+
+#[test]
+fn an_ios_text_answer_concludes_only_with_the_original_it_actually_read() {
+    let (answer, calls) = answer_after(Host::Ios, read_plan());
+    assert_eq!(calls, ["plan"]);
+    assert_eq!(answer["status"], "grounded_evidence", "{answer}");
+    assert_eq!(
+        answer["sources"],
+        json!([{"originalId":"src-0","revision":1}])
+    );
+    assert!(answer["message"].as_str().unwrap().contains("파란 서랍"));
+    assert_eq!(answer["visited"], false);
+    assert!(answer["placeId"].is_null());
 }
 
 fn chrome_reference_spec() -> Value {

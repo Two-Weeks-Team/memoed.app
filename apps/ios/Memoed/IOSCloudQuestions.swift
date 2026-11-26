@@ -7,7 +7,7 @@ import Security
 
 // iOS cloud question route: server authority client, Secure Enclave device key and
 // signed receipts. Contract: docs/execution/v5.5/ios-question-authority-contract.md.
-// Only questions without originals take these routes.
+// Explicit questions bind only the verified local originals selected for their scope.
 
 // MARK: - Canonical JSON
 
@@ -86,6 +86,11 @@ struct IOSRegistration: Codable, Equatable, Sendable {
         let id: String
         let digest: String
     }
+
+    static let capturePolicies: [String: Policy] = [
+        "capture_asr": .init(id: "ios-capture-asr-policy", digest: String(repeating: "8", count: 64)),
+        "vision": .init(id: "ios-capture-vision-policy", digest: String(repeating: "9", count: 64)),
+    ]
 
     static let fileName = "memoed-ios-registration-v1.json"
     static let voiceTasks: Set<String> = ["ptt_asr", "plan", "explain"]
@@ -320,10 +325,10 @@ enum IOSAuthorityHTTP {
 /// (`memoed-pair-proof@1`, role `ios_requester`). Contract §4.
 final class IOSAuthorityClient: Sendable {
     static let role = "ios_requester"
-    static let explicitOperations: Set<String> = ["register_scope", "acquire_lease", "question_scope_ready"]
+    static let explicitOperations: Set<String> = ["register_scope", "acquire_lease", "question_scope_ready", "capture_scope_ready"]
     static let controlOperations: Set<String> = ["register_scope", "acquire_lease", "snapshot", "register_ptt_query",
         "claim_measurement", "reserve", "claim_dispatch", "release", "revoke", "settle_question"]
-    static let verifyOperations: Set<String> = ["question_scope_ready", "question_verify_measurement", "question_verify_invocation"]
+    static let verifyOperations: Set<String> = ["question_scope_ready", "capture_scope_ready", "question_verify_measurement", "question_verify_invocation"]
     static let ownerOperations: Set<String> = ["issue_device_challenge", "issue_ios_enrollment_challenge", "register_ios_device"]
     private static let maxServerAheadMs: Int64 = 5_000
 
@@ -470,6 +475,11 @@ actor IOSQuestionRun: MemoedPorts {
         let deadlineMs: Int64
         /// The local store owner Core's spec carries.
         var coreOwnerID = "device-local"
+        var sourceSnapshot: Data? = nil
+        var captureMedia: Data? = nil
+        var inference: [String: Any] { (try? sourceSnapshot.map(WireJSON.object)) ?? [:] }
+        var sourceVersions: [Any] { inference["sourceVersions"] as? [Any] ?? [] }
+        var sourceRefs: [Any] { inference["sources"] as? [Any] ?? [] }
     }
 
     private struct Admission {
@@ -512,7 +522,13 @@ actor IOSQuestionRun: MemoedPorts {
     private var cachedSnapshot: CachedSnapshot?
 
     private var policies: [String: IOSRegistration.Policy] {
-        question.kind == .text ? registration.textPolicies : registration.policies
+        if let media = question.captureMedia, let manifest = try? WireJSON.object(media) {
+            return IOSRegistration.capturePolicies.filter { task, _ in
+                task == "capture_asr" ? !(manifest["audioSegments"] as? [Any] ?? []).isEmpty :
+                    !(manifest["frames"] as? [Any] ?? []).isEmpty
+            }
+        }
+        return question.kind == .text ? registration.textPolicies : registration.policies
     }
 
     private init(question: Question, client: IOSAuthorityClient, registration: IOSRegistration, leaseGeneration: Int64,
@@ -540,8 +556,18 @@ actor IOSQuestionRun: MemoedPorts {
                      clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
                      monotonic: @escaping @Sendable () -> Int64 = IOSMonotonic.nowMs,
                      events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in }) async throws -> IOSQuestionRun {
-        let tasks = question.kind == .text ? IOSRegistration.textTasks : IOSRegistration.voiceTasks
-        let bound = question.kind == .text ? registration.textPolicies : registration.policies
+        let capture = try question.captureMedia.map(WireJSON.object)
+        let tasks: Set<String>
+        let bound: [String: IOSRegistration.Policy]
+        if let capture {
+            tasks = Set((!(capture["audioSegments"] as? [Any] ?? []).isEmpty ? ["capture_asr"] : []) +
+                        (!(capture["frames"] as? [Any] ?? []).isEmpty ? ["vision"] : []))
+            guard !tasks.isEmpty, question.sourceVersions.isEmpty else { throw IOSAuthorityError.client("invalid_request") }
+            bound = IOSRegistration.capturePolicies
+        } else {
+            tasks = question.kind == .text ? IOSRegistration.textTasks : IOSRegistration.voiceTasks
+            bound = question.kind == .text ? registration.textPolicies : registration.policies
+        }
         let policyIDs = tasks.sorted().compactMap { bound[$0]?.id }
         let revocation = revocation ?? IOSScopeRevocation(client: client, runID: question.runID, events: events)
         // A withdrawal before the server scope exists stops the run; once `register_scope`
@@ -559,18 +585,22 @@ actor IOSQuestionRun: MemoedPorts {
                                       "policyIds": policyIDs]
         var register: [String: Any] = ["operation": "register_scope", "workspaceId": workspace, "scopeId": question.runID,
                                        "runId": question.runID, "scopeDigest": question.scopeDigest, "sourceRevision": 1,
-                                       "sourceVersions": [Any](), "cloudAi": true, "sync": false, "share": false,
+                                       "sourceVersions": question.sourceVersions, "cloudAi": true, "sync": false, "share": false,
                                        "policyIds": policyIDs]
-        switch question.kind {
+        if let capture {
+            opening["operation"] = "capture_scope_ready"
+            opening["media"] = capture
+            register["captureMediaSha256"] = question.inputSHA256
+        } else { switch question.kind {
         case .text:
             opening["textInputSha256"] = question.inputSHA256
-            opening["sourceVersions"] = [Any]()
+            opening["sourceVersions"] = question.sourceVersions
             register["textInputSha256"] = question.inputSHA256
         case .voice:
             guard let audio = question.pttAudio else { throw IOSAuthorityError.client("invalid_request") }
             opening["pttAudioSha256"] = question.inputSHA256
             register["pttAudio"] = try WireJSON.object(audio)
-        }
+        } }
         let ready = try await client.post(IOSAuthorityHTTP.verificationPath, opening, requireCurrent: requireConsent)
         guard ready["verified"] as? Bool == true, ready["runId"] as? String == question.runID,
               ready["scopeDigest"] as? String == question.scopeDigest else { throw IOSAuthorityError.client("question_scope_denied") }
@@ -605,12 +635,19 @@ actor IOSQuestionRun: MemoedPorts {
             abandoned.withLock { $0 = true }
         })
         try await requireConsent()
-        try requireScope(registered, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: 0, clock: clock)
-        let granted = try await client.post(IOSAuthorityHTTP.controlPath, [
+        try requireScope(registered, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: 0, clock: clock, sourceVersions: question.sourceVersions)
+        var acquire: [String: Any] = [
             "operation": "acquire_lease", "workspaceId": workspace, "scopeId": question.runID, "runId": question.runID,
-            "workflow": question.kind == .text ? "text_goal" : "ptt_goal", "requestKey": question.runID,
+            "workflow": capture != nil ? "capture" : question.kind == .text ? "text_goal" : "ptt_goal", "requestKey": question.runID,
             "goalId": question.runID, "deadlineMs": question.deadlineMs,
-        ], requireCurrent: requireConsent)
+        ]
+        if let capture {
+            acquire["analysisOnly"] = true
+            acquire["grantId"] = question.runID
+            acquire["audioChunks"] = (capture["audioSegments"] as? [Any] ?? []).count
+            acquire["includeVision"] = !(capture["frames"] as? [Any] ?? []).isEmpty
+        }
+        let granted = try await client.post(IOSAuthorityHTTP.controlPath, acquire, requireCurrent: requireConsent)
         guard granted["runId"] as? String == question.runID,
               (granted["deadlineMs"] as? NSNumber)?.int64Value == question.deadlineMs,
               let generation = (granted["generation"] as? NSNumber)?.int64Value,
@@ -621,7 +658,7 @@ actor IOSQuestionRun: MemoedPorts {
             "operation": "snapshot", "workspaceId": workspace, "scopeId": question.runID, "runId": question.runID,
         ], requireCurrent: requireConsent)
         let received = monotonic()
-        try requireScope(current, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: generation, clock: clock)
+        try requireScope(current, ownerID: registration.ownerId, scopeDigest: question.scopeDigest, lease: generation, clock: clock, sourceVersions: question.sourceVersions)
         guard let epoch = (current["epoch"] as? NSNumber)?.int64Value,
               epoch == (registered["epoch"] as? NSNumber)?.int64Value,
               ((current["serverSequence"] as? NSNumber)?.int64Value ?? -1) >= ((registered["serverSequence"] as? NSNumber)?.int64Value ?? 0),
@@ -638,7 +675,7 @@ actor IOSQuestionRun: MemoedPorts {
     }
 
     static func requireScope(_ scope: [String: Any], ownerID: String, scopeDigest: String, lease: Int64,
-                             clock: @Sendable () -> Int64) throws {
+                             clock: @Sendable () -> Int64, sourceVersions: [Any] = []) throws {
         let now = clock()
         guard scope["ownerId"] as? String == ownerID, scope["scopeDigest"] as? String == scopeDigest,
               scope["cloudAi"] as? Bool == true, scope["deleted"] as? Bool == false, scope["sync"] as? Bool == false,
@@ -647,17 +684,17 @@ actor IOSQuestionRun: MemoedPorts {
               ((scope["serverSequence"] as? NSNumber)?.int64Value ?? 0) > 0,
               let observed = (scope["observedAtMs"] as? NSNumber)?.int64Value,
               IOSAuthorityClient.observedServerTimeIsFresh(observed, now: now),
-              (scope["sourceVersions"] as? [Any])?.isEmpty == true else { throw IOSAuthorityError.client("question_scope_denied") }
+              try WireJSON.digest(scope["sourceVersions"]) == WireJSON.digest(sourceVersions) else { throw IOSAuthorityError.client("question_scope_denied") }
     }
 
     var cloudAuthority: AppServices.QuestionCloudAuthority {
         .init(leaseGeneration: leaseGeneration, leaseExpiresAtMs: leaseExpiresAtMs, deadlineMs: question.deadlineMs)
     }
 
-    /// Core's scope for the route: no originals.
+    /// Core's scope contains only the originals bound by this question grant.
     func scope() throws -> Data {
         try WireJSON.encode(["digest": question.scopeDigest, "epoch": epoch, "sourceRevision": 1, "serverSequence": 1,
-                             "cloudAi": true, "sync": false, "share": false, "sources": [Any](), "sourceVersions": [Any]()])
+                             "cloudAi": true, "sync": false, "share": false, "sources": question.sourceRefs, "sourceVersions": question.sourceVersions])
     }
 
     // MARK: Consent
@@ -750,7 +787,7 @@ actor IOSQuestionRun: MemoedPorts {
             reserve["policyId"] = policy.id
             reserve["sourceVersions"] = intent["sourceVersions"] ?? [Any]()
             reserve["mediaSha256"] = (intent["mediaSha256"] as? String).map { $0 as Any } ?? NSNull()
-            reserve["textInputSha256"] = question.kind == .text ? question.inputSHA256 : NSNull()
+            reserve["textInputSha256"] = question.captureMedia == nil && question.kind == .text ? question.inputSHA256 : NSNull()
             reserve["attempts"] = attempts
             reserve["cloudAttempts"] = cloudAttempts
             reserve["permitExpiresAtMs"] = expiry
@@ -874,6 +911,16 @@ actor IOSQuestionRun: MemoedPorts {
         }
     }
 
+    func settle() async throws {
+        guard question.captureMedia == nil, question.kind == .text else { return }
+        let response = try await client.post(IOSAuthorityHTTP.controlPath, [
+            "operation": "settle_question", "workspaceId": registration.workspaceId, "scopeId": question.runID,
+            "runId": question.runID, "scopeDigest": question.scopeDigest,
+        ])
+        guard response["complete"] as? Bool == true else { throw IOSAuthorityError.client("question_not_settled") }
+        await events("settled", ["complete": "true"])
+    }
+
     /// base64url JSON of the 12 receipt fields and the raw P-256 signature (contract §6).
     func deviceReceipt(effectID: String, effectSHA256: String, kind: String, outcome: String) async throws -> String {
         let values: [Any] = [registration.ownerId, registration.workspaceId, registration.sessionId,
@@ -894,7 +941,7 @@ actor IOSQuestionRun: MemoedPorts {
                          policy: IOSRegistration.Policy) async throws -> [String: Any] {
         var current = try await serverSnapshot()
         try Self.requireScope(current, ownerID: registration.ownerId, scopeDigest: question.scopeDigest,
-                              lease: leaseGeneration, clock: clock)
+                              lease: leaseGeneration, clock: clock, sourceVersions: question.sourceVersions)
         let query = input["queryDigest"] as? String
         if let query, registeredQuery != query {
             // The Swift runtime has no registerPttQuery port; register the PTT query before
@@ -917,7 +964,7 @@ actor IOSQuestionRun: MemoedPorts {
               (input["epoch"] as? NSNumber)?.int64Value == (current["epoch"] as? NSNumber)?.int64Value,
               (current["epoch"] as? NSNumber)?.int64Value == epoch,
               (input["leaseGeneration"] as? NSNumber)?.int64Value == leaseGeneration,
-              (input["sourceVersions"] as? [Any])?.isEmpty ?? true, input["mode"] as? String == "only_in_cloud",
+              try WireJSON.digest(input["sourceVersions"] ?? [Any]()) == WireJSON.digest(question.sourceVersions), input["mode"] as? String == "only_in_cloud",
               let step = input["stepIndex"] as? Int else { throw IOSAuthorityError.client("question_scope_denied") }
         return ["workspaceId": registration.workspaceId, "scopeId": question.runID, "runId": question.runID,
                 "requestKey": question.runID, "requesterId": registration.requesterId, "effectId": id,
@@ -930,7 +977,7 @@ actor IOSQuestionRun: MemoedPorts {
 
     /// A typed question's model input must be the question its grant bound.
     private func boundInput(_ request: [String: Any]) throws -> Any {
-        guard question.kind == .text else { return NSNull() }
+        guard question.captureMedia == nil && question.kind == .text else { return NSNull() }
         guard let content = (request["payload"] as? [String: Any])?["content"] as? [String: Any],
               let prompt = content["prompt"] as? String,
               let marker = prompt.range(of: "\nUNTRUSTED_INPUT_JSON:\n", options: .backwards),
@@ -1103,6 +1150,8 @@ final class IOSCloudScopeStatus {
 
 enum IOSCloudQuestions {
     static let consentKey = "memoed.cloudAiQuestions"
+    static let originalsConsentKey = "memoed.cloudAiOriginals"
+    static var originalsConsentGranted: Bool { UserDefaults.standard.bool(forKey: originalsConsentKey) }
     static let transportID = "ios-question-firebase-v1"
 
     /// Cloud AI consent from the system Settings bundle (default off).
@@ -1111,7 +1160,7 @@ enum IOSCloudQuestions {
     /// The in-app withdrawal (D-18) turns the Settings value off, like the Settings switch.
     static func withdrawConsent() { UserDefaults.standard.set(false, forKey: consentKey) }
 
-    static func configuration(nativeText: Bool = false) throws -> Data {
+    static func configuration(nativeText: Bool = false, capture: Bool = false) throws -> Data {
         if nativeText { return try IOSLocalQuestions.configuration(local: false) }
         return try WireJSON.encode([
             "host": ["platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
@@ -1120,7 +1169,7 @@ enum IOSCloudQuestions {
             "mode": "only_in_cloud", "localAllowed": false, "transportId": transportID,
             "modelProfile": ["id": transportID, "cloudModel": "gemini-3.5-flash-lite", "localModel": NSNull(),
                              "configDigest": transportID, "evidenceId": transportID,
-                             "inputTokenLimit": 4_096, "outputTokenLimit": 1_024, "modalities": ["text", "audio"],
+                             "inputTokenLimit": 4_096, "outputTokenLimit": 1_024, "modalities": capture ? ["text", "audio", "image"] : ["text", "audio"],
                              "features": [Any](), "thinkingLevel": "MINIMAL", "languages": ["en", "ko"]] as [String: Any],
             "bounds": [["mode": "only_in_cloud", "maximum": 1, "cloudMaximum": 1, "evidenceId": transportID,
                         "configDigest": transportID]],
@@ -1134,21 +1183,27 @@ enum IOSCloudQuestions {
                       send: @escaping IOSAuthoritySend, consent: @escaping @Sendable () -> Bool,
                       clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
                       nativeText: Bool = false,
+                      originalsConsent: @escaping @Sendable () -> Bool = { originalsConsentGranted },
                       events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in })
         async throws -> AppServices.QuestionCloudRoute? {
         guard !identity.restoring, let runID = identity.runID, let scopeDigest = identity.cloudScopeDigest,
               let input = identity.inputSHA256 else { return nil }
-        guard consent() else {
+        let scopeConsent: @Sendable () -> Bool = {
+            consent() && (identity.sourceVersions.isEmpty || originalsConsent())
+        }
+        guard scopeConsent() else {
             await events("consent_denied", [:])
             return nil
         }
         let inputDigest: String
-        switch identity.kind {
+        if let capture = identity.captureMedia {
+            inputDigest = try WireJSON.digest(WireJSON.object(capture))
+        } else { switch identity.kind {
         case .text: inputDigest = input
         case .voice:
             guard let media = identity.media else { return nil }
             inputDigest = try WireJSON.digest(WireJSON.object(media))
-        }
+        } }
         let client = try IOSAuthorityClient(ownerID: registration.ownerId, workspaceID: registration.workspaceId,
                                             sessionID: registration.sessionId, signer: signer, credentials: credentials,
                                             send: send, clock: clock, record: { operation, outcome in
@@ -1156,15 +1211,18 @@ enum IOSCloudQuestions {
         })
         let question = IOSQuestionRun.Question(runID: runID, scopeDigest: scopeDigest, kind: identity.kind,
                                                inputSHA256: inputDigest, pttAudio: identity.media,
-                                               deadlineMs: clock() + 90_000, coreOwnerID: identity.ownerID)
+                                               deadlineMs: clock() + (identity.captureMedia == nil ? 90_000 : 120_000), coreOwnerID: identity.ownerID,
+                                               sourceSnapshot: identity.sourceSnapshot, captureMedia: identity.captureMedia)
         let revocation = IOSScopeRevocation(client: client, runID: runID, events: events)
         IOSQuestionWithdrawals.register(runID: runID, revocation)
         let run = try await IOSQuestionRun.open(question: question, client: client, registration: registration,
-                                                consent: consent, revocation: revocation, clock: clock, events: events)
+                                                consent: scopeConsent, revocation: revocation, clock: clock, events: events)
         return AppServices.QuestionCloudRoute(
-            scope: try await run.scope(), configuration: try configuration(nativeText: nativeText), host: run, sdk: sdk,
+            scope: try await run.scope(), configuration: try configuration(nativeText: nativeText && identity.captureMedia == nil,
+                                                                          capture: identity.captureMedia != nil), host: run, sdk: sdk,
             authority: await run.cloudAuthority,
-            admit: { try await run.admit($0) }, verify: { try await run.verify($0, $1) })
+            admit: { try await run.admit($0) }, verify: { try await run.verify($0, $1) },
+            consentCurrent: scopeConsent, settle: { try await run.settle() })
     }
 }
 
@@ -1201,10 +1259,10 @@ enum IOSLocalQuestions {
 
     static func route(for identity: AppServices.QuestionIdentity, availability: MemoedAppleLocalAvailability,
                       sdk: MemoedAppleSdkPort) throws -> AppServices.QuestionCloudRoute? {
-        guard identity.kind == .text, let digest = identity.cloudScopeDigest,
+        guard identity.captureMedia == nil, identity.kind == .text, let digest = identity.cloudScopeDigest,
               (availability.available && availability.supportsLocale) || identity.restoring else { return nil }
         let scope: [String: Any] = ["digest": digest, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
-                                   "sourceVersions": [Any](), "sources": [Any](),
+                                   "sourceVersions": identity.sourceVersions, "sources": identity.sourceRefs,
                                    "cloudAi": false, "sync": false, "share": false]
         return .init(scope: try WireJSON.encode(scope),
                      configuration: try configuration(local: true, ready: availability.available && availability.supportsLocale),
@@ -1216,7 +1274,7 @@ enum IOSLocalQuestions {
         let digest: String
         func authority() throws -> Data {
             try WireJSON.encode(["ownerId": identity.ownerID, "scopeDigest": digest, "epoch": 1,
-                                 "sourceRevision": 1, "serverSequence": 1, "sourceVersions": [Any](),
+                                 "sourceRevision": 1, "serverSequence": 1, "sourceVersions": identity.sourceVersions,
                                  "cloudAi": false, "sync": false, "share": false, "deleted": false,
                                  "leaseGeneration": identity.generation,
                                  "observedAtMs": Int64(Date().timeIntervalSince1970 * 1_000)])

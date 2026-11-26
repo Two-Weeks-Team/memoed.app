@@ -5,11 +5,28 @@ import zlib
 
 public typealias PhotoOriginalResolution = MediaOriginalResolution
 
+/// The existing complete-raster verifier, bounded to one explicitly analysed image.
+public func boundedAnalysisPhoto(_ raw: Data) throws -> Data? {
+    guard raw.count <= 10 * 1_024 * 1_024,
+          let target = try photoTarget(raw, pixelRange: NSNull()),
+          let width = target["rasterWidth"] as? Int, let height = target["rasterHeight"] as? Int,
+          width <= 4_096, height <= 4_096 else { return nil }
+    return try bytes(target)
+}
+
 private let maxPhotoEdge = 8_192
 private let maxPhotoPixels = 50_000_000
 private let validationEdge = 512
 
 func photoTarget(_ raw: Data, pixelRange: Any?) throws -> Object? {
+    if raw.starts(with: pngSignature) {
+        guard pixelRange is NSNull, var target = contextPngTarget(raw, ["kind": "photo", "mimeType": "image/png",
+            "orientation": "none", "coordinateSpace": "image_pixels"]),
+              let rect = target["pixelRange"] as? Object else { return nil }
+        target["rasterWidth"] = rect["width"]
+        target["rasterHeight"] = rect["height"]
+        return target
+    }
     // ImageIO can decode interrupted JPEGs and report complete without the end marker.
     guard raw.starts(with: [0xff, 0xd8]), raw.suffix(2).elementsEqual([0xff, 0xd9]),
           let source = CGImageSourceCreateWithData(raw as CFData, nil),

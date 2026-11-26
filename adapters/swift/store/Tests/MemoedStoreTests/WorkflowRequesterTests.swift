@@ -16,6 +16,61 @@ final class WorkflowRequesterTests: XCTestCase {
     }
 
     #if os(macOS)
+
+    @MainActor
+    func testMediaAnalysisIsSourceBoundAndCannotReplaceAnUnknownRun() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memoed-analysis-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = "owner-synthetic", id = "source-synthetic"
+        let store = try ProtectedStore(root: root, ownerID: owner, keys: FixtureKeys())
+        defer { try? store.close() }
+        func authority(_ tombstones: [Object] = [], sequence: Int = 0) throws -> Data {
+            try bytes(["schemaVersion": 1, "policyVersion": 1, "ownerId": owner,
+                       "confirmed": true, "sequence": sequence, "tombstones": tombstones])
+        }
+        try store.recover(authority: authority())
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../../").standardizedFileURL
+        let fixture = try json(Data(contentsOf: repository.appendingPathComponent("target/store-vectors.json")))
+        var source = try XCTUnwrap(fixture["source"] as? Object)
+        source["kind"] = "audio"; source["isSample"] = false
+        source["content"] = NSNull(); source["correction"] = NSNull()
+        try store.write(reserving: 1) { try store.put("source", id, source: id, revision: 1, payload: bytes(source)) }
+        func analysis(_ run: String, revision: Int = 1, settled: Bool = false) throws -> Data {
+            let status = settled ? "failed" : "in_flight"
+            return try bytes(["state": [
+                "spec": ["ownerId": owner, "runId": run, "requestKey": run, "kind": "capture", "analysisOnly": true,
+                         "inputRef": id, "scope": ["sourceVersions": []]],
+                "revision": revision, "artifact": [:] as Object, "status": status,
+                "ledger": ["unknown": settled ? 0 : 1, "reserved": 0, "cloudReserved": 0],
+                "reservations": [], "pending": NSNull(), "cleanupTarget": NSNull(), "interruptedHostEffectId": NSNull()
+            ], "view": ["status": status, "artifact": NSNull(), "cleanupRequired": false, "canReconcile": false],
+                "effect": NSNull(), "recoverableEffects": []])
+        }
+        let first = try store.workflowJournal(runID: "analysis-first", generation: 1)
+        let firstSaved = try await first.commit(expectedRevision: 0, result: analysis("analysis-first"))
+        XCTAssertTrue(firstSaved)
+        XCTAssertEqual(try store.mediaAnalysisRun(sourceID: id, generation: 1), "analysis-first")
+        XCTAssertFalse(try store.mediaAnalysisRetryable(runID: "analysis-first", generation: 1))
+        let retry = try store.workflowJournal(runID: "analysis-retry", generation: 1)
+        do {
+            _ = try await retry.commit(expectedRevision: 0, result: analysis("analysis-retry"))
+            XCTFail("An uncertain provider dispatch must keep its original run")
+        } catch { XCTAssertEqual(error as? StoreError, .conflict) }
+        let settled = try await first.commit(expectedRevision: 1, result: analysis("analysis-first", revision: 2, settled: true))
+        XCTAssertTrue(settled)
+        XCTAssertTrue(try store.mediaAnalysisRetryable(runID: "analysis-first", generation: 1))
+        let retried = try await retry.commit(expectedRevision: 0, result: analysis("analysis-retry"))
+        XCTAssertTrue(retried)
+        XCTAssertEqual(try store.mediaAnalysisRun(sourceID: id, generation: 1), "analysis-retry")
+        try store.recover(authority: authority([["sourceId": id, "sourceEpoch": 4]], sequence: 1))
+        XCTAssertNil(try store.mediaAnalysisRun(sourceID: id, generation: 1))
+        let removedFirst = try await first.load(runID: "analysis-first")
+        let removedRetry = try await retry.load(runID: "analysis-retry")
+        XCTAssertNil(removedFirst)
+        XCTAssertNil(removedRetry)
+        XCTAssertEqual(try store.workflowRun(requestKey: "analysis-first", generation: 1), "analysis-first")
+    }
     @MainActor
     func testActualCoreGoalCannotCommitASecondBudgetForTheSameRequest() async throws {
         let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -34,7 +89,7 @@ final class WorkflowRequesterTests: XCTestCase {
             spec["requestKey"] = "repeat-core-goal"
             request["spec"] = spec
             let process = Process(), input = Pipe(), output = Pipe()
-            process.executableURL = repository.appendingPathComponent("target/debug/memoed-cli")
+            process.executableURL = ProcessInfo.processInfo.environment["MEMOED_CORE_CLI"].map { URL(fileURLWithPath: $0) } ?? repository.appendingPathComponent("target/debug/memoed-cli")
             process.standardInput = input
             process.standardOutput = output
             try process.run()

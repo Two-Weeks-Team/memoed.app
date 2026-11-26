@@ -141,6 +141,45 @@ final class RecoveryTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
     }
+    func testOriginalPhotoRequiresACompleteWholePNG() throws {
+        let png = try encodedPNG(width: 4, height: 3, gray: false, bits: 8, interlaced: false)
+        let target = try XCTUnwrap(photoTarget(png, pixelRange: NSNull()))
+        XCTAssertEqual(target["kind"] as? String, "photo")
+        XCTAssertEqual(target["mimeType"] as? String, "image/png")
+        XCTAssertEqual(try bytes(XCTUnwrap(target["pixelRange"])), try bytes(["x": 0, "y": 0, "width": 4, "height": 3]))
+        XCTAssertNil(try photoTarget(png.dropLast(), pixelRange: NSNull()))
+        XCTAssertNil(try photoTarget(png, pixelRange: ["x": 0, "y": 0, "width": 2, "height": 2]))
+    }
+
+    func testOriginalAudioRequiresCanonicalBytesAndItsCompleteDuration() throws {
+        func le(_ value: UInt32, count: Int) -> Data {
+            Data((0..<count).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        }
+        let pcm = Data(repeating: 0, count: 320)
+        let parts = [Data("RIFF".utf8), le(UInt32(36 + pcm.count), count: 4), Data("WAVEfmt ".utf8),
+                     le(16, count: 4), le(1, count: 2), le(1, count: 2), le(16_000, count: 4),
+                     le(32_000, count: 4), le(2, count: 2), le(16, count: 2), Data("data".utf8),
+                     le(UInt32(pcm.count), count: 4), pcm]
+        let wav = parts.reduce(into: Data()) { $0.append($1) }
+        let target = try XCTUnwrap(audioTarget(wav, endMs: 10))
+        XCTAssertEqual(target["kind"] as? String, "audio")
+        XCTAssertEqual(target["durationMs"] as? Int, 10)
+        XCTAssertEqual(target["sampleCount"] as? Int, 160)
+        // Recorder WAV containers may carry non-audio RIFF chunks before fmt/data.
+        var metadata = wav
+        metadata.insert(contentsOf: Data("JUNK".utf8) + le(4, count: 4) + Data(repeating: 0, count: 4), at: 12)
+        metadata.replaceSubrange(4..<8, with: le(UInt32(metadata.count - 8), count: 4))
+        XCTAssertEqual(try audioTarget(metadata, endMs: 10)?["durationMs"] as? Int, 10)
+        metadata.replaceSubrange(16..<20, with: le(UInt32.max, count: 4))
+        XCTAssertNil(try audioTarget(metadata, endMs: 10))
+        XCTAssertNil(try audioTarget(wav, endMs: 9))
+        XCTAssertNil(try audioTarget(wav, endMs: true))
+        XCTAssertNil(try audioTarget(wav + Data([0]), endMs: 10))
+        var wrongRate = wav
+        wrongRate.replaceSubrange(24..<28, with: le(8_000, count: 4))
+        XCTAssertNil(try audioTarget(wrongRate, endMs: 10))
+    }
+
     func testContextPngTargetRequiresTheWholeRasterThatImageIOTolerates() throws {
         let selection: [String: Any] = ["kind":"context_screen","selection":["x":1,"y":2,"width":3,"height":4]]
         for (width,height,gray,bits,interlaced) in [(4,3,false,8,false),(1000,700,false,8,false),(999,701,false,8,true),

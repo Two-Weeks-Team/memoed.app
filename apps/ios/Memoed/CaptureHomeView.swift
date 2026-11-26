@@ -97,6 +97,16 @@ struct CaptureHomeView: View {
                         idleQuestionStatus(status)
                             .padding(.top, 10)
                     }
+                    if !model.withholdsResults, let answer = model.questionAnswer {
+                        Text(verbatim: answer).textSelection(.enabled)
+                            .accessibilityIdentifier("memory.question.answer")
+                        ForEach(model.questionEvidence) { evidence in
+                            Button { Task { await model.open(evidence) } } label: {
+                                Label(evidence.excerpt, systemImage: "doc.text.magnifyingglass")
+                            }
+                            .accessibilityIdentifier("memory.question.original." + evidence.sourceID)
+                        }
+                    }
                     recentRecordSection
                         .padding(.top, 22)
                 }

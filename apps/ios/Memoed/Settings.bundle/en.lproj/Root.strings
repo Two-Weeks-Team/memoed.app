@@ -1,4 +1,5 @@
 "Questions" = "Questions";
 "Cloud AI questions" = "Cloud AI questions";
 "On-device only" = "On-device only";
-"Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available." = "Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available.";
+"Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate.";
+"Use matching original text with Cloud AI" = "Use matching original text with Cloud AI";

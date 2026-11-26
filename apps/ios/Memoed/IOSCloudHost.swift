@@ -33,7 +33,8 @@ extension IOSCloudQuestions {
         }
         guard !identity.restoring else { return nil }
         // Without Cloud AI consent the route touches nothing Firebase (no token, no sign-in).
-        guard IOSCloudQuestions.consentGranted else {
+        guard IOSCloudQuestions.consentGranted,
+              identity.sourceVersions.isEmpty || IOSCloudQuestions.originalsConsentGranted else {
             await events("consent_denied", [:])
             return nil
         }
@@ -105,6 +106,14 @@ actor RouteEvidence {
             "consentCloud": IOSCloudQuestions.consentGranted ? "granted" : "denied",
             "startedAtMs": Self.now(), "events": [[String: Any]](),
         ]
+        flush(runID)
+    }
+
+    func beginAnalysis(runID: String, kind: String, inputSHA256: String, inputBytes: Int) {
+        records[runID] = ["schema": "memoed-ios-app-ledger/v1", "runId": runID, "kind": "capture_" + kind,
+            "inputSha256": inputSHA256, "inputBytes": inputBytes, "requestedMode": "only_in_cloud",
+            "consentCloud": IOSCloudQuestions.consentGranted ? "granted" : "denied",
+            "startedAtMs": Self.now(), "events": [[String: Any]]()]
         flush(runID)
     }
 

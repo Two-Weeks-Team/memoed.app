@@ -10,6 +10,17 @@ import UIKit
 
 @Suite("Protected iOS first value")
 struct FirstValueTests {
+    @Test @MainActor func testRecordingPlaybackSeeksOnlyWithinItsVerifiedDuration() throws {
+        let player = OriginalAudioPlayback(activateSession: {}, deactivateSession: {}, startPlayer: { _ in true })
+        let raw = Self.waveFixture(payloadSize: 64_000)
+        try player.play(raw, startAtMs: 1_000)
+        #expect(abs((player.player?.currentTime ?? 0) - 1) < 0.01)
+        player.stop()
+        #expect(throws: (any Error).self) { try player.play(raw, startAtMs: -1) }
+        #expect(throws: (any Error).self) { try player.play(raw, startAtMs: 2_000) }
+        #expect(player.player == nil && !player.sessionActive)
+    }
+
     @Test @MainActor func testAudioOriginalCompletionReleasesPlayerAndSession() async throws {
         let session = PlaybackSessionProbe()
         let playback = session.playback()

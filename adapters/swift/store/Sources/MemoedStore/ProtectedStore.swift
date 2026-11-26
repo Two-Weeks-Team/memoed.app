@@ -424,11 +424,13 @@ public final class ProtectedStore: @unchecked Sendable {
               data.count == original["bytes"] as? Int else { throw StoreError.missingOriginal }
         return data
     }
-    public func execute(effect: Data, sourceID: String, generation: Int64, originalBytes: Data? = nil) throws -> Data {
+    public func execute(effect: Data, sourceID: String, generation: Int64, originalBytes: Data? = nil,
+                        authorize: () throws -> Void = {}) throws -> Data {
         let decoded = Result { try json(effect) }
         let requestedKind = (try? decoded.get())?["kind"] as? String
         func perform() throws -> Data {
             try checkGeneration(generation); try opaque(sourceID)
+            try authorize()
             let e = try decoded.get(), kind = try text(e["kind"]), key = try text(e["idempotencyKey"]), effectID = try text(e["id"])
             try opaque(key); try opaque(effectID)
             if kind == "query_receipt" {
@@ -1237,6 +1239,62 @@ public final class ProtectedStore: @unchecked Sendable {
         try resolveOriginal(access: access, card: card, processCore: processCore, mode: .photo)
     }
 
+    public func resolveAudioOriginal(access: Data, card: Data, processCore: (Data) throws -> Data) throws -> MediaOriginalResolution {
+        try resolveOriginal(access: access, card: card, processCore: processCore, mode: .audio)
+    }
+
+    /// A Core inference projection of one selected Source, after authenticating its original.
+    public func questionSource(access: Data, card: Data, processCore: (Data) throws -> Data,
+                               processOriginal: (Data, Data) throws -> Data) throws -> Data? {
+        try withCurrentOriginal(access: access, card: card, processCore: processCore, unavailable: { _ in nil }) { selected in
+            let source = selected.source
+            guard source["status"] as? String == "active", source["isSample"] as? Bool == false,
+                  source["origin"] as? String != "shared", source["content"] is Object,
+                  (source["original"] as? Object)?["availability"] as? String == "local" else { return nil }
+            let raw = try originalLocked(selected.sourceID, source: source, generation: selected.generation)
+            switch selected.decision {
+            case "verification_required":
+                guard (source["content"] as? Object)?["anchor"] is Object,
+                      let result = try json(processOriginal(selected.request, raw))["result"] as? Object,
+                      result["status"] as? String == "local" else { return nil }
+            case "photo_original_required":
+                guard try photoTarget(raw, pixelRange: selected.result["pixelRange"]) != nil else { return nil }
+            case "audio_original_required":
+                guard try audioTarget(raw, endMs: selected.result["endMs"]) != nil else { return nil }
+            default: return nil
+            }
+            let response = try processCore(bytes(["schemaVersion": 1, "operation": "source_inference_snapshot",
+                                                   "ownerId": ownerID, "sources": [source]]))
+            let envelope = try json(response)
+            guard envelope["ok"] as? Bool == true, let result = envelope["result"] as? Object,
+                  let records = result["records"] as? [Object], records.count == 1,
+                  let versions = result["sourceVersions"] as? [Object], versions.count == 1,
+                  (records[0]["original"] as? Object)?["id"] as? String == selected.sourceID,
+                  versions[0]["sourceId"] as? String == selected.sourceID else { return nil }
+            return response
+        }
+    }
+
+    public func questionSourcesCurrent(generation: Int64, versions: Data) throws -> Bool {
+        guard let expected = try JSONSerialization.jsonObject(with: versions) as? [Object], expected.count <= 128 else {
+            throw StoreError.invalidInput
+        }
+        return try snapshot(checkingActiveKey: true) {
+            try requireProjectionReady()
+            guard generation == (try generationLocked()) else { return false }
+            return try expected.allSatisfy { version in
+                let id = try text(version["sourceId"])
+                guard try tombstoneLocked(id) == nil, let source = try searchableSourceLocked(id),
+                      source["status"] as? String == "active", source["isSample"] as? Bool == false,
+                      source["origin"] as? String != "shared",
+                      (source["original"] as? Object)?["availability"] as? String == "local" else { return false }
+                return try integer(source["rowRevision"]) == integer(version["rowRevision"]) &&
+                    integer(source["contentRevision"]) == integer(version["contentRevision"]) &&
+                    integer(source["sourceEpoch"]) == integer(version["accessEpoch"])
+            }
+        }
+    }
+
     public func resolveVideoOriginal(access: Data, card: Data,
                                      processCore: @Sendable (Data) throws -> Data) async throws -> MediaOriginalResolution {
         try await resolveVideoOriginal(access: access, card: card, processCore: processCore, verify: videoTarget)
@@ -1274,6 +1332,7 @@ public final class ProtectedStore: @unchecked Sendable {
     private enum OriginalMode {
         case text((Data, Data) throws -> Data)
         case photo
+        case audio
         case video
     }
 
@@ -1340,6 +1399,13 @@ public final class ProtectedStore: @unchecked Sendable {
             case ("photo_original_required", .photo):
                 let raw = try originalLocked(sourceID, source: source, generation: current)
                 guard let target = try photoTarget(raw, pixelRange: result["pixelRange"]) else { return try originalStatus("unverified_anchor") }
+                let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target]])
+                return MediaOriginalResolution(response: response, original: raw)
+            case ("audio_original_required", .audio):
+                guard let original = source["original"] as? Object, let count = original["bytes"] as? Int,
+                      (46...(16 * 1_024 * 1_024)).contains(count) else { return try originalStatus("unverified_anchor") }
+                let raw = try originalLocked(sourceID, source: source, generation: current, boundedBytes: count)
+                guard let target = try audioTarget(raw, endMs: result["endMs"]) else { return try originalStatus("unverified_anchor") }
                 let response = try bytes(["schemaVersion": 1, "ok": true, "result": ["status": "local", "target": target]])
                 return MediaOriginalResolution(response: response, original: raw)
             case ("video_original_required", .video):

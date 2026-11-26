@@ -86,12 +86,21 @@ private func requestKey(in state: Object) throws -> String? {
 private func workflowSources(in state: Object) throws -> [String] {
     guard let spec = state["spec"] as? Object, let scope = spec["scope"] as? Object,
           let values = scope["sourceVersions"] as? [Object], values.count <= 128 else { throw StoreError.invalidInput }
-    let ids = try values.map { value in
+    var ids = try values.map { value in
         let id = try text(value["sourceId"])
         try opaque(id)
         return id
     }
     guard Set(ids).count == ids.count else { throw StoreError.invalidInput }
+    // Analysis-only Capture reads an as-yet unanalysed original. It cannot invent
+    // a SourceVersion for content that does not exist, but its journal still
+    // depends on that original for deletion and erase.
+    if spec["kind"] as? String == "capture", spec["analysisOnly"] as? Bool == true {
+        let id = try text(spec["inputRef"])
+        try opaque(id)
+        guard ids.isEmpty else { throw StoreError.invalidInput }
+        ids.append(id)
+    }
     return ids.sorted()
 }
 
@@ -128,6 +137,37 @@ public final class SourceJournal: @unchecked Sendable {
 }
 
 extension ProtectedStore {
+    public func mediaAnalysisRun(sourceID: String, generation: Int64) throws -> String? {
+        try opaque(sourceID)
+        return try snapshot(checkingActiveKey: true) {
+            try checkGeneration(generation)
+            guard let row = try stored("analysis_pointer", sourceID) else { return nil }
+            guard row.source == sourceID, row.generation == generation else { throw StoreError.authentication }
+            return try text(json(unseal(row))["runId"])
+        }
+    }
+
+    public func mediaAnalysisRetryable(runID: String, generation: Int64) throws -> Bool {
+        try snapshot(checkingActiveKey: true) {
+            try checkGeneration(generation)
+            return try object("workflow_journal", runID).map(Self.analysisRetryable) ?? false
+        }
+    }
+
+    private static func analysisRetryable(_ saved: Object) -> Bool {
+        guard let state = saved["state"] as? Object, let view = saved["view"] as? Object,
+              let status = state["status"] as? String,
+              ["failed", "deferred", "cancelled", "expired", "invalidated"].contains(status),
+              view["status"] as? String == status, view["artifact"] is NSNull,
+              view["cleanupRequired"] as? Bool == false, view["canReconcile"] as? Bool == false,
+              ["pending", "cleanupTarget", "interruptedHostEffectId"].allSatisfy({ state[$0] is NSNull }),
+              saved["effect"] is NSNull, (saved["recoverableEffects"] as? [Any] ?? []).isEmpty,
+              let ledger = state["ledger"] as? Object,
+              ["unknown", "reserved", "cloudReserved"].allSatisfy({ (ledger[$0] as? Int) == 0 }),
+              let reservations = state["reservations"] as? [Object] else { return false }
+        return reservations.allSatisfy { ($0["unknown"] as? Int) == 0 && ($0["reserved"] as? Int) == 0 }
+    }
+
     public func workflowJournal(runID: String, generation: Int64) throws -> SourceJournal {
         try opaque(runID)
         guard runID.utf8.count <= 128 else { throw StoreError.invalidInput }
@@ -242,6 +282,21 @@ extension ProtectedStore {
                             return false
                         }
                         if let key, try workflowBindingLocked(key, generation: generation) != nil { return false }
+                        if let spec = state["spec"] as? Object, spec["kind"] as? String == "capture",
+                           spec["analysisOnly"] as? Bool == true, let id = dependencies.first {
+                            guard let source = try sourceLocked(id), source["status"] as? String == "active",
+                                  source["isSample"] as? Bool == false, source["origin"] as? String != "shared",
+                                  (source["original"] as? Object)?["availability"] as? String == "local",
+                                  source["content"] is NSNull, source["correction"] is NSNull else { throw StoreError.conflict }
+                            let pointer = try stored("analysis_pointer", id)
+                            if let pointer {
+                                guard pointer.source == id, pointer.generation == generation,
+                                      let previous = try object("workflow_journal", text(json(unseal(pointer))["runId"])),
+                                      Self.analysisRetryable(previous) else { throw StoreError.conflict }
+                            }
+                            try put("analysis_pointer", id, source: id, revision: (pointer?.revision ?? 0) + 1,
+                                    payload: bytes(["runId": runID]))
+                        }
                         try put("workflow_started", runID, source: sourceID, revision: 1,
                                 payload: bytes(["runId": runID]))
                         for id in dependencies {
@@ -295,7 +350,8 @@ extension ProtectedStore {
         if operation == "load" || operation == "loadOutcome" { return try snapshot(checkingActiveKey:true,perform) }
         if scope == .workflow, operation == "commit", try integer(input["expected"], zero: true) == 0,
            let result = input["result"] as? Object, let state = result["state"] as? Object {
-            return try write(reserving: 3 + workflowSources(in: state).count, perform)
+            let analysis = ((state["spec"] as? Object)?["analysisOnly"] as? Bool) == true
+            return try write(reserving: 3 + workflowSources(in: state).count + (analysis ? 1 : 0), perform)
         }
         return try write(reserving:1,perform)
     }

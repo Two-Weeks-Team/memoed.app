@@ -2464,6 +2464,13 @@ pub fn advance_run(
                 || (s.spec.kind == WorkflowKind::TextGoal
                     && s.spec.policies.iter().any(|policy| {
                         policy.task == Task::Plan
+                            && policy.host.platform == super::Platform::Ios
+                            && policy.host.surface == super::Surface::FirebaseApple
+                            && policy.host.sdk_version == "13.2.0"
+                    }))
+                || (s.spec.kind == WorkflowKind::TextGoal
+                    && s.spec.policies.iter().any(|policy| {
+                        policy.task == Task::Plan
                             && policy.host.platform == super::Platform::Chrome
                             && policy.host.surface == super::Surface::FirebaseWeb
                             && policy.transport_id == "web-fetch-single"
