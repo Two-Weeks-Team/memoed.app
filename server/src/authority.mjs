@@ -1450,10 +1450,22 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           await confirmMeasurement(tx, key, scope, { workspaceId: command.workspaceId, binding: effect.measurement,
             effectSha256: effect.effectSha256, observedAtMs: observation.observedAtMs }, freshClock);
         } else {
-          requireAuthority(observation.observedCloud === 1, 'question_observation_unverified');
+          const source = observation.inferenceSource;
+          const sourceAware = source !== undefined;
+          requireAuthority(!sourceAware || (actor.role === 'web_requester' && ['on_device', 'in_cloud'].includes(source)),
+            'question_observation_unverified');
+          const observedLocal = source === 'on_device' ? 1 : 0, observedCloud = 1 - observedLocal;
+          requireAuthority(observation.observedCloud === observedCloud
+            && (!sourceAware || observation.observedLocal === observedLocal), 'question_observation_unverified');
+          // Read before reconcile's writes so Firestore's transaction ordering remains valid.
+          const claimPath = sourceAware ? key('questionEvents', [command.runId, 'claim', effect.effectId]) : null;
+          const claim = claimPath ? await tx.get(claimPath) : null;
+          requireAuthority(!sourceAware || (claim?.kind === 'claim' && claim.runId === command.runId), 'question_observation_unverified');
           await reconcile(tx, key, scope, { workspaceId: command.workspaceId, scopeId: command.scopeId, runId: command.runId,
             reservationId: effect.reservationId, receiptId: effect.receiptId, effectId: effect.effectId,
-            effectSha256: effect.effectSha256, observedLocal: 0, observedCloud: 1, verifiedUnused: 0 });
+            effectSha256: effect.effectSha256, observedLocal, observedCloud, verifiedUnused: 0 });
+          if (claimPath) tx.set(claimPath, { ...claim, inferenceSource: source, provenanceEvidence: 'device_signed_receipt',
+            receiptSha256: binding.receiptSha256, sourceRecordedAtMs: now });
         }
         tx.set(evidencePath, { bindingSha256: binding.bindingSha256, observedAtMs: observation.observedAtMs,
           deleteAfterMs: freshClock() + DAY_MS });

@@ -10,11 +10,11 @@ export const VERIFICATION_PATH = '/v0/web-question-verification';
 export const ROLE = 'web_requester';
 export const PROOF_VERSION = 'memoed-pair-proof@1';
 export const ENROLLMENT_VERSION = 'memoed-web-enrollment@1';
-export const RECEIPT_VERSION = 'memoed-web-question-receipt@1';
+export const RECEIPT_VERSION = 'memoed-web-question-receipt@2';
 export const PROOF_FIELDS = ['ownerId', 'workspaceId', 'role', 'sessionId', 'generation', 'keyId',
   'nonce', 'bodySha256', 'issuedAtMs', 'expiresAtMs', 'explicitRequest'] as const;
 export const RECEIPT_FIELDS = ['ownerId', 'workspaceId', 'requesterSessionId', 'generation', 'runId', 'scopeDigest',
-  'effectId', 'effectSha256', 'kind', 'inputSha256', 'outcome', 'observedAtMs'] as const;
+  'effectId', 'effectSha256', 'kind', 'inputSha256', 'outcome', 'observedAtMs', 'inferenceSource'] as const;
 const EXPLICIT = new Set(['register_scope', 'acquire_lease', 'question_scope_ready']);
 const CONTROL = new Set(['register_scope', 'acquire_lease', 'snapshot', 'completed_question_snapshot',
   'claim_measurement', 'reserve', 'claim_dispatch', 'release', 'settle_question']);
@@ -92,8 +92,9 @@ export interface ReceiptValues {
   ownerId: string; workspaceId: string; requesterSessionId: string; generation: number; runId: string;
   scopeDigest: string; effectId: string; effectSha256: string; kind: 'measure_input' | 'invoke_sdk';
   inputSha256: string; outcome: 'input_measured' | 'sdk_returned'; observedAtMs: number;
+  inferenceSource: 'on_device' | 'in_cloud' | null;
 }
-/** `memoed-web-question-receipt@1`, the device's signed statement of one SDK outcome. */
+/** `memoed-web-question-receipt@2`: source is the SDK outcome claim, not an independent server observation. */
 export const signDeviceReceipt = (key: DeviceKey, values: ReceiptValues) =>
   signedEnvelope(key, RECEIPT_VERSION, RECEIPT_FIELDS, values);
 

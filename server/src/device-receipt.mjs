@@ -25,8 +25,8 @@ const outcomes = new Map([['measure_input', 'input_measured'], ['invoke_sdk', 's
 const clockSkewMs = 30_000;
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
-export function deviceReceiptBytes(version, values) {
-  return new TextEncoder().encode(JSON.stringify([version, ...receiptFields.map((field) => values[field])]));
+export function deviceReceiptBytes(version, values, fields = receiptFields) {
+  return new TextEncoder().encode(JSON.stringify([version, ...fields.map((field) => values[field])]));
 }
 
 function decode(text, max) {
@@ -41,7 +41,7 @@ function inputDigest(grant) {
 
 // role selects the lane's session and grant records; version is the receipt's signed label;
 // attested(session, binding) is the lane's session check (key provenance, app, revocation).
-export function createDeviceReceiptVerifier({ store, role, version, attested, observationLimits, clock = Date.now }) {
+export function createDeviceReceiptVerifier({ store, role, version, fields = receiptFields, attested, observationLimits, clock = Date.now }) {
   const lane = deviceQuestionLanes[role];
   if (typeof store?.runTransaction !== 'function' || !lane || typeof version !== 'string'
     || typeof attested !== 'function' || !observationLimits) throw new TypeError('invalid_device_receipt_verifier');
@@ -77,8 +77,11 @@ export function createDeviceReceiptVerifier({ store, role, version, attested, ob
       try { receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return null; }
       const { signature, ...signed } = receipt ?? {};
       const raw = decode(signature, 86);
-      if (raw?.length !== 64 || Object.keys(signed).length !== receiptFields.length
-        || !receiptFields.every((field) => Object.hasOwn(signed, field))) return null;
+      if (raw?.length !== 64 || Object.keys(signed).length !== fields.length
+        || !fields.every((field) => Object.hasOwn(signed, field))) return null;
+      const sourceAware = fields.includes('inferenceSource');
+      if (sourceAware && (role !== 'web_requester' || (binding.kind === 'measure_input'
+        ? signed.inferenceSource !== null : !['on_device', 'in_cloud'].includes(signed.inferenceSource)))) return null;
       const { session, grant } = await load(binding);
       if (!current(session, binding) || grant?.requesterSessionId !== binding.requesterSessionId
         || grant.generation !== binding.generation || grant.scopeDigest !== binding.scopeDigest) return null;
@@ -95,12 +98,15 @@ export function createDeviceReceiptVerifier({ store, role, version, attested, ob
       let verified = false;
       try {
         const key = await crypto.subtle.importKey('spki', spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-        verified = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, deviceReceiptBytes(version, signed));
+        verified = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, deviceReceiptBytes(version, signed, fields));
       } catch { verified = false; }
       if (!verified) return null;
       // observedAtMs is when the server accepted the receipt, not a provider observation.
+      const invocation = sourceAware ? { inferenceSource: signed.inferenceSource,
+        observedLocal: signed.inferenceSource === 'on_device' ? 1 : 0, observedCloud: signed.inferenceSource === 'in_cloud' ? 1 : 0 }
+        : { observedCloud: 1 };
       return { evidenceId: 'receipt:' + sha256(deviceReceipt), observedAtMs: clock(), kind: binding.kind,
-        bindingSha256: binding.bindingSha256, ...(binding.kind === 'invoke_sdk' ? { observedCloud: 1 } : {}) };
+        bindingSha256: binding.bindingSha256, ...(binding.kind === 'invoke_sdk' ? invocation : {}) };
     },
   };
 }

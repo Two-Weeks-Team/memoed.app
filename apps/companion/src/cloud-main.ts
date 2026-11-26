@@ -5,8 +5,8 @@
  * Firebase app, App Check and Auth are created only then. The page records no
  * measurement event (D-12a: the extension owns them).
  *
- * Hybrid (D-21, chrome-hybrid-contract.md): with "Answer on this device first"
- * ticked and consent given, the Goal runs PREFER_ON_DEVICE through the official
+ * Hybrid (D-21, chrome-hybrid-contract.md): "Answer on this device first"
+ * starts checked. With consent given, the Goal runs PREFER_ON_DEVICE through the official
  * SDK under the same server authority, and the page shows which side answered
  * from the SDK's inferenceSource. */
 import * as firebaseAi from 'firebase/ai';
@@ -27,6 +27,7 @@ import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceRe
 import { openDeviceStore } from './cloud/web-device-store.ts';
 import type { WebRegistration } from './cloud/web-device-store.ts';
 import { localizeTree, text, uiLanguage } from './question-locale.ts';
+import { connectDeviceModelPreparation } from './device-model.ts';
 import type { TextKey } from './question-locale.ts';
 
 const WORKSPACE = 'chrome-cloud-v1';
@@ -45,6 +46,13 @@ const language = uiLanguage(navigator.language);
 const say = (key: TextKey) => text(key, language);
 document.documentElement.lang = language;
 localizeTree(document, language);
+const cancelPreparation = connectDeviceModelPreparation(byId<HTMLButtonElement>('prepare-device'), byId('device-model-state'), {
+  firebaseAi,
+  createAi: () => {
+    if (!MEMOED_LOCAL_FIREBASE_CONFIG) throw new Error('not_configured');
+    return firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG, 'memoed-chrome-local'));
+  },
+});
 
 let consented = false;
 let lastTrace: CloudTrace | null = null;
@@ -232,6 +240,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     void channel?.start().catch(() => { output.textContent = say('cloudFailed'); });
   };
   withdraw.onclick = () => {
+    cancelPreparation();
     consented = false;
     document.body.dataset.revokedAtMs = String(Date.now());
     withdraw.disabled = true;
@@ -241,6 +250,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     output.textContent = say('consent_withdrawn');
   };
   cancel.onclick = () => {
+    cancelPreparation();
     send.disabled = true;
     cancel.disabled = true;
     channel?.cancel();

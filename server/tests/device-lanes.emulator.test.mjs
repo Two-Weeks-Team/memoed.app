@@ -170,6 +170,7 @@ test('an anonymous iOS account enrolls a debug-stage key and runs a verified que
 test('a Google account enrolls a web key from the listed origin and verifies a receipt in the web lane', async () => {
   const workspaceId = randomUUID();
   const app = initializeApp({ projectId, apiKey: 'demo-only' }, 'web-' + workspaceId);
+  const admin = initializeAdminApp({ projectId }, 'web-admin-' + workspaceId);
   let service;
   try {
     const auth = getAuth(app);
@@ -236,17 +237,47 @@ test('a Google account enrolls a web key from the listed origin and verifies a r
     assert.equal(claim.result?.dispatch, true, JSON.stringify(claim));
     const values = { ownerId, workspaceId, requesterSessionId: sessionId, generation: 1, runId, scopeDigest, effectId,
       effectSha256: sha256('effect'), kind: 'measure_input', inputSha256: textInputSha256, outcome: 'input_measured',
-      observedAtMs: Date.now() };
+      observedAtMs: Date.now(), inferenceSource: null };
     const deviceReceipt = await receipt(key, webReceiptBytes, values);
     const verified = await client.proven('/v0/web-question-verification', { operation: 'question_verify_measurement', workspaceId,
       scopeId: runId, runId, scopeDigest, effectId, effectSha256: values.effectSha256, receiptSha256: sha256(deviceReceipt),
       deviceReceipt });
     assert.deepEqual(verified, { status: 200, cors: webOrigin, result: { verified: true, runId, scopeDigest, effectId,
       observation: { evidence: 'device_signed_receipt', providerUsageObservedByServer: false } } });
+    const reservationId = runId + ':reserve-plan', invocationId = runId + ':invoke-plan';
+    const permit = await client.proven('/v0/authority', { operation: 'reserve', workspaceId, scopeId: runId, runId,
+      idempotencyKey: sha256(reservationId), coreReservationId: reservationId, policyId: plan.id,
+      sourceVersions: [reading], mediaSha256: null, textInputSha256, attempts: 1, cloudAttempts: 1,
+      permitExpiresAtMs: Date.now() + 20_000,
+      binding: { workspaceId, scopeId: runId, runId, requestKey: runId, requesterId: enrolled.result.requesterId,
+        effectId: reservationId, stepIndex: 0, leaseGeneration: lease.result.generation, scopeDigest, epoch: current.epoch,
+        sourceRevision: 1, serverSequence: current.serverSequence, payloadSha256: sha256('payload'), policyDigest: plan.digest,
+        deadlineMs, queryDigest: null } });
+    assert.equal(permit.status, 200, JSON.stringify(permit));
+    const dispatched = await client.proven('/v0/authority', { operation: 'claim_dispatch', workspaceId, scopeId: runId, runId,
+      idempotencyKey: sha256(invocationId), effectId: invocationId, effectSha256: sha256('invocation-effect'),
+      reservationId, receiptId: permit.result.receiptId, payloadSha256: sha256('payload'), policyDigest: plan.digest,
+      mediaSha256: null, textInputSha256 });
+    assert.equal(dispatched.result?.dispatch, true, JSON.stringify(dispatched));
+    const invocation = { ...values, effectId: invocationId, effectSha256: sha256('invocation-effect'), kind: 'invoke_sdk',
+      outcome: 'sdk_returned', observedAtMs: Date.now(), inferenceSource: 'on_device' };
+    const invocationReceipt = await receipt(key, webReceiptBytes, invocation);
+    const confirmed = await client.proven('/v0/web-question-verification', { operation: 'question_verify_invocation', workspaceId,
+      scopeId: runId, runId, scopeDigest, effectId: invocationId, effectSha256: invocation.effectSha256,
+      receiptSha256: sha256(invocationReceipt), deviceReceipt: invocationReceipt });
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed));
+    const exported = await exportQuestionEvents({ store: createFirestoreAuthorityStore(getAdminFirestore(admin)), ownerId,
+      workspaceId, packetId: 'packet-web-source', windowStart: new Date(Date.now() - 60_000).toISOString(),
+      windowEnd: new Date(Date.now() + 60_000).toISOString() });
+    const source = exported.events.find(event => event.inference_source);
+    assert.equal(source.inference_source, 'on_device');
+    assert.equal(source.receipt_sha256, sha256(invocationReceipt));
+    assert.equal(source.provenance_evidence, 'device_signed_receipt');
     // The iOS verification path is not routed without the iOS lane.
     assert.equal((await client.send('/v0/ios-question-verification', { operation: 'question_scope_ready' })).status, 404);
   } finally {
     await service?.close();
     await deleteApp(app);
+    await deleteAdminApp(admin);
   }
 });

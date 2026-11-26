@@ -73,7 +73,7 @@ await authority.post(client.CONTROL_PATH, JSON.stringify({ operation: 'snapshot'
 
 const receiptValues = { ownerId, workspaceId, requesterSessionId: sessionId, generation: 1, runId, scopeDigest,
   effectId: runId + ':invoke-1', effectSha256: 'b'.repeat(64), kind: 'invoke_sdk', inputSha256: textInputSha256,
-  outcome: 'sdk_returned', observedAtMs: nowMs + 1_234 };
+  outcome: 'sdk_returned', observedAtMs: nowMs + 1_234, inferenceSource: 'in_cloud' };
 const deviceReceipt = await client.signDeviceReceipt(key, receiptValues);
 const verify = { operation: 'question_verify_invocation', workspaceId, scopeId: runId, runId, scopeDigest,
   effectId: receiptValues.effectId, effectSha256: receiptValues.effectSha256, receiptSha256: await client.sha256Hex(deviceReceipt),
