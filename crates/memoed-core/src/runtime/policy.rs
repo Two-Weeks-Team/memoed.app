@@ -294,8 +294,20 @@ fn local_input(p: &PolicyInput) -> bool {
         // The current official-SDK port measures text only. Raw image grammar
         // support upstream does not prove a complete multimodal token envelope.
         Surface::FirebaseWeb => i.input_token_upper_bound <= 9216 && i.image_count == 0,
+        Surface::FirebaseApple => {
+            apple_native_local(p) && i.input_token_upper_bound <= 4096 && i.image_count == 0
+        }
         _ => false,
     }
+}
+// D-23 registers the native iOS 27 text port only. Its host reports actual
+// availability and locale support; neither older Apple SDKs nor macOS inherit it.
+fn apple_native_local(p: &PolicyInput) -> bool {
+    p.host.platform == Platform::Ios
+        && p.host.surface == Surface::FirebaseApple
+        && p.host.sdk_version == "13.2.0"
+        && p.transport_id == "ios-question-native-v1"
+        && p.mode == InferenceMode::OnlyOnDevice
 }
 /// Historical owned Node stdio route for a Windows requester (D3). Node has no
 /// local provider, so it carries only the Web SDK cloud branch.
@@ -424,10 +436,10 @@ pub fn select_policy(p: &PolicyInput) -> PolicyDecision {
         && p.host.local_api
         && (p.host.surface != Surface::FirebaseAndroid
             || p.host.sdk_version == "18.2.0+ondevice16.0.0-beta08")
-        && matches!(
+        && (matches!(
             p.host.surface,
             Surface::FirebaseWeb | Surface::FirebaseAndroid
-        );
+        ) || apple_native_local(p));
     let input_supported = local_input(p);
     let local_route = || {
         if !local_available {

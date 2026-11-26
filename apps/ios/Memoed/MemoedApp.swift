@@ -153,10 +153,14 @@ final class MemoryModel {
     enum Tab: Hashable { case capture, memory, preparation }
     private enum ConnectionPhase { case available, offline, checking, failed }
     private let questionRoute: AppServices.QuestionRouteProvider?
+    private let localQuestionRoute: AppServices.QuestionRouteProvider?
     private let storeRoot: URL?
 
-    init(questionRoute: AppServices.QuestionRouteProvider? = IOSCloudQuestions.defaultRoute, storeRoot: URL? = nil) {
+    init(questionRoute: AppServices.QuestionRouteProvider? = IOSCloudQuestions.defaultRoute,
+         localQuestionRoute: AppServices.QuestionRouteProvider? = IOSLocalQuestions.defaultRoute,
+         storeRoot: URL? = nil) {
         self.questionRoute = questionRoute
+        self.localQuestionRoute = localQuestionRoute
         self.storeRoot = storeRoot
     }
 
@@ -346,8 +350,8 @@ final class MemoryModel {
                                                        appropriateFor: nil, create: true)
                 root = Self.libraryRoot(in: base)
             }
-            let services = try await Task.detached { [questionRoute] in
-                try AppServices(root: root, questionRoute: questionRoute)
+            let services = try await Task.detached { [questionRoute, localQuestionRoute] in
+                try AppServices(root: root, questionRoute: questionRoute, localQuestionRoute: localQuestionRoute)
             }.value
             #if DEBUG
             if reconnectFixtureEnabled { try await services.seedReconnectFixture() }

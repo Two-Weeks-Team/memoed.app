@@ -117,6 +117,7 @@ actor AppServices {
     private static let maximumTextBytes = 32_768
     private let store: ProtectedStore
     private let questionRoute: QuestionRouteProvider?
+    private let localQuestionRoute: QuestionRouteProvider?
     private let questionMode: @Sendable () -> QuestionMode
     private var questionRequestInFlight = false
     /// The question in flight and whether its cloud consent was withdrawn in the app (D-18).
@@ -128,11 +129,13 @@ actor AppServices {
     }
 
     init(root: URL, questionRoute: QuestionRouteProvider? = nil,
+         localQuestionRoute: QuestionRouteProvider? = nil,
          questionMode: @escaping @Sendable () -> QuestionMode = { QuestionMode.current }) throws {
         let store = try ProtectedStore(root: root, ownerID: Self.ownerID)
         try store.recover(authority: Self.localAuthority())
         self.store = store
         self.questionRoute = questionRoute
+        self.localQuestionRoute = localQuestionRoute
         self.questionMode = questionMode
     }
 
@@ -678,6 +681,7 @@ extension AppServices {
         var restoring = false
         /// The PTT media manifest bound into the spec (voice questions only).
         var media: Data? = nil
+        var locale: QuestionLocale = .en
 
         var cloudScopeDigest: String? {
             guard let inputSHA256, let inputBytes else { return nil }
@@ -697,9 +701,9 @@ extension AppServices {
 
     /// Which questions the user allows. Read from the system Settings bundle.
     enum QuestionMode: String, Sendable {
-        /// Cloud AI may run with the user's Cloud AI consent.
+        /// Prefer supported Apple-local text; cloud may run with Cloud AI consent.
         case cloudWithConsent
-        /// Remote AI is forbidden. Apple local is disabled, so Core holds the question.
+        /// Remote AI is forbidden. Unavailable Apple-local requests remain held.
         case onDeviceOnly
 
         static let onDeviceOnlyKey = "memoed.onDeviceOnlyQuestions"
@@ -805,6 +809,7 @@ extension AppServices {
                 try checkCancellation()
                 let outcome = try await route.sdk.measure(effect: effect, mediaResolver: resolveMedia,
                                                           confirmEffect: confirm)
+                await recordLocalOutcome(effect, outcome, route: route)
                 try await route.verify?(effect, outcome)
                 return outcome
             case "invoke_sdk":
@@ -813,6 +818,7 @@ extension AppServices {
                 try checkCancellation()
                 let outcome = try await route.sdk.invoke(effect: effect, mediaResolver: resolveMedia,
                                                          confirmEffect: confirm)
+                await recordLocalOutcome(effect, outcome, route: route)
                 try await route.verify?(effect, outcome)
                 return outcome
             case "reserve_attempts":
@@ -833,6 +839,15 @@ extension AppServices {
             default:
                 throw Error.runtimeRejected
             }
+        }
+
+        private func recordLocalOutcome(_ effect: Data, _ outcome: Data, route: QuestionCloudRoute) async {
+            #if DEBUG
+            if (try? AppServices.object(route.configuration)["mode"] as? String) == "only_on_device",
+               let result = try? AppServices.object(outcome), let command = try? AppServices.object(effect) {
+                await RouteEvidence.shared.event(runID: runID, "sdk_outcome", IOSQuestionRun.observation(result, effect: command))
+            }
+            #endif
         }
     }
 
@@ -941,9 +956,14 @@ extension AppServices {
         let request = QuestionRequest(id: key, kind: kind, inputSHA256: inputSHA256, inputBytes: inputBytes)
         var identity = questionIdentity(request, generation: location.generation)
         identity.runID = runID
+        identity.locale = locale
         if let media = spec["media"] { identity.media = try Self.encode(media) }
-        // An on-device-only request never asks the cloud provider.
-        let route = onDeviceOnly ? nil : await cloudRoute(for: identity)
+        // Local preparation never resolves Firebase credentials or opens a server
+        // scope. If it is unavailable, ONLY stays held; consent gates cloud as before.
+        var route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
+        if route == nil && !onDeviceOnly {
+            route = await validatedQuestionRoute(questionRoute, for: identity, local: false)
+        }
         try Task.checkCancellation()
         guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
         if let route {
@@ -1014,7 +1034,8 @@ extension AppServices {
         var identity = questionIdentity(existing.request, generation: location.generation)
         identity.runID = existing.runID
         identity.restoring = true
-        let route = await cloudRoute(for: identity)
+        var route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
+        if route == nil { route = await validatedQuestionRoute(questionRoute, for: identity, local: false) }
         let runtime = try questionRuntime(identity: identity, runID: existing.runID, route: route, audio: nil)
         _ = try await runtime.restore(runID: existing.runID)
         try await runtime.reconcileRecordedOutcomes()
@@ -1067,17 +1088,25 @@ extension AppServices {
         return value
     }
 
-    private func cloudRoute(for identity: QuestionIdentity) async -> QuestionCloudRoute? {
-        guard let questionRoute, let digest = identity.cloudScopeDigest,
-              let route = try? await questionRoute(identity),
+    private func validatedQuestionRoute(_ provider: QuestionRouteProvider?, for identity: QuestionIdentity,
+                                        local: Bool) async -> QuestionCloudRoute? {
+        guard let provider, let digest = identity.cloudScopeDigest,
+              let route = try? await provider(identity),
               let configuration = try? Self.object(route.configuration),
               let host = configuration["host"] as? Object,
               host["platform"] as? String == "ios", host["surface"] as? String == "firebase_apple",
-              host["sdkVersion"] as? String == "13.2.0", configuration["mode"] as? String == "only_in_cloud",
-              configuration["localAllowed"] as? Bool == false,
+              host["sdkVersion"] as? String == "13.2.0",
+              configuration["mode"] as? String == (local ? "only_on_device" : "only_in_cloud"),
+              configuration["localAllowed"] as? Bool == local,
               let scope = try? Self.object(route.scope), scope["digest"] as? String == digest,
               let sources = scope["sources"] as? [Object], sources.isEmpty,
               let versions = scope["sourceVersions"] as? [Object], versions.isEmpty else { return nil }
+        if local {
+            guard configuration["transportId"] as? String == "ios-question-native-v1",
+                  host["cloudApi"] as? Bool == false, host["noCloudGuardVerified"] as? Bool == true,
+                  scope["cloudAi"] as? Bool == false, route.authority == nil,
+                  route.admit == nil, route.verify == nil else { return nil }
+        }
         if let authority = route.authority {
             let now = Self.wallTime()
             guard authority.deadlineMs > now, authority.leaseExpiresAtMs > now,
@@ -1117,7 +1146,7 @@ extension AppServices {
     }
 
     /// The configuration without a cloud route. On-device-only requests ask Core for
-    /// `only_on_device`; Apple local is not enabled (§9.2), so Core holds them.
+    /// `only_on_device`; unavailable or unsupported local requests stay held.
     private static func questionConfiguration(onDeviceOnly: Bool = false) throws -> Data {
         try encode([
             "host": [

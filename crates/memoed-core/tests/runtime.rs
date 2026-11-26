@@ -484,7 +484,7 @@ fn advance(state: &Value, event: Value, now: u64) -> Value {
                         .collect::<String>()
                 )
             };
-            measurements.push(json!({"method":if cloud {"firebase_cloud_count_tokens"} else if r["surface"]=="firebase_android" {"firebase_android_on_device_count_tokens"} else {"chrome_prompt_measure_context"},
+            measurements.push(json!({"method":if cloud {"firebase_cloud_count_tokens"} else if r["surface"]=="firebase_android" {"firebase_android_on_device_count_tokens"} else if r["surface"]=="firebase_apple" {"apple_system_token_count"} else {"chrome_prompt_measure_context"},
                 "payloadSha256":r["payload"]["sha256"],"mediaSha256":media_hash,"sdkVersion":r["sdkVersion"],
                 "modelId":r["modelProfile"][if cloud {"cloudModel"} else {"localModel"}],"modelConfigDigest":r["modelProfile"]["configDigest"],
                 "totalTokens":1,"startedAtMs":now,"finishedAtMs":now,"completeEnvelope":true,"responseSha256":"a".repeat(64)}));
@@ -1719,6 +1719,94 @@ fn latest_apple_132_contract_is_cloud_only_after_exact_sdk_compile() {
     assert_eq!(run(&p)["result"]["mode"], "only_in_cloud");
     p["policy"]["mode"] = json!("only_on_device");
     assert_eq!(run(&p)["result"]["reason"], "local_unavailable");
+}
+
+#[test]
+fn ios_native_text_registration_is_local_only_without_a_cloud_budget() {
+    let mut p = policy();
+    let v = &mut p["policy"];
+    v["host"]["platform"] = json!("ios");
+    v["host"]["surface"] = json!("firebase_apple");
+    v["host"]["sdkVersion"] = json!("13.2.0");
+    v["mode"] = json!("only_on_device");
+    v["cloudAllowed"] = json!(false);
+    v["transportId"] = json!("ios-question-native-v1");
+    v["modelProfile"]["localModel"] = json!("apple-system-language-model");
+    v["dispatchBound"]["cloudMaximum"] = json!(0);
+    bind_policy(v);
+    let result = run(&p);
+    assert_eq!(result["result"]["route"], "local_only", "{result}");
+    assert_eq!(result["result"]["reservedCloudAttempts"], 0);
+    p["policy"]["host"]["localReady"] = json!(false);
+    assert_eq!(run(&p)["result"]["reason"], "local_preparation_required");
+}
+
+#[test]
+fn apple_local_requires_the_ios_native_registration_and_text() {
+    let mut p = policy();
+    let v = &mut p["policy"];
+    v["host"]["platform"] = json!("ios");
+    v["host"]["surface"] = json!("firebase_apple");
+    v["host"]["sdkVersion"] = json!("13.2.0");
+    v["mode"] = json!("only_on_device");
+    v["transportId"] = json!("ios-question-native-v1");
+    bind_policy(v);
+    for (platform, version, transport) in [
+        ("macos", "13.2.0", "ios-question-native-v1"),
+        ("ios", "13.1.1", "ios-question-native-v1"),
+        ("ios", "13.2.0", "ios-question-firebase-v1"),
+    ] {
+        p["policy"]["host"]["platform"] = json!(platform);
+        p["policy"]["host"]["sdkVersion"] = json!(version);
+        p["policy"]["transportId"] = json!(transport);
+        bind_policy(&mut p["policy"]);
+        assert_eq!(run(&p)["result"]["reason"], "local_unavailable");
+    }
+    p["policy"]["host"]["sdkVersion"] = json!("13.2.0");
+    p["policy"]["transportId"] = json!("ios-question-native-v1");
+    p["policy"]["task"] = json!("vision");
+    p["policy"]["input"]["imageCount"] = json!(1);
+    p["policy"]["input"]["imageMimeTypes"] = json!(["image/jpeg"]);
+    bind_policy(&mut p["policy"]);
+    assert_eq!(run(&p)["result"]["reason"], "local_input_unsupported");
+}
+
+#[test]
+fn ios_native_input_rejects_cloud_or_chrome_tokenizers() {
+    let mut spec = start_spec();
+    spec["spec"]["scope"]["cloudAi"] = json!(false);
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["host"]["platform"] = json!("ios");
+        p["host"]["surface"] = json!("firebase_apple");
+        p["host"]["sdkVersion"] = json!("13.2.0");
+        p["mode"] = json!("only_on_device");
+        p["cloudAllowed"] = json!(false);
+        p["transportId"] = json!("ios-question-native-v1");
+        p["modelProfile"]["localModel"] = json!("apple-system-language-model");
+        p["dispatchBound"]["cloudMaximum"] = json!(0);
+        bind_policy(p);
+    }
+    let result = flight_from_spec(spec);
+    assert_eq!(result["result"]["effect"]["kind"], "invoke_sdk", "{result}");
+    assert_eq!(
+        result["result"]["effect"]["request"]["mode"],
+        "only_on_device"
+    );
+    let mut request = input_admission_request(&result["result"]["state"], 24, 1300);
+    request["authority"]["cloudAi"] = json!(false);
+    request["measurements"][0]["modelId"] = json!("apple-system-language-model");
+    request["measurements"][0]["method"] = json!("apple_system_token_count");
+    assert_eq!(run(&request)["result"]["permitted"], true);
+    for method in [
+        "firebase_cloud_count_tokens",
+        "chrome_prompt_measure_context",
+    ] {
+        request["measurements"][0]["method"] = json!(method);
+        assert_eq!(
+            run(&request)["result"]["reason"],
+            "measurement_route_unverified"
+        );
+    }
 }
 
 #[test]

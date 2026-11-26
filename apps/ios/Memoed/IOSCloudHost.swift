@@ -59,7 +59,8 @@ extension IOSCloudQuestions {
                     return IOSAuthorityCredentials(idToken: identity.token,
                                                    appCheck: try await MemoedFirebaseSession.appCheckToken(app: app))
                 },
-                send: IOSAuthorityHTTP.https(origin: origin), consent: { IOSCloudQuestions.consentGranted }, events: events)
+                send: IOSAuthorityHTTP.https(origin: origin), consent: { IOSCloudQuestions.consentGranted },
+                nativeText: IOSLocalQuestions.nativeTextSupported && identity.kind == .text, events: events)
         } catch {
             await events("route_failed", ["error": IOSQuestionRun.code(error)])
             throw error
