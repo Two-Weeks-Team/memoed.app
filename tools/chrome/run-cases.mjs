@@ -342,7 +342,8 @@ async function main() {
     for (let i = 0; i < 50 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(100); }
     // Chrome 158 may expose a native panel target after the original CDP auto-attach missed it.
     // Reconnect to that same browser once; this discovers the real panel without opening a substitute tab.
-    if (!panel && panelMode === 'native' && panelTargets.some(target => target.type === 'page')) {
+    if (!panel && panelMode === 'native' && (await browserCdp.send('Target.getTargets')).targetInfos
+      .some(target => target.url === panelUrl && target.type === 'page')) {
       await browser.close(); // connectOverCDP: disconnect this automation connection, keep Chrome running.
       browser = await chromium.connectOverCDP(endpoint);
       context = browser.contexts()[0];
@@ -355,6 +356,7 @@ async function main() {
       operator('Click the Memoed toolbar button on the "' + fixture.title + '" tab so the side panel opens.');
       for (let i = 0; i < operatorTimeout / 200 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(200); }
     }
+    if (!panel && panelMode === 'native') throw new Error('NATIVE_PANEL_NOT_READY');
     ui.panelMode = panel ? 'native' : 'tab';
     if (!panel) { panel = await context.newPage(); await panel.goto(panelUrl); }
     step('panel_ready', {mode: ui.panelMode});
