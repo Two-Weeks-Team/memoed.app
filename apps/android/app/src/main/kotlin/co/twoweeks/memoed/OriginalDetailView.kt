@@ -151,6 +151,7 @@ internal class OriginalDetailView(
         kind: MediaKind,
         reader: ProtectedStore.MediaReader,
         largerReading: Boolean,
+        startAtMs: Int = 0,
     ) {
         clearMedia()
         activeRecord = record
@@ -181,7 +182,7 @@ internal class OriginalDetailView(
                 }
             }
             MediaKind.VIDEO -> renderVideoPlayer(mediaContainer, reader)
-            MediaKind.AUDIO -> renderAudioPlayer(mediaContainer, reader)
+            MediaKind.AUDIO -> renderAudioPlayer(mediaContainer, reader, startAtMs)
         }
         contentHost.addView(mediaContainer, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
@@ -406,7 +407,7 @@ internal class OriginalDetailView(
         }
     }
 
-    private fun renderAudioPlayer(container: LinearLayout, reader: ProtectedStore.MediaReader) {
+    private fun renderAudioPlayer(container: LinearLayout, reader: ProtectedStore.MediaReader, startAtMs: Int) {
         val data = ProtectedMediaDataSource(reader)
         activeReader = reader
         activeDataSource = data
@@ -509,7 +510,10 @@ internal class OriginalDetailView(
                     ready = true
                     playCircle.isEnabled = true
                     val dur = mp.duration.coerceAtLeast(1000)
-                    timeView.text = "00:00 / ${MemoedFormatting.durationLabel(dur.toLong())}"
+                    val seek = startAtMs.coerceIn(0, (mp.duration - 1).coerceAtLeast(0))
+                    if (seek > 0) mp.seekTo(seek.toLong(), MediaPlayer.SEEK_CLOSEST)
+                    progress.progress = ((seek.toLong() * 1000L) / dur).toInt().coerceIn(0, 1000)
+                    timeView.text = "${MemoedFormatting.durationLabel(seek.toLong())} / ${MemoedFormatting.durationLabel(dur.toLong())}"
                 }
             }
             player.setOnCompletionListener { mp ->

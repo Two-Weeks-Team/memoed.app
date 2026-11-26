@@ -1452,6 +1452,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     private enum class OriginalKind(val status: String, val anchor: String, val maxBytes: Int) {
         PHOTO("photo_original_required", "pixelRange", MaxPhotoOriginalBytes),
+        AUDIO("audio_original_required", "endMs", MaxAudioOriginalBytes),
         VIDEO("video_original_required", "atMs", MaxVideoOriginalBytes)
     }
     private data class OriginalRequest(val owner: String, val id: String, val generation: Long, val card: JSONObject)
@@ -1464,6 +1465,9 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     fun openPhotoOriginal(access: String, card: String, processCore: (String) -> String): PhotoOriginalResolution =
         openPhotoOriginal(access, card, processCore, ::photoTarget)
+
+    fun openAudioOriginal(access: String, card: String, processCore: (String) -> String): AudioOriginalResolution =
+        openSelectedOriginal(access, card, processCore, OriginalKind.AUDIO, ::audioTarget).let { AudioOriginalResolution(it.response, it.original) }
 
     internal fun openPhotoOriginal(access: String, card: String, processCore: (String) -> String,
         verify: (ByteArray, Any?) -> JSONObject?): PhotoOriginalResolution =
@@ -1811,7 +1815,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         QuestionJournal(opaque(runId), generation, authority, opaque(sourceId), false, retry)
 
     /** A new explicit request may replace only a settled run with no unknown dispatch. */
-    data class MediaAnalysisRetry internal constructor(internal val runId: String, internal val revision: Long)
+    class MediaAnalysisRetry internal constructor(internal val runId: String, internal val revision: Long)
 
     private fun mediaAnalysisResultLocked(runId: String, sourceId: String, generation: Long): JSONObject? {
         val row = stored("question_journal", opaque(runId)) ?: return null

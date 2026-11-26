@@ -19,7 +19,7 @@ import java.util.Base64
  *    challenge as its attestation challenge.
  * 3. `register_android_device` sends the attestation chain (leaf first, unpadded base64url DER joined by `.`) and
  *    the key's SPKI. The server verifies the chain to a Google root and records the session (generation 1).
- * 4. The registration file (schema version 2) is written for [AndroidVoiceProvisioning.readRegistration]. Its
+ * 4. The registration file (schema version 3) is written for [AndroidVoiceProvisioning.readRegistration]. Its
  *    `authorityOrigin` is the origin the enrollment actually talked to ([MemoedServerApi.origin]).
  *
  * [registrationFile] is the product file ([AndroidVoiceProvisioning.REGISTRATION_FILE]) unless the debug harness

@@ -1081,13 +1081,21 @@ class MainActivity : Activity() {
         val origin = currentOrigin()
         perform(R.string.original_unavailable) {
             var epoch = feedRequests.current
+            var openedMedia: co.twoweeks.memoed.store.ProtectedStore.MediaReader? = null
             try {
-                val (record, verifiedText) = memoed.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal)
+                val opened = memoed.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal)
+                val record = opened.record
+                val verifiedText = opened.text
+                openedMedia = opened.media
                 if (!canShowOriginal(epoch, origin)) return@perform
                 feedReturnState = null
                 originalOpen = true
                 shareEvidence = evidence
-                if (verifiedText == null) {
+                if (openedMedia != null && record.media != null) {
+                    val seek = opened.target?.let(::JSONObject)?.optLong("seekMs", 0)?.toInt() ?: 0
+                    originalDetailView.showMediaOriginal(record, record.media.kind, checkNotNull(openedMedia), largerReadingText, seek)
+                    openedMedia = null // OriginalDetailView owns the reader until its player closes.
+                } else if (verifiedText == null) {
                     captureTab.invalidateQuestionOriginal(evidence.sourceId, evidence.version.getLong("rowRevision"))
                     originalDetailView.showUnavailable()
                 } else {
@@ -1098,6 +1106,8 @@ class MainActivity : Activity() {
             } catch (failure: Exception) {
                 epoch = refuseOriginal(evidence.sourceId, evidence.version.getLong("rowRevision"), epoch, failure) ?: return@perform
                 if (canShowOriginal(epoch, origin)) captureTab.showStatus(R.string.original_unavailable)
+            } finally {
+                openedMedia?.close()
             }
         }
     }

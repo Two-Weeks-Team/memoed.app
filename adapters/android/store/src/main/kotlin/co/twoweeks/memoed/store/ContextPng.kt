@@ -25,8 +25,8 @@ internal fun contextPngTarget(png: ByteArray, selection: JSONObject): JSONObject
     return JSONObject(selection.toString()).put("pixelRange", obj("x" to 0, "y" to 0, "width" to width, "height" to height))
 }
 
-private fun decodePng(png: ByteArray): Pair<Int, Int>? {
-    if (png.size !in 45..MaxContextImageBytes || PngSignature.indices.any { png[it] != PngSignature[it] } ||
+internal fun decodePng(png: ByteArray, maxBytes: Int = MaxContextImageBytes): Pair<Int, Int>? {
+    if (png.size !in 45..maxBytes || PngSignature.indices.any { png[it] != PngSignature[it] } ||
         uint32(png, 8) != 13L || !chunk(png, 12, "IHDR") || png[26].toInt() != 0 || png[27].toInt() != 0 ||
         png[28].toInt() !in 0..1) return null
     val width = uint32(png, 16)

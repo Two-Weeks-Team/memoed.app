@@ -14,6 +14,7 @@ internal class SyntheticMediaCloud(private val text: String) {
     var visionMethod = "visible_text"
     var failMeasurements = 0
     var unknownGeneration = false
+    val stepTexts = mutableMapOf<Int, String>()
     val resolved = mutableListOf<String>()
     private val owner = "synthetic-media-owner"
 
@@ -103,7 +104,8 @@ internal class SyntheticMediaCloud(private val text: String) {
                     if (unknownGeneration) return@Registration event.put("type", "sdk_failed").put("error", "unknown")
                         .put("noDispatchVerified", false).toString()
                     val task = request.getString("task")
-                    val output = JSONObject().put("inputRef", effect.getString("inputRef")).put("text", text).put("uncertainty", "low")
+                    val output = JSONObject().put("inputRef", effect.getString("inputRef"))
+                        .put("text", stepTexts[request.getInt("stepIndex")] ?: text).put("uncertainty", "low")
                     when (task) {
                         "capture_asr" -> output.put("type", "transcript").put("method", "speech_transcription")
                         "vision" -> output.put("type", "vision").put("method", visionMethod).put("sources", JSONArray())

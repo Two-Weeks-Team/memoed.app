@@ -118,8 +118,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(attached.media))))
                 assertEquals(1, JSONObject(attached.version).getInt("contentRevision"))
                 assertEquals(2, JSONObject(attached.version).getInt("rowRevision"))
-                services.prepareRecord(attached)
+                val opened = services.readEvidenceOriginal(card, false)
+                assertNull("Derived text must not replace the original media", opened.text)
+                val openedBytes = checkNotNull(opened.media).use { reader ->
+                    ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
+                }
+                assertTrue(raw.contentEquals(openedBytes))
+                assertEquals(kind.wire, JSONObject(checkNotNull(opened.target)).getString("kind"))
+                services.prepare(card)
                 services.correctRecord(attached, "synthetic gate code 9231")
+                assertTrue(runCatching { services.readEvidenceOriginal(card, false).media?.close() }.isFailure)
                 assertTrue(services.search("8462").cards.isEmpty())
                 assertEquals(id, services.search("9231").cards.single().sourceId)
                 assertTrue(services.preparations().isEmpty())
@@ -329,6 +337,37 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(deadline, prior.getJSONObject("spec").getLong("deadlineMs"))
                 assertEquals(deadline - 1_000, prior.getJSONObject("spec").getJSONObject("lease").getLong("expiresAtMs"))
                 assertEquals(0, prior.getJSONObject("ledger").getInt("unknown"))
+            }
+        }
+    }
+
+    fun testAudioSearchOpensTheCheckedChunkStartAndCorrectionKeepsTheWholeOriginal() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("unused").apply {
+                stepTexts[0] = "first section without the code"
+                stepTexts[1] = "synthetic booking code 8462"
+            }
+            val raw = recordingWavHeader(640_000) + ByteArray(640_000)
+            AppServices.open(context, cloud.host()).use { services ->
+                val id = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+                services.setPurposeConsent("cloudAi", true)
+                assertTrue(services.mediaAnalysis.run(checkNotNull(services.currentRecord(id)), "en").attached)
+                val evidence = services.search("8462").cards.single()
+                val original = services.readEvidenceOriginal(evidence, false)
+                val target = JSONObject(checkNotNull(original.target))
+                assertEquals(10_000, target.getInt("seekMs"))
+                assertEquals(20_000, target.getInt("durationMs"))
+                val opened = checkNotNull(original.media).use { reader ->
+                    ByteArray(reader.size).also { assertEquals(it.size, reader.readAt(0, it, 0, it.size)) }
+                }
+                assertTrue(raw.contentEquals(opened))
+                services.correctRecord(checkNotNull(services.currentRecord(id)), "synthetic corrected code 9231")
+                val corrected = services.readEvidenceOriginal(services.search("9231").cards.single(), false)
+                assertEquals("A correction has no invented word-to-audio alignment", 0,
+                    JSONObject(checkNotNull(corrected.target)).getInt("seekMs"))
+                corrected.media?.close()
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+                assertEquals(2, cloud.generations)
             }
         }
     }

@@ -40,7 +40,7 @@ class EnrollmentActivity : Activity() {
                 .put("ownerId", result.binding.ownerId).put("firebaseAppId", result.binding.firebaseAppId)
                 .put("authorityOrigin", result.binding.origin.toString()).put("generation", result.generation)
                 .put("chainLength", result.chainLength).put("publicKeySha256", result.publicKeySha256)
-                .put("registrationFile", file.name).put("registrationSchemaVersion", 2)
+                .put("registrationFile", file.name).put("registrationSchemaVersion", JSONObject(file.readText()).getInt("schemaVersion"))
         }
     }
 

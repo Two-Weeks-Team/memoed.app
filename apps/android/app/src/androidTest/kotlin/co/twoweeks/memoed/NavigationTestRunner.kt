@@ -75,7 +75,7 @@ class NavigationTestApplication : MemoedApplication() {
     }
 
     override suspend fun readEvidenceOriginal(evidence: AppServices.Evidence, allowExcerptWithoutOriginal: Boolean):
-        Pair<AppServices.LatestRecord, String?> {
+        AppServices.EvidenceOriginal {
         val fixture = evidenceRead?.takeIf { it.id == evidence.sourceId }
             ?: return super.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal)
         return fixture.hold { super.readEvidenceOriginal(evidence, allowExcerptWithoutOriginal) }
