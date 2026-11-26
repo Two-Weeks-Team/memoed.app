@@ -1,6 +1,6 @@
 # 서버 권위 Docker 배포 준비
 
-대상은 `49.247.9.193`(SSH 별칭 동일)의 Docker와 Cloudflare `memoed.app` 영역이다. 이 디렉터리는 이미지, compose, 호스트 nginx 설정, 정책 파일 예시와 배포 순서를 담는다. 2026-11-25에 작성했고 실제 배포·DNS·Firebase 설정은 실행하지 않았다.
+대상은 운영 서버의 Docker와 Cloudflare `memoed.app` 영역이다. 이 디렉터리는 이미지, compose, 호스트 nginx 설정, 정책 파일 예시와 배포 순서를 담는다. 2026-11-25에 작성했다. 2026-11-25~26에 실제로 배포했다: `https://api.memoed.app`(`/healthz` 200), 이미지 `memoed-authority:<git sha 12자>`(2026-11-26 기준 `b824e2b03ec9`, main의 `server/`와 같음), Firebase 프로젝트 `memoed-app-20261125`(Spark, 결제 미연결), Hosting `memoed-app-20261125.web.app`. iOS debug 등록은 대여 기간에만 열고 닫는다(`MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT=0`).
 
 ## 현재 판정: 해커톤 경로 구현, 운영 검증은 NOT_RUN
 
@@ -252,7 +252,7 @@ sha256sum config/policies.json | cut -d' ' -f1    # 이 값을 .env의 MEMOED_PO
 client ──HTTPS──▶ Cloudflare (proxied, SSL Full strict)
                     │ Origin CA 인증서
                     ▼
-          49.247.9.193:443 host nginx 1.18 (systemd, 다른 vhost와 공존)
+          운영 서버:443 host nginx 1.18 (systemd, 다른 vhost와 공존)
                     │ /v0/authority, /v0/{android,ios,web}-question-verification (64 KiB)
                     │ /v0/sync (384 KiB), /v0/sync-original (101 MiB, 스트리밍), /healthz
                     ▼
@@ -326,11 +326,11 @@ SHA=$(git rev-parse --short=12 HEAD)
 docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target test .
 docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target runtime -t memoed-authority:$SHA --load .
 docker run --rm memoed-authority:$SHA node deploy/transport-smoke.mjs --self
-docker save memoed-authority:$SHA | gzip | ssh 49.247.9.193 'gunzip | docker load'
-ssh 49.247.9.193 'mkdir -p ~/memoed-authority/secrets ~/memoed-authority/config && chmod 700 ~/memoed-authority/secrets'
+docker save memoed-authority:$SHA | gzip | ssh 운영 서버 'gunzip | docker load'
+ssh 운영 서버 'mkdir -p ~/memoed-authority/secrets ~/memoed-authority/config && chmod 700 ~/memoed-authority/secrets'
 scp deploy/server/compose.yml deploy/server/.env.example deploy/server/config/policies.example.json \
   deploy/server/nginx/api.memoed.app.conf deploy/server/nginx/cloudflare-ips.txt \
-  deploy/server/nginx/generate-cloudflare-snippets.sh deploy/server/nginx/check-default-server.sh 49.247.9.193:memoed-authority/
+  deploy/server/nginx/generate-cloudflare-snippets.sh deploy/server/nginx/check-default-server.sh 운영 서버:memoed-authority/
 ```
 
 호스트에서:
@@ -469,7 +469,7 @@ volumes:
 
 DNS와 확인:
 
-1. Cloudflare DNS에 `A api → 49.247.9.193`, Proxied 레코드를 추가한다.
+1. Cloudflare DNS에 `A api → 운영 서버`, Proxied 레코드를 추가한다.
 2. Rules → Configuration Rules에서 `http.host eq "api.memoed.app"` → SSL Full (strict)를 지정한다.
 3. 로컬에서 `node deploy/server/transport-smoke.mjs --probe https://api.memoed.app`을 실행해 아홉 줄이 모두 `ok`인지 본다.
 
