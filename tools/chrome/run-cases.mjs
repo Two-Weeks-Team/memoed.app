@@ -559,7 +559,8 @@ async function main() {
   const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
   const preconditionMismatch = ui.precondition || ui.error || (dismissed ? `sign-in dismissed: ${ui.signInError}` : null);
   const expectsAnswer = ['localAnswer', 'hybridAnswer', 'cloudAnswer'].includes(spec.script);
-  const status = preconditionMismatch ? 'NOT_RUN' : expectsAnswer && !answered ? 'FAIL' : 'PASS';
+  let status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
+  if (!preconditionMismatch && expectsAnswer && !answered) status = 'FAIL';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
     // The id the server authority recorded for this run (cloud page Goal id); null when no cloud run started.
     authority_run_id: typeof cloud?.runId === 'string' ? cloud.runId : null,
