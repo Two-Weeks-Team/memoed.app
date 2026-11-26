@@ -1779,6 +1779,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         private val authority: QuestionAuthority?,
         private val sourceId: String = runId,
         private val latestQuestion: Boolean = true,
+        private val analysisRetry: MediaAnalysisRetry? = null,
     ) {
         private fun operation(kind: String, input: JSONObject) = journalOperation(kind, runId, sourceId, generation, input,
             false, true, questionAuthority = authority)
@@ -1786,7 +1787,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             registrationDigest: String? = null) =
             journalOperation("commit", runId, sourceId, generation, obj("expected" to expectedRevision,
                 "result" to JSONObject(result)), false, true, initialAudio, consentRevision, authority,
-                registrationDigest, publishQuestionPointer = latestQuestion) as Boolean
+                registrationDigest, publishQuestionPointer = latestQuestion, analysisRetry = analysisRetry) as Boolean
         fun load() = operation("load", JSONObject()) as String?
         fun matchesPending(effect: String): Boolean =
             load()?.let { same(JSONObject(it).getJSONObject("state").optJSONObject("pending"), JSONObject(effect)) } == true
@@ -1805,8 +1806,44 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
         QuestionJournal(opaque(runId), generation, authority)
 
     /** Source-bound analysis rows purge with their media and never replace the latest question. */
-    fun mediaAnalysisJournal(runId: String, sourceId: String, generation: Long, authority: QuestionAuthority? = null) =
-        QuestionJournal(opaque(runId), generation, authority, opaque(sourceId), false)
+    fun mediaAnalysisJournal(runId: String, sourceId: String, generation: Long, authority: QuestionAuthority? = null,
+        retry: MediaAnalysisRetry? = null) =
+        QuestionJournal(opaque(runId), generation, authority, opaque(sourceId), false, retry)
+
+    /** A new explicit request may replace only a settled run with no unknown dispatch. */
+    data class MediaAnalysisRetry internal constructor(internal val runId: String, internal val revision: Long)
+
+    private fun mediaAnalysisResultLocked(runId: String, sourceId: String, generation: Long): JSONObject? {
+        val row = stored("question_journal", opaque(runId)) ?: return null
+        requireStore(row.getString("sourceId") == sourceId && row.getLong("generation") == generation, "FOREIGN_JOURNAL")
+        val result = JSONObject(unseal(row).decodeToString())
+        val spec = result.getJSONObject("state").getJSONObject("spec")
+        requireStore(spec.getString("runId") == runId && spec.getString("kind") == "capture" && spec.getBoolean("analysisOnly"),
+            "FOREIGN_JOURNAL")
+        return result
+    }
+
+    private fun mediaAnalysisRetryable(result: JSONObject): Boolean {
+        val state = result.getJSONObject("state")
+        val view = result.getJSONObject("view")
+        val ledger = state.getJSONObject("ledger")
+        val reservations = state.getJSONArray("reservations")
+        return state.getString("status") in setOf("failed", "deferred", "cancelled", "expired", "invalidated") &&
+            view.getString("status") == state.getString("status") && view.isNull("artifact") &&
+            !view.getBoolean("cleanupRequired") && !view.getBoolean("canReconcile") &&
+            state.isNull("pending") && state.isNull("cleanupTarget") && state.isNull("interruptedHostEffectId") &&
+            result.isNull("effect") && (result.optJSONArray("recoverableEffects")?.length() ?: 0) == 0 &&
+            ledger.getInt("unknown") == 0 && ledger.getInt("reserved") == 0 && ledger.getInt("cloudReserved") == 0 &&
+            (0 until reservations.length()).all { index -> reservations.getJSONObject(index).let {
+                it.getInt("unknown") == 0 && it.getInt("reserved") == 0
+            } }
+    }
+
+    fun mediaAnalysisRetry(runId: String, sourceId: String, generation: Long): MediaAnalysisRetry? = transaction {
+        checkGeneration(generation)
+        val result = mediaAnalysisResultLocked(runId, opaque(sourceId), generation) ?: return@transaction null
+        if (mediaAnalysisRetryable(result)) MediaAnalysisRetry(runId, result.getJSONObject("state").getLong("revision")) else null
+    }
 
     fun mediaAnalysisRun(sourceId: String, generation: Long): String? = transaction {
         checkGeneration(generation)
@@ -2161,7 +2198,8 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
     internal fun journalOperation(operation: String,runId: String,sourceId: String,generation: Long,input: JSONObject,
         collection: Boolean, question: Boolean = false, initialAudio: ByteArray? = null,
         questionConsentRevision: Long? = null, questionAuthority: QuestionAuthority? = null,
-        questionRegistrationDigest: String? = null, publishQuestionPointer: Boolean = true): Any? = transaction {
+        questionRegistrationDigest: String? = null, publishQuestionPointer: Boolean = true,
+        analysisRetry: MediaAnalysisRetry? = null): Any? = transaction {
         checkGeneration(generation)
         if (collection) requireCollectionReady()
         fun requireCurrentQuestionConsent() {
@@ -2213,6 +2251,15 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             if(collection) requireStore(hasAndroidMemberLimit(state),"CONTEXT_MEMBER_LIMIT_REQUIRED")
             if(dead) requireStore(tombstoneJournal(result,sourceId),"SOURCE_REMOVED")
             if((saved?.getJSONObject("state")?.getLong("revision") ?: 0)!=expected) return@transaction false
+            if (question && !publishQuestionPointer && expected == 0L) {
+                val pointer = readObject("analysis_pointer", sourceId)?.getString("runId")
+                requireStore(pointer == analysisRetry?.runId, "ANALYSIS_RUN_CHANGED")
+                if (analysisRetry != null) {
+                    val prior = mediaAnalysisResultLocked(analysisRetry.runId, sourceId, generation)
+                    requireStore(prior != null && prior.getJSONObject("state").getLong("revision") == analysisRetry.revision &&
+                        mediaAnalysisRetryable(prior), "ANALYSIS_RUN_CHANGED")
+                }
+            }
             if (question && result.optJSONObject("view")?.optJSONObject("artifact") != null) {
                 requireCurrentQuestionConsent()
                 val scope = state.getJSONObject("spec").getJSONObject("scope")

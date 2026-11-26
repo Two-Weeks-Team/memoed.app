@@ -230,6 +230,109 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testMediaAnalysisManualRetryStartsANewGrantOnlyAfterKnownUnusedFailure() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic retry code 8462").apply { failMeasurements = 1 }
+            var firstId = ""
+            var secondId = ""
+            var sourceId = ""
+            AppServices.open(context, cloud.host()).use { services ->
+                val raw = recordingWavHeader(320) + ByteArray(320)
+                sourceId = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+                val record = checkNotNull(services.currentRecord(sourceId))
+                services.setPurposeConsent("cloudAi", true)
+                val first = services.mediaAnalysis.run(record, "en")
+                firstId = first.runId
+                assertFalse(first.attached)
+                assertEquals(0, cloud.generations)
+                val second = services.mediaAnalysis.run(record, "en")
+                secondId = second.runId
+                assertTrue("An explicit retry after a known-unused terminal failure must work", second.attached)
+                assertFalse(firstId == secondId)
+                assertEquals(2, cloud.scopeOpens)
+                assertEquals(2, cloud.measurements)
+                assertEquals(1, cloud.generations)
+                assertEquals(sourceId, services.search("8462").cards.single().sourceId)
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(sourceId)?.media))))
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val generation = store.generation()
+                assertEquals(secondId, store.mediaAnalysisRun(sourceId, generation))
+                assertNotNull("The prior run and its original failure stay protected", store.mediaAnalysisJournal(firstId, sourceId, generation).load())
+            }
+        }
+    }
+
+    fun testMediaAnalysisManualRetryCannotFreshenUnknownGeneration() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic unknown result").apply { unknownGeneration = true }
+            AppServices.open(context, cloud.host()).use { services ->
+                val id = services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(recordingWavHeader(320) + ByteArray(320)) }
+                val record = checkNotNull(services.currentRecord(id))
+                services.setPurposeConsent("cloudAi", true)
+                val first = services.mediaAnalysis.run(record, "en")
+                assertFalse(first.attached)
+                cloud.unknownGeneration = false
+                runCatching { services.mediaAnalysis.run(record, "en") }.onSuccess { assertFalse(it.attached) }
+                assertEquals(1, cloud.scopeOpens)
+                assertEquals(1, cloud.generations)
+                assertNull(services.currentRecord(id)?.originalBody)
+            }
+        }
+    }
+
+    fun testMediaAnalysisRestartsExpiredPreDispatchRunWithoutReusingItsLease() = runBlocking {
+        withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic recovered code 8462")
+            val raw = recordingWavHeader(320) + ByteArray(320)
+            val sourceId = AppServices.open(context).use { services ->
+                services.setPurposeConsent("cloudAi", true)
+                services.saveMedia(MediaKind.AUDIO, ownCapture = true) { it.write(raw) }
+            }
+            val oldId = UUID.randomUUID().toString()
+            val started = System.currentTimeMillis() - 125_000
+            val deadline = started + 120_000
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val scope = JSONObject().put("digest", "b".repeat(64)).put("epoch", 1).put("sourceRevision", 1)
+                    .put("serverSequence", 1).put("cloudAi", true).put("sync", false).put("share", false)
+                    .put("sources", JSONArray()).put("sourceVersions", JSONArray())
+                val media = JSONObject().put("contextRef", oldId).put("clockDomain", "original-pcm-samples")
+                    .put("acquisitionStartMs", 0).put("acquisitionEndMs", 10).put("frames", JSONArray())
+                    .put("audioSegments", JSONArray().put(JSONObject().put("id", "$oldId:audio:0")
+                        .put("sha256", MessageDigest.getInstance("SHA-256").digest(raw).toHexString())
+                        .put("mimeType", "audio/wav").put("startMs", 0).put("endMs", 10).put("serializedBytes", raw.size)))
+                val spec = JSONObject().put("runId", oldId).put("requestKey", oldId).put("ownerId", "synthetic-media-owner")
+                    .put("kind", "capture").put("analysisOnly", true).put("locale", "en").put("scope", scope)
+                    .put("lease", JSONObject().put("generation", 3).put("expiresAtMs", deadline - 1_000))
+                    .put("nowMs", started).put("deadlineMs", deadline).put("stopAtMs", deadline)
+                    .put("inputRef", oldId).put("media", media).put("audioChunks", 1).put("includeVision", false)
+                    .put("records", JSONArray())
+                val response = JSONObject(MemoedCore.process(JSONObject().put("schemaVersion", 1).put("operation", "runtime_begin")
+                    .put("spec", spec).put("configuration", AndroidVoiceQuestions.captureConfiguration())
+                    .toString().encodeToByteArray()).decodeToString())
+                assertTrue(response.toString(), response.getBoolean("ok"))
+                val authority = ProtectedStore.QuestionAuthority("synthetic-media-owner", 3, deadline - 1_000, deadline, "b".repeat(64))
+                assertTrue(store.mediaAnalysisJournal(oldId, sourceId, store.generation(), authority).commit(0,
+                    response.getJSONObject("result").toString(), consentRevision = store.purposeConsent().revision,
+                    registrationDigest = "b".repeat(64)))
+            }
+            AppServices.open(context, cloud.host()).use { services ->
+                val result = services.mediaAnalysis.run(checkNotNull(services.currentRecord(sourceId)), "en")
+                assertTrue(result.attached)
+                assertFalse(oldId == result.runId)
+                assertEquals(1, cloud.scopeOpens)
+                assertEquals(1, cloud.generations)
+            }
+            ProtectedStore(context, AppServices.OWNER).use { store ->
+                val prior = JSONObject(checkNotNull(store.mediaAnalysisJournal(oldId, sourceId, store.generation()).load()))
+                    .getJSONObject("state")
+                assertEquals(deadline, prior.getJSONObject("spec").getLong("deadlineMs"))
+                assertEquals(deadline - 1_000, prior.getJSONObject("spec").getJSONObject("lease").getLong("expiresAtMs"))
+                assertEquals(0, prior.getJSONObject("ledger").getInt("unknown"))
+            }
+        }
+    }
+
     private suspend fun checkStoreReopen(context: Context) {
         val token = "memoed" + UUID.randomUUID().toString().take(8)
         val body = "합성 메모 🏖️ é $token"

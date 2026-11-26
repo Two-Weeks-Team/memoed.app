@@ -12,6 +12,8 @@ internal class SyntheticMediaCloud(private val text: String) {
     var generations = 0
     var beforeReturn: (() -> Unit)? = null
     var visionMethod = "visible_text"
+    var failMeasurements = 0
+    var unknownGeneration = false
     val resolved = mutableListOf<String>()
     private val owner = "synthetic-media-owner"
 
@@ -86,6 +88,10 @@ internal class SyntheticMediaCloud(private val text: String) {
                 val event = JSONObject().put("effectId", effect.getString("id"))
                 if (effect.getString("kind") == "measure_input") {
                     measurements++
+                    if (failMeasurements > 0) {
+                        failMeasurements--
+                        return@Registration event.put("type", "input_measurement_failed").put("error", "unavailable").toString()
+                    }
                     event.put("type", "input_measured").put("measurements", JSONArray().put(JSONObject()
                         .put("method", "firebase_cloud_count_tokens").put("payloadSha256", request.getJSONObject("payload").getString("sha256"))
                         .put("mediaSha256", firebaseWireDigest(manifest)).put("sdkVersion", request.getString("sdkVersion"))
@@ -94,6 +100,8 @@ internal class SyntheticMediaCloud(private val text: String) {
                         .put("completeEnvelope", true).put("responseSha256", "a".repeat(64)))).toString()
                 } else {
                     generations++
+                    if (unknownGeneration) return@Registration event.put("type", "sdk_failed").put("error", "unknown")
+                        .put("noDispatchVerified", false).toString()
                     val task = request.getString("task")
                     val output = JSONObject().put("inputRef", effect.getString("inputRef")).put("text", text).put("uncertainty", "low")
                     when (task) {

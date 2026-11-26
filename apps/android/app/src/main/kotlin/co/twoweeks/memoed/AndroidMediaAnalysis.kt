@@ -26,7 +26,10 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
             val source = current(record)
             check(source.isNull("content") && source.isNull("correction")) { "ANALYSIS_ALREADY_ATTACHED" }
             val selected = checkNotNull(record.media)
-            val previous = store.mediaAnalysisRun(record.id, record.generation)
+            val latest = store.mediaAnalysisRun(record.id, record.generation)
+            latest?.let { closeExpiredRun(it, record) }
+            val retry = latest?.let { store.mediaAnalysisRetry(it, record.id, record.generation) }
+            val previous = latest.takeIf { retry == null }
             val id = previous ?: UUID.randomUUID().toString()
             val oldJournal = store.mediaAnalysisJournal(id, record.id, record.generation)
             val saved = if (previous != null) checkNotNull(oldJournal.load()) else null
@@ -60,7 +63,7 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
                 val route = checkNotNull(host.routeFor(request)) { "ANALYSIS_UNCONFIGURED" }
                 authorize()
                 val authority = checkNotNull(route.cloudAuthority)
-                val durable = store.mediaAnalysisJournal(id, record.id, record.generation, authority)
+                val durable = store.mediaAnalysisJournal(id, record.id, record.generation, authority, retry)
                 val journal = object : MemoedJournal {
                     override suspend fun commit(expectedRevision: Long, result: String) = durable.commit(expectedRevision, result,
                         consentRevision = consent.revision, registrationDigest = route.registrationDigest)
@@ -120,6 +123,41 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
                 Result(id, view.getString("status"), true)
             } finally { payload.close() }
         }
+    }
+
+    private suspend fun closeExpiredRun(id: String, record: AppServices.LatestRecord) = coroutineScope {
+        val durable = store.mediaAnalysisJournal(id, record.id, record.generation)
+        val saved = durable.load()?.let(::JSONObject) ?: return@coroutineScope
+        val state = saved.getJSONObject("state")
+        val spec = state.getJSONObject("spec")
+        val now = System.currentTimeMillis()
+        if (!saved.getJSONObject("view").isNull("artifact") ||
+            state.getString("status") in setOf("completed", "partial", "failed", "deferred", "expired", "invalidated", "cancelled", "privacy_violation") ||
+            now < state.getLong("lastNowMs") ||
+            (now < spec.getLong("deadlineMs") && now < spec.getJSONObject("lease").getLong("expiresAtMs"))) return@coroutineScope
+        // Let Core close the old outbox with unavailable authority. This path
+        // cannot open a scope/lease, measure input or dispatch a model. An old
+        // in-flight invocation remains UNKNOWN, and unreleased cleanup stays blocked.
+        val ports = object : MemoedPorts {
+            override suspend fun authority(): String = error("EXPIRED_ANALYSIS_AUTHORITY_UNAVAILABLE")
+            override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                val e = JSONObject(effect)
+                val event = JSONObject().put("effectId", e.getString("id"))
+                return if (e.getString("kind") == "cancel_operation")
+                    event.put("type", "cleanup_finished").put("success", true).toString()
+                else event.put("type", "effect_failed").put("error", "unknown").toString()
+            }
+        }
+        val journal = object : MemoedJournal {
+            override suspend fun commit(expectedRevision: Long, result: String) = durable.commit(expectedRevision, result)
+            override suspend fun load(runId: String) = durable.load()
+            override suspend fun claim(effectId: String, expectedRevision: Long) = durable.claim(effectId, expectedRevision)
+            override suspend fun recordOutcome(effect: String, event: String) = durable.recordOutcome(effect, event)
+            override suspend fun loadOutcome(effectId: String, kind: String) = durable.loadOutcome(effectId, kind)
+        }
+        val runtime = MemoedRuntime(::core, ports, journal, this)
+        runtime.restore(id)
+        runtime.run()
     }
 
     private fun current(record: AppServices.LatestRecord): JSONObject {
