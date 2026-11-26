@@ -576,7 +576,7 @@ async function main() {
   // happen. Other sign-in errors (unauthorized domain, configuration) stay product results.
   const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
   const preconditionMismatch = ui.precondition || ui.error || (dismissed ? `sign-in dismissed: ${ui.signInError}` : null);
-  const expectsAnswer = ['localAnswer', 'hybridAnswer', 'cloudAnswer'].includes(spec.script);
+  const expectsAnswer = spec.klass !== 'ONLY_GUARD' && ['localAnswer', 'hybridAnswer', 'cloudAnswer'].includes(spec.script);
   let status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
   if (!preconditionMismatch && expectsAnswer && !answered) status = 'FAIL';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
