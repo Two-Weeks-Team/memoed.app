@@ -18,16 +18,20 @@ class QuestionDiagnosticsTest : InstrumentationTestCase() {
         val digest = runner.mediaDiagnosticsSha256 ?: return
         require(digest.matches(Regex("[0-9a-f]{64}")))
         val context = instrumentation.targetContext
+        // The product's normal local recovery initializes the feed; it performs no SDK dispatch.
+        val ids = AppServices.open(context).use { services ->
+            services.feedPage().records.filter { it.media?.digest == digest }.map { it.id }
+        }
         ProtectedStore(context, AppServices.OWNER).use { store ->
-            val media = store.localMediaSources()
+            val generation = store.generation()
             val rows = JSONArray()
-            for (id in media.ids) {
+            for (id in ids) {
                 val source = JSONObject(checkNotNull(store.source(id)))
                 if (source.getJSONObject("original").getString("sha256") != digest) continue
                 val row = JSONObject().put("sourceId", id).put("originalSha256", digest)
                     .put("contentAttached", !source.isNull("content")).put("rowRevision", source.getLong("rowRevision"))
-                store.mediaAnalysisRun(id, media.generation)?.let { runId ->
-                    val loaded = JSONObject(checkNotNull(store.mediaAnalysisJournal(runId, id, media.generation).load()))
+                store.mediaAnalysisRun(id, generation)?.let { runId ->
+                    val loaded = JSONObject(checkNotNull(store.mediaAnalysisJournal(runId, id, generation).load()))
                     val state = loaded.getJSONObject("state")
                     row.put("runId", runId)
                     for (key in listOf("status", "reason", "hostFailures", "inferenceError", "ledger", "traces",
