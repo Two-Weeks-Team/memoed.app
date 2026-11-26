@@ -1,9 +1,9 @@
-# iOS 질문 권위 계약 초안 v1
+# iOS 질문 권위 계약 v1
 
-- 작성: 2026-11-25 KST, base main `fa0ea52`. 상태: **초안**. 서버 구현은 이 문서를 받아 서버 담당(3번 탭)이 진행한다.
+- 작성: 2026-11-25 KST, base main `fa0ea52`. 상태: **구현됨**(서버 #188·#194, iOS #193, 2026-11-26 main). 서버 구현은 서버 담당이 맡았다.
 - 근거: 결정 D-13(iOS cloud 포함), 서버 `server/src/{android-question,android-receipt,device-proof,authority,auth,main}.mjs`(브랜치 `chore/server-docker-deploy`, `54377f8`), Android 클라이언트 `apps/android/.../{AndroidVoiceAuthority,M103QuestionAuthority,M103VoiceHost,AndroidVoiceProvisioning}.kt`.
 - 클라이언트 구현: [`apps/ios/Memoed/IOSCloudQuestions.swift`](../../../apps/ios/Memoed/IOSCloudQuestions.swift), Firebase 부분은 [`adapters/swift/sdk/Sources/MemoedFirebase/MemoedFirebaseSession.swift`](../../../adapters/swift/sdk/Sources/MemoedFirebase/MemoedFirebaseSession.swift). 합성 서버 대역 시험은 [`apps/ios/MemoedTests/IOSCloudQuestionsTests.swift`](../../../apps/ios/MemoedTests/IOSCloudQuestionsTests.swift).
-- 표기: **[대칭]**은 Android 경로와 같은 규칙, **[차이]**는 iOS에서 달라지는 규칙, **[서버 결정]**은 서버 담당이 확정할 항목이다.
+- 표기: **[대칭]**은 Android 경로와 같은 규칙, **[차이]**는 iOS에서 달라지는 규칙, **[서버 결정]**은 서버 담당이 확정한 항목이다(구현은 `server/src`).
 
 ## 1. 원칙
 
@@ -167,7 +167,7 @@ JSON.stringify(["memoed-pair-proof@1", ownerId, workspaceId, "ios_requester", se
 | `question_observation_unverified` 403 | 영수증 거부 | run 중단 |
 | `rate_limited` 429 | 한도 | run 중단, 자동 재시도 0 |
 
-## 8. 서버 구현 항목(3번 탭)
+## 8. 서버 구현 항목(서버 담당, 구현됨)
 
 1. `main.mjs`: `iosQuestionPath = '/v0/ios-question-verification'` 라우트, `loggedPaths` 추가.
 2. `ios-question.mjs`: `android-question.mjs`와 같은 필드 검사. role `ios_requester`. 텍스트 grant의 빈 `sourceVersions` 허용.

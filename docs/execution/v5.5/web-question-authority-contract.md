@@ -1,6 +1,6 @@
-# Web 질문 권위 계약 초안 (Chrome cloud, D-13)
+# Web 질문 권위 계약 (Chrome cloud, D-13)
 
-2026-11-25 KST · 상태: **초안**(client 구현 기준). 서버 구현은 3번 탭 소유다. 서버가 이 초안과 다르게 정하면 이 문서를 먼저 고치고 client를 맞춘다.
+2026-11-25 KST · 상태: **구현됨**(서버 #188, client #189, 2026-11-26 main). 서버 구현은 서버 담당 소유다. 서버가 이 계약과 다르게 정하면 이 문서를 먼저 고치고 client를 맞춘다.
 
 근거: 사용자 결정 D-10·D-12·D-12a·D-13(결정 기준 문서 `docs/execution/v5.5/decisions.md`, 이 브랜치 기준 main에는 아직 없음) · Android 대칭 경로 `server/src/android-question.mjs`, `server/src/device-proof.mjs`, `server/src/provisioning.mjs`(`createAndroidDeviceEnrollment`), 배포 브랜치의 `server/src/android-receipt.mjs` · client `apps/companion/src/cloud/`
 
@@ -138,10 +138,10 @@ Android 텍스트 질문과 같은 순서와 필드다. 서버는 `android_reque
 ## 8. 동의·철회·취소
 
 - cloud 전송은 사용자가 확장 사이드 패널에서 cloud 경로를 고르고 동의 문구를 확인한 뒤, cloud 페이지에서 다시 "Send to Gemini"를 눌러야 시작한다(두 번의 user activation).
-- 동의 철회(페이지의 **Withdraw consent**)나 Stop은 진행 중인 SDK signal을 끊고, 아직 claim하지 않은 dispatch를 막는다. 서버 철회 연산은 이 초안에 없다. Chrome은 철회가 기기 안에서 일어난다(route-acceptance의 Chrome REVOKE 규칙과 같다). 서버가 철회 기록을 더하면 이 절을 개정한다.
+- 동의 철회(페이지의 **Withdraw consent**)나 Stop은 진행 중인 SDK signal을 끊고, 아직 claim하지 않은 dispatch를 막는다. 서버 철회 연산은 이 계약에 없다. Chrome은 철회가 기기 안에서 일어난다(route-acceptance의 Chrome REVOKE 규칙과 같다). 서버가 철회 기록을 더하면 이 절을 개정한다.
 - 철회·취소 뒤 도착한 응답은 확장으로 돌려보내지 않는다.
 
-## 9. 서버 쪽 해야 할 일(3번 탭)
+## 9. 서버 쪽 해야 할 일(서버 담당, 구현됨)
 
 1. `/v0/web-question-verification` 경로와 `createWebQuestionVerification`(role `web_requester`).
 2. `begin_web_enrollment`·`register_web_device`(owner 전용)와 `webDeviceSessions`·nonce 기록.
