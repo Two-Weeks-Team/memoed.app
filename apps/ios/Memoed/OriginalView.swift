@@ -23,6 +23,7 @@ struct OriginalView: View {
     @State private var confirmAnalysis = false
     @State private var analysisTask: Task<Void, Never>?
     @State private var analysisMessage: LocalizedStringKey?
+    @State private var analysisAttached = false
 
     var body: some View {
         NavigationStack {
@@ -47,13 +48,13 @@ struct OriginalView: View {
                                 Text("Your correction").font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: correction).textSelection(.enabled)
                             }
-                        } else {
+                        } else if !analysisAttached {
                             Text("This original has not been analysed.").foregroundStyle(.secondary)
                             if analysisTask != nil {
                                 ProgressView("Analysing selected original")
-                                Button("Cancel analysis") { analysisTask?.cancel(); model.cancelQuestion() }
+                                Button("Cancel analysis") { analysisTask?.cancel() }
                                 if model.offersCloudWithdrawal {
-                                    Button("Withdraw cloud consent", role: .destructive) { model.withdrawCloudConsent() }
+                                    Button("Withdraw analysis consent", role: .destructive) { model.withdrawCloudConsent() }
                                 }
                             } else if record.kind == .audio || record.kind == .photo {
                                 Button("Analyse original", systemImage: "text.magnifyingglass") { confirmAnalysis = true }
@@ -96,14 +97,14 @@ struct OriginalView: View {
             }
         }
         .confirmationDialog("Analyse this original with Cloud AI?", isPresented: $confirmAnalysis, titleVisibility: .visible) {
-            Button("Allow Cloud AI and analyse") {
-                UserDefaults.standard.set(true, forKey: IOSCloudQuestions.consentKey)
+            Button("Analyse once with Cloud AI") {
                 analysisMessage = nil
                 analysisTask = Task {
                     let attached: Bool
                     if case let .media(record) = item.content { attached = await model.analyzeOriginal(record) }
                     else { attached = false }
                     if attached {
+                        analysisAttached = true
                         analysisMessage = "Analysis saved. Reopen this memory or search its extracted text."
                     } else if Task.isCancelled {
                         analysisMessage = "Analysis stopped. An unconfirmed request will not be repeated."
@@ -117,13 +118,14 @@ struct OriginalView: View {
         } message: {
             Text("Only this selected photo or recording is sent for text extraction. Sync and sharing remain separate. Extracted text can be corrected without changing the original.")
         }
-        .onDisappear { stopPlayback(); analysisTask?.cancel(); model.cancelQuestion() }
+        .onDisappear { stopPlayback(); analysisTask?.cancel() }
         .task(id: scenePhase) {
             guard scenePhase == .active, case let .media(record) = item.content, record.kind == .photo else { return }
             await openMedia(record)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { stopPlayback(); analysisTask?.cancel(); model.cancelQuestion() }
+            if phase != .active { stopPlayback() }
+            if phase == .background { analysisTask?.cancel() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
             .receive(on: RunLoop.main)) { event in

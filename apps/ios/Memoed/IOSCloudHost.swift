@@ -33,7 +33,7 @@ extension IOSCloudQuestions {
         }
         guard !identity.restoring else { return nil }
         // Without Cloud AI consent the route touches nothing Firebase (no token, no sign-in).
-        guard IOSCloudQuestions.consentGranted,
+        guard (identity.requestConsent?() ?? IOSCloudQuestions.consentGranted),
               identity.sourceVersions.isEmpty || IOSCloudQuestions.originalsConsentGranted else {
             await events("consent_denied", [:])
             return nil

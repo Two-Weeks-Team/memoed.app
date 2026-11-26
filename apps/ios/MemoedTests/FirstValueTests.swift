@@ -204,6 +204,7 @@ struct FirstValueTests {
         #expect(await fixture.effects == ["cancel_operation"])
         #expect(!model.questionBusy)
         #expect(model.questionMessage == "Question cancelled.")
+        #expect(model.questionAnswer == nil)
     }
 
     @Test(arguments: [false, true])

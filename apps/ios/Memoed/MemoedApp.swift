@@ -2,6 +2,7 @@ import AVFoundation
 import MemoedStore
 import Network
 import SwiftUI
+import os
 
 extension AppServices.SearchScope {
     var title: LocalizedStringKey {
@@ -212,6 +213,7 @@ final class MemoryModel {
     private(set) var cloudQuestionActive = false
     private var cloudConsentWithdrawn = false
     private var questionTask: Task<Void, Never>?
+    private var analysisConsent: OSAllocatedUnfairLock<Bool>?
     /// The in-app "Withdraw cloud consent" button (D-18) shows only while a cloud question runs.
     var offersCloudWithdrawal: Bool { questionBusy && cloudQuestionActive && !cloudConsentWithdrawn }
     /// The server scope of the question in flight exists (its `register_scope` response arrived).
@@ -756,11 +758,14 @@ final class MemoryModel {
         questionBusy = true
         clearQuestionAnswer()
         beginCloudQuestion()
+        let consent = OSAllocatedUnfairLock(initialState: true)
+        analysisConsent = consent
+        cloudQuestionActive = true
         var attached = false
         let task = Task {
             defer { finishQuestionTask() }
             do {
-                let result = try await services.analyzeMedia(record, locale: .current)
+                let result = try await services.analyzeMedia(record, locale: .current, consent: { consent.withLock { $0 } })
                 if cloudConsentWithdrawn { throw IOSAuthorityError.client("consent_withdrawn") }
                 attached = result.attached
                 try await refresh(services)
@@ -775,6 +780,7 @@ final class MemoryModel {
     func hideQuestionAnswer() { clearQuestionAnswer() }
 
     func cancelQuestion() {
+        analysisConsent?.withLock { $0 = false }
         questionTask?.cancel()
     }
 
@@ -782,7 +788,8 @@ final class MemoryModel {
     /// The question ends as withdrawn; an answer that arrives later is not shown.
     func withdrawCloudConsent() {
         guard offersCloudWithdrawal, let services else { return }
-        IOSCloudQuestions.withdrawConsent()
+        if let analysisConsent { analysisConsent.withLock { $0 = false } }
+        else { IOSCloudQuestions.withdrawConsent() }
         cloudConsentWithdrawn = true
         clearQuestionAnswer()
         services.withdrawCloudQuestion()
@@ -800,6 +807,7 @@ final class MemoryModel {
         questionTask = nil
         questionBusy = false
         cloudQuestionActive = false
+        analysisConsent = nil
     }
 
     func toggleVoiceQuestion() {
@@ -902,6 +910,7 @@ final class MemoryModel {
     }
 
     private func showQuestion(_ question: AppServices.QuestionRun) {
+        guard !Task.isCancelled else { return }
         clearQuestionAnswer()
         if !withholdsResults {
             questionAnswer = question.answer

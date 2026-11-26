@@ -83,7 +83,7 @@ private func requestKey(in state: Object) throws -> String? {
     return key
 }
 
-private func workflowSources(in state: Object) throws -> [String] {
+private func workflowSources(in state: Object, analysisSourceID: String? = nil) throws -> [String] {
     guard let spec = state["spec"] as? Object, let scope = spec["scope"] as? Object,
           let values = scope["sourceVersions"] as? [Object], values.count <= 128 else { throw StoreError.invalidInput }
     var ids = try values.map { value in
@@ -92,13 +92,11 @@ private func workflowSources(in state: Object) throws -> [String] {
         return id
     }
     guard Set(ids).count == ids.count else { throw StoreError.invalidInput }
-    // Analysis-only Capture reads an as-yet unanalysed original. It cannot invent
-    // a SourceVersion for content that does not exist, but its journal still
-    // depends on that original for deletion and erase.
-    if spec["kind"] as? String == "capture", spec["analysisOnly"] as? Bool == true {
-        let id = try text(spec["inputRef"])
+    // The source binding belongs to the Store, independently of the server's run/context ID.
+    if let id = analysisSourceID {
         try opaque(id)
-        guard ids.isEmpty else { throw StoreError.invalidInput }
+        guard spec["kind"] as? String == "capture", spec["analysisOnly"] as? Bool == true,
+              spec["inputRef"] as? String == spec["runId"] as? String, ids.isEmpty else { throw StoreError.invalidInput }
         ids.append(id)
     }
     return ids.sorted()
@@ -113,26 +111,28 @@ private func workflowLinkID(run: String, source: String) -> String {
 public final class SourceJournal: @unchecked Sendable {
     let store: ProtectedStore; let runID: String; let sourceID: String; let generation: Int64
     private let scope: JournalScope
-    init(store: ProtectedStore, runID: String, sourceID: String, generation: Int64, scope: JournalScope = .source) {
+    private let analysisSourceID: String?
+    init(store: ProtectedStore, runID: String, sourceID: String, generation: Int64, scope: JournalScope = .source,
+         analysisSourceID: String? = nil) {
         self.store=store; self.runID=runID; self.sourceID=sourceID; self.generation=generation
-        self.scope=scope
+        self.scope=scope; self.analysisSourceID=analysisSourceID
     }
     public func commit(expectedRevision: UInt64, result: Data) async throws -> Bool {
         guard expectedRevision <= 9_007_199_254_740_991 else { throw StoreError.invalidInput }
-        return try store.journalOperation("commit",runID,sourceID,generation,["expected":expectedRevision,"result":json(result)],scope:scope) as? Bool ?? false
+        return try store.journalOperation("commit",runID,sourceID,generation,["expected":expectedRevision,"result":json(result)],scope:scope,analysisSourceID:analysisSourceID) as? Bool ?? false
     }
     public func claim(effectID: String, expectedRevision: UInt64) async throws -> Bool {
-        try store.journalOperation("claim",runID,sourceID,generation,["effectID":effectID,"expected":expectedRevision],scope:scope) as? Bool ?? false
+        try store.journalOperation("claim",runID,sourceID,generation,["effectID":effectID,"expected":expectedRevision],scope:scope,analysisSourceID:analysisSourceID) as? Bool ?? false
     }
     public func recordOutcome(effect: Data, event: Data) async throws {
-        _ = try store.journalOperation("recordOutcome",runID,sourceID,generation,["effect":json(effect),"event":json(event)],scope:scope)
+        _ = try store.journalOperation("recordOutcome",runID,sourceID,generation,["effect":json(effect),"event":json(event)],scope:scope,analysisSourceID:analysisSourceID)
     }
     public func load(runID: String) async throws -> Data? {
         guard runID == self.runID else { throw StoreError.invalidInput }
-        return try store.journalOperation("load",runID,sourceID,generation,[:],scope:scope) as? Data
+        return try store.journalOperation("load",runID,sourceID,generation,[:],scope:scope,analysisSourceID:analysisSourceID) as? Data
     }
     public func loadOutcome(effectID: String, kind: String) async throws -> Data? {
-        try store.journalOperation("loadOutcome",runID,sourceID,generation,["effectID":effectID,"kind":kind],scope:scope) as? Data
+        try store.journalOperation("loadOutcome",runID,sourceID,generation,["effectID":effectID,"kind":kind],scope:scope,analysisSourceID:analysisSourceID) as? Data
     }
 }
 
@@ -147,9 +147,11 @@ extension ProtectedStore {
         }
     }
 
-    public func mediaAnalysisRetryable(runID: String, generation: Int64) throws -> Bool {
+    public func mediaAnalysisRetryable(runID: String, sourceID: String, generation: Int64) throws -> Bool {
         try snapshot(checkingActiveKey: true) {
             try checkGeneration(generation)
+            guard try workflowAnalysisSourceLocked(runID) == sourceID,
+                  try object("analysis_pointer", sourceID)?["runId"] as? String == runID else { return false }
             return try object("workflow_journal", runID).map(Self.analysisRetryable) ?? false
         }
     }
@@ -160,19 +162,20 @@ extension ProtectedStore {
               ["failed", "deferred", "cancelled", "expired", "invalidated"].contains(status),
               view["status"] as? String == status, view["artifact"] is NSNull,
               view["cleanupRequired"] as? Bool == false, view["canReconcile"] as? Bool == false,
-              ["pending", "cleanupTarget", "interruptedHostEffectId"].allSatisfy({ state[$0] is NSNull }),
-              saved["effect"] is NSNull, (saved["recoverableEffects"] as? [Any] ?? []).isEmpty,
+              ["pending", "cleanupTarget", "interruptedHostEffectId"].allSatisfy({ state[$0] == nil || state[$0] is NSNull }),
+              (saved["effect"] == nil || saved["effect"] is NSNull), (saved["recoveryEffects"] as? [Any] ?? []).isEmpty,
               let ledger = state["ledger"] as? Object,
               ["unknown", "reserved", "cloudReserved"].allSatisfy({ (ledger[$0] as? Int) == 0 }),
               let reservations = state["reservations"] as? [Object] else { return false }
         return reservations.allSatisfy { ($0["unknown"] as? Int) == 0 && ($0["reserved"] as? Int) == 0 }
     }
 
-    public func workflowJournal(runID: String, generation: Int64) throws -> SourceJournal {
+    public func workflowJournal(runID: String, generation: Int64, analysisSourceID: String? = nil) throws -> SourceJournal {
         try opaque(runID)
         guard runID.utf8.count <= 128 else { throw StoreError.invalidInput }
+        if let analysisSourceID { try opaque(analysisSourceID) }
         return SourceJournal(store: self, runID: runID, sourceID: workflowRecordSource(runID),
-                             generation: generation, scope: .workflow)
+                             generation: generation, scope: .workflow, analysisSourceID: analysisSourceID)
     }
 
     /// A binding remains even when the dependent workflow is purged.
@@ -195,6 +198,15 @@ extension ProtectedStore {
         return run
     }
 
+    private func workflowAnalysisSourceLocked(_ run: String) throws -> String? {
+        guard let row = try stored("workflow_started", run) else { return nil }
+        let value = try json(unseal(row))
+        guard row.source == workflowRecordSource(run), value["runId"] as? String == run else { throw StoreError.authentication }
+        guard let id = value["analysisSourceId"] as? String else { return nil }
+        try opaque(id)
+        return id
+    }
+
     func purgeWorkflowDependenciesLocked(_ sourceID: String) throws {
         for item in try rows("SELECT id FROM records WHERE kind='workflow_dependency' AND source=?", [sourceID]) {
             let id = try text(item[0])
@@ -208,7 +220,7 @@ extension ProtectedStore {
                 guard JournalScope.workflow.owns(state, owner: ownerID, run: run, source: workflowSource) else {
                     throw StoreError.authentication
                 }
-                for dependency in try workflowSources(in: state) {
+                for dependency in try workflowSources(in: state, analysisSourceID: workflowAnalysisSourceLocked(run)) {
                     try sql("DELETE FROM records WHERE kind='workflow_dependency' AND source=? AND id=?",
                             [dependency, workflowLinkID(run: run, source: dependency)])
                 }
@@ -228,7 +240,7 @@ extension ProtectedStore {
     }
 
     func journalOperation(_ operation: String,_ runID: String,_ sourceID: String,_ generation: Int64,_ input: Object,
-                          scope: JournalScope = .source) throws -> Any? {
+                          scope: JournalScope = .source, analysisSourceID: String? = nil) throws -> Any? {
         func owns(_ row: Row) -> Bool { row.source == sourceID && (scope == .source || row.generation == generation) }
         func perform() throws -> Any? {
             try checkGeneration(generation)
@@ -245,7 +257,8 @@ extension ProtectedStore {
                 guard let state = saved["state"] as? Object, scope.owns(state, owner: ownerID, run: runID, source: sourceID)
                 else { throw StoreError.conflict }
                 if scope == .workflow {
-                    let keys = try workflowSources(in: state)
+                    guard try workflowAnalysisSourceLocked(runID) == analysisSourceID else { throw StoreError.conflict }
+                    let keys = try workflowSources(in: state, analysisSourceID: analysisSourceID)
                     for id in keys {
                         if try tombstoneLocked(id) != nil { throw StoreError.removed }
                     }
@@ -267,11 +280,11 @@ extension ProtectedStore {
                 if let saved, (saved["state"] as? Object)?["source"] is Object,
                    ((saved["state"] as? Object)?["source"] as? Object)?["id"] as? String != sourceID { throw StoreError.conflict }
                 if scope == .workflow {
-                    let dependencies = try workflowSources(in: state)
+                    let dependencies = try workflowSources(in: state, analysisSourceID: analysisSourceID)
                     let key = try requestKey(in: state)
                     if let previous = saved?["state"] as? Object {
                         guard key == (try requestKey(in: previous)),
-                              dependencies == (try workflowSources(in: previous)) else { throw StoreError.conflict }
+                              dependencies == (try workflowSources(in: previous, analysisSourceID: analysisSourceID)) else { throw StoreError.conflict }
                     } else {
                         // A source purge may remove state after the first budget was set.
                         if let priorRun = try stored("workflow_started", runID) {
@@ -282,8 +295,7 @@ extension ProtectedStore {
                             return false
                         }
                         if let key, try workflowBindingLocked(key, generation: generation) != nil { return false }
-                        if let spec = state["spec"] as? Object, spec["kind"] as? String == "capture",
-                           spec["analysisOnly"] as? Bool == true, let id = dependencies.first {
+                        if let id = analysisSourceID {
                             guard let source = try sourceLocked(id), source["status"] as? String == "active",
                                   source["isSample"] as? Bool == false, source["origin"] as? String != "shared",
                                   (source["original"] as? Object)?["availability"] as? String == "local",
@@ -297,8 +309,9 @@ extension ProtectedStore {
                             try put("analysis_pointer", id, source: id, revision: (pointer?.revision ?? 0) + 1,
                                     payload: bytes(["runId": runID]))
                         }
-                        try put("workflow_started", runID, source: sourceID, revision: 1,
-                                payload: bytes(["runId": runID]))
+                        var started: Object = ["runId": runID]
+                        if let analysisSourceID { started["analysisSourceId"] = analysisSourceID }
+                        try put("workflow_started", runID, source: sourceID, revision: 1, payload: bytes(started))
                         for id in dependencies {
                             if try tombstoneLocked(id) != nil { throw StoreError.removed }
                             try put("workflow_dependency", workflowLinkID(run: runID, source: id), source: id,
@@ -350,8 +363,8 @@ extension ProtectedStore {
         if operation == "load" || operation == "loadOutcome" { return try snapshot(checkingActiveKey:true,perform) }
         if scope == .workflow, operation == "commit", try integer(input["expected"], zero: true) == 0,
            let result = input["result"] as? Object, let state = result["state"] as? Object {
-            let analysis = ((state["spec"] as? Object)?["analysisOnly"] as? Bool) == true
-            return try write(reserving: 3 + workflowSources(in: state).count + (analysis ? 1 : 0), perform)
+            let analysis = analysisSourceID != nil
+            return try write(reserving: 3 + workflowSources(in: state, analysisSourceID: analysisSourceID).count + (analysis ? 1 : 0), perform)
         }
         return try write(reserving:1,perform)
     }

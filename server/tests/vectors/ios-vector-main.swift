@@ -100,6 +100,34 @@ let enrollmentSigned = try WireJSON.stringifyArray(["memoed-ios-enrollment@1", o
 let receiptValues: [Any] = [ownerID, workspaceID, sessionID, Int64(1), runID, scopeDigest, effectID, effectSHA256,
                             "invoke_sdk", inputSHA256, "sdk_returned", nowMs + 1_234]
 let receiptSigned = try WireJSON.stringifyArray([ReceiptHost.receiptVersion] + receiptValues)
+// Capture tuples come from the same Swift builders used by the normal app.
+func captureVector(_ label: String, audio: Bool) throws -> [String: Any] {
+    let id = runID + "-capture-" + label
+    let segments: [[String: Any]] = audio ? [
+        ["id": id + ":audio:0", "sha256": String(repeating: "a", count: 64), "mimeType": "audio/wav",
+         "startMs": 0, "endMs": 10_000, "serializedBytes": 320_044],
+        ["id": id + ":audio:1", "sha256": String(repeating: "b", count: 64), "mimeType": "audio/wav",
+         "startMs": 10_000, "endMs": 10_001, "serializedBytes": 46],
+    ] : []
+    let frames: [[String: Any]] = audio ? [] : [
+        ["id": id + ":image", "sha256": String(repeating: "c", count: 64), "mimeType": "image/png",
+         "acquiredStartMs": 0, "acquiredEndMs": 0, "serializedBytes": 100],
+    ]
+    let media = IOSCaptureInput.manifest(runID: id, audio: segments, frames: frames, durationMs: audio ? 10_001 : nil)
+    let task = audio ? "capture_asr" : "vision"
+    var selected = media
+    if audio { selected["audioSegments"] = [segments[0]] }
+    let digest = try WireJSON.digest(selected)
+    let measurement = try IOSCaptureInput.claim(runID: id, selected: WireJSON.encode(media),
+        input: ["runId": id, "task": task, "stepIndex": 0, "media": selected])
+    let reservation = try IOSCaptureInput.claim(runID: id, selected: WireJSON.encode(media),
+        input: ["runId": id, "task": task, "stepIndex": 0, "mediaSha256": digest])
+    return ["kind": label, "runId": id, "media": media, "task": task,
+            "measurement": ["capture": measurement], "reservation": ["capture": reservation],
+            "dispatch": ["mediaSha256": digest]]
+}
+let captureVectors = try [captureVector("audio", audio: true), captureVector("photo", audio: false)]
+
 let output: [String: Any] = [
     "description": "Synthetic iOS question vector produced by the iOS client code (IOSCloudQuestions.swift, IOSCloudHost.swift)",
     "nowMs": nowMs, "ownerId": ownerID, "workspaceId": workspaceID, "sessionId": sessionID, "firebaseAppId": firebaseAppID,
@@ -107,6 +135,7 @@ let output: [String: Any] = [
     "enrollment": ["challenge": challenge, "issuedAtMs": nowMs, "expiresAtMs": nowMs + 120_000, "body": text(enrollment.body),
                    "signedJson": text(enrollmentSigned)],
     "proofs": proofs,
+    "capture": captureVectors,
     "receipt": ["version": ReceiptHost.receiptVersion, "ownerId": ownerID, "workspaceId": workspaceID,
                 "requesterSessionId": sessionID, "generation": 1, "runId": runID, "scopeDigest": scopeDigest,
                 "effectId": effectID, "effectSha256": effectSHA256, "kind": "invoke_sdk", "inputSha256": inputSHA256,

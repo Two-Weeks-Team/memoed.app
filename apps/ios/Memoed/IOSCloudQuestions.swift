@@ -460,6 +460,47 @@ final class IOSAuthorityClient: Sendable {
     }
 }
 
+
+/// The device Capture wire uses the run as context; the protected Store owns the separate original ID.
+enum IOSCaptureInput {
+    typealias Object = [String: Any]
+    static func manifest(runID: String, audio: [Object], frames: [Object], durationMs: Int?) -> Object {
+        ["contextRef": runID, "clockDomain": durationMs != nil ? "original-pcm-samples" : "original-image",
+         "acquisitionStartMs": 0, "acquisitionEndMs": durationMs ?? 1, "audioSegments": audio, "frames": frames]
+    }
+
+    static func claim(runID: String, selected: Data, input: Object) throws -> Object {
+        var media = try WireJSON.object(selected)
+        guard media["contextRef"] as? String == runID, input["runId"] as? String == runID,
+              let task = input["task"] as? String else { throw IOSAuthorityError.client("foreign_capture_input") }
+        var members: [Object] = []
+        switch task {
+        case "capture_asr":
+            guard let audio = media["audioSegments"] as? [Object], let step = input["stepIndex"] as? Int,
+                  audio.indices.contains(step), let start = audio[step]["startMs"] as? Int,
+                  let end = audio[step]["endMs"] as? Int else { throw IOSAuthorityError.client("foreign_capture_input") }
+            let segment = audio[step]
+            media["audioSegments"] = [segment]; media["frames"] = [Object]()
+            members = [["memberId": segment["id"] as Any, "kind": "audio_chunk",
+                        "sha256": segment["sha256"] as Any, "durationMs": end - start]]
+        case "vision":
+            media["audioSegments"] = [Object]()
+            guard let frames = media["frames"] as? [Object], !frames.isEmpty else {
+                throw IOSAuthorityError.client("foreign_capture_input")
+            }
+            members = frames.map { ["memberId": $0["id"] as Any, "kind": "image", "sha256": $0["sha256"] as Any] }
+        default: throw IOSAuthorityError.client("foreign_capture_task")
+        }
+        let digest = try WireJSON.digest(media)
+        if let requested = input["media"] as? Object {
+            guard try WireJSON.digest(requested) == digest else { throw IOSAuthorityError.client("foreign_capture_input") }
+        } else {
+            guard input["mediaSha256"] as? String == digest else { throw IOSAuthorityError.client("foreign_capture_input") }
+        }
+        return ["grantId": runID, "mediaSha256": digest, "members": members, "manifest": media]
+    }
+}
+
 // MARK: - Question run host
 
 /// One server-authorised question run: grant, scope, lease, reservations, claims and
@@ -791,6 +832,10 @@ actor IOSQuestionRun: MemoedPorts {
             reserve["attempts"] = attempts
             reserve["cloudAttempts"] = cloudAttempts
             reserve["permitExpiresAtMs"] = expiry
+            if let media = question.captureMedia {
+                reserve.removeValue(forKey: "mediaSha256")
+                reserve["capture"] = try IOSCaptureInput.claim(runID: question.runID, selected: media, input: intent)
+            }
             let permit = try await submit(reserve)
             guard permit["ownerId"] as? String == registration.ownerId, permit["reservationId"] as? String == id,
                   let bound = permit["binding"], try WireJSON.digest(bound) == WireJSON.digest(binding),
@@ -838,6 +883,10 @@ actor IOSQuestionRun: MemoedPorts {
         claim["mediaSha256"] = try (request["media"] as? [String: Any]).map { try WireJSON.digest($0) as Any } ?? NSNull()
         claim["textInputSha256"] = try boundInput(request)
         if operation == "claim_measurement" {
+            if let media = question.captureMedia {
+                claim.removeValue(forKey: "mediaSha256")
+                claim["capture"] = try IOSCaptureInput.claim(runID: question.runID, selected: media, input: request)
+            }
             claim["binding"] = try await binding(id: id, input: request, payload: payload, policy: policy)
             claim["sourceVersions"] = request["sourceVersions"] ?? [Any]()
             claim["policyId"] = policy.id
@@ -1189,7 +1238,7 @@ enum IOSCloudQuestions {
         guard !identity.restoring, let runID = identity.runID, let scopeDigest = identity.cloudScopeDigest,
               let input = identity.inputSHA256 else { return nil }
         let scopeConsent: @Sendable () -> Bool = {
-            consent() && (identity.sourceVersions.isEmpty || originalsConsent())
+            (identity.requestConsent?() ?? consent()) && (identity.sourceVersions.isEmpty || originalsConsent())
         }
         guard scopeConsent() else {
             await events("consent_denied", [:])

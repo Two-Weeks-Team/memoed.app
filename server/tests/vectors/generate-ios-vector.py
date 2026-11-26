@@ -46,7 +46,10 @@ register = between(host, '    /// Challenge, proof of possession and registratio
 constants = between(questions, '    static let receiptVersion =', '"outcome", "observedAtMs"]\n')
 receipt = between(questions, '    /// base64url JSON of the 12 receipt fields', '\n        return WireJSON.base64url(try WireJSON.encode(receipt))\n    }\n')
 
+monotonic = between(questions, "enum IOSMonotonic {", "\n}")
+
 extracted = f"""{transport}
+{monotonic}
 enum IOSEnrollment {{
 {config}
 {register}}}
@@ -96,7 +99,7 @@ vector['client'] = {
     },
     'commit': head, 'uncommittedChanges': dirty,
     'compiled': ['WireJSON', 'IOSRegistration', 'SoftwareSigner', 'IOSAuthorityClient', 'IOSEnrollment.register',
-                 'IOSQuestionRun.deviceReceipt'],
+                 'IOSQuestionRun.deviceReceipt', 'IOSCaptureInput.manifest', 'IOSCaptureInput.claim'],
 }
 target = here / 'ios-question-vector.json'
 target.write_text(json.dumps(vector, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
