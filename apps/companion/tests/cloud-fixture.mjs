@@ -10,7 +10,7 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 const sha=text=>createHash('sha256').update(text).digest('hex');
 const b64=text=>Buffer.from(text,'base64url');
 const PROOF=['ownerId','workspaceId','role','sessionId','generation','keyId','nonce','bodySha256','issuedAtMs','expiresAtMs','explicitRequest'];
-const RECEIPT=['ownerId','workspaceId','requesterSessionId','generation','runId','scopeDigest','effectId','effectSha256','kind','inputSha256','outcome','observedAtMs'];
+const RECEIPT=['ownerId','workspaceId','requesterSessionId','generation','runId','scopeDigest','effectId','effectSha256','kind','inputSha256','outcome','observedAtMs','inferenceSource'];
 const ENROLL=['ownerId','workspaceId','sessionId','firebaseAppId','publicKey','nonce','issuedAtMs','expiresAtMs'];
 const bytes=(version,fields,values)=>new TextEncoder().encode(JSON.stringify([version,...fields.map(f=>values[f])]));
 async function verifySigned(spki,version,fields,envelope){
@@ -107,11 +107,12 @@ export function webAuthorityDouble({now=()=>Date.now(),deny=new Set(),onRequest=
     assert.deepEqual(Object.keys(command).sort(),['deviceReceipt','effectId','effectSha256','operation','receiptSha256','runId','scopeDigest','scopeId','workspaceId']);
     const claim=claims.get(command.effectId);
     const receipt=decodeEnvelope(command.deviceReceipt);
-    const signedReceipt=await verifySigned(session.publicKey,'memoed-web-question-receipt@1',RECEIPT,receipt);
+    const signedReceipt=await verifySigned(session.publicKey,'memoed-web-question-receipt@2',RECEIPT,receipt);
     const kind=command.operation==='question_verify_measurement'?'measure_input':'invoke_sdk';
     if(!claim||claim.kind!==kind||claim.effectSha256!==command.effectSha256||sha(command.deviceReceipt)!==command.receiptSha256||!signedReceipt
      ||signedReceipt.effectSha256!==command.effectSha256||signedReceipt.kind!==kind||signedReceipt.inputSha256!==grants.get(command.runId).textInputSha256
-     ||signedReceipt.outcome!==(kind==='measure_input'?'input_measured':'sdk_returned')||signedReceipt.requesterSessionId!==envelope.sessionId)return error('question_observation_unverified');
+     ||signedReceipt.outcome!==(kind==='measure_input'?'input_measured':'sdk_returned')||signedReceipt.requesterSessionId!==envelope.sessionId
+     ||(kind==='measure_input'?signedReceipt.inferenceSource!==null:!['on_device','in_cloud'].includes(signedReceipt.inferenceSource)))return error('question_observation_unverified');
     receipts++;
     return reply({verified:true,runId:command.runId,scopeDigest:command.scopeDigest,effectId:command.effectId,
      observation:{evidence:'device_signed_receipt',providerUsageObservedByServer:false}});

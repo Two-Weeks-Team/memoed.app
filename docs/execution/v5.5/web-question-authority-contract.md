@@ -23,7 +23,7 @@
 | 등록 기록 | `androidDeviceSessions/{sessionId}` | `webDeviceSessions/{sessionId}` |
 | grant·effect | `androidQuestionScopes`, `androidQuestionEffects` | `webQuestionScopes`, `webQuestionEffects` |
 | 정책 표식 | `policy.androidQuestion === true` | `policy.webQuestion === true`, `workflow: text_goal`, task `plan`·`explain` 각 1개 |
-| 영수증 | `memoed-android-question-receipt@1` | `memoed-web-question-receipt@1`(필드 같음) |
+| 영수증 | `memoed-android-question-receipt@1` | `memoed-web-question-receipt@2`(SDK 출처 추가, v1 수신 호환) |
 
 **보안 한계(제출 자료에 공개).** WebCrypto의 non-extractable은 브라우저가 지키는 약속이다. 하드웨어 증명이 없으므로 서버는 키가 하드웨어에 있는지 확인할 수 없다. 서버가 확인하는 것은 Google 계정, 등록된 Web 앱의 App Check, 등록 때 쓴 같은 키의 소유다. Android와 같이 공급자 호출과 소비량을 서버가 독립 관측하지 않는다.
 
@@ -107,12 +107,15 @@ client는 IndexedDB `memoed-web-question-v1`에 `{ownerId, workspaceId, sessionI
 
 ```json
 {"ownerId","workspaceId","requesterSessionId","generation","runId","scopeDigest",
- "effectId","effectSha256","kind","inputSha256","outcome","observedAtMs","signature"}
+ "effectId","effectSha256","kind","inputSha256","outcome","observedAtMs","inferenceSource","signature"}
 ```
 
-- 서명 대상: `JSON.stringify(["memoed-web-question-receipt@1", …위 12개 필드 순서대로])`의 UTF-8, raw r‖s.
+- 서명 대상: `JSON.stringify(["memoed-web-question-receipt@2", …위 13개 필드 순서대로])`의 UTF-8, raw r‖s.
 - `kind`는 `measure_input` 또는 `invoke_sdk`, `outcome`은 각각 `input_measured`·`sdk_returned`. 실패 outcome(`input_measurement_failed`·`sdk_failed`)은 확인 연산을 부르지 않는다.
 - `inputSha256`은 grant의 `textInputSha256`, `observedAtMs`는 기기 시각(서버 허용 오차 ±30초).
+- W6: `inferenceSource`는 측정이면null, 생성이면 실제 SDK event의 `on_device` 또는 `in_cloud`다. UNKNOWN은 성공 영수증으로 확인하지 않는다. 출처도 서명에 포함되며 조작·다른 kind의 출처는 거부한다. 서버는 검증된 Web 출처에 맞게 local1/cloud0 또는 local0/cloud1을 reconcile한다. Cloud allowance는 보수적으로 그대로 차감하며 이 정보로 환불·한도 확장을 하지 않는다.
+- 기존 v1 열린 탭은 기존 cloud-only accounting으로 수신 호환하지만 SDK 출처를 만들어내지 않는다. iOS·Android 서명 형식은 불변이다.
+- 기존 `claim` event에 검증된 `inferenceSource`·영수증 SHA·기록 시각을 결속한다. 기존 export/v1의 kind와 필수 필드는 유지하고 `inference_source`, `provenance_evidence=device_signed_receipt`, `receipt_sha256`, `source_recorded_at`을 선택 추가한다. 이는 **기기의 서명된 SDK 출처 주장**이고 서버의 독립 provider 관측이 아니다(`providerUsageObservedByServer=false`). 원문·prompt·응답·토큰·키는 넣지 않는다. 실제 생성·countTokens·preflight는 별도 network 기록과 대조한다.
 - 서버 검증은 `android-receipt.mjs`와 같다(세션 현재성, grant 결속, 필드 일치, 서명). 하드웨어 수준 검사 대신 `webDeviceSessions`의 `revoked === false`와 `firebaseAppId` 허용 목록을 본다.
 
 ## 7. 제어 경로 `/v0/authority` (web_requester)
@@ -148,7 +151,7 @@ Android 텍스트 질문과 같은 순서와 필드다. 서버는 `android_reque
 3. `device-proof.mjs`의 role·session 적재에 `web_requester` 추가.
 4. `verifyWebAppCheck`(app_id 결속)와 `MEMOED_WEB_APPS` 허용 목록.
 5. authority의 텍스트 질문 분기와 claim 기록을 `web_requester`로 확장, `webQuestion` 정책 2개를 catalog에 추가.
-6. `memoed-web-question-receipt@1` 영수증 검증기.
+6. `memoed-web-question-receipt@2` 영수증 검증기와 v1 수신 호환.
 7. §3 CORS.
 8. 권위 export(`memoed-authority-export/v1`)에 web run의 permit·claim·deny를 포함.
 

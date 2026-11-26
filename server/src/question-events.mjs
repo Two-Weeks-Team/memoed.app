@@ -74,5 +74,8 @@ export async function exportQuestionEvents({ store, ownerId, workspaceId, packet
   }
   events.sort((a, b) => a.at - b.at || a.runId.localeCompare(b.runId) || a.kind.localeCompare(b.kind));
   return { schema: exportSchema, packet_id: packetId, window_start: windowStart, window_end: windowEnd,
-    events: events.map((event) => ({ run_id: event.runId, kind: event.kind, at: new Date(event.at).toISOString() })) };
+    events: events.map((event) => ({ run_id: event.runId, kind: event.kind, at: new Date(event.at).toISOString(),
+      ...(['on_device', 'in_cloud'].includes(event.inferenceSource) ? { inference_source: event.inferenceSource,
+        provenance_evidence: event.provenanceEvidence, receipt_sha256: event.receiptSha256,
+        source_recorded_at: new Date(event.sourceRecordedAtMs).toISOString() } : {}) })) };
 }

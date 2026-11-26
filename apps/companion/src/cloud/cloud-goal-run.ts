@@ -257,10 +257,14 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
         const measuring = effect.kind === 'measure_input';
         const outcome = measuring ? 'input_measured' : 'sdk_returned';
         if (event.type !== outcome) return;
+        const inferenceSource = measuring ? null : event.provenance;
+        if (inferenceSource !== null && inferenceSource !== 'on_device' && inferenceSource !== 'in_cloud') {
+          throw failure('QUESTION_OBSERVATION_UNKNOWN');
+        }
         const effectSha256 = await sha256Hex(canonicalJson(effect));
         const deviceReceipt = await host.signReceipt({ ownerId, workspaceId, requesterSessionId: reg.sessionId,
           generation: reg.generation, runId, scopeDigest, effectId: effect.id, effectSha256, kind: effect.kind,
-          inputSha256: textInputSha256, outcome, observedAtMs: clock() });
+          inputSha256: textInputSha256, outcome, observedAtMs: clock(), inferenceSource });
         await authority.verify({ ...base(measuring ? 'question_verify_measurement' : 'question_verify_invocation'), scopeDigest,
           effectId: effect.id, effectSha256, receiptSha256: await sha256Hex(deviceReceipt), deviceReceipt });
         trace.verified++;

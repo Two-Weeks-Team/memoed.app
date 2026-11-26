@@ -15,6 +15,8 @@ import { loadPolicyCatalog } from '../src/policy-catalog.mjs';
 import { createDeviceEnrollment } from '../src/provisioning.mjs';
 import { createQuestionEventLog, exportQuestionEvents } from '../src/question-events.mjs';
 import { readServeConfig } from '../src/serve.mjs';
+import { createWebQuestionVerifier } from '../src/web-receipt.mjs';
+import { base64url, createDeviceKeyPair, deviceKey, signDeviceReceipt, signedBytes } from '../../apps/companion/src/cloud/web-authority.ts';
 import { androidTextPolicies, asrOnlyVoiceRun, planOnlyRun } from './android-text-fixture.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -45,6 +47,65 @@ function events(store) {
   return [...store.records.entries()].filter(([path]) => path.includes('/questionEvents/'))
     .map(([, value]) => value.kind).sort();
 }
+
+async function webProvenanceRun(source) {
+  const h = laneHarness('web_requester'), runId = 'web-source-' + source;
+  const key = await deviceKey(await createDeviceKeyPair());
+  const paths = workspacePaths(ownerId, workspaceId), sessionPath = paths('webDeviceSessions', h.actor.requesterSessionId);
+  h.store.records.set(sessionPath, {...h.store.records.get(sessionPath), publicKey:key.publicKey, firebaseAppId:'synthetic-web-app'});
+  const run = await planOnlyRun({authority:h.authority, actor:h.actor, workspaceId, runId, now:h.clock.get,
+    policies:webText, sources:[original], reconcile:false});
+  const grant = h.store.records.get(paths('webQuestionScopes', runId));
+  const values = {ownerId, workspaceId, requesterSessionId:h.actor.requesterSessionId, generation:1, runId,
+    scopeDigest:run.read.scopeDigest, effectId:runId + ':invoke', effectSha256:'3'.repeat(64), kind:'invoke_sdk',
+    inputSha256:grant.textInputSha256, outcome:'sdk_returned', observedAtMs:h.clock.get(), inferenceSource:source};
+  const verifier = createWebQuestionVerifier({store:h.store, appIds:['synthetic-web-app'], clock:h.clock.get});
+  async function verify(receipt) {
+    const command = {operation:'question_verify_invocation',workspaceId,scopeId:runId,runId,scopeDigest:values.scopeDigest,
+      effectId:values.effectId,effectSha256:values.effectSha256,receiptSha256:sha256(receipt)};
+    return h.authority.verifyDeviceQuestionOutcome(h.actor,command,binding=>verifier.readObservation(binding,receipt));
+  }
+  return {...h, key, paths, runId, values, verify};
+}
+
+for (const source of ['on_device','in_cloud']) test(`web signed ${source} receipt settles matching counts and exports the claimed SDK source`, async () => {
+  const h = await webProvenanceRun(source), receipt = await signDeviceReceipt(h.key,h.values);
+  await h.verify(receipt);
+  const reservation = h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation']));
+  assert.deepEqual(reservation.outcome,{observedLocal:source==='on_device'?1:0,observedCloud:source==='in_cloud'?1:0,
+    verifiedUnused:0,verifiedUnusedCloud:0});
+  // The cloud allowance stays conservatively charged; signed provenance does not refund provider capacity.
+  assert.equal(h.store.records.get(h.paths('runs',h.runId)).cloudCharged,1);
+  const result = await exportQuestionEvents({store:h.store,ownerId,workspaceId,packetId:'synthetic-packet',
+    windowStart:new Date(0).toISOString(),windowEnd:new Date(90_000).toISOString()});
+  const claimed = result.events.filter(event=>event.inference_source);
+  assert.equal(claimed.length,1);
+  assert.equal(claimed[0].kind,'claim');
+  assert.equal(claimed[0].inference_source,source);
+  assert.equal(claimed[0].provenance_evidence,'device_signed_receipt');
+  assert.equal(claimed[0].receipt_sha256,sha256(receipt));
+  assert.deepEqual(events(h.store),['claim','claim','permit']);
+});
+
+test('legacy web receipt remains cloud-only accounting without inventing SDK provenance', async () => {
+  const h = await webProvenanceRun('legacy'), {inferenceSource:_source,...values}=h.values;
+  const fields=['ownerId','workspaceId','requesterSessionId','generation','runId','scopeDigest','effectId','effectSha256',
+    'kind','inputSha256','outcome','observedAtMs'];
+  const signature=base64url(await h.key.sign(signedBytes('memoed-web-question-receipt@1',fields,values)));
+  await h.verify(base64url(new TextEncoder().encode(JSON.stringify({...values,signature}))));
+  assert.equal(h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation'])).outcome.observedCloud,1);
+  const claims=[...h.store.records.values()].filter(record=>record.runId===h.runId&&record.kind==='claim');
+  assert.equal(claims.some(record=>record.inferenceSource),false);
+});
+
+test('a changed or unknown SDK source cannot produce a verified web outcome', async () => {
+  const h=await webProvenanceRun('on_device'), receipt=await signDeviceReceipt(h.key,h.values);
+  const decoded=JSON.parse(Buffer.from(receipt,'base64url').toString('utf8'));
+  const forged=Buffer.from(JSON.stringify({...decoded,inferenceSource:'in_cloud'})).toString('base64url');
+  await assert.rejects(h.verify(forged),{code:'question_observation_unverified'});
+  await assert.rejects(h.verify(await signDeviceReceipt(h.key,{...h.values,inferenceSource:'unknown'})),{code:'question_observation_unverified'});
+  assert.equal(h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation'])).outcome,undefined);
+});
 
 test('an iOS typed question binds no original, runs, settles and restores its completed snapshot', async () => {
   const { store, authority, actor, clock } = laneHarness('ios_requester');
