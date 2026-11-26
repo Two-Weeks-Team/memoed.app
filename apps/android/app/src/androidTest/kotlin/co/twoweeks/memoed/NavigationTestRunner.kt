@@ -26,6 +26,8 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         private set
     var fold8TypedPlanReal: Boolean = false
         private set
+    var firebaseOnDeviceProbe: Boolean = false
+        private set
     var voiceIntegration: String? = null
         private set
     var questionDiagnostics: Boolean = false
@@ -36,6 +38,7 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         fontScale = arguments.getString("fontScale")?.toFloat()
         expectFirebaseDefault = arguments.getString("expectFirebaseDefault") == "true"
         fold8TypedPlanReal = arguments.getString("fold8TypedPlanReal") == "true"
+        firebaseOnDeviceProbe = arguments.getString("firebaseOnDeviceProbe") == "true"
         voiceIntegration = arguments.getString("voiceIntegration")
         questionDiagnostics = arguments.getString("questionDiagnostics") == "true"
         super.onCreate(arguments)

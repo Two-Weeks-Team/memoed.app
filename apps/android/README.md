@@ -10,7 +10,7 @@ The release application ID is `co.twoweeks.memoedagent`. Android requires each s
 
 ## Build
 
-Use JDK 17, Android SDK 37 and Build Tools 36.0.0. The wrapper pins Gradle 9.9.1. The project pins AGP 9.5.1, Kotlin 2.4.21 and Android NDK 30.0.16248370. The Store and Firebase port are Gradle project dependencies. Firebase AI Logic 18.2.0 is stable and Firebase AI Logic On-Device 16.0.0-beta08 is a preview dependency. [AGP 9.5](https://developer.android.com/build/releases/gradle-plugin) · [Android NDK](https://developer.android.com/ndk/downloads) · [Firebase release notes](https://firebase.google.com/support/release-notes/android)
+Use JDK 17, Android SDK 37 and Build Tools 36.0.0. The wrapper pins Gradle 9.9.1. The project pins AGP 9.5.1, Kotlin 2.4.21 and Android NDK 30.0.16248370. The Store and Firebase port are Gradle project dependencies. Firebase AI Logic 18.2.0 is stable and Firebase AI Logic On-Device 16.0.0-beta08 is a preview dependency. On-device question plans go through Firebase AI Logic only: the app builds a `GenerativeModel` with `OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE)` and calls `countTokens` and `generateObject` with a schema generated from `@Generable` classes by `firebase-ai-ksp-processor` 17.0.0. The app calls no ML Kit API; ML Kit GenAI is only a transitive dependency of Firebase AI Logic On-Device. [AGP 9.5](https://developer.android.com/build/releases/gradle-plugin) · [Android NDK](https://developer.android.com/ndk/downloads) · [Firebase release notes](https://firebase.google.com/support/release-notes/android)
 
 From the repository root, build the API 26 ARM64 JNI library with Rust 1.100.0, then package the Android app.
 
@@ -32,6 +32,15 @@ adb -s "$MEMOED_TEST_DEVICE" shell am instrument -w -r \
   -e expectedLanguage ko -e fontScale 2.0 \
   -e class co.twoweeks.memoed.FirstValueJourneyTest \
   co.twoweeks.memoedagent.debug.test/co.twoweeks.memoed.NavigationTestRunner
+```
+
+To check the on-device model on an owned phone without touching the app's data (isolated test Store, synthetic note, no Cloud AI consent):
+
+```sh
+adb -s "$MEMOED_TEST_DEVICE" shell am instrument -w -r -e firebaseOnDeviceProbe true \
+  -e class 'co.twoweeks.memoed.FirstValueJourneyTest#testOptInFirebaseOnDeviceStatus' \
+  co.twoweeks.memoedagent.debug.test/co.twoweeks.memoed.NavigationTestRunner
+adb -s "$MEMOED_TEST_DEVICE" logcat -d -s MemoedFirebaseOnDevice:I
 ```
 
 See [Acceptance.md](Acceptance.md) for the platform evidence and pending parts of M2-02.
