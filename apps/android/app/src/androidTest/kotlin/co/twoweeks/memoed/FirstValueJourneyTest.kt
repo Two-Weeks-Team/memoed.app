@@ -15,7 +15,14 @@ import android.widget.EditText
 import android.widget.TextView
 import co.twoweeks.memoed.store.ProtectedStore
 import co.twoweeks.memoed.store.StoreException
-import com.google.mlkit.genai.common.GenAiException
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.ai.FirebaseAI
+import com.google.firebase.ai.InferenceMode
+import com.google.firebase.ai.OnDeviceConfig
+import com.google.firebase.ai.OnDeviceModelStatus
+import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.PublicPreviewAPI
 import dev.memoed.core.MemoedFirebaseSdkPort
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanInput
 import dev.memoed.core.MemoedFirebaseSdkPort.TypedPlanResult
@@ -2531,8 +2538,9 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     authorize()
                     if (!foreground) {
                         refusals++
-                        throw GenAiException("[ErrorCode 30] Background usage is blocked. Please use the API when " +
-                            "your app is in the foreground instead.", null, GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+                        // Firebase AI Logic On-Device wraps AICore's refusal; its cause keeps AICore's message.
+                        throw IllegalStateException("Unknown exception", RuntimeException("[ErrorCode 30] Background " +
+                            "usage is blocked. Please use the API when your app is in the foreground instead."))
                     }
                     counts++
                     120
@@ -2658,6 +2666,85 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    /**
+     * Opt-in (`-e firebaseOnDeviceProbe true`) probe on an owned phone. It asks Firebase AI Logic for the on-device model
+     * status in the configuration the app uses for typed plans (`ONLY_ON_DEVICE`) and asks one synthetic text question
+     * in an isolated Store without Cloud AI consent. With a ready model the question is answered on the device
+     * (provenance `on_device`); without one it is saved for later analysis. Either way nothing reaches the cloud.
+     * Without a configured default Firebase app the probe uses synthetic options: the status check is local.
+     */
+    @OptIn(PublicPreviewAPI::class)
+    fun testOptInFirebaseOnDeviceStatus() = runBlocking {
+        if (!(instrumentation as NavigationTestRunner).firebaseOnDeviceProbe) return@runBlocking
+        val target = instrumentation.targetContext
+        val configured = MemoedFirebaseSdkPort.hasDefaultApp()
+        if (!configured) {
+            FirebaseApp.initializeApp(target, FirebaseOptions.Builder().setProjectId("demo-memoed-hy-probe")
+                .setApplicationId("1:000000000000:android:0000000000000000").setApiKey("synthetic-probe").build())
+        }
+        val local = FirebaseAI.getInstance(FirebaseApp.getInstance(), GenerativeBackend.googleAI()).generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            onDeviceConfig = OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE),
+        ).onDeviceExtension
+        val status = local?.checkStatus()
+        val modelName = if (status == OnDeviceModelStatus.AVAILABLE) local.getModelName() else null
+        Log.i("MemoedFirebaseOnDevice", "device=${android.os.Build.MODEL} api=${android.os.Build.VERSION.SDK_INT} " +
+            "firebaseConfigured=$configured extension=${local != null} status=$status modelName=$modelName")
+        val ready = firebaseTextDevice() != null
+        assertEquals(status == OnDeviceModelStatus.AVAILABLE, ready)
+        // Firebase On-Device structured output looks up `<class>_MlKitCompanion` and the schema provider that the
+        // Firebase KSP processor registers for the runtime's ServiceLoader. Check that wiring in this APK.
+        val providerType = Class.forName("com.google.mlkit.genai.schema.guided.GenerableProvider")
+        val targets = java.util.ServiceLoader.load(providerType, providerType.classLoader).map { provider ->
+            (provider.javaClass.getMethod("getTargetClass").invoke(provider) as kotlin.reflect.KClass<*>).java.name
+        }.toSet()
+        Log.i("MemoedFirebaseOnDevice", "schemaProviders=${targets.sorted()}")
+        assertTrue(Class.forName(TypedQuestionPlan::class.java.name + "_MlKitCompanion").name in targets)
+        // AICore refuses background use, so the app stays in the foreground while the question runs.
+        val activity = instrumentation.startActivitySync(
+            Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        instrumentation.waitForIdleSync()
+        try {
+            withStoreFixture { context ->
+                val app = Instrumentation.newApplication(MemoedApplication::class.java, context) as MemoedApplication
+                try {
+                    val input = "저장한 바닷가 기록이 있나요?"
+                    val id = UUID.randomUUID()
+                    assertEquals(id.toString(), app.useStore { saveNote(input, id = id) })
+                    val saved = app.askText(input, "ko")
+                    ProtectedStore(context, AppServices.OWNER).use { store ->
+                        val state = JSONObject(checkNotNull(store.questionJournal(saved.id, saved.generation).load()))
+                            .getJSONObject("state")
+                        val ledger = state.getJSONObject("ledger")
+                        val measurements = state.optJSONArray("inputMeasurements") ?: JSONArray()
+                        val trace = state.optJSONArray("traces")?.optJSONObject(0)
+                        Log.i("MemoedFirebaseOnDevice", "question status=${saved.status} reason=${state.opt("reason")} " +
+                            "cloudAi=${saved.cloudAi} invoke=${ledger.getInt("logicalCalls")} " +
+                            "observedCloud=${ledger.getInt("observedCloud")} measurements=${measurements.length()} " +
+                            "provenance=${trace?.optString("provenance")} " +
+                            "sdkFinish=${trace?.optJSONObject("typedPlanReceiptV1")?.opt("sdkFinish")}")
+                        assertFalse(saved.cloudAi)
+                        assertEquals("No cloud call", 0, ledger.getInt("observedCloud"))
+                        if (ready) {
+                            assertEquals("completed", saved.status)
+                            assertEquals("on_device", checkNotNull(trace).getString("provenance"))
+                            assertEquals(1, trace.getInt("observedLocal"))
+                        } else {
+                            assertEquals("deferred", saved.status)
+                            assertEquals(0, ledger.getInt("logicalCalls"))
+                            assertEquals(0, measurements.length())
+                        }
+                    }
+                } finally {
+                    app.useStore { close() }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
     private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false,
         expectVerdict: String? = null, noSource: Boolean = false, tool: String? = null, mutation: String? = null,
         publishedMutation: String? = null, correctAtFinalSave: Boolean = false) = runBlocking {
@@ -2691,17 +2778,16 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 override suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult {
                     authorize()
                     assertEquals(measured, request)
-                    val measuredRequest = mlKitPlanRequest(checkNotNull(measured))
-                    val invokedRequest = mlKitPlanRequest(request)
-                    val counted = measuredRequest.generateContentRequest
-                    val generated = invokedRequest.generateContentRequest
-                    assertEquals(counted.contents.single().parts, generated.contents.single().parts)
+                    val counted = firebasePlanRequest(checkNotNull(measured))
+                    val generated = firebasePlanRequest(request)
+                    assertEquals(counted.prompt, generated.prompt)
                     assertEquals(counted.maxOutputTokens, generated.maxOutputTokens)
                     assertEquals(counted.candidateCount, generated.candidateCount)
                     assertEquals(1, generated.candidateCount)
-                    assertEquals(MlKitQuestionPlan::class, invokedRequest.outputClass)
-                    assertEquals(measuredRequest.outputClass, invokedRequest.outputClass)
-                    assertTrue(measuredRequest.includeSchemaInPrompt && invokedRequest.includeSchemaInPrompt)
+                    assertEquals("ONLY_ON_DEVICE", counted.mode)
+                    assertEquals("ONLY_ON_DEVICE", generated.mode)
+                    assertEquals(TypedQuestionPlan::class, generated.schema.clazz)
+                    assertEquals(counted.schema.clazz, generated.schema.clazz)
                     invokes++
                     when (mutation) {
                         "correct" -> app.useStore { correct(search(question).cards.single(), "합성 정정") }

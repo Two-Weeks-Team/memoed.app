@@ -111,8 +111,11 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 }
 
 dependencies {
-    implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
-    add("ksp", "com.google.mlkit:genai-schema-compiler:1.0.0-alpha2")
+    // On-device typed question plans run through Firebase AI Logic (GenerativeModel + OnDeviceConfig ONLY_ON_DEVICE).
+    // The app calls no ML Kit API; ML Kit GenAI stays a transitive dependency of firebase-ai-ondevice.
+    implementation("com.google.firebase:firebase-ai:18.2.0")
+    implementation("com.google.firebase:firebase-ai-ondevice:16.0.0-beta08")
+    add("ksp", "com.google.firebase:firebase-ai-ksp-processor:17.0.0")
     implementation("androidx.core:core:1.13.1")
     constraints {
         implementation("androidx.annotation:annotation:1.8.1")
