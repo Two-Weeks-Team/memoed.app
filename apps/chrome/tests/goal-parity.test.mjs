@@ -101,7 +101,7 @@ test('a Korean Goal runs the English route on a translated source and answers wi
   const prior = globalThis.LanguageModel;
   globalThis.LanguageModel = host.environment.LanguageModel;
   try {
-    const result = await runChromeGoal(goal,new AbortController().signal,{...host,translator:fakeTranslator(log)});
+    const result = await runChromeGoal(goal,new AbortController().signal,{...host,translator:fakeTranslator(log),koreanOnDevice:true});
     assert.deepEqual(result,{status:'answered',lines:['방문 미확인 참고 자료: 새벽 전에 주차 표지판을 확인하세요.']});
     assert.equal(stub.calls.generateContent,1);
     assert.ok(operations.has('source_inference_snapshot'));
@@ -109,11 +109,19 @@ test('a Korean Goal runs the English route on a translated source and answers wi
   } finally {globalThis.LanguageModel = prior;}
 });
 
+test('D-24: without the Korean on-device setting a Korean Goal defers as language and touches no Translator or SDK', async () => {
+  const goal = koreanGoal();
+  const log = [];
+  const {host,stub} = options(goal,{sourcePrefix:'translation-en:'});
+  assert.deepEqual(await runChromeGoal(goal,new AbortController().signal,{...host,translator:fakeTranslator(log)}),{status:'deferred',reason:'language'});
+  assert.deepEqual(log,[]);assert.equal(stub.total,0);
+});
+
 test('a Korean Goal with no usable translator defers as language, cleans up, and never generates', async () => {
   for (const translator of [undefined, fakeTranslator([], {fail:new Error('crashed')})]) {
     const goal = koreanGoal();
     const {host,stub} = options(goal,{sourcePrefix:'translation-en:'});
-    assert.deepEqual(await runChromeGoal(goal,new AbortController().signal,{...host,translator}),{status:'deferred',reason:'language'});
+    assert.deepEqual(await runChromeGoal(goal,new AbortController().signal,{...host,translator,koreanOnDevice:true}),{status:'deferred',reason:'language'});
     assert.equal(stub.total,0);
   }
   // Cancelled right after translation: no answer, and both translators are destroyed.
@@ -124,7 +132,7 @@ test('a Korean Goal with no usable translator defers as language, cleans up, and
   const translator = fakeTranslator(log);
   const create = translator.create;
   translator.create = async options => { const made = await create(options); if (options.sourceLanguage === 'en') controller.abort(); return made; };
-  assert.deepEqual(await runChromeGoal(goal,controller.signal,{...host,translator}),{status:'cancelled',reason:'cancelled'});
+  assert.deepEqual(await runChromeGoal(goal,controller.signal,{...host,translator,koreanOnDevice:true}),{status:'cancelled',reason:'cancelled'});
   assert.equal(stub.total,0);
   assert.ok(log.includes('destroy:en'), log.join(','));
 });

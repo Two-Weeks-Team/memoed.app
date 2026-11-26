@@ -13,3 +13,5 @@ declare const MEMOED_CLOUD_OPTIONS: {
 } | null;
 /** Local test builds only; the deploy script refuses a build with this set. */
 declare const MEMOED_APPCHECK_DEBUG: boolean;
+/** D-24: Korean Goals on the device through Chrome's Translator. False in the submission build. */
+declare const MEMOED_KOREAN_ON_DEVICE: boolean;

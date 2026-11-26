@@ -46,11 +46,13 @@ if (process.env.MEMOED_CLOUD_OPTIONS) {
   cloud = raw;
 }
 const appCheckDebug = process.env.MEMOED_APPCHECK_DEBUG === '1';
+// D-24: the on-device Translator route for Korean Goals is off unless explicitly enabled.
+const koreanOnDevice = process.env.MEMOED_KOREAN_ON_DEVICE === '1';
 if (appCheckDebug && !cloud) throw new Error('APPCHECK_DEBUG_WITHOUT_CLOUD');
 await build({absWorkingDir:here,entryPoints:['src/main.ts'],outfile:'dist/main.js',bundle:true,format:'esm',platform:'browser',
   target:'chrome157',legalComments:'eof',logLevel:'error',loader:{'.wasm':'binary'},
   plugins:[await wasmBuild({enabled:!!extensionOrigin})],
-  define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config)}});
+  define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),MEMOED_KOREAN_ON_DEVICE:JSON.stringify(koreanOnDevice)}});
 await copyFile(new URL('./index.html',import.meta.url),new URL('index.html',dist));
 const bundle=await readFile(new URL('main.js',dist),'utf8');
 // The pinned SDK is inside the bundle; no remote script is loaded.
@@ -63,7 +65,7 @@ if(cloud){
   await build({absWorkingDir:here,entryPoints:['src/cloud-main.ts'],outfile:'dist/cloud/main.js',bundle:true,format:'esm',platform:'browser',
     target:'chrome157',legalComments:'eof',logLevel:'error',loader:{'.wasm':'binary'},plugins:[await wasmBuild({enabled:true})],
     define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),
-      MEMOED_CLOUD_OPTIONS:JSON.stringify(cloud),MEMOED_APPCHECK_DEBUG:JSON.stringify(appCheckDebug)}});
+      MEMOED_CLOUD_OPTIONS:JSON.stringify(cloud),MEMOED_APPCHECK_DEBUG:JSON.stringify(appCheckDebug),MEMOED_KOREAN_ON_DEVICE:'false'}});
   const project=config.projectId;
   if(!/^[a-z0-9-]{6,30}$/.test(project))throw new Error('CLOUD_PAGE_UNEXPECTED');
   const csp=["default-src 'none'",
@@ -82,6 +84,7 @@ if(cloud){
 const sha=async name=>createHash('sha256').update(await readFile(new URL(name,dist))).digest('hex');
 const identity={versions,files:Object.fromEntries(await Promise.all(files.map(async name=>[name,await sha(name)])))};
 if(extensionOrigin)identity.extensionOrigin=extensionOrigin;
+identity.koreanOnDevice=koreanOnDevice;
 if(cloud)identity.cloud={authorityOrigin:cloud.authorityOrigin,appCheckDebug,policies:[cloud.policies.plan.id,cloud.policies.explain.id]};
 await writeFile(new URL('build-identity.json',dist),JSON.stringify(identity,null,1)+'\n');
 console.log(JSON.stringify(identity));
