@@ -26,6 +26,7 @@ internal class AndroidVoiceAuthority(
     private val tokens: suspend () -> Credentials,
     private val clock: () -> Long = System::currentTimeMillis,
     private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
+    private val timing: (operation: String, phase: String, elapsedMs: Long) -> Unit = { _, _, _ -> },
     private val send: suspend (path: String, body: String, credentials: Credentials, proof: String?) -> String,
 ) {
     data class Credentials(val idToken: String, val appCheck: String) {
@@ -55,12 +56,14 @@ internal class AndroidVoiceAuthority(
             else path == VERIFICATION_PATH && operation in VERIFY_OPERATIONS)
 
         requireCurrent(operation)
-        val credentials = tokens()
+        val credentials = timed(operation, "credentials") { tokens() }
         requireCurrent(operation)
         val request = JSONObject().put("operation", "issue_device_challenge")
             .put("workspaceId", workspace).put("sessionId", session).put("role", ROLE)
         val startedElapsed = elapsedClock()
-        val challenge = JSONObject(send(CONTROL_PATH, request.toString(), credentials, null)).getJSONObject("result")
+        val challenge = JSONObject(timed(operation, "challenge") {
+            send(CONTROL_PATH, request.toString(), credentials, null)
+        }).getJSONObject("result")
         val receivedElapsed = elapsedClock()
         val issued = challenge.getLong("issuedAtMs")
         val expires = challenge.getLong("expiresAtMs")
@@ -92,7 +95,19 @@ internal class AndroidVoiceAuthority(
         proof.put("signature", encode(signature))
         requireCurrent(operation)
         check(beforeExpiry(expires))
-        return send(path, body, credentials, encode(proof.toString().encodeToByteArray()))
+        return timed(operation, "command") {
+            send(path, body, credentials, encode(proof.toString().encodeToByteArray()))
+        }
+    }
+
+    /** Opt-in diagnostics contain only a fixed operation/phase and elapsed time, never request or credential data. */
+    private suspend fun <T> timed(operation: String, phase: String, call: suspend () -> T): T {
+        val started = elapsedClock()
+        try {
+            return call()
+        } finally {
+            timing(operation, phase, elapsedClock() - started)
+        }
     }
 
     fun beforeExpiry(expiresAtMs: Long): Boolean = maxOf(clock(), serverTimeMs() ?: 0L) < expiresAtMs

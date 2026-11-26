@@ -13,6 +13,8 @@ internal class M103VoiceHost(
     private val question: Questions.RouteRequest,
     private val run: M103QuestionAuthority.VoiceRun,
     private val policies: Map<String, Policy>,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val monotonic: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : MemoedPorts {
     data class Policy(val id: String, val digest: String)
 
@@ -23,6 +25,8 @@ internal class M103VoiceHost(
     )
 
     private var admitted: Admission? = null
+    private data class CachedSnapshot(val raw: String, val mutation: Long, val receivedMs: Long, val observedAtMs: Long)
+    @Volatile private var cachedSnapshot: CachedSnapshot? = null
 
     fun route(
         configuration: JSONObject,
@@ -43,9 +47,15 @@ internal class M103VoiceHost(
         val outcome = JSONObject(result)
         val measuring = admission.operation == "claim_measurement"
         check(outcome.getString("effectId") == JSONObject(effect).getString("id"))
+        suspend fun verifyCurrent() {
+            // Verification uses the separate signed endpoint, outside M103QuestionAuthority.submit.
+            cachedSnapshot = null
+            try { verify(admission.operation, effect, result) }
+            finally { cachedSnapshot = null }
+        }
         when (outcome.getString("type")) {
-            "input_measured" -> { check(measuring); verify(admission.operation, effect, result) }
-            "sdk_returned" -> { check(!measuring); verify(admission.operation, effect, result) }
+            "input_measured" -> { check(measuring); verifyCurrent() }
+            "sdk_returned" -> { check(!measuring); verifyCurrent() }
             "input_measurement_failed" -> check(measuring)
             "sdk_failed" -> check(!measuring)
             else -> error("INVALID_QUESTION_OUTCOME")
@@ -53,7 +63,28 @@ internal class M103VoiceHost(
         result
     }
 
-    override suspend fun authority(): String = authority.snapshot(workspaceId, question.runId, question)
+    override suspend fun authority(): String {
+        // Text-only: retain the voice path's established PTT registration behavior.
+        if (question.pttAudio == null) cachedSnapshot?.let { cached ->
+            val age = monotonic() - cached.receivedMs
+            val observedAge = wallClock() - cached.observedAtMs
+            if (cached.mutation == authority.mutationGeneration && age in 0L until 5_000L &&
+                observedAge in 0L..25_000L && authority.hasTimeBefore(run.lease.leaseExpiresAtMs)) return cached.raw
+        }
+        return readFreshAuthority()
+    }
+
+    private suspend fun readFreshAuthority(): String {
+        cachedSnapshot = null
+        val generation = authority.mutationGeneration
+        val raw = authority.snapshot(workspaceId, question.runId, question)
+        val observed = JSONObject(raw).getLong("observedAtMs")
+        if (question.pttAudio == null && generation == authority.mutationGeneration &&
+            wallClock() - observed in 0L..25_000L && authority.hasTimeBefore(run.lease.leaseExpiresAtMs)) {
+            cachedSnapshot = CachedSnapshot(raw, generation, monotonic(), observed)
+        }
+        return raw
+    }
 
     override suspend fun registerPttQuery(change: String): String =
         authority.registerPttQuery(workspaceId, question.runId, question, change)
@@ -121,7 +152,8 @@ internal class M103VoiceHost(
     }
 
     private suspend fun binding(id: String, input: JSONObject, payload: String, policy: Policy): JSONObject {
-        val current = JSONObject(authority())
+        // Binding must use the server's current sequence/epoch, never a reused snapshot.
+        val current = JSONObject(readFreshAuthority())
         authority.requireVoiceScope(current, run.lease.ownerId, question, run.lease.leaseGeneration)
         check(input.getString("runId") == question.runId && input.getString("scopeDigest") == question.scopeDigest &&
             input.getLong("epoch") == current.getLong("epoch") && current.getLong("epoch") == run.scope.getLong("epoch") &&
