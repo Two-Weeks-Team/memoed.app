@@ -372,6 +372,65 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
         }
     }
 
+    fun testAnalyzedMediaAndCorrectionsRemainVerifiedQuestionSources() = runBlocking {
+        for (kind in listOf(MediaKind.PHOTO, MediaKind.AUDIO)) withStoreFixture { context ->
+            val cloud = SyntheticMediaCloud("synthetic gate code 8462")
+            val capture = cloud.host()
+            val requested = mutableListOf<List<String>>()
+            val host = Questions.Host(online = { true }, routeFor = { request ->
+                if (request.captureMedia != null) capture.routeFor(request) else {
+                    requested.add(request.sourceVersions)
+                    null // Inspect admission only; this fixture never dispatches a question model.
+                }
+            })
+            val raw = if (kind == MediaKind.PHOTO) ByteArrayOutputStream().use { output ->
+                Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).let { bitmap ->
+                    try { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    finally { bitmap.recycle() }
+                }
+                output.toByteArray()
+            } else recordingWavHeader(320) + ByteArray(320)
+            val id: String
+            val originalCard: AppServices.Evidence
+            AppServices.open(context, host).use { services ->
+                id = services.saveMedia(kind, ownCapture = kind == MediaKind.AUDIO) { it.write(raw) }
+                services.setPurposeConsent("cloudAi", true)
+                assertTrue(services.mediaAnalysis.run(checkNotNull(services.currentRecord(id)), "en").attached)
+                originalCard = services.search("8462").cards.single()
+                assertEquals("Verified analyzed media must be available to normal questions", listOf(id),
+                    services.questionOriginals("8462", JSONObject(originalCard.access).getLong("generation")).map { it.sourceId })
+                services.questions.text("8462", "en") { services.questionOriginals("8462", it) }
+                assertEquals(1, requested.single().size)
+            }
+            fun projection(card: AppServices.Evidence): JSONObject = ProtectedStore(context, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                val snapshot = checkNotNull(store.questionTextSource(card.access, card.card,
+                    { MemoedCore.process(it.encodeToByteArray()).decodeToString() },
+                    { request, bytes -> MemoedCore.processOriginal(request.encodeToByteArray(), bytes).decodeToString() }))
+                JSONObject(snapshot.record).getJSONObject("content")
+            }
+            assertEquals(if (kind == MediaKind.PHOTO) "ocr" else "asr", projection(originalCard).getString("method"))
+            val corrected: AppServices.Evidence
+            AppServices.open(context, host).use { services ->
+                services.correctRecord(checkNotNull(services.currentRecord(id)), "synthetic corrected code 9231")
+                corrected = services.search("9231").cards.single()
+                assertEquals(listOf(id), services.questionOriginals("9231", JSONObject(corrected.access).getLong("generation")).map { it.sourceId })
+                services.questions.text("9231", "en") { services.questionOriginals("9231", it) }
+                assertEquals(2, requested.size)
+                assertEquals(1, requested.last().size)
+                assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
+                assertTrue(runCatching { services.readEvidenceOriginal(originalCard, false).media?.close() }.isFailure)
+                assertEquals(1, cloud.generations)
+            }
+            val content = projection(corrected)
+            assertEquals("user_correction", content.getString("method"))
+            assertEquals("synthetic corrected code 9231", content.getString("body"))
+            assertEquals("user_correction", content.getJSONObject("anchor").getString("kind"))
+            assertTrue(JSONObject(requested.first().single()).getString("contentDigest") !=
+                JSONObject(requested.last().single()).getString("contentDigest"))
+        }
+    }
+
     private suspend fun checkStoreReopen(context: Context) {
         val token = "memoed" + UUID.randomUUID().toString().take(8)
         val body = "합성 메모 🏖️ é $token"

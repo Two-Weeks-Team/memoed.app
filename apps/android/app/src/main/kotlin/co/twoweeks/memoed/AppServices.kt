@@ -639,7 +639,7 @@ internal class AppServices private constructor(private val store: ProtectedStore
 
     fun questionOriginals(input: String, generation: Long): List<Evidence> {
         return search(questionSearchText(input)).cards.filter { evidence ->
-            evidence.generation == generation && runCatching { openOriginalText(evidence) }.isSuccess
+            evidence.generation == generation && runCatching { readEvidenceOriginal(evidence, false).media?.close() }.isSuccess
         }
     }
 

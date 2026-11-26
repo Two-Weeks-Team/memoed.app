@@ -1529,29 +1529,47 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
 
     class QuestionTextSource internal constructor(val record: String, val sourceVersion: String)
 
+    /** The historical name includes derived text: raw media is verified separately, then Core
+     * projects the current content/correction and its exact digest in the same selection fence. */
     fun questionTextSource(access: String, card: String, processCore: (String) -> String,
         processOriginal: (String, ByteArray) -> String): QuestionTextSource? {
-        if (JSONObject(card).optString("matchOrigin") != "original_text") return null
-        return withVerifiedTextOriginal(access, card, processCore, processOriginal, { null }) { source, response ->
-            if (JSONObject(response).optJSONObject("result")?.optString("status") != "local" ||
-                source.getString("status") != "active" || source.getBoolean("isSample") ||
-                source.getString("origin") == "shared")
-                return@withVerifiedTextOriginal null
-            val kind = source.getString("kind")
-            val content = source.getJSONObject("content")
-            val manifest = JSONObject(processCore(obj("schemaVersion" to 1, "operation" to "content_manifest",
-                "sourceKind" to kind, "content" to content).toString())).getJSONObject("result")
-            val id = source.getString("id")
-            val revision = source.getLong("rowRevision")
-            val capturedAt = java.time.Instant.ofEpochMilli(source.getLong("firstObservedAtMs")).toString()
-            QuestionTextSource(
-                canonical(obj("original" to obj("id" to id, "kind" to kind, "capturedAt" to capturedAt),
-                    "revision" to revision, "deleted" to false, "content" to content)),
-                canonical(obj("sourceId" to id, "rowRevision" to revision,
-                    "contentRevision" to source.getLong("contentRevision"), "contentDigest" to manifest.getString("contentDigest"),
-                    "accessEpoch" to source.getLong("sourceEpoch"), "tombstoneGeneration" to 0)),
-            )
+        fun project(source: JSONObject): QuestionTextSource? {
+            if (source.getString("status") != "active" || source.getBoolean("isSample") ||
+                source.getString("origin") == "shared" || source.isNull("content") ||
+                source.getJSONObject("original").getString("availability") != "local") return null
+            val envelope = JSONObject(processCore(obj("schemaVersion" to 1, "operation" to "source_inference_snapshot",
+                "ownerId" to ownerId, "sources" to JSONArray().put(source)).toString()))
+            if (!envelope.optBoolean("ok")) return null
+            val result = envelope.getJSONObject("result")
+            val records = result.getJSONArray("records")
+            val versions = result.getJSONArray("sourceVersions")
+            requireStore(records.length() == 1 && versions.length() == 1 &&
+                records.getJSONObject(0).getJSONObject("original").getString("id") == source.getString("id") &&
+                versions.getJSONObject(0).getString("sourceId") == source.getString("id"), "FOREIGN_QUESTION_SOURCE")
+            return QuestionTextSource(canonical(records.getJSONObject(0)), canonical(versions.getJSONObject(0)))
         }
+        val kind = when (JSONObject(card).getString("sourceKind")) {
+            "note", "web" -> return withVerifiedTextOriginal(access, card, processCore, processOriginal, { null }) { source, response ->
+                if (JSONObject(response).optJSONObject("result")?.optString("status") == "local") project(source) else null
+            }
+            "photo" -> OriginalKind.PHOTO
+            "audio" -> OriginalKind.AUDIO
+            "video" -> OriginalKind.VIDEO
+            else -> return null
+        }
+        val verify: (ByteArray, Any?) -> JSONObject? = when (kind) {
+            OriginalKind.PHOTO -> ::photoTarget
+            OriginalKind.AUDIO -> ::audioTarget
+            OriginalKind.VIDEO -> ::videoTarget
+        }
+        val opened = openSelectedOriginal(access, card, processCore, kind, verify)
+        try {
+            if (opened.original == null || JSONObject(opened.response).getJSONObject("result").getString("status") != "local")
+                return null
+            // Verification ran outside the writer TX. Recheck the same card/version before
+            // projecting a snapshot; a concurrent correction, deletion or erase stays closed.
+            return withCurrentOriginal(parseOriginalRequest(access, card), processCore, { null }) { project(it.source) }
+        } finally { opened.original?.fill(0) }
     }
 
     fun questionSourcesCurrent(generation: Long, versions: JSONArray): Boolean = transaction {
