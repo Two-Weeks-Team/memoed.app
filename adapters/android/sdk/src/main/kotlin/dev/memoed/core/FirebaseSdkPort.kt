@@ -5,6 +5,7 @@ import com.google.firebase.ai.FirebaseAI
 import com.google.firebase.ai.InferenceMode
 import com.google.firebase.ai.InferenceSource
 import com.google.firebase.ai.OnDeviceConfig
+import com.google.firebase.ai.OnDeviceModelOption
 import com.google.firebase.ai.OnDeviceModelStatus
 import com.google.firebase.ai.type.*
 import java.security.MessageDigest
@@ -85,6 +86,10 @@ class MemoedFirebaseSdkPort(
 
         fun hasDefaultApp(): Boolean = defaultApp() != null
 
+        internal fun onDeviceConfiguration(mode: InferenceMode, maxOutputTokens: Int? = null): OnDeviceConfig =
+            if (mode == InferenceMode.ONLY_IN_CLOUD) OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens)
+            else OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, modelOption = OnDeviceModelOption.PREVIEW)
+
         fun localTypedPlanPort(device: TypedPlanDevice, localGuard: suspend (String) -> Boolean): MemoedFirebaseSdkPort =
             MemoedFirebaseSdkPort(app = { error("TYPED_PORT_REQUIRES_LOCAL_PLAN") }, localGuard = localGuard, typedDevice = device)
 
@@ -93,7 +98,7 @@ class MemoedFirebaseSdkPort(
             val app = defaultApp() ?: return@withTimeoutOrNull null
             val model = FirebaseAI.getInstance(app, GenerativeBackend.googleAI()).generativeModel(
                 modelName = "gemini-3.5-flash-lite",
-                onDeviceConfig = OnDeviceConfig(InferenceMode.ONLY_ON_DEVICE),
+                onDeviceConfig = onDeviceConfiguration(InferenceMode.ONLY_ON_DEVICE),
             ).onDeviceExtension ?: return@withTimeoutOrNull null
             if (model.checkStatus() != OnDeviceModelStatus.AVAILABLE) return@withTimeoutOrNull null
             val name = model.getModelName()
@@ -233,14 +238,14 @@ class MemoedFirebaseSdkPort(
             authorize()
             val ai = FirebaseAI.getInstance(app(), GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens)
             val model = ai.generativeModel(modelName = r.getJSONObject("modelProfile").getString("cloudModel"), generationConfig = config,
-                requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(mode, maxOutputTokens = content.getInt("maxOutputTokens")))
+                requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = onDeviceConfiguration(mode, content.getInt("maxOutputTokens")))
             val input = listOf(parts.build())
             val profile = r.getJSONObject("modelProfile")
             if(measuring) {
             val measurements = JSONArray()
             suspend fun measure(route: InferenceMode, method: String, modelId: String) {
                 val measureModel = ai.generativeModel(modelName = profile.getString("cloudModel"), generationConfig = config,
-                    requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = OnDeviceConfig(route, maxOutputTokens = content.getInt("maxOutputTokens")))
+                    requestOptions = RequestOptions(timeoutInMillis = left()), onDeviceConfig = onDeviceConfiguration(route, content.getInt("maxOutputTokens")))
                 val started = clock(); val count = withTimeout(left()) {
                     authorize()
                     measureModel.countTokens(input)
