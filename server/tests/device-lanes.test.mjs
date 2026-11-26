@@ -15,8 +15,8 @@ import { loadPolicyCatalog } from '../src/policy-catalog.mjs';
 import { createDeviceEnrollment } from '../src/provisioning.mjs';
 import { createQuestionEventLog, exportQuestionEvents } from '../src/question-events.mjs';
 import { readServeConfig } from '../src/serve.mjs';
-import { createWebQuestionVerifier } from '../src/web-receipt.mjs';
-import { base64url, createDeviceKeyPair, deviceKey, signDeviceReceipt, signedBytes } from '../../apps/companion/src/cloud/web-authority.ts';
+import { createWebQuestionVerifier, webReceiptBytes } from '../src/web-receipt.mjs';
+import { deviceReceiptBytes } from '../src/device-receipt.mjs';
 import { androidTextPolicies, asrOnlyVoiceRun, planOnlyRun } from './android-text-fixture.mjs';
 import { memoryStore } from './memory-store.mjs';
 
@@ -50,7 +50,9 @@ function events(store) {
 
 async function webProvenanceRun(source) {
   const h = laneHarness('web_requester'), runId = 'web-source-' + source;
-  const key = await deviceKey(await createDeviceKeyPair());
+  const pair = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+  const key = {publicKey:Buffer.from(await crypto.subtle.exportKey('spki',pair.publicKey)).toString('base64url'),
+    sign:bytes=>crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,bytes)};
   const paths = workspacePaths(ownerId, workspaceId), sessionPath = paths('webDeviceSessions', h.actor.requesterSessionId);
   h.store.records.set(sessionPath, {...h.store.records.get(sessionPath), publicKey:key.publicKey, firebaseAppId:'synthetic-web-app'});
   const run = await planOnlyRun({authority:h.authority, actor:h.actor, workspaceId, runId, now:h.clock.get,
@@ -68,8 +70,13 @@ async function webProvenanceRun(source) {
   return {...h, key, paths, runId, values, verify};
 }
 
+async function signedWebReceipt(key, values) {
+  const signature=Buffer.from(await key.sign(webReceiptBytes(values))).toString('base64url');
+  return Buffer.from(JSON.stringify({...values,signature})).toString('base64url');
+}
+
 for (const source of ['on_device','in_cloud']) test(`web signed ${source} receipt settles matching counts and exports the claimed SDK source`, async () => {
-  const h = await webProvenanceRun(source), receipt = await signDeviceReceipt(h.key,h.values);
+  const h = await webProvenanceRun(source), receipt = await signedWebReceipt(h.key,h.values);
   await h.verify(receipt);
   const reservation = h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation']));
   assert.deepEqual(reservation.outcome,{observedLocal:source==='on_device'?1:0,observedCloud:source==='in_cloud'?1:0,
@@ -89,21 +96,19 @@ for (const source of ['on_device','in_cloud']) test(`web signed ${source} receip
 
 test('legacy web receipt remains cloud-only accounting without inventing SDK provenance', async () => {
   const h = await webProvenanceRun('legacy'), {inferenceSource:_source,...values}=h.values;
-  const fields=['ownerId','workspaceId','requesterSessionId','generation','runId','scopeDigest','effectId','effectSha256',
-    'kind','inputSha256','outcome','observedAtMs'];
-  const signature=base64url(await h.key.sign(signedBytes('memoed-web-question-receipt@1',fields,values)));
-  await h.verify(base64url(new TextEncoder().encode(JSON.stringify({...values,signature}))));
+  const signature=Buffer.from(await h.key.sign(deviceReceiptBytes('memoed-web-question-receipt@1',values))).toString('base64url');
+  await h.verify(Buffer.from(JSON.stringify({...values,signature})).toString('base64url'));
   assert.equal(h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation'])).outcome.observedCloud,1);
   const claims=[...h.store.records.values()].filter(record=>record.runId===h.runId&&record.kind==='claim');
   assert.equal(claims.some(record=>record.inferenceSource),false);
 });
 
 test('a changed or unknown SDK source cannot produce a verified web outcome', async () => {
-  const h=await webProvenanceRun('on_device'), receipt=await signDeviceReceipt(h.key,h.values);
+  const h=await webProvenanceRun('on_device'), receipt=await signedWebReceipt(h.key,h.values);
   const decoded=JSON.parse(Buffer.from(receipt,'base64url').toString('utf8'));
   const forged=Buffer.from(JSON.stringify({...decoded,inferenceSource:'in_cloud'})).toString('base64url');
   await assert.rejects(h.verify(forged),{code:'question_observation_unverified'});
-  await assert.rejects(h.verify(await signDeviceReceipt(h.key,{...h.values,inferenceSource:'unknown'})),{code:'question_observation_unverified'});
+  await assert.rejects(h.verify(await signedWebReceipt(h.key,{...h.values,inferenceSource:'unknown'})),{code:'question_observation_unverified'});
   assert.equal(h.store.records.get(h.paths('reservations',[h.runId,h.runId + ':reservation'])).outcome,undefined);
 });
 
