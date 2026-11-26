@@ -1,7 +1,10 @@
 //! Local Source writes. File publication, canonical TX and cache/index TX are
 //! separate effects. Only Source + invalidation outbox share the canonical TX.
 use super::*;
-use crate::{CoreResult, ErrorCode, MAX_REVISION, content::sha256};
+use crate::{
+    CoreResult, ErrorCode, MAX_REVISION,
+    content::{ContentMethod, SourceContent, sha256},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +33,13 @@ impl From<&SourceDescriptor> for SourceVersion {
 pub enum SourceMutation {
     Ingest {
         source: Box<SourceDescriptor>,
+    },
+    /// Publish the first ASR/OCR extraction after the original was saved.
+    /// Original bytes and the reserved content revision remain unchanged.
+    AttachDerivedContent {
+        source: Box<SourceDescriptor>,
+        content: SourceContent,
+        recorded_at_ms: i64,
     },
     CorrectText {
         source: Box<SourceDescriptor>,
@@ -751,6 +761,33 @@ pub fn begin_source(spec: SourceRunSpec) -> CoreResult<SourceResult> {
             }
             (*source, None, true)
         }
+        SourceMutation::AttachDerivedContent {
+            mut source,
+            content,
+            recorded_at_ms,
+        } => {
+            validate_source(&source)?;
+            if source.status != SourceStatus::Active
+                || source.content.is_some()
+                || source.correction.is_some()
+                || recorded_at_ms < source.recorded_at_ms
+                || content.content_revision != source.content_revision
+                || !matches!(content.method, ContentMethod::Asr | ContentMethod::Ocr)
+                || !source.original.as_ref().is_some_and(|original| {
+                    original.availability == OriginalAvailability::Local
+                        && original.sha256 == content.original_sha256
+                })
+            {
+                return Err(invalid());
+            }
+            let base = SourceVersion::from(source.as_ref());
+            source.row_revision = inc(source.row_revision)?;
+            source.recorded_at_ms = recorded_at_ms;
+            source.content = Some(content);
+            // The existing commit CAS and invalidation outbox publish the new
+            // searchable projection. No StageOriginal effect is needed.
+            (*source, Some(base), false)
+        }
         mutation => {
             let (mut source, body, hidden, delete, revoke, at) = match mutation {
                 SourceMutation::CorrectText {
@@ -771,7 +808,9 @@ pub fn begin_source(spec: SourceRunSpec) -> CoreResult<SourceResult> {
                     source,
                     recorded_at_ms,
                 } => (*source, None, None, false, true, recorded_at_ms),
-                SourceMutation::Ingest { .. } => return Err(invalid()),
+                SourceMutation::Ingest { .. } | SourceMutation::AttachDerivedContent { .. } => {
+                    return Err(invalid());
+                }
             };
             validate_source(&source)?;
             if removed(&source) {
