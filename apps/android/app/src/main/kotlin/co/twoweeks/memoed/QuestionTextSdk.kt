@@ -5,7 +5,6 @@ import com.google.firebase.ai.FirebaseAI
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.InferenceMode
 import com.google.firebase.ai.InferenceSource
-import com.google.firebase.ai.OnDeviceConfig
 import com.google.firebase.ai.OnDeviceModelStatus
 import com.google.firebase.ai.annotations.Generable
 import com.google.firebase.ai.annotations.Guide
@@ -78,7 +77,7 @@ internal data class FirebasePlanRequest(
     val mode: String get() = ONLY_ON_DEVICE
 
     @OptIn(PublicPreviewAPI::class)
-    fun onDeviceConfig() = OnDeviceConfig(
+    fun onDeviceConfig() = MemoedFirebaseSdkPort.onDeviceConfiguration(
         mode = InferenceMode.ONLY_ON_DEVICE,
         maxOutputTokens = maxOutputTokens,
         candidateCount = candidateCount,

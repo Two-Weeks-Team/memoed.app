@@ -86,9 +86,10 @@ class MemoedFirebaseSdkPort(
 
         fun hasDefaultApp(): Boolean = defaultApp() != null
 
-        internal fun onDeviceConfiguration(mode: InferenceMode, maxOutputTokens: Int? = null): OnDeviceConfig =
-            if (mode == InferenceMode.ONLY_IN_CLOUD) OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens)
-            else OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, modelOption = OnDeviceModelOption.PREVIEW)
+        /** Readiness, typed-plan dispatch and measurement must select the same local model category. */
+        fun onDeviceConfiguration(mode: InferenceMode, maxOutputTokens: Int? = null, candidateCount: Int = 1): OnDeviceConfig =
+            if (mode == InferenceMode.ONLY_IN_CLOUD) OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, candidateCount = candidateCount)
+            else OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, candidateCount = candidateCount, modelOption = OnDeviceModelOption.PREVIEW)
 
         fun localTypedPlanPort(device: TypedPlanDevice, localGuard: suspend (String) -> Boolean): MemoedFirebaseSdkPort =
             MemoedFirebaseSdkPort(app = { error("TYPED_PORT_REQUIRES_LOCAL_PLAN") }, localGuard = localGuard, typedDevice = device)

@@ -11,10 +11,11 @@ import org.junit.Test
 class OnDeviceModelSelectionTest {
     @Test fun localAndPreferModesSelectThePreviewCategory() {
         for (mode in listOf(InferenceMode.ONLY_ON_DEVICE, InferenceMode.PREFER_ON_DEVICE, InferenceMode.PREFER_IN_CLOUD)) {
-            val config = MemoedFirebaseSdkPort.onDeviceConfiguration(mode, 37)
+            val config = MemoedFirebaseSdkPort.onDeviceConfiguration(mode, 37, candidateCount = 3)
             assertEquals(mode, config.mode)
             assertEquals(OnDeviceModelOption.PREVIEW, config.modelOption)
             assertEquals(37, config.maxOutputTokens)
+            assertEquals(3, config.candidateCount)
         }
     }
 
