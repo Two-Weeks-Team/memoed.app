@@ -70,6 +70,7 @@ pub enum TokenMeasurementMethod {
     ChromePromptMeasureContext,
     FirebaseAndroidOnDeviceCountTokens,
     MlKitAndroidTypedPlanCountTokensV1,
+    AppleSystemTokenCount,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -143,13 +144,15 @@ pub fn admit_input(
         return Ok(decision("authority_changed"));
     }
     use TokenMeasurementMethod::{
-        ChromePromptMeasureContext, FirebaseAndroidOnDeviceCountTokens, FirebaseCloudCountTokens,
-        MlKitAndroidTypedPlanCountTokensV1,
+        AppleSystemTokenCount, ChromePromptMeasureContext, FirebaseAndroidOnDeviceCountTokens,
+        FirebaseCloudCountTokens, MlKitAndroidTypedPlanCountTokensV1,
     };
     let local_method = if super::request::is_typed_plan(request) {
         MlKitAndroidTypedPlanCountTokensV1
     } else if request.surface == super::Surface::FirebaseAndroid {
         FirebaseAndroidOnDeviceCountTokens
+    } else if request.surface == super::Surface::FirebaseApple {
+        AppleSystemTokenCount
     } else {
         ChromePromptMeasureContext
     };
@@ -193,6 +196,16 @@ pub fn admit_input(
             }
             ChromePromptMeasureContext => {
                 if request.surface != super::Surface::FirebaseWeb || request.sdk_version != "13.3.0"
+                {
+                    return Ok(decision("measurement_route_unverified"));
+                }
+                request.model_profile.local_model.as_deref()
+            }
+            AppleSystemTokenCount => {
+                if request.surface != super::Surface::FirebaseApple
+                    || request.sdk_version != "13.2.0"
+                    || request.transport_id != "ios-question-native-v1"
+                    || request.mode != InferenceMode::OnlyOnDevice
                 {
                     return Ok(decision("measurement_route_unverified"));
                 }

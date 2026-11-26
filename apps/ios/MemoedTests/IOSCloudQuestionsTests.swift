@@ -64,6 +64,19 @@ struct IOSCloudQuestionsTests {
         try await app.close()
     }
 
+    @Test func unavailableNativeLocalUsesTheConsentedNativeCloudMode() async throws {
+        let harness = try Harness()
+        let app = try harness.services(localAvailability: .init(available: false, supportsLocale: true, reason: "modelNotReady"),
+                                       nativeCloudText: true)
+        let result = try await app.startQuestion(.text("Synthetic native cloud lighthouse"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.ledger.logicalCalls == 2 && result.ledger.observedCloud == 2)
+        #expect(await harness.model.nativeModes == Array(repeating: "only_in_cloud", count: 4))
+        #expect(await harness.server.count("claim_measurement") == 2)
+        #expect(await harness.server.count("claim_dispatch") == 2)
+        try await app.close()
+    }
+
     /// C2: only the harness G1 launch (`MEMOED_ROUTE_PROBE=1`) exchanges App Check and signs in.
     /// Every other launch, consent on or off, makes no Firebase request.
     @Test func launchWithoutTheOperatorProbeMakesNoFirebaseRequest() {
@@ -130,7 +143,7 @@ struct IOSCloudQuestionsTests {
         #expect(!MemoryModel.cloudQuestionPossible(routeConfigured: true, consent: true, mode: .onDeviceOnly))
         #expect(!MemoryModel.cloudQuestionPossible(routeConfigured: false, consent: true, mode: .cloudWithConsent))
         #expect(MemoryModel.cloudQuestionPossible(routeConfigured: true, consent: true, mode: .cloudWithConsent))
-        let model = MemoryModel(questionRoute: nil)
+        let model = MemoryModel(questionRoute: nil, localQuestionRoute: nil)
         #expect(!model.offersCloudWithdrawal)
         model.withdrawCloudConsent()
         #expect(!model.offersCloudWithdrawal)
@@ -146,6 +159,44 @@ struct IOSCloudQuestionsTests {
         #expect(await harness.server.operations.isEmpty)
         #expect(await harness.model.payloads.isEmpty)
         try await app.close()
+    }
+
+    @Test func availableNativeTextUsesNormalQuestionWithoutCloudConsentOrCredentials() async throws {
+        let harness = try Harness(consent: false)
+        let app = try harness.services(localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"))
+        let result = try await app.startQuestion(.text("Synthetic native lighthouse"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.ledger.logicalCalls == 2 && result.ledger.observedCloud == 0)
+        #expect(await harness.model.payloads.map(\.kind) == ["measure", "generate", "measure", "generate"])
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await app.close()
+    }
+
+    @Test func nativeUnavailableOrUnsupportedLocaleKeepsOnlyRequestsHeld() async throws {
+        for state in [MemoedAppleLocalAvailability(available: false, supportsLocale: true, reason: "modelNotReady"),
+                      .init(available: true, supportsLocale: false, reason: "unsupported_locale")] {
+            let harness = try Harness()
+            let app = try harness.services(mode: .onDeviceOnly, localAvailability: state)
+            let result = try await app.startQuestion(.text("Synthetic native lighthouse"), locale: .ko)
+            #expect(result.status != "completed")
+            #expect(result.ledger.logicalCalls == 0 && result.ledger.observedCloud == 0)
+            #expect(await harness.model.payloads.isEmpty)
+            #expect(await harness.server.operations.isEmpty)
+            #expect(harness.credentialCalls.withLock { $0 } == 0)
+            try await app.close()
+        }
+    }
+
+    @Test func nativeProfileDescribesPostValidationWithoutClaimingThinkingConfiguration() throws {
+        for local in [true, false] {
+            let config = try WireJSON.object(IOSLocalQuestions.configuration(local: local, ready: true))
+            let profile = try #require(config["modelProfile"] as? [String: Any])
+            #expect(profile["thinkingLevel"] is NSNull)
+            #expect(profile["configDigest"] as? String == "ios-native-text-postvalidate-output-v1")
+            #expect(config["mode"] as? String == (local ? "only_on_device" : "only_in_cloud"))
+            #expect((config["host"] as? [String: Any])?["cloudApi"] as? Bool == !local)
+        }
     }
 
     @Test func consentWithdrawnBeforeDispatchRevokesAndSendsNoGeneration() async throws {
@@ -446,20 +497,28 @@ private struct Harness {
             keyTag: IOSRegistration.keyTag(sessionId: session), keyStorage: signer.storage, attestationStage: "debug")
     }
 
-    func services(mode: AppServices.QuestionMode = .cloudWithConsent) throws -> AppServices {
+    func services(mode: AppServices.QuestionMode = .cloudWithConsent,
+                  localAvailability: MemoedAppleLocalAvailability? = nil,
+                  nativeCloudText: Bool = false) throws -> AppServices {
         let registration = registration, signer = signer, server = server, model = model, consent = consent
         let credentialCalls = credentialCalls
+        let localRoute: AppServices.QuestionRouteProvider?
+        if let localAvailability {
+            localRoute = { identity in
+                try IOSLocalQuestions.route(for: identity, availability: localAvailability, sdk: model.nativePort())
+            }
+        } else { localRoute = nil }
         Task { await server.register(spki: signer.spki, session: Self.session) }
         return try AppServices(root: root, questionRoute: { identity in
             await server.register(spki: signer.spki, session: Self.session)
             return try await IOSCloudQuestions.route(
-                for: identity, registration: registration, signer: signer, sdk: model.port(),
+                for: identity, registration: registration, signer: signer, sdk: model.port(nativeText: nativeCloudText),
                 credentials: {
                     credentialCalls.withLock { $0 += 1 }
                     return .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check")
                 },
-                send: server.send, consent: { consent.withLock { $0 } })
-        }, questionMode: { mode })
+                send: server.send, consent: { consent.withLock { $0 } }, nativeText: nativeCloudText)
+        }, localQuestionRoute: localRoute, questionMode: { mode })
     }
 }
 
@@ -535,15 +594,37 @@ private actor SyntheticModel {
     }
 
     private(set) var payloads: [Payload] = []
+    private(set) var nativeModes: [String] = []
     private var withdraw: (@Sendable () -> Void)?
 
     func setWithdrawConsentAfterFirstMeasure(_ action: @escaping @Sendable () -> Void) { withdraw = action }
 
-    nonisolated func port() -> MemoedAppleSdkPort {
-        MemoedAppleSdkPort(transport: { _, _, _ in
+    nonisolated func port(nativeText: Bool = false) -> MemoedAppleSdkPort {
+        let native: MemoedAppleSdkPort.NativeTransportProvider?
+        if nativeText {
+            native = { input, fallback in
+                #expect(fallback != nil)
+                await self.recordNative(input.mode)
+                return .init(countTokens: { await self.measure($0) }, generate: { await self.generate($0) })
+            }
+        } else { native = nil }
+        return MemoedAppleSdkPort(transport: { _, _, _ in
             .init(countTokens: { await self.measure($0) }, generate: { await self.generate($0) })
+        }, nativeTransport: native)
+    }
+
+    nonisolated func nativePort() -> MemoedAppleSdkPort {
+        MemoedAppleSdkPort(transport: { _, _, _ in throw AppServices.Error.runtimeRejected },
+                          nativeTransport: { input, fallback in
+            #expect(fallback == nil)
+            await self.recordNative(input.mode)
+            return .init(countTokens: { await self.measure($0) }, generate: {
+                await self.generate($0, modelID: "apple-system-language-model")
+            })
         })
     }
+
+    private func recordNative(_ mode: String) { nativeModes.append(mode) }
 
     private func measure(_ contents: [ModelContent]) -> Int {
         payloads.append(.init(kind: "measure", audio: contents.flatMap(\.parts).filter { $0 is InlineDataPart }.count))
@@ -551,7 +632,7 @@ private actor SyntheticModel {
         return 24
     }
 
-    private func generate(_ contents: [ModelContent]) -> MemoedAppleSdkPort.ModelResponse {
+    private func generate(_ contents: [ModelContent], modelID: String = "gemini-3.5-flash-lite") -> MemoedAppleSdkPort.ModelResponse {
         let parts = contents.flatMap(\.parts)
         let audio = parts.filter { $0 is InlineDataPart }.count
         let plans = payloads.filter { $0.kind == "generate" && $0.audio == 0 }.count
@@ -565,7 +646,7 @@ private actor SyntheticModel {
         }
         let raw = plans == 0 ? #"{"type":"plan","steps":[]}"#
             : #"{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"#
-        return .init(rawOutput: raw, finishReason: "stop", modelVersion: "gemini-3.5-flash-lite", usage: ["inputTokens": 24])
+        return .init(rawOutput: raw, finishReason: "stop", modelVersion: modelID, usage: ["inputTokens": 24])
     }
 }
 

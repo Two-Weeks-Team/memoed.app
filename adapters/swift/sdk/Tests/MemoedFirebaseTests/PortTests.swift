@@ -1,11 +1,49 @@
 import XCTest
 @testable import MemoedFirebase
 import Foundation
+import CryptoKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 private enum ExpectedNoApp: Error { case unavailable }
 private actor Counter { var count=0; func increment() { count += 1 } }
 private actor DispatchOrder { var events: [String] = []; func record(_ event: String) { events.append(event) } }
 @MainActor final class PortTests: XCTestCase {
+    func testRealCoreSchemasConstructAndRoundTripThroughFoundationModelsWithoutInference() throws {
+        #if canImport(FoundationModels)
+        if #available(macOS 27.0, *) {
+            for effect in [try effect(), try a1Effect("memo")] {
+                let request = effect["request"] as! [String: Any]
+                let content = (request["payload"] as! [String: Any])["content"] as! [String: Any]
+                let root = try NativeAppleModels.dynamicSchema(content["schema"] as! [String: Any], name: "MemoedResponse")
+                let schema = try GenerationSchema(root: root, dependencies: [])
+                let data = try JSONEncoder().encode(schema)
+                XCTAssertFalse(data.isEmpty)
+                _ = try JSONDecoder().decode(GenerationSchema.self, from: data)
+            }
+        } else { throw XCTSkip("Foundation Models 27 schema APIs unavailable") }
+        #else
+        throw XCTSkip("Foundation Models unavailable")
+        #endif
+    }
+
+    func testNativeNullableSchemaConstructsWithoutAModelOrAccount() throws {
+        #if canImport(FoundationModels)
+        if #available(macOS 27.0, *) {
+            let value: [String: Any] = ["type": "object", "properties": [
+                "placeId": ["type": ["string", "null"]],
+                "sources": ["type": "array", "items": ["type": "integer"]],
+            ], "required": ["placeId", "sources"]]
+            let root = try NativeAppleModels.dynamicSchema(value, name: "NullableReference")
+            let schema = try GenerationSchema(root: root, dependencies: [])
+            _ = try JSONDecoder().decode(GenerationSchema.self, from: JSONEncoder().encode(schema))
+        } else { throw XCTSkip("Foundation Models 27 schema APIs unavailable") }
+        #else
+        throw XCTSkip("Foundation Models unavailable")
+        #endif
+    }
+
     private func effect() throws -> [String: Any] {
         let path = try XCTUnwrap(ProcessInfo.processInfo.environment["MEMOED_APPLE_EFFECT_FIXTURE"])
         return try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath:path))) as! [String: Any]
@@ -31,6 +69,56 @@ private actor DispatchOrder { var events: [String] = []; func record(_ event: St
         var e=try effect(),request=e["request"] as! [String: Any];request["mode"]="only_on_device";e["request"]=request
         let calls=Counter(),result=try await invoke(e,calls:calls),count=await calls.count
         XCTAssertEqual(count,0);XCTAssertEqual(result["error"] as? String,"unsupported")
+    }
+    func testNativeLocalDispatchCannotConstructTheCloudTransport() async throws {
+        var e = try effect(), request = e["request"] as! [String: Any]
+        var profile = request["modelProfile"] as! [String: Any]
+        profile["localModel"] = "apple-system-language-model"
+        profile["thinkingLevel"] = NSNull()
+        request["modelProfile"] = profile
+        request["mode"] = "only_on_device"
+        request["transportId"] = "ios-question-native-v1"
+        var payload = request["payload"] as! [String: Any], content = payload["content"] as! [String: Any]
+        content["thinkingLevel"] = NSNull()
+        payload["content"] = content
+        payload["sha256"] = SHA256.hash(data: try JSONSerialization.data(withJSONObject: content,
+            options: [.sortedKeys, .withoutEscapingSlashes])).map { String(format: "%02x", $0) }.joined()
+        request["payload"] = payload
+        e["request"] = request
+        let cloud = Counter(), local = Counter()
+        let port = MemoedAppleSdkPort(transport: { _, _, _ in
+            await cloud.increment(); throw ExpectedNoApp.unavailable
+        }, nativeTransport: { input, fallback in
+            XCTAssertEqual(input.mode, "only_on_device")
+            XCTAssertEqual(input.modelID, "apple-system-language-model")
+            XCTAssertNil(fallback)
+            return .init(countTokens: { _ in 12 }, generate: { _ in
+                await local.increment()
+                return .init(rawOutput: "{\"type\":\"plan\",\"steps\":[]}", finishReason: "stop")
+            })
+        })
+        let result = try JSONSerialization.jsonObject(with: await port.invoke(
+            effect: JSONSerialization.data(withJSONObject: e))) as! [String: Any]
+        XCTAssertEqual(result["type"] as? String, "sdk_returned")
+        XCTAssertEqual(result["provenance"] as? String, "on_device")
+        XCTAssertEqual(result["observedLocal"] as? Int, 1)
+        XCTAssertEqual(result["observedCloud"] as? Int, 0)
+        let cloudCount = await cloud.count, localCount = await local.count
+        XCTAssertEqual(cloudCount, 0); XCTAssertEqual(localCount, 1)
+        var measuring = e; measuring["kind"] = "measure_input"
+        let measurement = try JSONSerialization.jsonObject(with: await port.measure(
+            effect: JSONSerialization.data(withJSONObject: measuring))) as! [String: Any]
+        XCTAssertEqual(measurement["type"] as? String, "input_measured")
+        XCTAssertEqual((measurement["measurements"] as? [[String: Any]])?.first?["method"] as? String,
+                       "apple_system_token_count")
+        var deniedProfile = profile; deniedProfile["thinkingLevel"] = "MINIMAL"
+        var deniedRequest = request; deniedRequest["modelProfile"] = deniedProfile
+        measuring["request"] = deniedRequest
+        let denied = try JSONSerialization.jsonObject(with: await port.measure(
+            effect: JSONSerialization.data(withJSONObject: measuring))) as! [String: Any]
+        XCTAssertEqual(denied["error"] as? String, "unsupported")
+        let finalCloudCount = await cloud.count, finalLocalCount = await local.count
+        XCTAssertEqual(finalCloudCount, 0); XCTAssertEqual(finalLocalCount, 1)
     }
     func testExpiredEffectCannotInitializeFirebase() async throws {
         var e=try effect(),request=e["request"] as! [String: Any];request["deadlineMs"]=1;e["request"]=request

@@ -7,7 +7,7 @@ import Security
 
 // iOS cloud question route: server authority client, Secure Enclave device key and
 // signed receipts. Contract: docs/execution/v5.5/ios-question-authority-contract.md.
-// Only questions without originals take this route (AppServices.cloudRoute).
+// Only questions without originals take these routes.
 
 // MARK: - Canonical JSON
 
@@ -963,6 +963,9 @@ actor IOSQuestionRun: MemoedPorts {
         fields["task"] = request?["task"] as? String
         fields["effectId"] = effect["id"] as? String
         fields["kind"] = effect["kind"] as? String
+        fields["mode"] = request?["mode"] as? String
+        fields["transportId"] = request?["transportId"] as? String
+        fields["modelProfileId"] = (request?["modelProfile"] as? [String: Any])?["id"] as? String
         fields["provenance"] = result["provenance"] as? String
         fields["finishReason"] = result["finishReason"] as? String
         fields["error"] = result["error"] as? String
@@ -1108,8 +1111,9 @@ enum IOSCloudQuestions {
     /// The in-app withdrawal (D-18) turns the Settings value off, like the Settings switch.
     static func withdrawConsent() { UserDefaults.standard.set(false, forKey: consentKey) }
 
-    static func configuration() throws -> Data {
-        try WireJSON.encode([
+    static func configuration(nativeText: Bool = false) throws -> Data {
+        if nativeText { return try IOSLocalQuestions.configuration(local: false) }
+        return try WireJSON.encode([
             "host": ["platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
                      "localApi": false, "localReady": false, "secureContext": true, "userActivation": false,
                      "noCloudGuardVerified": false, "cloudApi": true, "appCheckReady": true] as [String: Any],
@@ -1129,6 +1133,7 @@ enum IOSCloudQuestions {
                       credentials: @escaping @Sendable () async throws -> IOSAuthorityCredentials,
                       send: @escaping IOSAuthoritySend, consent: @escaping @Sendable () -> Bool,
                       clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+                      nativeText: Bool = false,
                       events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in })
         async throws -> AppServices.QuestionCloudRoute? {
         guard !identity.restoring, let runID = identity.runID, let scopeDigest = identity.cloudScopeDigest,
@@ -1157,9 +1162,78 @@ enum IOSCloudQuestions {
         let run = try await IOSQuestionRun.open(question: question, client: client, registration: registration,
                                                 consent: consent, revocation: revocation, clock: clock, events: events)
         return AppServices.QuestionCloudRoute(
-            scope: try await run.scope(), configuration: try configuration(), host: run, sdk: sdk,
+            scope: try await run.scope(), configuration: try configuration(nativeText: nativeText), host: run, sdk: sdk,
             authority: await run.cloudAuthority,
             admit: { try await run.admit($0) }, verify: { try await run.verify($0, $1) })
+    }
+}
+
+/// D-23: a credential-free Apple local route. The normal app tries this before
+/// the existing consented server route. It registers no automatic SDK fallback.
+enum IOSLocalQuestions {
+    static let transportID = "ios-question-native-v1"
+    static let configDigest = "ios-native-text-postvalidate-output-v1"
+    static var nativeTextSupported: Bool {
+        if #available(iOS 27.0, *) { return true }
+        return false
+    }
+    static let defaultRoute: AppServices.QuestionRouteProvider = { identity in
+        try route(for: identity, availability: .current(locale: identity.locale.rawValue), sdk: .nativeLocal())
+    }
+
+    static func configuration(local: Bool, ready: Bool = false) throws -> Data {
+        let mode = local ? "only_on_device" : "only_in_cloud"
+        return try WireJSON.encode([
+            "host": ["platform": "ios", "surface": "firebase_apple", "sdkVersion": "13.2.0",
+                     "localApi": local, "localReady": local && ready, "secureContext": true,
+                     "userActivation": false, "noCloudGuardVerified": local,
+                     "cloudApi": !local, "appCheckReady": !local] as [String: Any],
+            "mode": mode, "localAllowed": local, "transportId": transportID,
+            "modelProfile": ["id": transportID, "cloudModel": "gemini-3.5-flash-lite",
+                             "localModel": "apple-system-language-model", "configDigest": configDigest,
+                             "evidenceId": configDigest, "inputTokenLimit": 4_096, "outputTokenLimit": 1_024,
+                             "modalities": ["text"], "features": [Any](), "thinkingLevel": NSNull(),
+                             "languages": ["en", "ko"]] as [String: Any],
+            "bounds": [["mode": mode, "maximum": 1, "cloudMaximum": local ? 0 : 1,
+                        "evidenceId": configDigest, "configDigest": configDigest]],
+        ])
+    }
+
+    static func route(for identity: AppServices.QuestionIdentity, availability: MemoedAppleLocalAvailability,
+                      sdk: MemoedAppleSdkPort) throws -> AppServices.QuestionCloudRoute? {
+        guard identity.kind == .text, let digest = identity.cloudScopeDigest,
+              (availability.available && availability.supportsLocale) || identity.restoring else { return nil }
+        let scope: [String: Any] = ["digest": digest, "epoch": 1, "sourceRevision": 1, "serverSequence": 1,
+                                   "sourceVersions": [Any](), "sources": [Any](),
+                                   "cloudAi": false, "sync": false, "share": false]
+        return .init(scope: try WireJSON.encode(scope),
+                     configuration: try configuration(local: true, ready: availability.available && availability.supportsLocale),
+                     host: LocalHost(identity: identity, digest: digest), sdk: sdk)
+    }
+
+    private struct LocalHost: MemoedPorts {
+        let identity: AppServices.QuestionIdentity
+        let digest: String
+        func authority() throws -> Data {
+            try WireJSON.encode(["ownerId": identity.ownerID, "scopeDigest": digest, "epoch": 1,
+                                 "sourceRevision": 1, "serverSequence": 1, "sourceVersions": [Any](),
+                                 "cloudAi": false, "sync": false, "share": false, "deleted": false,
+                                 "leaseGeneration": identity.generation,
+                                 "observedAtMs": Int64(Date().timeIntervalSince1970 * 1_000)])
+        }
+        func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+            let effect = try WireJSON.object(effect)
+            guard let id = effect["id"] as? String else { throw AppServices.Error.runtimeRejected }
+            switch effect["kind"] as? String {
+            case "reserve_attempts":
+                try await context.confirmWorkflowEffect()
+                return try WireJSON.encode(["type": "reservation_committed", "effectId": id,
+                                            "receiptId": "ios-local-" + id])
+            case "release_reservation", "cancel_operation":
+                return try WireJSON.encode(["type": "cleanup_finished", "effectId": id, "success": true])
+            default: throw AppServices.Error.runtimeRejected
+            }
+        }
     }
 }
 

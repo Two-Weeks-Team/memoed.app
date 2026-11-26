@@ -177,7 +177,7 @@ struct FirstValueTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = AppleQuestionFixture(.cancelled)
-        let model = MemoryModel(questionRoute: { try await fixture.route(for: $0) }, storeRoot: root)
+        let model = MemoryModel(questionRoute: { try await fixture.route(for: $0) }, localQuestionRoute: nil, storeRoot: root)
         await model.load()
         try #require(model.ready)
         model.query = "Synthetic lighthouse"

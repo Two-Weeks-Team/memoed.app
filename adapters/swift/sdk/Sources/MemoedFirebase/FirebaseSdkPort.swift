@@ -4,14 +4,23 @@ import FirebaseCore
 import FirebaseAILogic
 
 public enum MemoedApplePortError: Error { case unsupported, invalidPayload, deadline }
-/// Firebase Apple13.2 cloud-only port. OS27 hybrid previews are deliberately
-/// separate capability registrations. Instantiate only after Core admission.
+/// Core-authorized Apple port. iOS 27 native text sessions are a separate
+/// registration; older OS versions and media retain the Firebase cloud port.
 public struct MemoedAppleSdkPort: Sendable {
     public typealias InputAuthorizer = @Sendable (Data) async throws -> Data
     public typealias MediaResolver = @Sendable (Data) async throws -> Data
     public typealias AppProvider = @Sendable () async throws -> FirebaseApp
     public typealias EffectConfirmation = @Sendable () async throws -> Void
     public typealias TransportProvider = @Sendable (String, GenerationConfig, TimeInterval) async throws -> Transport
+    public struct NativeRequest: Sendable {
+        public let mode: String
+        public let modelID: String
+        public let prompt: String
+        public let schema: Data
+        public let locale: String
+        public let maximumOutputTokens: Int
+    }
+    public typealias NativeTransportProvider = @Sendable (NativeRequest, Transport?) async throws -> Transport?
 
     public struct ModelResponse: Sendable {
         let rawOutput: String
@@ -39,6 +48,7 @@ public struct MemoedAppleSdkPort: Sendable {
     }
 
     private let transport: TransportProvider
+    private let nativeTransport: NativeTransportProvider?
     private let media: MediaResolver
     private let beforeDispatch: EffectConfirmation
 
@@ -67,13 +77,16 @@ public struct MemoedAppleSdkPort: Sendable {
                 catch GenerateContentError.promptBlocked(let blocked) { response = blocked }
                 return Self.modelResponse(response)
             })
-        }, media: media, beforeDispatch: beforeDispatch)
+        }, media: media, beforeDispatch: beforeDispatch,
+           nativeTransport: Self.platformNativeTransport(app: app))
     }
 
     public init(transport: @escaping TransportProvider,
                 media: @escaping MediaResolver = { _ in throw MemoedApplePortError.unsupported },
-                beforeDispatch: @escaping EffectConfirmation = {}) {
+                beforeDispatch: @escaping EffectConfirmation = {},
+                nativeTransport: NativeTransportProvider? = nil) {
         self.transport = transport
+        self.nativeTransport = nativeTransport
         self.media = media
         self.beforeDispatch = beforeDispatch
     }
@@ -158,16 +171,32 @@ public struct MemoedAppleSdkPort: Sendable {
         do {
             guard e["kind"] as? String == (measuring ? "measure_input" : "invoke_sdk"), let r = e["request"] as? [String: Any],
                   r["surface"] as? String == "firebase_apple", r["sdkVersion"] as? String == "13.2.0",
-                  r["mode"] as? String == "only_in_cloud" else { return try failure("unsupported") }
+                  let mode = r["mode"] as? String,
+                  mode == "only_in_cloud" || mode == "only_on_device" else { return try failure("unsupported") }
+            let local = mode == "only_on_device"
+            let nativeText = r["transportId"] as? String == "ios-question-native-v1"
+                && (r["media"] == nil || r["media"] is NSNull)
+            guard !nativeText || nativeTransport != nil else { return try failure("unsupported") }
+            guard !local || (nativeTransport != nil && r["transportId"] as? String == "ios-question-native-v1"
+                            && (r["media"] == nil || r["media"] is NSNull)) else { return try failure("unsupported") }
             guard measuring || e["inputVerified"] as? Bool == true else { return try failure("input_rejected") }
             guard let payload = r["payload"] as? [String: Any], let content = payload["content"] as? [String: Any],
                   sha(try encode(content)) == payload["sha256"] as? String,
                   let prompt = content["prompt"] as? String, let rawSchema = content["schema"] as? [String: Any],
-                  let profile = r["modelProfile"] as? [String: Any], let modelID = profile["cloudModel"] as? String,
+                  let profile = r["modelProfile"] as? [String: Any],
+                  let modelID = profile[local ? "localModel" : "cloudModel"] as? String,
                   let deadline = r["deadlineMs"] as? UInt64, let envelope = r["envelope"] as? [String: Any],
                   let envelopeBytes = envelope["serializedBytes"] as? Int,
                   let maxTokens = content["maxOutputTokens"] as? Int else { return try failure("invalid_response") }
             if let error = Self.schemaIdentityError(r, content) { return try failure(error) }
+            // This pinned native Gemini adapter does not forward thinking settings.
+            // The native profile must describe that omission, rather than claiming MINIMAL.
+            guard !nativeText || content["thinkingLevel"] == nil || content["thinkingLevel"] is NSNull else {
+                return try failure("unsupported")
+            }
+            guard !nativeText || profile["thinkingLevel"] == nil || profile["thinkingLevel"] is NSNull else {
+                return try failure("unsupported")
+            }
             _ = try Self.remaining(until: deadline)
             var parts: [any Part] = [TextPart(prompt)]
             var actualBytes = try encode(content).count
@@ -191,7 +220,16 @@ public struct MemoedAppleSdkPort: Sendable {
             default: return try failure("unsupported")
             }
             let config = try GenerationConfig(maxOutputTokens: maxTokens, responseMIMEType: "application/json", responseSchema: schema(rawSchema), thinkingConfig: thinking)
-            let sender = try await transport(modelID, config, Double(try Self.remaining(until: deadline)) / 1_000)
+            guard !local || modelID == "apple-system-language-model" else { return try failure("unsupported") }
+            // A local request never constructs the cloud transport or resolves a Firebase app.
+            let fallback = local ? nil : try await transport(modelID, config, Double(try Self.remaining(until: deadline)) / 1_000)
+            var sender = fallback
+            if nativeText, let nativeTransport {
+                sender = try await nativeTransport(NativeRequest(mode: mode, modelID: modelID, prompt: prompt,
+                    schema: encode(rawSchema), locale: r["locale"] as? String ?? "en",
+                    maximumOutputTokens: maxTokens), fallback) ?? fallback
+            }
+            guard let sender else { return try failure("unsupported") }
             try await beforeDispatch()
             let left = try Self.remaining(until: deadline)
             let contents = [ModelContent(role: "user", parts: parts)]
@@ -202,7 +240,7 @@ public struct MemoedAppleSdkPort: Sendable {
                     return (Self.wallTime(), try await sender.countTokens(contents))
                 }
                 let finished = Self.wallTime()
-                let measurement: [String: Any] = ["method": "firebase_cloud_count_tokens", "payloadSha256": payload["sha256"]!,
+                let measurement: [String: Any] = ["method": local ? "apple_system_token_count" : "firebase_cloud_count_tokens", "payloadSha256": payload["sha256"]!,
                     "mediaSha256": try (r["media"] as? [String: Any]).map { sha(try encode($0)) } as Any? ?? NSNull(),
                     "sdkVersion": "13.2.0", "modelId": modelID, "modelConfigDigest": profile["configDigest"]!,
                     "totalTokens": count, "startedAtMs": started, "finishedAtMs": finished,
@@ -216,8 +254,8 @@ public struct MemoedAppleSdkPort: Sendable {
                 return (Self.wallTime(), try await sender.generate(contents))
             }
             let finished = Self.wallTime()
-            return try encode(["type": "sdk_returned", "effectId": id, "request": r, "provenance": "in_cloud",
-                               "observedLocal": 0, "observedCloud": 1, "verifiedUnused": 0,
+            return try encode(["type": "sdk_returned", "effectId": id, "request": r, "provenance": local ? "on_device" : "in_cloud",
+                               "observedLocal": local ? 1 : 0, "observedCloud": local ? 0 : 1, "verifiedUnused": 0,
                                "finishReason": response.finishReason, "rawOutput": response.rawOutput,
                                "observation": ["sdkVersion": "13.2.0", "modelId": modelID,
                                                "returnedModelId": response.modelVersion as Any? ?? NSNull(),
