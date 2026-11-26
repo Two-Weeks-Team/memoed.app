@@ -142,7 +142,7 @@ final class FirstValueJourneyTests: XCTestCase {
         app.buttons[UIID.resultOriginal].tap()
         let original = app.staticTexts[UIID.originalText]
         XCTAssertTrue(original.waitForExistence(timeout: 5))
-        XCTAssertEqual(original.label, "lighthouse")
+        XCTAssertEqual(original.label, "lighthouse parking")
         app.buttons[UIID.originalDone].tap()
 
         app.buttons[UIID.resultPrepare].tap()
@@ -246,7 +246,7 @@ final class FirstValueJourneyTests: XCTestCase {
         XCTAssertEqual(result.label, firstNote)
         app.buttons[UIID.resultOriginal].tap()
         XCTAssertTrue(original.waitForExistence(timeout: 6))
-        XCTAssertEqual(original.label, "Harbor")
+        XCTAssertEqual(original.label, firstNote)
         app.buttons[UIID.originalDone].tap()
 
         let prepare = app.buttons[UIID.resultPrepare]

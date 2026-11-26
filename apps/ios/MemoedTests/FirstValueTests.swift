@@ -281,6 +281,35 @@ struct FirstValueTests {
         try await app.close()
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func testSearchOriginalViewKeepsTheCompleteStoredText(_ corrected: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "SYNTHETIC TRAVEL NOTE. Gate code: 8462. Arrival: 18:30."
+        let seed = try AppServices(root: root)
+        _ = try await seed.saveNote(original)
+        if corrected {
+            let lookup = try await seed.search("Gate")
+            let selected = try #require(lookup.cards.first)
+            try await seed.correct(selected, body: "Correction: Gate code: 9231.")
+        }
+        try await seed.close()
+
+        let model = MemoryModel(questionRoute: nil, localQuestionRoute: nil, storeRoot: root)
+        await model.load()
+        try #require(model.ready)
+        model.query = corrected ? "9231" : "Gate"
+        await model.search()
+        let evidence = try #require(model.lookup?.cards.first)
+        await model.open(evidence)
+        let opened = try #require(model.opened)
+        guard case let .text(text) = opened.content else {
+            Issue.record("The selected original did not open as text")
+            return
+        }
+        #expect(text == original)
+    }
+
     @Test func searchScopeSelectsOriginalsBeforeRanking() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -592,7 +592,11 @@ final class MemoryModel {
             let record = try await services.evidenceOriginal(evidence)
             let content: Opened.Content
             if evidence.kind == .note || evidence.kind == .web {
-                content = .text(try await services.openOriginalText(evidence))
+                let bytes = try await readLibraryOriginal(record)
+                guard let text = String(data: bytes, encoding: .utf8) else {
+                    throw AppServices.Error.missingOriginal
+                }
+                content = .text(text)
             } else {
                 content = .media(record)
             }
