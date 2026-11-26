@@ -125,6 +125,7 @@ async function runGoal(goal: ChromeGoal, korean: ReadyKoreanGoal | null, signal:
       if (result.status !== 'ran') return {status: result.status === 'failed' ? 'failed' : 'deferred', reason: result.reason};
       if (!['completed', 'partial'].includes(result.view.status) || result.view.ledger.observedLocal < 1
         || result.view.ledger.observedCloud !== 0) return {status: 'deferred', reason: 'no_local_answer'};
+      if (result.view.artifact?.answer?.status === 'insufficient_evidence') return {status: 'deferred', reason: 'no_grounded_answer'};
       // Only Core's published, checked lines can cross back. Never return raw output.
       const lines = (result.view.artifact?.explanations ?? [])
         .map((row: {body?: string}) => row.body)

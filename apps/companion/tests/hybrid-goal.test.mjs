@@ -130,6 +130,10 @@ test('consent and a ready local model: PREFER_ON_DEVICE, answered on the device,
  assert.equal(local.counts.localMeasure,1);assert.equal(stub.calls.countTokens,1);
  assert.equal(t.requestedMode,'prefer_on_device');assert.equal(t.selectedMode,'prefer_on_device');
  assert.equal(t.provenance,'on_device');assert.equal(t.fallbackObserved,false);assert.equal(t.localAvailability,'available');
+ assert.equal(t.answerStatus,'grounded_evidence');assert.equal(t.answerReason,null);
+ const published=await store.loadRun(goal.id);
+ assert.equal(published.view.artifact.answer.status,'grounded_evidence');
+ assert.equal(published.state.artifact.answer.visited,false);assert.equal(published.state.artifact.answer.placeId,null);
  assertAuthority(s,t);
  // The Core journal (sealed Companion store) keeps the SDK's provenance with the generation outcome.
  const events=[];

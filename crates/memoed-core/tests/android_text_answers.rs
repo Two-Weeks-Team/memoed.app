@@ -1,6 +1,6 @@
 //! Android text questions answer the same way on the device and through Cloud AI (synthetic data only).
 //! A read original becomes the cited conclusion on every Android TextGoal route, and a Cloud AI explanation
-//! that has no read original to judge is not sent to a model. Windows and Chrome keep their behaviour.
+//! that has no read original to judge is not sent to a model. Windows keeps its behaviour; the normal Chrome Companion also concludes a read reference.
 //! A model that cannot measure the input now (Android AICore refuses background use) defers the question.
 use memoed_core::{content::sha256, process_json};
 use serde_json::{Value, json};
@@ -193,18 +193,77 @@ fn an_android_cloud_text_answer_concludes_with_the_original_it_read() {
     assert!(answer["reason"].is_null(), "{answer}");
 }
 
+fn chrome_reference_spec() -> Value {
+    let mut s = spec(Host::Chrome, "en");
+    let body = "North pier. Check the parking sign before dawn. Take the north stairs.";
+    s["inputText"] = json!("parking");
+    s["records"][0]["original"]["kind"] = json!("web");
+    let c = &mut s["records"][0]["content"];
+    c["purpose"] = json!("reference");
+    c["body"] = json!(body);
+    c["originalSha256"] = json!(sha256(body.as_bytes()));
+    c["anchor"]["endByte"] = json!(body.len());
+    let manifest = call(
+        json!({"schemaVersion":1,"operation":"content_manifest","sourceKind":"web","content":c}),
+    );
+    assert_eq!(manifest["ok"], true, "{manifest}");
+    s["scope"]["sourceVersions"][0]["contentDigest"] = manifest["result"]["contentDigest"].clone();
+    s
+}
+
 #[test]
-fn windows_and_chrome_keep_the_unresolved_place_answer_for_the_same_read() {
-    for host in [Host::Windows, Host::Chrome] {
-        let (answer, calls) = answer_after(host, read_plan());
-        assert_eq!(calls, ["plan"]);
-        assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
-        assert_eq!(answer["reason"], "no_resolved_place", "{answer}");
+fn a_chrome_companion_question_publishes_the_reference_it_actually_read_without_inventing_a_place()
+{
+    let spec = chrome_reference_spec();
+    let records = spec["records"].clone();
+    let mut flow = Flow::start(spec).run(read_plan(), &records);
+    let effect = flow.effect();
+    assert_eq!(effect["kind"], "commit_artifact");
+    flow.advance(json!({"type":"host_completed","effectId":effect["id"],"success":true,"receiptId":"published","records":[]}));
+    for answer in [
+        &flow.state()["artifact"]["answer"],
+        &flow.r["result"]["view"]["artifact"]["answer"],
+    ] {
+        assert_eq!(answer["status"], "grounded_evidence", "{answer}");
+        assert_eq!(answer["visited"], false);
+        assert!(answer["placeId"].is_null(), "no invented place projection");
+        assert!(answer["reason"].is_null(), "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("Check the parking sign before dawn.")
+        );
         assert_eq!(
             answer["sources"],
             json!([{"originalId":"src-0","revision":1}])
         );
     }
+    assert_eq!(flow.calls, ["plan"]);
+}
+
+#[test]
+fn a_chrome_reference_question_without_a_read_source_remains_insufficient() {
+    let spec = chrome_reference_spec();
+    let records = spec["records"].clone();
+    let flow = Flow::start(spec).run(json!({"type":"plan","steps":[]}), &records);
+    let answer = flow.state()["artifact"]["answer"].clone();
+    assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+    assert_eq!(answer["reason"], "no_read_sources");
+    assert_eq!(answer["sources"], json!([]));
+    assert_eq!(answer["visited"], false);
+}
+
+#[test]
+fn windows_keep_the_unresolved_place_answer_for_the_same_read() {
+    let (answer, calls) = answer_after(Host::Windows, read_plan());
+    assert_eq!(calls, ["plan"]);
+    assert_eq!(answer["status"], "insufficient_evidence", "{answer}");
+    assert_eq!(answer["reason"], "no_resolved_place", "{answer}");
+    assert_eq!(
+        answer["sources"],
+        json!([{"originalId":"src-0","revision":1}])
+    );
 }
 
 #[test]

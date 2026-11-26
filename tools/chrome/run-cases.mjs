@@ -50,7 +50,7 @@
 import {spawn, execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, readlinkSync} from 'node:fs';
-import {appendFile, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {appendFile, chmod, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {homedir} from 'node:os';
 import {join, relative, resolve} from 'node:path';
@@ -489,6 +489,24 @@ async function main() {
         ui.signInError = await popup.evaluate(() => document.body.dataset.signInError ?? null).catch(() => null);
         ui.routeShown = await popup.evaluate(() => document.getElementById('route')?.dataset.provenance ?? null).catch(() => null);
         ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
+        if (ui.outcome === 'answered') {
+          for (const [target, label] of [[panel, 'answer'], [popup, 'route']]) {
+            const capture = join(root, 'captures', runId + '.' + label + '.png');
+            await target.screenshot({path: capture});
+            await chmod(capture, 0o600);
+          }
+          const reopened = context.waitForEvent('page', {timeout: 10_000}).catch(() => null);
+          await panel.locator('#evidence-original').click();
+          const original = await reopened;
+          ui.originalReopened = original ? original.url().startsWith(articleUrl.replace(/\/article$/, '')) : false;
+          if (ui.originalReopened) {
+            await original.waitForLoadState('domcontentloaded');
+            const capture = join(root, 'captures', runId + '.original.png');
+            await original.screenshot({path: capture});
+            await chmod(capture, 0o600);
+          }
+          step('original_reopened', {ok: ui.originalReopened});
+        }
         break;
       }
       case 'cloudAnswer': {
