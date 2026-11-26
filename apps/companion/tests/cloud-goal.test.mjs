@@ -27,6 +27,16 @@ async function setup({deny,consent={value:true},gate,text}={}){
 const planStub=(goal,options={})=>sdkStub({text:JSON.stringify({type:'plan',steps:[{tool:'get_evidence',sources:[{originalId:'reading:'+goal.id,revision:1}]}]}),source:'IN_CLOUD',...options});
 const trace=()=>({runId:null,permits:0,claims:0,dispatches:0,sentAtMs:null,verified:0,settled:null,provenance:null,model:null,error:null});
 
+test('a measurement error exposes sanitized SDK identifiers without changing the cloud failure or dispatch',async()=>{
+ const s=await setup(),goal=makeGoal(),stub=planStub(goal),t=trace();
+ stub.firebaseAi.getGenerativeModel=()=>({countTokens:async()=>{throw new stub.firebaseAi.AIError(stub.firebaseAi.AIErrorCode.ERROR,'Error fetching from https://synthetic.invalid/SECRET: AppCheck: HTTP status: 403. (appCheck/fetch-status-error). SECRET prompt token');}});
+ assert.deepEqual(await runCloudGoal(goal,new AbortController().signal,s.host(goal,stub),t),{status:'deferred',reason:'no_cloud_answer'});
+ assert.deepEqual(t.sdkFailure,{stage:'count_tokens',name:'FirebaseError',code:'error',causeCode:'appCheck/fetch-status-error',httpStatus:403});
+ assert.equal(t.claims,1);assert.equal(t.permits,0);assert.equal(t.dispatches,0);assert.equal(t.verified,0);assert.equal(t.sentAtMs,null);
+ assert.equal(s.server.log.some(r=>['reserve','claim_dispatch','question_verify_measurement'].includes(r.operation)),false);
+ assert.equal(JSON.stringify(t).includes('SECRET'),false);
+});
+
 test('enrollment signs the server nonce with a non-extractable key; a replayed nonce is refused',async()=>{
  const {server,pair,key}=await setup();
  assert.equal(pair.privateKey.extractable,false);

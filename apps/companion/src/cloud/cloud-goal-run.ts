@@ -79,6 +79,8 @@ export interface CloudTrace {
   provenance: 'in_cloud' | 'on_device' | 'unknown' | null;
   model: string | null;
   error: string | null;
+  /** Optional sanitized port failure metadata; no message, body or request data. */
+  sdkFailure?: { stage: string; name: string | null; code: string | null; causeCode?: string; httpStatus: number | null };
   /** The route the user's choice requested (D-21). */
   requestedMode?: CloudRoute;
   /** The SDK mode Core bound to the generation: PREFER, or ONLY_IN_CLOUD when Core narrowed it before the call. */
@@ -245,6 +247,7 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       }
       const sdk = (firebasePort.createFirebaseSdkPort as unknown as (o: Dict) => (effect: Dict, c: Dict) => Promise<CoreEvent>)({
         firebaseAi: host.firebaseAi, createAi: host.createAi, sdkVersion: host.sdkVersion, clock,
+        onFailure: (failure: NonNullable<CloudTrace['sdkFailure']>) => { trace.sdkFailure = failure; },
         ...(host.observeResponse ? { observeResponse: host.observeResponse } : {}),
         ...(host.port?.measureLocalInput ? { measureLocalInput: host.port.measureLocalInput } : {}),
         ...(host.port?.measureLocalOutput ? { measureLocalOutput: host.port.measureLocalOutput } : {}),
@@ -286,6 +289,9 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
                 : { type: 'sdk_failed', effectId: id, error: 'unavailable', noDispatchVerified: true };
             }
             const event = await sdk(effect, { signal: AbortSignal.any([signal, ...(context?.signal ? [context.signal] : [])]) });
+            // A local tokenizer refusal is Core's normal PREFER narrowing, not
+            // the terminal cloud failure this trace is intended to diagnose.
+            if (event.type === 'input_measurement_failed' && event.localUnavailable === true) delete trace.sdkFailure;
             if (event.type === 'sdk_returned') {
               // The SDK's own inferenceSource, never the requested mode (plan §9.4).
               trace.provenance = event.provenance as CloudTrace['provenance'];

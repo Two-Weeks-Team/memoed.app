@@ -11,6 +11,41 @@ function flight(input=fixture,measurementOnly=false){const started=core(input);c
  transition(h,syntheticTokenMeasurement(h.result.effect,1100));transition(h,{type:'reservation_committed',effectId:h.result.effect.id,receiptId:'r-1'});return h;}
 
 function effect(){return flight().result.effect;}
+
+test('measurement failure diagnostics keep only fixed stage, allowed SDK identifiers and numeric status',async()=>{
+ const e=flight(fixture,true).result.effect,seen=[];
+ const error=Object.assign(new Error('SECRET token prompt body'),{name:'FirebaseError',code:'appCheck/fetch-status-error',customData:{httpStatus:403,token:'SECRET'}});
+ let generations=0;
+ const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{throw error;},generateContent:()=>{generations++;}})};
+ const result=await createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,onFailure:d=>seen.push(d)})(e);
+ assert.deepEqual(result,{type:'input_measurement_failed',effectId:e.id,error:'unknown'});
+ assert.deepEqual(seen,[{stage:'count_tokens',name:'FirebaseError',code:'appCheck/fetch-status-error',httpStatus:403}]);
+ assert.equal(generations,0);assert.equal(JSON.stringify(seen).includes('SECRET'),false);
+});
+test('unrecognized error identifiers and nonnumeric status never enter failure diagnostics',async()=>{
+ const e=flight(fixture,true).result.effect,seen=[];
+ const error=Object.assign(new Error('SECRET'),{name:'SECRET owner',code:'SECRET token',customData:{httpStatus:'403 SECRET'}});
+ const result=await createFirebaseSdkPort({firebaseAi,createAi:()=>{throw error;},sdkVersion:'13.3.0',clock:()=>1200,onFailure:d=>seen.push(d)})(e);
+ assert.deepEqual(result,{type:'input_measurement_failed',effectId:e.id,error:'unknown'});
+ assert.deepEqual(seen,[{stage:'create_ai',name:null,code:null,httpStatus:null}]);
+});
+for(const [inner,statusText] of [['fetch-status-error','HTTP status: 403.'],['initial-throttle','403 error. Attempts allowed again after SECRET'],['throttled','403 error. Attempts allowed again after SECRET']])
+test(`the pinned AIError wrapper retains only the App Check ${inner} identifier and status`,async()=>{
+ const e=flight(fixture,true).result.effect,seen=[];
+ const error=new firebaseAi.AIError(firebaseAi.AIErrorCode.ERROR,`Error fetching from https://synthetic.invalid/SECRET: AppCheck: ${statusText} (appCheck/${inner}). SECRET prompt token`);
+ const sdk={...firebaseAi,getGenerativeModel:()=>({countTokens:async()=>{throw error;}})};
+ const result=await createFirebaseSdkPort({firebaseAi:sdk,createAi:()=>({}),sdkVersion:'13.3.0',clock:()=>1200,onFailure:d=>seen.push(d)})(e);
+ assert.equal(result.error,'unknown');
+ assert.deepEqual(seen,[{stage:'count_tokens',name:'FirebaseError',code:'error',causeCode:'appCheck/'+inner,httpStatus:403}]);
+ assert.equal(JSON.stringify(seen).includes('SECRET'),false);
+});
+for(const observer of [()=>{throw new Error('OBSERVER');},async()=>{throw new Error('OBSERVER');}])
+test('a failed diagnostic callback cannot replace the original SDK outcome',async()=>{
+ const e=flight(fixture,true).result.effect;
+ const result=await createFirebaseSdkPort({firebaseAi,createAi:()=>{throw new TypeError('ORIGINAL');},sdkVersion:'13.3.0',clock:()=>1200,onFailure:observer})(e);
+ assert.deepEqual(result,{type:'input_measurement_failed',effectId:e.id,error:'unknown'});
+ await new Promise(resolve=>setImmediate(resolve));
+});
 /** A Chrome LanguageModel stand-in: the port re-asks availability right before
  * ONLY_ON_DEVICE generation. Returns the observed availability options. */
 async function withLanguageModel(availability,run){

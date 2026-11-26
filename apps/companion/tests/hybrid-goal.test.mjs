@@ -181,6 +181,19 @@ test(`consent and a local model that is ${availability}: Core narrows to ONLY_IN
  assertAuthority(s,t);
 });
 
+for(const failsCloud of [false,true])test(`a local measurement readiness race keeps only the later terminal diagnostic (cloud fails: ${failsCloud})`,async()=>{
+ const s=await setup(),goal=makeGoal(),local=localModel(),stub=sdk({text:plan(goal),source:'IN_CLOUD'}),t=trace();
+ local.port.measureLocalInput=async()=>{throw new Error('LOCAL_MEASUREMENT_UNAVAILABLE');};
+ if(failsCloud)stub.firebaseAi.getGenerativeModel=()=>({countTokens:async()=>{throw new stub.firebaseAi.AIError(stub.firebaseAi.AIErrorCode.ERROR,'Error fetching from https://synthetic.invalid/SECRET: AppCheck: HTTP status: 403. (appCheck/fetch-status-error)');}});
+ const result=await local.with(()=>runHybridGoal(goal,new AbortController().signal,s.host(stub,local),t));
+ if(failsCloud){
+  assert.deepEqual(result,{status:'deferred',reason:'no_cloud_answer'});
+  assert.deepEqual(t.sdkFailure,{stage:'count_tokens',name:'FirebaseError',code:'error',causeCode:'appCheck/fetch-status-error',httpStatus:403});
+  assert.equal(t.dispatches,0);assert.equal(t.permits,0);
+ }else{assert.equal(result.status,'answered');assert.equal(t.sdkFailure,undefined);}
+ assert.equal(JSON.stringify(t).includes('SECRET'),false);
+});
+
 test('consent withdrawn after the dispatch claim: no generateContent on either branch',async()=>{
  const s=await setup(),goal=makeGoal(),local=localModel(),stub=sdk({text:plan(goal),source:'ON_DEVICE'}),t=trace();
  const host=s.host(stub,local,{runLocal:()=>assert.fail('no local delegation')});

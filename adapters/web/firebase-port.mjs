@@ -11,6 +11,38 @@ function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=16384)s+=String.fr
  * errors use the 'ai/' prefix. Both spellings classify the same. */
 const sdkCode=error=>typeof error?.code==='string'?error.code.replace(/^ai\//i,''):undefined;
 const httpStatus=error=>error?.customErrorData?.status??error?.customData?.status;
+// Diagnostics are separate from failure classification: never retain SDK
+// messages, response bodies, credentials or arbitrary identifier strings.
+const failureNames=new Set(['Error','TypeError','AbortError','FirebaseError','AIError']);
+const failureCodes=new Set([
+ 'appCheck/already-initialized','appCheck/use-before-activation','appCheck/fetch-network-error','appCheck/fetch-parse-error',
+ 'appCheck/fetch-status-error','appCheck/storage-open','appCheck/storage-get','appCheck/storage-set',
+ 'appCheck/recaptcha-error','appCheck/initial-throttle','appCheck/throttled',
+ ...['error','unsupported','api-not-enabled','invalid-schema','request-error','fetch-error','response-error','http-error'].flatMap(c=>[c,'ai/'+c])
+]);
+function observeFailure(observer,stage,error){
+ try{
+  let status=httpStatus(error)??error?.customData?.httpStatus,causeCode;
+  // Pinned AI 3.1.0 wraps an App Check getHeaders failure in AIError('error')
+  // without structured customData. Extract identifiers from that exact wrapper
+  // only; the message/URL/body is never passed to the observer or retained.
+  const message=error?.message;
+  if(['error','ai/error'].includes(error?.code)&&typeof message==='string'&&message.length<=16384
+   &&message.startsWith('AI: Error fetching from ')&&message.includes(': AppCheck: ')){
+   const nested=message.match(/\((appCheck\/[a-z-]+)\)/)?.[1];
+   if(failureCodes.has(nested)){
+    causeCode=nested;
+    const match=nested==='appCheck/fetch-status-error'?message.match(/HTTP status: (\d{3})\./)
+     :['appCheck/initial-throttle','appCheck/throttled'].includes(nested)?message.match(/\b(\d{3}) error\. Attempts allowed again after /):null;
+    status??=match?Number(match[1]):undefined;
+   }
+  }
+  const observed=observer({stage,name:failureNames.has(error?.name)?error.name:null,
+   code:failureCodes.has(error?.code)?error.code:null,...(causeCode?{causeCode}:{}),httpStatus:Number.isInteger(status)&&status>=100&&status<=599?status:null});
+  // Observation never delays execution or replaces its original outcome.
+  Promise.resolve(observed).catch(()=>{});
+ }catch{}
+}
 function classify(error,signal){
  const status=httpStatus(error),code=sdkCode(error);
  if(signal?.aborted||error?.name==='AbortError')return 'deadline';
@@ -81,14 +113,14 @@ export async function measureChromeOutput(request,rawOutput,{signal}={}) {
  return measureChromeInput({...request,media:null,payload:{content:{prompt:rawOutput,schema:undefined}}},{signal});
 }
 export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date.now,
- localGuard=async()=>false,measureLocalInput=measureChromeInput,measureLocalOutput=measureChromeOutput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{}}) {
+ localGuard=async()=>false,measureLocalInput=measureChromeInput,measureLocalOutput=measureChromeOutput,resolveMedia=async()=>{throw new Error('MEDIA_PORT_MISSING');},observeResponse=async()=>({}),onDispatch=async()=>{},onFailure=()=>{}}) {
  return async function execute(effect,{signal}={}) {
   const measuring=effect.kind==='measure_input';
   let measuringLocal=false;
   const fail=(error,noDispatchVerified)=>measuring?{type:'input_measurement_failed',effectId:effect.id,error,...(measuringLocal&&error==='unsupported'?{localUnavailable:true}:{})}:{type:'sdk_failed',effectId:effect.id,error,noDispatchVerified};
   const r=effect.request;
   if(!['invoke_sdk','measure_input'].includes(effect.kind)||r?.surface!=='firebase_web'||sdkVersion!=='13.3.0'||r.sdkVersion!==sdkVersion)return fail('unsupported',true);
-  let invoked=false,bounded=null,localAdapter=false,refusedLocally=false;
+  let invoked=false,bounded=null,localAdapter=false,refusedLocally=false,stage='input_validation';
   try{
    if(!measuring&&effect.inputVerified!==true)return fail('input_rejected',true);
    if(clock()>=r.deadlineMs||signal?.aborted)return fail('deadline',true);
@@ -127,8 +159,9 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
     // Core locale, e.g. a restored pre-A1 request.
     const createOptions=!localLanguages(r)&&(r.mode==='only_in_cloud'||apiAbsent)?{signal:bounded}:localCreateOptions(r,bounded);
     localOptions=createOptions;
-    const ai=await createAi(r);
+    stage='create_ai';const ai=await createAi(r);
     if(apiAbsent&&!providerAbsent())throw Object.assign(new Error('LOCAL_MEASUREMENT_UNAVAILABLE'),{code:'ai/unsupported'});
+    stage='create_model';
     return model=firebaseAi.getGenerativeModel(ai,{
      mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
      onDeviceParams:{createOptions,promptOptions:{responseConstraint:content.schema,signal:bounded}}
@@ -148,11 +181,11 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
    // countTokens method reaches cloud for PREFER, even if generation is local.
    if(r.mode!=='only_in_cloud'&&!apiAbsent){
     measuringLocal=true;
-    await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
+    stage='local_input_measurement';await measurement('chrome_prompt_measure_context',r.modelProfile.localModel,()=>measureLocalInput(r,{signal:bounded}));
     measuringLocal=false;
    }
    if(r.mode!=='only_on_device')await measurement('firebase_cloud_count_tokens',r.modelProfile.cloudModel,
-    async()=>(await sdkModel()).countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded}));
+    async()=>{const sdk=await sdkModel();stage='count_tokens';return sdk.countTokens({contents:[{role:'user',parts}],generationConfig:config},{signal:bounded});});
    return {type:'input_measured',effectId:effect.id,measurements};
    }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
@@ -175,8 +208,10 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
     localAdapter=sdk.chromeAdapter?.mode===firebaseAi.InferenceMode.ONLY_ON_DEVICE;
    }
    if(clock()>=r.deadlineMs||bounded.aborted)return fail('deadline',true);
-   const startedAtMs=clock();await onDispatch(effect);invoked=true;
+   stage='before_generation';const startedAtMs=clock();await onDispatch(effect);invoked=true;
+   stage='generate_content';
    const result=await sdk.generateContent(parts,{signal:bounded}).catch(error=>{refusedLocally=localAdapter&&refusedBeforeLocalPrompt(error);throw error;});
+   stage='sdk_response';
    const finishedAtMs=clock();const response=result.response;
    const local=response.inferenceSource===firebaseAi.InferenceSource.ON_DEVICE;
    const cloud=response.inferenceSource===firebaseAi.InferenceSource.IN_CLOUD;
@@ -200,7 +235,7 @@ export function createFirebaseSdkPort({firebaseAi,createAi,sdkVersion,clock=Date
      startedAtMs,finishedAtMs,traceId:observed.traceId??effect.id,
      rawSha256:observed.rawSha256??null,outputTokenUpperBound,
      usage:usage?{inputTokens:usage.promptTokenCount??null,outputTokens:usage.candidatesTokenCount??null,thinkingTokens:usage.thoughtsTokenCount??null,cachedTokens:usage.cachedContentTokenCount??null}:null}};
-  }catch(error){return fail(classify(error,bounded??signal),!invoked||refusedLocally);}
+  }catch(error){observeFailure(onFailure,stage,error);return fail(classify(error,bounded??signal),!invoked||refusedLocally);}
  };
 }
 /** Audit receipt (inference-contract.md, receipt): hashes and metadata only.
