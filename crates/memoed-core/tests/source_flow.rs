@@ -77,6 +77,89 @@ fn ingested() -> Value {
     begin(json!({"type":"ingest","source":source()}))
 }
 
+fn pending_media(kind: &str) -> Value {
+    let mut media = source();
+    media["kind"] = json!(kind);
+    media["content"] = Value::Null;
+    media["original"]["sha256"] = json!("a".repeat(64));
+    media["original"]["bytes"] = json!(64);
+    media
+}
+
+fn first_extraction(kind: &str) -> Value {
+    let (method, anchor) = if kind == "audio" {
+        ("asr", json!({"kind":"audio","startMs":2000,"endMs":5000}))
+    } else {
+        (
+            "ocr",
+            json!({"kind":"frame","atMs":0,"frameSha256":"a".repeat(64)}),
+        )
+    };
+    json!({"schemaVersion":1,"contentRevision":1,"purpose":"own_record",
+        "originalSha256":"a".repeat(64),"body":"Synthetic parking code 4829",
+        "method":method,"methodVersion":"synthetic-extraction-v1","anchor":anchor})
+}
+
+#[test]
+fn first_media_extraction_commits_and_indexes_without_rewriting_original() {
+    for kind in ["audio", "photo"] {
+        let media = pending_media(kind);
+        let original = media["original"].clone();
+        let content = first_extraction(kind);
+        let mut r = begin(json!({"type":"attach_derived_content","source":media,
+            "content":content,"recordedAtMs":1100}));
+        assert_eq!(r["state"]["source"]["rowRevision"], 2);
+        // Capture reserves revision one; this attaches its first extraction, not a replacement.
+        assert_eq!(r["state"]["source"]["contentRevision"], 1);
+        assert_eq!(r["state"]["source"]["sourceEpoch"], 1);
+        assert_eq!(r["state"]["source"]["original"], original);
+        assert_eq!(r["state"]["source"]["content"], content);
+        r = prepare(&r);
+        assert_eq!(r["effect"]["kind"], "commit_source");
+        assert_eq!(r["effect"]["baseVersion"]["rowRevision"], 1);
+        assert_eq!(r["effect"]["outbox"]["invalidateThroughRowRevision"], 1);
+        assert_eq!(r["effect"]["outbox"]["projection"]["indexable"], true);
+        r = ack(&r);
+        r = prepare(&r);
+        assert_eq!(r["effect"]["kind"], "apply_index");
+        r = ack(&r);
+        assert_eq!(r["view"]["saved"], true);
+        assert_eq!(r["view"]["indexed"], true);
+        assert!(
+            r["state"]["outbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|command| command["effect"]["kind"] != "stage_original")
+        );
+    }
+}
+
+#[test]
+fn derived_attachment_rejects_replacement_and_unbound_or_manual_text() {
+    for change in [
+        "existing_content",
+        "wrong_original",
+        "wrong_revision",
+        "manual_text",
+    ] {
+        let mut media = pending_media("audio");
+        let mut content = first_extraction("audio");
+        match change {
+            "existing_content" => media["content"] = content.clone(),
+            "wrong_original" => content["originalSha256"] = json!("b".repeat(64)),
+            "wrong_revision" => content["contentRevision"] = json!(2),
+            "manual_text" => content["method"] = json!("original_text"),
+            _ => unreachable!(),
+        }
+        let r = call(json!({"schemaVersion":1,"operation":"source_begin","spec":{
+            "runId":"attach-invalid","clockDomain":"clock1","startedAtMs":10,"stopAtMs":1000,
+            "mutation":{"type":"attach_derived_content","source":media,
+                "content":content,"recordedAtMs":1100}}}));
+        assert_eq!(r["ok"], false, "must reject {change}: {r}");
+    }
+}
+
 #[test]
 fn foreground_restore_cannot_spend_purge_retries_after_a_failed_or_absent_receipt() {
     for kind in ["delete", "revoke"] {

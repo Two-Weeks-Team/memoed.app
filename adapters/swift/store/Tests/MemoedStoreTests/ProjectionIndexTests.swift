@@ -372,6 +372,75 @@ final class ProjectionIndexTests: XCTestCase {
         }
     }
 
+    func testFirstMediaExtractionUsesCanonicalCASAndSurvivesIndexRecovery() throws {
+        try withStore { store, _ in
+            try store.recover(authority: authority())
+            let raw = Data("synthetic original media bytes; not an inference fixture".utf8)
+            var source = try XCTUnwrap(fixture()["source"] as? Object)
+            source["kind"] = "audio"
+            source["content"] = NSNull()
+            source["correction"] = NSNull()
+            source["original"] = ["availability": "local", "sha256": MemoedStore.hash(raw),
+                                  "bytes": raw.count, "handle": sourceID]
+            let anchor: Object = ["kind": "audio", "startMs": 2000, "endMs": 5000]
+            let content: Object = ["schemaVersion": 1, "contentRevision": 1, "purpose": "own_record",
+                                   "originalSha256": MemoedStore.hash(raw), "body": "Synthetic parking code 4829",
+                                   "method": "asr", "methodVersion": "synthetic-asr-v1", "anchor": anchor]
+            func result(_ operation: String, _ fields: Object) throws -> Object {
+                var request = fields
+                request["schemaVersion"] = 1
+                request["operation"] = operation
+                let response = try json(core(bytes(request)))
+                XCTAssertEqual(response["ok"] as? Bool, true, "\(response)")
+                return try XCTUnwrap(response["result"] as? Object)
+            }
+            func run(_ mutation: Object, id: String, original: Data? = nil, skipIndex: Bool = false) throws {
+                var state = try XCTUnwrap(result("source_begin", ["spec": [
+                    "runId": id, "clockDomain": "media-test", "startedAtMs": 10, "stopAtMs": 1000,
+                    "mutation": mutation
+                ]])["state"] as? Object)
+                while state["pending"] is Object {
+                    let fields: Object = ["state": state, "expectedRevision": state["revision"]!,
+                                          "nowMs": 20, "clockDomain": "media-test",
+                                          "authority": try json(store.authority(sourceID: sourceID, missingEpoch: 3, nowMs: 20))]
+                    let prepared = try result("source_prepare_effect", fields)
+                    let effect = try XCTUnwrap(prepared["effect"] as? Object)
+                    if skipIndex, effect["kind"] as? String == "apply_index" { return }
+                    var advance = fields
+                    let preparedState = try XCTUnwrap(prepared["state"] as? Object)
+                    advance["state"] = preparedState
+                    advance["expectedRevision"] = preparedState["revision"]
+                    advance["event"] = try json(store.execute(effect: bytes(effect), sourceID: sourceID,
+                                                               generation: 1, originalBytes: original))
+                    advance["authority"] = try json(store.authority(sourceID: sourceID, missingEpoch: 3, nowMs: 20))
+                    state = try XCTUnwrap(result("source_advance", advance)["state"] as? Object)
+                }
+            }
+            try run(["type": "ingest", "source": source], id: "media-ingest", original: raw)
+            XCTAssertEqual(try search(store, "parking")["status"] as? String, "no_matches")
+            let before = try XCTUnwrap(store.source(sourceID))
+            let originalBefore = try store.original(sourceID: sourceID)
+            let mutation: Object = ["type": "attach_derived_content", "source": try json(before),
+                                    "content": content, "recordedAtMs": source["recordedAtMs"]!]
+            // Simulate termination after canonical commit but before its index acknowledgement.
+            try run(mutation, id: "media-extraction", skipIndex: true)
+            try store.recover(authority: authority())
+            let cards = try XCTUnwrap(search(store, "parking")["cards"] as? [Object])
+            let card = try XCTUnwrap(cards.first)
+            XCTAssertEqual(cards.count, 1)
+            XCTAssertEqual(card["matchOrigin"] as? String, "extraction")
+            XCTAssertTrue(same(card["originalAnchor"], anchor))
+            XCTAssertEqual((card["version"] as? Object)?["rowRevision"] as? Int, 2)
+            XCTAssertEqual(try store.original(sourceID: sourceID), originalBefore)
+            XCTAssertEqual(originalBefore, raw)
+            let current = try XCTUnwrap(store.source(sourceID))
+            // An old result cannot repeat or replace the extraction through the same old row CAS.
+            XCTAssertThrowsError(try run(mutation, id: "media-stale-result"))
+            XCTAssertEqual(try store.source(sourceID), current)
+            XCTAssertEqual(try search(store, "4829")["status"] as? String, "matches")
+        }
+    }
+
     func testAudioAndWebKeepDifferentOriginsAndAnchors() throws {
         try withStore { store, _ in
             try store.recover(authority: authority())
