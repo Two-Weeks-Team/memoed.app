@@ -3,7 +3,12 @@
  * no-cloud guard, while this page may reach Firebase and the Memoed authority.
  * Nothing leaves this page before the user ticks consent and clicks Send; the
  * Firebase app, App Check and Auth are created only then. The page records no
- * measurement event (D-12a: the extension owns them). */
+ * measurement event (D-12a: the extension owns them).
+ *
+ * Hybrid (D-21, chrome-hybrid-contract.md): with "Answer on this device first"
+ * ticked and consent given, the Goal runs PREFER_ON_DEVICE through the official
+ * SDK under the same server authority, and the page shows which side answered
+ * from the SDK's inferenceSource. */
 import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
@@ -14,7 +19,9 @@ import type { Auth } from 'firebase/auth';
 import loadWasm from '#memoed-wasm';
 import { CLOUD_GOAL_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
 import type { GoalResult } from './chrome-goal-channel.ts';
+import { runChromeGoal } from './chrome-goal-run.ts';
 import { runCloudGoal } from './cloud/cloud-goal-run.ts';
+import { runHybridGoal } from './cloud/hybrid-goal-run.ts';
 import type { CloudTrace } from './cloud/cloud-goal-run.ts';
 import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceReceipt } from './cloud/web-authority.ts';
 import { openDeviceStore } from './cloud/web-device-store.ts';
@@ -32,12 +39,27 @@ const consentBox = byId<HTMLInputElement>('consent');
 const send = byId<HTMLButtonElement>('send');
 const withdraw = byId<HTMLButtonElement>('withdraw');
 const cancel = byId<HTMLButtonElement>('cancel');
+const preferDevice = byId<HTMLInputElement>('prefer-device');
+const routeText = byId('route');
 const language = uiLanguage(navigator.language);
 const say = (key: TextKey) => text(key, language);
 document.documentElement.lang = language;
 localizeTree(document, language);
 
 let consented = false;
+let lastTrace: CloudTrace | null = null;
+/** Which side answered, from the SDK's inferenceSource (never from the requested mode). */
+function showRoute(trace: CloudTrace | null) {
+  const key: TextKey | null = trace?.provenance === 'on_device' ? 'answeredOnDevice'
+    : trace?.provenance === 'in_cloud' ? (trace.requestedMode === 'prefer_on_device' && trace.selectedMode === 'only_in_cloud' ? 'answeredInCloudNotReady' : 'answeredInCloud')
+    : null;
+  routeText.hidden = !key;
+  routeText.textContent = key ? say(key) : '';
+  if (trace?.provenance) routeText.dataset.provenance = trace.provenance; else delete routeText.dataset.provenance;
+}
+/** This document's no-cloud guard, as the on-device page reads it. The cloud page's CSP allows Firebase, so it never holds here. */
+const noCloudGuard = () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')
+  ?.getAttribute('content')?.split(';').some(value => value.trim() === "connect-src 'none'") === true;
 let firebase: { app: FirebaseApp; auth: Auth; appCheck: AppCheck } | null = null;
 
 /** Created on the Send click only, so loading this page contacts nobody. */
@@ -113,6 +135,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       reference.textContent = '';
       consented = false;
       output.textContent = result ? message(result.status === 'answered' ? 'answered' : result.reason) : say('questionEnded');
+      showRoute(result?.status === 'answered' ? lastTrace : null);
     },
     async run(goal, signal) {
       // Runs inside the Send click: sign-in opens its popup within that activation.
@@ -143,11 +166,23 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
         } });
       // Counts and identifiers only (no text, tokens or keys), for the evidence runner.
       const trace: CloudTrace = { runId: null, permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null };
+      lastTrace = trace;
+      const process_bytes = loadWasm().process_bytes;
+      const host = {
+        process_bytes, firebaseAi, sdkVersion: SDK_VERSION, authority, registration: reg,
+        createAi: () => firebaseAi.getAI(firebase!.app, { backend: new firebaseAi.GoogleAIBackend(), useLimitedUseAppCheckTokens: true }),
+        signReceipt: (values: Parameters<typeof signDeviceReceipt>[1]) => signDeviceReceipt(key, values), consented: () => consented,
+      };
       try {
-        return await runCloudGoal(goal, signal, {
-          process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION, authority, registration: reg,
-          createAi: () => firebaseAi.getAI(firebase!.app, { backend: new firebaseAi.GoogleAIBackend(), useLimitedUseAppCheckTokens: true }),
-          signReceipt: values => signDeviceReceipt(key, values), consented: () => consented,
+        if (!preferDevice.checked) return await runCloudGoal(goal, signal, host, trace);
+        return await runHybridGoal(goal, signal, {
+          ...host,
+          // Without consent the request is ONLY_ON_DEVICE: the existing local run, which needs this
+          // document's no-cloud guard (absent on this page) and so sends nothing.
+          runLocal: (local, localSignal) => runChromeGoal(local, localSignal, {
+            process_bytes, firebaseAi, sdkVersion: SDK_VERSION, noCloudGuard,
+            createAi: () => firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG!, 'memoed-chrome-local')),
+          }),
         }, trace);
       } finally {
         document.body.dataset.cloudTrace = JSON.stringify(trace);
@@ -192,6 +227,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
     consented = true;
     send.disabled = true;
     consentBox.disabled = true;
+    preferDevice.disabled = true;
     withdraw.hidden = false;
     void channel?.start().catch(() => { output.textContent = say('cloudFailed'); });
   };

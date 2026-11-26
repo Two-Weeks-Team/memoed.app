@@ -1,12 +1,16 @@
 /** Chrome cloud Goal (D-13, web-question-authority-contract.md). One explicit
  * text question about one offered reading, CloudAI=true, ONLY_IN_CLOUD through
- * Firebase AI Logic (Gemini Developer API). Core owns the RunState; the server
+ * Firebase AI Logic (Gemini Developer API), or, with the hybrid route (D-21,
+ * chrome-hybrid-contract.md), PREFER_ON_DEVICE: the official SDK picks the
+ * on-device model when it is available and the cloud otherwise. Core owns the RunState; the server
  * grants the scope and lease, permits each reservation, claims each SDK effect
  * before it runs and verifies the device-signed outcome afterwards. This page
  * records no measurement event: the extension owns those (D-12a).
  *
- * The run never falls back to the on-device model and the on-device page never
- * reaches this module. Consent is read before every server write and before the
+ * The ONLY_IN_CLOUD run never falls back to the on-device model; the PREFER run
+ * leaves the branch to the SDK and never re-calls the cloud itself. Both take
+ * the same server grant, permits and claims before any SDK call, whichever
+ * branch then answers. The on-device page never reaches this module. Consent is read before every server write and before the
  * SDK call; a withdrawn consent or a Stop aborts the SDK signal and the run. */
 import * as firebasePort from '../../../../adapters/web/firebase-port.mjs';
 import { createMemoedCore } from '../../../../adapters/web/memoed.mjs';
@@ -15,8 +19,8 @@ import { goalRecords, goalSnapshot } from '../chrome-goal-run.ts';
 import type { GoalRef } from '../chrome-goal-run.ts';
 import type { ChromeGoal, GoalResult } from '../chrome-goal-channel.ts';
 import { companionLocalJournal } from '../local-run.ts';
-import { canonicalJson, openCompanionStore } from '../sdk-session.ts';
-import type { CompanionStore, CoreEvent } from '../sdk-session.ts';
+import { canonicalJson, describeSession, openCompanionStore } from '../sdk-session.ts';
+import type { CompanionEnvironment, CompanionStore, CoreEvent, PortHooks } from '../sdk-session.ts';
 import { AuthorityError, sha256Hex } from './web-authority.ts';
 import type { ReceiptValues, WebAuthority } from './web-authority.ts';
 import type { WebRegistration } from './web-device-store.ts';
@@ -25,6 +29,14 @@ type Dict = Record<string, any>;
 /** Same pinned cloud model as the Android route. */
 export const CLOUD_MODEL = 'gemini-3.5-flash-lite';
 export const CLOUD_PROFILE = 'chrome-cloud-gemini-v1';
+/** Hybrid profile (D-21): Chrome's managed on-device model, the same cloud model. */
+export const HYBRID_PROFILE = 'chrome-hybrid-gemini-v1';
+/** The route the cloud page runs: the existing cloud-only Goal or the hybrid one. */
+export type CloudRoute = 'only_in_cloud' | 'prefer_on_device';
+/** D-21: PREFER only with the user's cloud consent; without it the request is
+ * local-only (ONLY_ON_DEVICE, CloudAI=false), which never reaches the cloud. */
+export const hybridMode = (consented: boolean): 'prefer_on_device' | 'only_on_device' =>
+  consented === true ? 'prefer_on_device' : 'only_on_device';
 const DATABASE = 'memoed-chrome-cloud-goals-v1';
 const SDK_KINDS = new Set(['measure_input', 'invoke_sdk']);
 /** Server or binding refusals: the question stays with the reading evidence. */
@@ -47,6 +59,10 @@ export interface CloudGoalHost {
   store?: CompanionStore;
   /** Synthetic tests only: observe raw SDK responses. */
   observeResponse?: (effect: Dict, response: Dict) => Promise<Dict>;
+  /** Hybrid route: the document whose local model is observed (this page by default). */
+  environment?: CompanionEnvironment;
+  /** Synthetic tests only: local token measurement hooks (the Chrome Prompt API by default). */
+  port?: Pick<PortHooks, 'measureLocalInput' | 'measureLocalOutput'>;
 }
 export interface CloudTrace {
   /** Run id the authority records for this run (the Goal id, a UUID), so the evidence runner can
@@ -59,9 +75,18 @@ export interface CloudTrace {
   /** First generation dispatch time (ms), null if none. */
   sentAtMs: number | null;
   verified: number; settled: boolean | null;
+  /** `inferenceSource` of the SDK response, as the port maps it. */
   provenance: 'in_cloud' | 'on_device' | 'unknown' | null;
   model: string | null;
   error: string | null;
+  /** The route the user's choice requested (D-21). */
+  requestedMode?: CloudRoute;
+  /** The SDK mode Core bound to the generation: PREFER, or ONLY_IN_CLOUD when Core narrowed it before the call. */
+  selectedMode?: string | null;
+  /** True when a PREFER generation was answered in the cloud (the SDK's own branch); false when no SDK fallback happened. */
+  fallbackObserved?: boolean | null;
+  /** Local model state observed before the hybrid run (`available`, `downloadable`, `api_missing`, ...). */
+  localAvailability?: string | null;
 }
 
 export const cloudConfiguration = (sdkVersion: string) => ({
@@ -74,6 +99,30 @@ export const cloudConfiguration = (sdkVersion: string) => ({
   bounds: [{ mode: 'only_in_cloud', maximum: 1, cloudMaximum: 1, evidenceId: 'firebase-js-13.3.0-single-generation',
     configDigest: CLOUD_PROFILE }],
 });
+
+/** Core configuration of the hybrid Goal. `localApi`/`localReady` are what this
+ * document observed: Core keeps PREFER (official hybrid) only for a ready local
+ * model or an absent local API (the SDK then has no on-device adapter), and
+ * narrows anything else to ONLY_IN_CLOUD before the SDK call (policy.rs). */
+export const hybridConfiguration = (sdkVersion: string, local: { localApi: boolean; localReady: boolean; secureContext: boolean }) => ({
+  host: { platform: 'chrome', surface: 'firebase_web', sdkVersion, localApi: local.localApi, localReady: local.localReady,
+    secureContext: local.secureContext, userActivation: true, noCloudGuardVerified: false, cloudApi: true, appCheckReady: true },
+  mode: 'prefer_on_device', localAllowed: true, transportId: 'web-fetch-single',
+  modelProfile: { id: HYBRID_PROFILE, localModel: 'chrome-managed', cloudModel: CLOUD_MODEL, configDigest: HYBRID_PROFILE,
+    evidenceId: 'firebase-js-13.3.0-single-generation', inputTokenLimit: 4096, outputTokenLimit: 1024,
+    modalities: ['text'], features: [], thinkingLevel: 'MINIMAL', languages: ['en', 'ko'] },
+  bounds: [{ mode: 'prefer_on_device', maximum: 1, cloudMaximum: 1, evidenceId: 'firebase-js-13.3.0-single-generation',
+    configDigest: HYBRID_PROFILE }],
+});
+
+/** The local model as this document sees it, for the run locale only. */
+async function observeLocal(host: CloudGoalHost, locale: string) {
+  const report = await describeSession({ sdkVersion: host.sdkVersion, firebaseAi: host.firebaseAi,
+    environment: host.environment ?? globalThis as CompanionEnvironment, locales: [locale] });
+  const availability = report.localApi ? report.availability?.[locale] ?? 'error' : 'api_missing';
+  return { localApi: report.localApi, localReady: report.executable && report.localApi && availability === 'available',
+    secureContext: report.secureContext, availability };
+}
 
 const sameVersions = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 const failure = (code: string) => new AuthorityError(code);
@@ -92,10 +141,14 @@ async function boundInput(request: Dict, textInputSha256: string) {
 
 export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: CloudGoalHost,
   trace: CloudTrace = { runId: null, permits: 0, claims: 0, dispatches: 0, sentAtMs: null, verified: 0, settled: null, provenance: null, model: null, error: null },
+  route: CloudRoute = 'only_in_cloud',
 ): Promise<GoalResult> {
   const clock = host.clock ?? Date.now;
   const reg = host.registration;
   trace.runId = goal.id;
+  trace.requestedMode = route;
+  // Modes Core may bind for this route: PREFER may be narrowed to ONLY_IN_CLOUD, never widened.
+  const modes = new Set(route === 'prefer_on_device' ? ['prefer_on_device', 'only_in_cloud'] : ['only_in_cloud']);
   if (signal.aborted || clock() >= goal.deadline) return { status: 'cancelled', reason: 'cancelled' };
   if (!host.consented()) return { status: 'deferred', reason: 'consent_required' };
   const { ownerId, workspaceId, requesterId } = reg;
@@ -155,7 +208,7 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
         const latest = await snapshotNow();
         if (input.runId !== runId || input.scopeDigest !== scopeDigest || input.epoch !== latest.epoch || latest.epoch !== scope.epoch
           || input.leaseGeneration !== lease.generation || !sameVersions(input.sourceVersions, snapshot.sourceVersions)
-          || input.mode !== 'only_in_cloud') throw failure('QUESTION_BINDING_MISMATCH');
+          || !modes.has(input.mode)) throw failure('QUESTION_BINDING_MISMATCH');
         return { workspaceId, scopeId: runId, runId, requestKey: runId, requesterId, effectId: id, stepIndex: input.stepIndex,
           leaseGeneration: lease.generation, scopeDigest, epoch: latest.epoch, sourceRevision: latest.sourceRevision,
           serverSequence: latest.serverSequence, payloadSha256, policyDigest: policy.digest, deadlineMs: goal.deadline,
@@ -167,7 +220,7 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       async function admit(effect: Dict) {
         const request = effect.request;
         if (request.runId !== runId || request.scopeDigest !== scopeDigest || request.leaseGeneration !== lease.generation
-          || request.mode !== 'only_in_cloud') throw failure('QUESTION_BINDING_MISMATCH');
+          || !modes.has(request.mode)) throw failure('QUESTION_BINDING_MISMATCH');
         const policy = policies[request.task];
         if (!policy) throw failure('policy_denied');
         const measuring = effect.kind === 'measure_input';
@@ -190,6 +243,8 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       const sdk = (firebasePort.createFirebaseSdkPort as unknown as (o: Dict) => (effect: Dict, c: Dict) => Promise<CoreEvent>)({
         firebaseAi: host.firebaseAi, createAi: host.createAi, sdkVersion: host.sdkVersion, clock,
         ...(host.observeResponse ? { observeResponse: host.observeResponse } : {}),
+        ...(host.port?.measureLocalInput ? { measureLocalInput: host.port.measureLocalInput } : {}),
+        ...(host.port?.measureLocalOutput ? { measureLocalOutput: host.port.measureLocalOutput } : {}),
         // Throwing here is a verified non-dispatch: generateContent is not called.
         onDispatch: async () => {
           live();
@@ -225,8 +280,14 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
             }
             const event = await sdk(effect, { signal: AbortSignal.any([signal, ...(context?.signal ? [context.signal] : [])]) });
             if (event.type === 'sdk_returned') {
+              // The SDK's own inferenceSource, never the requested mode (plan §9.4).
               trace.provenance = event.provenance as CloudTrace['provenance'];
               trace.model = (event.observation as Dict)?.returnedModelId ?? null;
+              const selected = effect.request?.mode ?? null;
+              trace.selectedMode = selected;
+              // As inferenceReceipt: only a PREFER generation can show an SDK fallback.
+              trace.fallbackObserved = selected === 'prefer_on_device'
+                ? (trace.provenance === 'unknown' ? null : trace.provenance !== 'on_device') : false;
             }
             // A failed verification leaves the server unconvinced: Core must not publish it.
             try { await verifyOutcome(effect, event); }
@@ -280,10 +341,16 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
         start(spec: Dict, configuration: Dict): Promise<Dict>; run(): Promise<Dict>; cancel(): Promise<Dict>; readonly state: Dict;
       };
       const runtime = create({ core, ports, journal, clock, onView: () => {}, engine: 'workflow', clockDomain: undefined });
+      let configuration: Dict = cloudConfiguration(host.sdkVersion);
+      if (route === 'prefer_on_device') {
+        const local = await observeLocal(host, goal.locale);
+        trace.localAvailability = local.availability;
+        configuration = hybridConfiguration(host.sdkVersion, local);
+      }
       live();
       await runtime.start({ runId, ownerId, kind: 'text_goal', locale: goal.locale, lease, scope, nowMs: clock(),
         deadlineMs: goal.deadline, stopAtMs: goal.deadline, inputRef: runId, inputText: goal.question, records: snapshot.records },
-      cloudConfiguration(host.sdkVersion));
+      configuration);
       let cancellation: Promise<Dict> | undefined;
       const cancel = () => { cancellation ??= runtime.cancel(); void cancellation.catch(() => {}); };
       signal.addEventListener('abort', cancel, { once: true });
@@ -301,7 +368,10 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       }
       if (signal.aborted) return { status: 'cancelled', reason: 'cancelled' };
       if (!host.consented()) return { status: 'cancelled', reason: 'consent_withdrawn' };
-      if (!['completed', 'partial'].includes(view.status) || view.ledger?.observedCloud < 1 || view.ledger?.observedLocal !== 0) {
+      const local = view.ledger?.observedLocal, cloud = view.ledger?.observedCloud;
+      // Cloud-only: one cloud answer and nothing local. Hybrid: whichever branch the SDK took.
+      const answeredBy = route === 'prefer_on_device' ? local + cloud >= 1 : cloud >= 1 && local === 0;
+      if (!['completed', 'partial'].includes(view.status) || !answeredBy) {
         return { status: 'deferred', reason: trace.error && DENIALS.has(trace.error) ? 'authority_denied' : 'no_cloud_answer' };
       }
       // Only Core's published, checked lines cross back; raw output never does.
