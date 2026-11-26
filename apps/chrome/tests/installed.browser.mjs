@@ -42,7 +42,8 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
   const spki = createHash('sha256').update(new X509Certificate(cert).publicKey.export({type:'spki',format:'der'})).digest('base64');
   const clear = http(source);
   const secure = https({key: await readFile(keyFile), cert}, async (req, res) => {
-    const type = {'/index.html':'text/html; charset=utf-8','/main.js':'text/javascript'}[req.url];
+    const type = {'/index.html':'text/html; charset=utf-8','/main.js':'text/javascript',
+      '/cloud/index.html':'text/html; charset=utf-8','/cloud/main.js':'text/javascript'}[req.url];
     if (!type) {res.writeHead(404).end(); return;}
     res.setHeader('content-type', type);
     res.setHeader('cross-origin-opener-policy','unsafe-none');
@@ -322,6 +323,45 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
       assert.equal(await panel.locator('#evidence').getAttribute('data-goal'),goal);
       assert.deepEqual(await popup.evaluate(() => window.__syntheticLocal),{prompt:1,connections:0});
       await popup.close();
+    });
+
+    await t.test('the cloud page defaults to consent-gated PREFER and prepares the local model on a click without sending a question', async () => {
+      const config = join(dir,'synthetic-firebase.json'), cloud = join(dir,'synthetic-cloud.json');
+      await writeFile(cloud, JSON.stringify({authorityOrigin:'https://api.memoed.test',appCheckSiteKey:'synthetic-site-key-not-a-credential',
+        policies:{plan:{id:'synthetic-plan',digest:'b'.repeat(64)},explain:{id:'synthetic-explain',digest:'c'.repeat(64)}}}));
+      t.diagnostic(build('companion', {MEMOED_CHROME_EXTENSION_ID:id, MEMOED_LOCAL_FIREBASE_CONFIG:config, MEMOED_CLOUD_OPTIONS:cloud}));
+      const url = new URL('/cloud/index.html', companionUrl).href;
+      await context.addInitScript(url => {
+        if (location.href !== url) return;
+        const observed = window.__preparation = {creates:0,prompts:0,measurements:0,activated:false};
+        let state = 'downloadable';
+        window.LanguageModel = class {
+          static async availability() {return state;}
+          static async create(options) {
+            observed.creates++;
+            observed.activated = navigator.userActivation.isActive;
+            options.monitor?.({addEventListener(name, listener) {if (name === 'downloadprogress') listener({loaded:1});}});
+            state = 'available';
+            return {prompt() {observed.prompts++; throw Error('preparation must not generate');},
+              measureContextUsage() {observed.measurements++; throw Error('preparation must not measure');},destroy() {}};
+          }
+        };
+      }, url);
+      const page = await context.newPage();
+      await page.goto(url);
+      assert.equal(await page.locator('#prefer-device').isChecked(),true);
+      assert.equal(await page.locator('#consent').isChecked(),false);
+      assert.equal(await page.locator('#send').isDisabled(),true);
+      assert.deepEqual(await page.evaluate(() => window.__preparation),{creates:0,prompts:0,measurements:0,activated:false});
+      await page.locator('#prepare-device').click();
+      await waitText(page,'#device-model-state','is ready');
+      assert.equal(await page.locator('#device-model-state').getAttribute('data-before'),'downloadable');
+      assert.equal(await page.locator('#device-model-state').getAttribute('data-after'),'available');
+      assert.deepEqual(await page.evaluate(() => window.__preparation),{creates:1,prompts:0,measurements:0,activated:true});
+      assert.equal(await page.locator('#consent').isChecked(),false);
+      assert.equal(await page.locator('#send').isDisabled(),true);
+      assert.equal(await page.locator('#consent-text').evaluate(element => element.textContent.includes('count tokens')),true);
+      await page.close();
     });
 
     await t.test('a closed original is reopened at its URL and needs a fresh tab grant for the anchor', async () => {

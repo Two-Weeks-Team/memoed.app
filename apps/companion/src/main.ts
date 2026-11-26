@@ -4,6 +4,7 @@ import loadWasm from '#memoed-wasm';
 import { connectCompanionDocument } from './document.ts';
 import { listenForChromeGoal } from './chrome-goal-channel.ts';
 import { runChromeGoal } from './chrome-goal-run.ts';
+import { connectDeviceModelPreparation } from './device-model.ts';
 import type { TranslatorFactory, TranslatorLike } from './translate-goal.ts';
 
 // Chrome's on-device Translator; a pack this origin has not used reports 'downloadable', and creating it
@@ -31,6 +32,15 @@ const question = document.getElementById('question');
 const reference = document.getElementById('reference');
 const start = document.querySelector<HTMLButtonElement>('#continue');
 const cancel = document.querySelector<HTMLButtonElement>('#cancel');
+const prepare = document.querySelector<HTMLButtonElement>('#prepare-device');
+const preparation = document.getElementById('device-model-state');
+const cancelPreparation = prepare && preparation ? connectDeviceModelPreparation(prepare, preparation, {
+  firebaseAi,
+  createAi: () => {
+    if (!MEMOED_LOCAL_FIREBASE_CONFIG) throw new Error('not_configured');
+    return firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG, 'memoed-chrome-local'));
+  },
+}) : () => {};
 
 if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && reference && start && cancel) {
   output.textContent = 'Waiting for Memoed.';
@@ -80,6 +90,7 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
     void channel?.start().catch(() => { output.textContent = 'On-device question failed.'; });
   };
   cancel.onclick = () => {
+    cancelPreparation();
     start.disabled = true;
     cancel.disabled = true;
     channel?.cancel();
