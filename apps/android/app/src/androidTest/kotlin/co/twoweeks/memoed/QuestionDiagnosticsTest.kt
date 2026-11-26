@@ -7,7 +7,8 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Opt-in read-only metadata export of the last normal-app question, not a synthetic inference test. */
+/** Opt-in metadata export after a normal-app question settles; dispatches no inference and writes no question/consent.
+ * Opening ProtectedStore still performs its normal schema, readiness and lease initialization. */
 @Suppress("DEPRECATION")
 class QuestionDiagnosticsTest : InstrumentationTestCase() {
     fun testOptInLatestQuestionMetadata() {

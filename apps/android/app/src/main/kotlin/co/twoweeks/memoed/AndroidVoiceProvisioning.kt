@@ -173,8 +173,8 @@ internal object AndroidVoiceProvisioning {
             requireRegistration = { check(registrationIsCurrent(context, binding, key)) { "QUESTION_REGISTRATION_CHANGED" } },
             consent = consent, tokens = session.credentials,
             timing = { operation, phase, elapsedMs ->
-                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.INFO)) {
-                    android.util.Log.i("MemoedQuestionTiming", "operation=$operation phase=$phase elapsedMs=$elapsedMs")
+                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.DEBUG)) {
+                    android.util.Log.d("MemoedQuestionTiming", "operation=$operation phase=$phase elapsedMs=$elapsedMs")
                 }
             }, send = AndroidVoiceAuthority.https(binding.origin))
 
@@ -191,8 +191,8 @@ internal object AndroidVoiceProvisioning {
                 if (kind == "measure_input") port.measure(effect, authorize)
                 else port.invoke(effect, authorizeDispatch = authorize)
             } finally {
-                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.INFO)) {
-                    android.util.Log.i("MemoedQuestionTiming",
+                if (android.util.Log.isLoggable("MemoedQuestionTiming", android.util.Log.DEBUG)) {
+                    android.util.Log.d("MemoedQuestionTiming",
                         "operation=$kind phase=sdk elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
                 }
             }
