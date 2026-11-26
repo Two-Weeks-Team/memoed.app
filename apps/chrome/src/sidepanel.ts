@@ -161,9 +161,7 @@ byId<HTMLFormElement>('question-form').onsubmit = async event => {
     status.textContent = say(response.matches.length ? 'matchingEvidence' : 'noExactMatch');
     byId('companion-input').hidden = !MEMOED_COMPANION_URL;
     if (MEMOED_COMPANION_URL) byId('companion-excerpt').textContent = response.excerpt;
-    // A Korean question runs on the device through Chrome's Translator (ko<->en) and Nano; the note says
-    // the reading is translated on the device and the answer quotes the original. The consented cloud
-    // route stays available as the alternative.
+    // D-24 submission: English on-device; Korean uses the separately consented cloud option.
     const korean = goal.locale === 'ko';
     run.hidden = !MEMOED_COMPANION_URL;
     localNote.hidden = !(korean && MEMOED_COMPANION_URL);

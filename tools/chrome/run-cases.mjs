@@ -8,7 +8,7 @@
  *     --packet DIR/packet.json --nonces PRIVATE/nonces.json \
  *     --companion-url https://memoed-app-20261125.web.app/ [--cloud-url https://…/cloud/] \
  *     [--authority-origin https://api.memoed.app] [--profile DIR] [--panel native|tab]
- *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json] [--ui-lang ko|en]
+ *     [--local-model NAME] [--prepare-device] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json] [--ui-lang ko|en]
  *     [--disable-prompt-api]   (CHR-AUTO-CLOUD: Chrome without the on-device Prompt API, see below)
  *   node tools/chrome/run-cases.mjs --list
  *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --rehearsal --evidence-root DIR …   (no packet; source=synthetic)
@@ -161,7 +161,7 @@ function options(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i].replace(/^--/, '');
-    if (['rehearsal', 'list', 'disable-prompt-api'].includes(name)) out[name] = true;
+    if (['rehearsal', 'list', 'disable-prompt-api', 'prepare-device'].includes(name)) out[name] = true;
     else out[name] = argv[++i];
   }
   return out;
@@ -283,7 +283,7 @@ async function main() {
   let availability = null;
   try {
     browser = await chromium.connectOverCDP(endpoint);
-    const context = browser.contexts()[0];
+    let context = browser.contexts()[0];
     context.setDefaultTimeout(15_000);
     const browserCdp = await browser.newBrowserCDPSession();
     const version = await browserCdp.send('Browser.getVersion');
@@ -291,8 +291,19 @@ async function main() {
     const {id} = await browserCdp.send('Extensions.loadUnpacked', {path: extensionDist});
     if (id !== expectedId) throw new Error('EXTENSION_ID_MISMATCH ' + id);
     step('extension_loaded', {id});
-    const page = context.pages()[0] ?? await context.newPage();
+    if (o['prepare-device']) {
+      const preparation = await context.newPage();
+      await preparation.goto(o['companion-url']);
+      await preparation.locator('#prepare-device').click();
+      await preparation.waitForFunction(() => ['available', 'unavailable', 'failed', 'cancelled'].includes(
+        document.getElementById('device-model-state')?.dataset.state), null, {timeout: 600_000});
+      const state = await preparation.locator('#device-model-state').evaluate(element => ({...element.dataset}));
+      step('product_model_prepared', state);
+      if (state.state !== 'available') throw new Error('PRODUCT_MODEL_PREPARATION_' + state.state);
+    }
+    let page = context.pages()[0] ?? await context.newPage();
     await page.goto(articleUrl);
+    await page.bringToFront(); // Return from optional model preparation before granting the article action.
     // The action grant also opens the native side panel (background.ts).
     const cdp = await context.newCDPSession(page);
     const {targetInfo} = await cdp.send('Target.getTargetInfo');
@@ -307,6 +318,17 @@ async function main() {
     step('action_triggered', {nativePanelTarget: ui.nativePanelTarget});
     let panel = null;
     for (let i = 0; i < 50 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(100); }
+    // Chrome 158 may expose a native panel target after the original CDP auto-attach missed it.
+    // Reconnect to that same browser once; this discovers the real panel without opening a substitute tab.
+    if (!panel && panelMode === 'native' && panelTargets.some(target => target.type === 'page')) {
+      await browser.close(); // connectOverCDP: disconnect this automation connection, keep Chrome running.
+      browser = await chromium.connectOverCDP(endpoint);
+      context = browser.contexts()[0];
+      context.setDefaultTimeout(15_000);
+      page = context.pages().find(candidate => candidate.url() === articleUrl) ?? page;
+      panel = context.pages().find(candidate => candidate.url() === panelUrl) ?? null;
+      step('native_panel_connection_refreshed', {found: !!panel});
+    }
     if (!panel && panelMode === 'native') {
       operator('Click the Memoed toolbar button on the "' + fixture.title + '" tab so the side panel opens.');
       for (let i = 0; i < operatorTimeout / 200 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(200); }
@@ -536,7 +558,8 @@ async function main() {
   // happen. Other sign-in errors (unauthorized domain, configuration) stay product results.
   const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
   const preconditionMismatch = ui.precondition || ui.error || (dismissed ? `sign-in dismissed: ${ui.signInError}` : null);
-  const status = preconditionMismatch ? 'NOT_RUN' : 'PASS';
+  const expectsAnswer = ['localAnswer', 'hybridAnswer', 'cloudAnswer'].includes(spec.script);
+  const status = preconditionMismatch ? 'NOT_RUN' : expectsAnswer && !answered ? 'FAIL' : 'PASS';
   const record = {schema: 'memoed-chrome-run/v1', run_id: runId, case_id: o.case, host: spec.host, packet_id: packet?.packet_id ?? null,
     // The id the server authority recorded for this run (cloud page Goal id); null when no cloud run started.
     authority_run_id: typeof cloud?.runId === 'string' ? cloud.runId : null,
