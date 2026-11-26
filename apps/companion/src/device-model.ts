@@ -52,6 +52,8 @@ export function connectDeviceModelPreparation(button: HTMLButtonElement, status:
     button.disabled = true;
     status.textContent = text('deviceModelPreparing', language);
     status.dataset.state = 'preparing';
+    delete status.dataset.before;
+    delete status.dataset.after;
     void prepareDeviceModel({...host, activated: true, locale: 'en', signal: current.signal,
       provider: (globalThis as {LanguageModel?: Provider}).LanguageModel,
       onProgress: value => {status.textContent = `${text('deviceModelPreparing', language)} ${Math.floor(value * 100)}%`;},

@@ -336,7 +336,7 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
         const observed = window.__preparation = {creates:0,prompts:0,measurements:0,activated:false};
         let state = 'downloadable';
         window.LanguageModel = class {
-          static async availability() {return state;}
+          static async availability() {return observed.unavailable ? 'unavailable' : state;}
           static async create(options) {
             observed.creates++;
             observed.activated = navigator.userActivation.isActive;
@@ -361,6 +361,11 @@ test('installed product extension on isolated Chrome and TLS companion', {timeou
       assert.equal(await page.locator('#consent').isChecked(),false);
       assert.equal(await page.locator('#send').isDisabled(),true);
       assert.equal(await page.locator('#consent-text').evaluate(element => element.textContent.includes('count tokens')),true);
+      await page.evaluate(() => {window.__preparation.unavailable = true;});
+      await page.locator('#prepare-device').click();
+      await waitText(page,'#device-model-state','No question was sent');
+      assert.equal(await page.locator('#device-model-state').getAttribute('data-before'),'unavailable');
+      assert.equal(await page.locator('#device-model-state').getAttribute('data-after'),null);
       await page.close();
     });
 
