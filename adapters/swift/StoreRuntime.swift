@@ -18,6 +18,15 @@ extension ProtectedStore {
         try resolvePhotoOriginal(access: access, card: card, processCore: MemoedNative.process)
     }
 
+    public func openAudioOriginal(access: Data, card: Data) throws -> MediaOriginalResolution {
+        try resolveAudioOriginal(access: access, card: card, processCore: MemoedNative.process)
+    }
+
+    public func questionSource(access: Data, card: Data) throws -> Data? {
+        try questionSource(access: access, card: card, processCore: MemoedNative.process,
+                           processOriginal: MemoedNative.processOriginal)
+    }
+
     public func openVideoOriginal(access: Data, card: Data) async throws -> MediaOriginalResolution {
         try await resolveVideoOriginal(access: access, card: card, processCore: MemoedNative.process)
     }
@@ -47,9 +56,11 @@ public struct MemoedSourceStorePorts: MemoedPorts {
     public let missingSourceEpoch: UInt64
     public let clock: @Sendable () -> UInt64
     public let original: @Sendable (String) async throws -> Data?
+    public let authorize: @Sendable () throws -> Void
     public init(store: ProtectedStore,sourceID: String,generation: Int64,missingSourceEpoch: UInt64,
-                clock: @escaping @Sendable () -> UInt64,original: @escaping @Sendable (String) async throws -> Data?) {
-        self.store=store;self.sourceID=sourceID;self.generation=generation;self.missingSourceEpoch=missingSourceEpoch;self.clock=clock;self.original=original
+                clock: @escaping @Sendable () -> UInt64,original: @escaping @Sendable (String) async throws -> Data?,
+                authorize: @escaping @Sendable () throws -> Void = {}) {
+        self.store=store;self.sourceID=sourceID;self.generation=generation;self.missingSourceEpoch=missingSourceEpoch;self.clock=clock;self.original=original;self.authorize=authorize
     }
     public func authority() async throws -> Data {
         try store.authority(sourceID:sourceID,missingEpoch:missingSourceEpoch,nowMs:clock())
@@ -61,7 +72,7 @@ public struct MemoedSourceStorePorts: MemoedPorts {
         if value["kind"] as? String == "stage_original", let o = value["original"] as? [String:Any], let handle = o["handle"] as? String { data = try await original(handle) }
         else { data = nil }
         try Task.checkCancellation()
-        return try store.execute(effect:effect,sourceID:sourceID,generation:generation,originalBytes:data)
+        return try store.execute(effect:effect,sourceID:sourceID,generation:generation,originalBytes:data,authorize:authorize)
     }
 }
 

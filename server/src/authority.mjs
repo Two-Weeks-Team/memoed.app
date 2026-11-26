@@ -16,7 +16,7 @@ const EVENT_RETENTION_MS = 30 * DAY_MS;
 export const deviceQuestionLanes = Object.freeze(Object.assign(Object.create(null), Object.fromEntries([
   ['android_requester', { platform: 'android', policyFlag: 'androidQuestion', voice: true, textSources: 'required',
     maxMs: ANDROID_QUESTION_MAX_MS }],
-  ['ios_requester', { platform: 'ios', policyFlag: 'iosQuestion', voice: true, textSources: 'none',
+  ['ios_requester', { platform: 'ios', policyFlag: 'iosQuestion', voice: true, textSources: 'optional',
     maxMs: IOS_QUESTION_MAX_MS }],
   ['web_requester', { platform: 'web', policyFlag: 'webQuestion', voice: false, textSources: 'required',
     maxMs: WEB_QUESTION_MAX_MS }],
@@ -216,7 +216,7 @@ async function registerScope(tx, key, actor, command, workspace, now, policies) 
   if (textInputSha256 !== undefined) {
     requireAuthority(lane && pttAudio === undefined && digest(textInputSha256), 'authority_denied');
   }
-  if (captureMediaSha256 !== undefined) requireAuthority(lane?.role === 'android_requester'
+  if (captureMediaSha256 !== undefined) requireAuthority(['android_requester','ios_requester'].includes(lane?.role)
     && pttAudio === undefined && textInputSha256 === undefined && digest(captureMediaSha256), 'authority_denied');
   const question = await tx.get(key('windowsQuestionScopes', scopeId));
   const questionLane = question || policyIds.some((id) => policies.get(id).windowsQuestion === true);
@@ -386,8 +386,8 @@ async function runHasUnsettledEffects(tx, key, run) {
 // read-only completed snapshot also accepts such a run.
 async function settledTypedQuestion(tx, key, scope, run) {
   if (run.workflow !== 'text_goal' || scope.textInputSha256 === undefined) return false;
-  // A lane whose typed questions read no original (iOS) has nothing else to settle.
-  if (scope.sourceVersions.length === 0 && scopeLane(scope)?.textSources !== 'none') return false;
+  // Earlier iOS text questions may have no source binding; preserve their settlement.
+  if (scope.sourceVersions.length === 0 && scopeLane(scope)?.textSources === 'required') return false;
   let reconciled = 0;
   for (const index of run.steps.keys()) {
     const step = await tx.get(key('steps', [run.runId, index]));
@@ -833,12 +833,12 @@ async function requireDeviceSession(tx, key, actor, lane, clock) {
 // A voice question binds its original recording and three ptt_goal policies. A text question binds
 // the digest of its typed input, the consented originals it may read and the two text_goal policies;
 // it never carries original audio. On Android and the web a text question without an original has
-// nothing to ground; an iOS text question reads no original and binds none.
-// Android media analysis reuses the bounded Capture job and enrolled device proof.
+// nothing to ground; iOS also retains compatibility with earlier unbound text requests.
+// Device media analysis reuses the bounded Capture job and enrolled device proof.
 // It cannot borrow a question grant: its selected immutable members and task policies
 // are fixed in a separate fresh run before the normal scope/lease/claim sequence.
-function androidCaptureBinding(lane, actor, command, catalog) {
-  requireAuthority(lane.role === 'android_requester', 'authority_denied');
+function deviceCaptureBinding(lane, actor, command, catalog) {
+  requireAuthority(['android_requester','ios_requester'].includes(lane.role), 'authority_denied');
   const {runId, scopeId, scopeDigest, deadlineMs, policyIds, media} = command;
   requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest) && counter(deadlineMs)
     && command.textInputSha256 === undefined && command.pttAudioSha256 === undefined
@@ -859,7 +859,7 @@ function androidCaptureBinding(lane, actor, command, catalog) {
     && policyIds.every(id => validId(id)) && new Set(policyIds).size === policyIds.length, 'policy_denied');
   const orderedIds = [...policyIds].sort(), policies = orderedIds.map(id => catalog.get(id));
   const capturePolicyId = policies[0]?.capturePolicyId;
-  requireAuthority(validId(capturePolicyId) && policies.every(policy => policy?.androidQuestion === true
+  requireAuthority(validId(capturePolicyId) && policies.every(policy => policy?.[lane.policyFlag] === true
     && policy.workflow === 'capture' && policy.capturePolicyId === capturePolicyId && tasks.includes(policy.task))
     && new Set(policies.map(policy => policy.task)).size === tasks.length
     && new Set(policies.map(policy => policy.digest)).size === tasks.length, 'policy_denied');
@@ -871,13 +871,13 @@ function androidCaptureBinding(lane, actor, command, catalog) {
 }
 
 function deviceQuestionBinding(lane, actor, command, catalog) {
-  if (command.operation === 'capture_scope_ready') return androidCaptureBinding(lane, actor, command, catalog);
+  if (command.operation === 'capture_scope_ready') return deviceCaptureBinding(lane, actor, command, catalog);
   const { runId, scopeId, scopeDigest, pttAudioSha256, textInputSha256, deadlineMs, policyIds } = command;
   const text = textInputSha256 !== undefined;
   const workflow = text ? 'text_goal' : 'ptt_goal';
   const tasks = text ? 2 : 3;
   const versions = text ? sourceVersions(command.sourceVersions) : [];
-  const sourcesBound = lane.textSources === 'none' ? versions.length === 0 : versions.length > 0;
+  const sourcesBound = lane.textSources === 'required' ? versions.length > 0 : lane.textSources === 'none' ? versions.length === 0 : true;
   requireAuthority(validId(runId) && scopeId === runId && digest(scopeDigest)
     && (text ? pttAudioSha256 === undefined && digest(textInputSha256) && sourcesBound
       : lane.voice && digest(pttAudioSha256) && command.sourceVersions === undefined)
@@ -1278,7 +1278,7 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     requireAuthority(lanes.length <= 1, 'policy_denied');
     if (lanes.length === 1) requireAuthority(((lanes[0].voice && workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task))
       || (workflow === 'text_goal' && ['plan', 'explain'].includes(task))
-      || (lanes[0].role === 'android_requester' && workflow === 'capture'
+      || (['android_requester','ios_requester'].includes(lanes[0].role) && workflow === 'capture'
         && ['capture_asr', 'vision', 'memo'].includes(task) && validId(policy.capturePolicyId)))
       && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
     return [id, structuredClone(policy)];

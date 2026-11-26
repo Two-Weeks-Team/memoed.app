@@ -22,7 +22,7 @@ export function createDeviceQuestionVerification({ authority, verification, role
     if (actor.role !== role || actor.workspaceId !== command.workspaceId) throw denied('authority_denied');
     const capture = command.operation === 'capture_scope_ready';
     const opening = command.operation === 'question_scope_ready' || capture;
-    if (capture && role !== 'android_requester') throw denied('authority_denied');
+    if (capture && !['android_requester','ios_requester'].includes(role)) throw denied('authority_denied');
     // An outcome may carry the device-signed receipt whose SHA-256 is receiptSha256.
     const fields = !opening ? (Object.hasOwn(command, 'deviceReceipt') ? [...outcomeFields, 'deviceReceipt'] : outcomeFields)
       : capture ? captureScopeFields : Object.hasOwn(command, 'textInputSha256') ? textScopeFields : scopeFields;

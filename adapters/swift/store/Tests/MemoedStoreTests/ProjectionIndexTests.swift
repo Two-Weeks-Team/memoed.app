@@ -18,7 +18,7 @@ final class ProjectionIndexTests: XCTestCase {
     private func core(_ input: Data) throws -> Data {
         let task = Process()
         let inputPipe = Pipe(), outputPipe = Pipe()
-        task.executableURL = repository.appendingPathComponent("target/debug/memoed-cli")
+        task.executableURL = ProcessInfo.processInfo.environment["MEMOED_CORE_CLI"].map { URL(fileURLWithPath: $0) } ?? repository.appendingPathComponent("target/debug/memoed-cli")
         task.standardInput = inputPipe
         task.standardOutput = outputPipe
         try task.run()
@@ -375,14 +375,15 @@ final class ProjectionIndexTests: XCTestCase {
     func testFirstMediaExtractionUsesCanonicalCASAndSurvivesIndexRecovery() throws {
         try withStore { store, _ in
             try store.recover(authority: authority())
-            let raw = Data("synthetic original media bytes; not an inference fixture".utf8)
+            let raw = try XCTUnwrap(Data(base64Encoded: "UklGRmQBAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")) // Synthetic PCM, no model call
             var source = try XCTUnwrap(fixture()["source"] as? Object)
             source["kind"] = "audio"
+            source["isSample"] = false
             source["content"] = NSNull()
             source["correction"] = NSNull()
             source["original"] = ["availability": "local", "sha256": MemoedStore.hash(raw),
                                   "bytes": raw.count, "handle": sourceID]
-            let anchor: Object = ["kind": "audio", "startMs": 2000, "endMs": 5000]
+            let anchor: Object = ["kind": "audio", "startMs": 0, "endMs": 10]
             let content: Object = ["schemaVersion": 1, "contentRevision": 1, "purpose": "own_record",
                                    "originalSha256": MemoedStore.hash(raw), "body": "Synthetic parking code 4829",
                                    "method": "asr", "methodVersion": "synthetic-asr-v1", "anchor": anchor]
@@ -438,6 +439,19 @@ final class ProjectionIndexTests: XCTestCase {
             XCTAssertThrowsError(try run(mutation, id: "media-stale-result"))
             XCTAssertEqual(try store.source(sourceID), current)
             XCTAssertEqual(try search(store, "4829")["status"] as? String, "matches")
+            let opened = try store.resolveAudioOriginal(access: bytes(["ownerId": owner, "generation": 1]),
+                                                        card: bytes(card), processCore: core)
+            XCTAssertEqual((try json(opened.response)["result"] as? Object)?["status"] as? String, "local")
+            XCTAssertEqual(opened.original, raw)
+            let access = try bytes(["ownerId": owner, "generation": 1])
+            let projected = try XCTUnwrap(store.questionSource(access: access, card: bytes(card),
+                                                               processCore: core, processOriginal: { _, _ in throw StoreError.invalidInput }))
+            let projection = try XCTUnwrap(json(projected)["result"] as? Object)
+            let records = try XCTUnwrap(projection["records"] as? [Object])
+            XCTAssertEqual((records.first?["content"] as? Object)?["body"] as? String, content["body"] as? String)
+            XCTAssertEqual((records.first?["content"] as? Object)?["method"] as? String, "asr")
+            XCTAssertNil(try store.questionSource(access: bytes(["ownerId": owner, "generation": 2]), card: bytes(card),
+                                                  processCore: core, processOriginal: { _, _ in throw StoreError.invalidInput }))
         }
     }
 

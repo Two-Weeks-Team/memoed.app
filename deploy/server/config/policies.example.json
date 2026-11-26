@@ -72,6 +72,28 @@
       "countTokens": true,
       "androidQuestion": true,
       "capturePolicyId": "android-capture-v1"
+    },
+    {
+      "id": "ios-capture-asr-policy",
+      "digest": "8888888888888888888888888888888888888888888888888888888888888888",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "capture",
+      "task": "capture_asr",
+      "countTokens": true,
+      "iosQuestion": true,
+      "capturePolicyId": "ios-capture-v1"
+    },
+    {
+      "id": "ios-capture-vision-policy",
+      "digest": "9999999999999999999999999999999999999999999999999999999999999999",
+      "attempts": 1,
+      "cloudAttempts": 1,
+      "workflow": "capture",
+      "task": "vision",
+      "countTokens": true,
+      "iosQuestion": true,
+      "capturePolicyId": "ios-capture-v1"
     }
   ]
 }

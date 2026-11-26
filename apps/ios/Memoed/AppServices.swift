@@ -37,6 +37,8 @@ actor AppServices {
         let body: String?
         let recordedAt: Date
         let isOwnCapture: Bool
+        var extractedBody: String? = nil
+        var correctedBody: String? = nil
         fileprivate let version: Version
         fileprivate let generation: Int64
 
@@ -111,7 +113,7 @@ actor AppServices {
         let plans: [Plan]
     }
 
-    private typealias Object = [String: Any]
+    typealias Object = [String: Any]
     private static let ownerID = "device-local"
     private static let clockDomain = "ios-uptime-v1"
     private static let maximumTextBytes = 32_768
@@ -179,6 +181,8 @@ actor AppServices {
         return Record(id: id, kind: kind, purpose: purpose(source), body: body(source),
                       recordedAt: Date(timeIntervalSince1970: time / 1_000),
                       isOwnCapture: source["origin"] as? String == "own_capture",
+                      extractedBody: (source["content"] as? Object)?["body"] as? String,
+                      correctedBody: (source["correction"] as? Object)?["body"] as? String,
                       version: try decode(Version.self, source), generation: generation)
     }
 
@@ -303,6 +307,60 @@ actor AppServices {
         return quote
     }
 
+    /// Resolve media through the same current Core card used by text originals.
+    func evidenceOriginal(_ evidence: Evidence) async throws -> Record {
+        let source = try current(evidence)
+        let response: Data
+        switch evidence.kind {
+        case .note, .web:
+            _ = try openOriginalText(evidence)
+            guard let record = try Self.libraryRecord(source, generation: evidence.generation) else { throw Error.missingOriginal }
+            return record
+        case .photo:
+            response = try store.openPhotoOriginal(access: evidence.access, card: evidence.card).response
+        case .audio:
+            response = try store.openAudioOriginal(access: evidence.access, card: evidence.card).response
+        case .video:
+            response = try await store.openVideoOriginal(access: evidence.access, card: evidence.card).response
+        }
+        guard try Self.coreResult(response)["status"] as? String == "local",
+              let record = try Self.libraryRecord(current(evidence), generation: evidence.generation) else {
+            throw Error.missingOriginal
+        }
+        return record
+    }
+
+    /// Seek only to a checked PCM chunk. Corrections never acquire model word timestamps.
+    func mediaOriginalPosition(_ evidence: Evidence) async throws -> Int {
+        guard evidence.kind == .audio else { return 0 }
+        let source = try current(evidence)
+        guard source["correction"] is NSNull,
+              let content = source["content"] as? Object, content["method"] as? String == "asr",
+              let runID = try store.mediaAnalysisRun(sourceID: evidence.sourceID, generation: evidence.generation),
+              let record = try Self.libraryRecord(source, generation: evidence.generation) else { return 0 }
+        let inputs = try IOSMediaAnalysisInputs(raw: original(record), kind: .audio, runID: runID)
+        let journal = try store.workflowJournal(runID: runID, generation: evidence.generation, analysisSourceID: evidence.sourceID)
+        guard let saved = try await journal.load(runID: runID),
+              let state = try Self.object(saved)["state"] as? Object,
+              let spec = state["spec"] as? Object, spec["inputRef"] as? String == runID,
+              spec["kind"] as? String == "capture", spec["analysisOnly"] as? Bool == true,
+              try WireJSON.digest(spec["media"]) == WireJSON.digest(inputs.media),
+              let artifact = (try Self.object(saved)["view"] as? Object)?["artifact"] as? Object,
+              let candidates = artifact["transcripts"] as? [Object],
+              try inputs.content(source: source, artifact: artifact)["body"] as? String == content["body"] as? String else { return 0 }
+        _ = try current(evidence)
+        guard let range = try Self.object(evidence.card)["matchRange"] as? Object,
+              let matched = range["startByte"] as? Int, matched >= 0 else { return 0 }
+        var offset = 0
+        for candidate in candidates {
+            guard let text = candidate["text"] as? String else { return 0 }
+            let end = offset + text.utf8.count
+            if offset <= matched && matched < end { return (candidate["anchor"] as? Object)?["startMs"] as? Int ?? 0 }
+            offset = end + 1 // The canonical attachment joins chunks with one UTF-8 newline.
+        }
+        return 0
+    }
+
     func original(_ record: Record) throws -> Data {
         let text = record.kind == .note || record.kind == .web
         let data = try store.localLibraryOriginal(sourceID: record.id, generation: record.generation,
@@ -336,9 +394,9 @@ actor AppServices {
             (current["correction"] as? Object)?["body"] as? String == body
     }
 
-    func prepare(_ evidence: Evidence) throws -> Preparation {
+    func prepare(_ evidence: Evidence) async throws -> Preparation {
+        _ = try await evidenceOriginal(evidence)
         let source = try current(evidence)
-        _ = try openOriginalText(evidence)
         let item = try Self.preparation(source, generation: evidence.generation)
         try store.recordLocalPreparation(sourceID: evidence.sourceID, generation: evidence.generation,
                                          expectedVersion: Self.encode(evidence.version.wire))
@@ -506,7 +564,8 @@ actor AppServices {
     }
 
     private func mutate(_ source: Object, type: String, original: Data? = nil, changes: Object = [:],
-                        generation stagedGeneration: Int64? = nil) async throws {
+                        generation stagedGeneration: Int64? = nil,
+                        authorize: @escaping @Sendable () throws -> Void = {}) async throws {
         guard let id = source["id"] as? String, let epoch = source["sourceEpoch"] as? UInt64 else {
             throw Error.runtimeRejected
         }
@@ -516,7 +575,7 @@ actor AppServices {
         let runtime = MemoedRuntime(
             core: MemoedNative.process,
             ports: MemoedSourceStorePorts(store: store, sourceID: id, generation: generation, missingSourceEpoch: epoch,
-                                         clock: Self.now, original: { handle in handle == originalHandle ? original : nil }),
+                                         clock: Self.now, original: { handle in handle == originalHandle ? original : nil }, authorize: authorize),
             journal: try store.journal(runID: run, sourceID: id, generation: generation),
             engine: .source, clockDomain: Self.clockDomain, clock: Self.now
         )
@@ -619,7 +678,7 @@ extension AppServices {
         ] {
             _ = try await saveNote(body, purpose: .reference)
             guard let card = try search(word).cards.first else { throw Error.missingOriginal }
-            _ = try prepare(card)
+            _ = try await prepare(card)
         }
     }
 
@@ -682,8 +741,21 @@ extension AppServices {
         /// The PTT media manifest bound into the spec (voice questions only).
         var media: Data? = nil
         var locale: QuestionLocale = .en
+        /// Verified Core projections and the exact local selections for read_tool.
+        var sourceSnapshot: Data? = nil
+        var captureMedia: Data? = nil
+        var captureParts: [String: Data] = [:]
+        var captureScopeDigest: String? = nil
+        var analysisSourceID: String? = nil
+        var requestConsent: (@Sendable () -> Bool)? = nil
+        var originals: [Evidence] = []
+
+        var inference: Object { (try? AppServices.object(sourceSnapshot ?? Data())) ?? [:] }
+        var sourceVersions: [Object] { inference["sourceVersions"] as? [Object] ?? [] }
+        var sourceRefs: [Object] { inference["sources"] as? [Object] ?? [] }
 
         var cloudScopeDigest: String? {
+            if captureMedia != nil { return captureScopeDigest }
             guard let inputSHA256, let inputBytes else { return nil }
             let binding = [ownerID, String(generation), key.uuidString, kind.rawValue,
                            inputSHA256, String(inputBytes)].joined(separator: ":")
@@ -723,6 +795,8 @@ extension AppServices {
         var admit: (@Sendable (Data) async throws -> Void)? = nil
         /// Runs after each model outcome (signed receipt to the server).
         var verify: (@Sendable (Data, Data) async throws -> Void)? = nil
+        var consentCurrent: (@Sendable () -> Bool)? = nil
+        var settle: (@Sendable () async throws -> Void)? = nil
     }
 
     typealias QuestionRouteProvider = @Sendable (QuestionIdentity) async throws -> QuestionCloudRoute?
@@ -740,6 +814,8 @@ extension AppServices {
         let runID: String
         let status: String
         let ledger: Ledger
+        var answer: String? = nil
+        var evidence: [Evidence] = []
     }
 
     private struct QuestionView: Decodable {
@@ -771,15 +847,19 @@ extension AppServices {
 
         func authority() async throws -> Data {
             guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
+            guard try store.questionSourcesCurrent(generation: identity.generation,
+                                                     versions: AppServices.encode(identity.sourceVersions)) else {
+                throw Error.staleEvidence
+            }
             if let route {
                 let authority = try await route.host.authority()
                 guard try store.generation() == identity.generation else { throw StoreError.staleGeneration }
                 return authority
             }
-            return try AppServices.encode(AppServices.questionAuthority(
-                key: identity.key, generation: identity.generation,
-                observedAt: AppServices.wallTime(), permissions: .localOnly
-            ))
+            var authority = AppServices.questionAuthority(key: identity.key, generation: identity.generation,
+                observedAt: AppServices.wallTime(), permissions: .localOnly)
+            authority["sourceVersions"] = identity.sourceVersions
+            return try AppServices.encode(authority)
         }
 
         func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
@@ -793,12 +873,21 @@ extension AppServices {
             guard let route else { throw Error.runtimeRejected }
             let resolveMedia: MemoedAppleSdkPort.MediaResolver = { handle in
                 let descriptor = try AppServices.object(handle)
+                if let id = descriptor["id"] as? String, let part = identity.captureParts[id] {
+                    guard descriptor["sha256"] as? String == WireJSON.sha256(part),
+                          (descriptor["serializedBytes"] as? Int) == part.count else { throw Error.invalidInput }
+                    return part
+                }
                 guard let audio, descriptor["id"] as? String == identity.key.uuidString,
                       descriptor["mimeType"] as? String == "audio/wav" else { throw Error.invalidInput }
                 return audio
             }
             let confirm: MemoedAppleSdkPort.EffectConfirmation = {
                 try checkCancellation()
+                guard try store.questionSourcesCurrent(generation: identity.generation,
+                                                         versions: AppServices.encode(identity.sourceVersions)) else {
+                    throw Error.staleEvidence
+                }
                 try await context.confirmWorkflowEffect()
                 try checkCancellation()
             }
@@ -826,7 +915,37 @@ extension AppServices {
                 return try await route.host.execute(effect: effect, context: context)
             case "release_reservation", "cancel_operation":
                 return try await route.host.execute(effect: effect, context: context)
+            case "read_tool":
+                try checkCancellation()
+                guard let saved = try await journal.load(runID: runID),
+                      let state = try AppServices.object(saved)["state"] as? Object,
+                      let pending = state["pending"] as? Object, try AppServices.encode(pending) == effect,
+                      let read = command["command"] as? Object,
+                      let tool = read["tool"] as? String,
+                      ["search_sources", "get_evidence", "get_related", "read_saved_source"].contains(tool),
+                      let refs = read["sources"] as? [Object] else { throw Error.runtimeRejected }
+                var records: [Object] = []
+                for ref in refs {
+                    guard let evidence = identity.originals.first(where: {
+                        $0.sourceID == ref["originalId"] as? String &&
+                        $0.version.rowRevision == (ref["revision"] as? NSNumber)?.int64Value
+                    }), let projected = try store.questionSource(access: evidence.access, card: evidence.card) else { continue }
+                    let result = try AppServices.coreResult(projected)
+                    guard let versions = result["sourceVersions"] as? [Object],
+                          let version = versions.first,
+                          identity.sourceVersions.contains(where: { NSDictionary(dictionary: $0).isEqual(to: version) }),
+                          let record = (result["records"] as? [Object])?.first else { continue }
+                    records.append(record)
+                }
+                let success = try records.count == refs.count && store.questionSourcesCurrent(
+                    generation: identity.generation, versions: AppServices.encode(identity.sourceVersions))
+                return try AppServices.encode(["type": "host_completed", "effectId": id, "success": success,
+                    "receiptId": "ios-question-read-" + WireJSON.sha256(effect), "records": success ? records : []])
             case "commit_artifact":
+                guard try store.questionSourcesCurrent(generation: identity.generation,
+                                                         versions: AppServices.encode(identity.sourceVersions)) else {
+                    throw Error.staleEvidence
+                }
                 // The protected journal already stored the artifact with its
                 // outbox effect. Acknowledge that local copy after checking it.
                 guard let saved = try await journal.load(runID: runID),
@@ -957,6 +1076,35 @@ extension AppServices {
         var identity = questionIdentity(request, generation: location.generation)
         identity.runID = runID
         identity.locale = locale
+        if kind == .text, let query = spec["inputText"] as? String {
+            var short = query
+            while short.utf8.count > 1_024 { short.removeLast() }
+            var records: [Object] = [], versions: [Object] = [], refs: [Object] = []
+            var digests = Set<String>()
+            for evidence in try search(short).cards where evidence.generation == location.generation {
+                let raw: Data?
+                do { raw = try store.questionSource(access: evidence.access, card: evidence.card) }
+                catch StoreError.missingOriginal { continue }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
+                catch StoreError.authentication { continue }
+                catch StoreError.invalidInput { continue }
+                catch StoreError.conflict { continue }
+                guard let raw else { continue }
+                let projection = try Self.coreResult(raw)
+                guard let record = (projection["records"] as? [Object])?.first,
+                      let version = (projection["sourceVersions"] as? [Object])?.first,
+                      let ref = (projection["sources"] as? [Object])?.first,
+                      let digest = (record["content"] as? Object)?["originalSha256"] as? String,
+                      digests.insert(digest).inserted else { continue }
+                records.append(record); versions.append(version); refs.append(ref)
+                identity.originals.append(evidence)
+            }
+            identity.sourceSnapshot = try Self.encode(["records": records, "sourceVersions": versions, "sources": refs])
+            spec["records"] = records.map { record in var metadata = record; metadata.removeValue(forKey: "content"); return metadata }
+            var scope = spec["scope"] as? Object ?? [:]
+            scope["sourceVersions"] = versions; scope["sources"] = refs
+            spec["scope"] = scope
+        }
         if let media = spec["media"] { identity.media = try Self.encode(media) }
         // Local preparation never resolves Firebase credentials or opens a server
         // scope. If it is unavailable, ONLY stays held; consent gates cloud as before.
@@ -997,7 +1145,7 @@ extension AppServices {
                 do {
                     _ = try await cancelled.value
                 } catch MemoedRuntimeError.invalidCoreResponse {
-                    let settled = try await questionView(runtime, kind: kind)
+                    let settled = try await questionView(runtime, kind: kind, route: route)
                     switch settled.status {
                     case "completed", "partial", "cancelling", "cleanup_failed", "privacy_violation":
                         return settled
@@ -1009,10 +1157,172 @@ extension AppServices {
                 }
                 throw CancellationError()
             }
-            _ = try result.get()
+            if let finished = try result.get(), !identity.sourceVersions.isEmpty,
+               try Self.object(finished)["status"] as? String == "completed" {
+                try? await route?.settle?()
+            }
         }
         try Task.checkCancellation()
-        return try await questionView(runtime, kind: kind)
+        return try await questionView(runtime, kind: kind, route: route)
+    }
+
+    struct MediaAnalysisResult: Sendable {
+        let runID: String
+        let status: String
+        let attached: Bool
+    }
+
+    /// Explicitly analyse one saved original. No LatestQuestion pointer or hidden background retry.
+    func analyzeMedia(_ record: Record, locale: QuestionLocale,
+                      consent: @escaping @Sendable () -> Bool = { IOSCloudQuestions.consentGranted }) async throws -> MediaAnalysisResult {
+        guard !questionRequestInFlight, questionMode() != .onDeviceOnly else { throw MemoedRuntimeError.busy }
+        questionRequestInFlight = true
+        defer { questionRequestInFlight = false }
+        guard consent(), record.kind == .audio || record.kind == .photo,
+              record.generation == (try store.generation()),
+              let sourceBytes = try store.source(record.id) else { throw Error.invalidInput }
+        let source = try Self.object(sourceBytes)
+        guard try Self.decode(Version.self, source) == record.version,
+              source["status"] as? String == "active", source["isSample"] as? Bool == false,
+              source["origin"] as? String != "shared", source["content"] is NSNull,
+              source["correction"] is NSNull else { throw Error.staleEvidence }
+        let prior = try store.mediaAnalysisRun(sourceID: record.id, generation: record.generation)
+        if let prior { try await closeExpiredMediaAnalysis(runID: prior, record: record) }
+        let priorJournal = try prior.map { try store.workflowJournal(runID: $0, generation: record.generation, analysisSourceID: record.id) }
+        let saved = try await priorJournal?.load(runID: prior!)
+        let retry = try prior.map { try store.mediaAnalysisRetryable(runID: $0, sourceID: record.id, generation: record.generation) } ?? false
+        let runID = (saved != nil && !retry) ? prior! : UUID().uuidString
+        let inputs = try IOSMediaAnalysisInputs(raw: original(record), kind: record.kind, runID: runID)
+        let version = try Self.encode(record.version.wire)
+        let digest = WireJSON.sha256(Data((record.id + ":" + String(record.generation) + ":" +
+            WireJSON.sha256(version) + ":" + (try WireJSON.digest(inputs.media))).utf8))
+        let old = !retry ? try saved.map(Self.object) : nil
+        if let old {
+            guard let state = old["state"] as? Object, let spec = state["spec"] as? Object,
+                  spec["kind"] as? String == "capture", spec["analysisOnly"] as? Bool == true,
+                  (spec["scope"] as? Object)?["digest"] as? String == digest,
+                  spec["inputRef"] as? String == runID else { throw Error.staleEvidence }
+        }
+        cloudQuestion.withLock { $0 = CloudQuestionState(runID: runID) }
+        let consentCurrent: @Sendable () throws -> Void = { [cloudQuestion] in
+            try Task.checkCancellation()
+            guard consent(), !cloudQuestion.withLock({ $0.withdrawal != nil }) else {
+                throw IOSAuthorityError.client("consent_withdrawn")
+            }
+        }
+        #if DEBUG
+        if old == nil { await RouteEvidence.shared.beginAnalysis(runID: runID, kind: record.kind.rawValue,
+                                                 inputSHA256: WireJSON.sha256(try original(record)), inputBytes: inputs.originalBytes) }
+        #endif
+        do {
+            try consentCurrent()
+            if let view = old?["view"] as? Object, view["status"] as? String == "completed",
+               let artifact = view["artifact"] as? Object {
+                try await attachMedia(record, source: source, inputs: inputs, artifact: artifact, authorize: consentCurrent)
+                await finishMediaRun(runID)
+                return MediaAnalysisResult(runID: runID, status: "completed", attached: true)
+            }
+            // A previous unfinished dispatch is never opened as a fresh server request.
+            guard old == nil else { throw IOSAuthorityError.client("analysis_result_unconfirmed") }
+            let key = UUID()
+            var identity = QuestionIdentity(key: key, ownerID: Self.ownerID, generation: record.generation,
+                                            kind: .voice, inputSHA256: digest, inputBytes: inputs.originalBytes)
+            identity.runID = runID; identity.locale = locale
+            identity.captureMedia = try Self.encode(inputs.media); identity.captureParts = inputs.parts
+            identity.captureScopeDigest = digest
+            identity.analysisSourceID = record.id
+            identity.requestConsent = { do { try consentCurrent(); return true } catch { return false } }
+            guard let provider = questionRoute, let offered = try await provider(identity),
+                  let route = validateQuestionRoute(offered, for: identity, local: false),
+                  let authority = route.authority else { throw IOSAuthorityError.client("analysis_unavailable") }
+            try consentCurrent()
+            let runtime = try questionRuntime(identity: identity, runID: runID, route: route, audio: nil,
+                                              checkCancellation: consentCurrent)
+            let now = Self.wallTime()
+            let spec: Object = ["runId": runID, "requestKey": runID, "ownerId": Self.ownerID,
+                "kind": "capture", "analysisOnly": true, "scope": try Self.object(route.scope),
+                "lease": ["generation": authority.leaseGeneration, "expiresAtMs": authority.leaseExpiresAtMs],
+                "locale": locale.rawValue, "nowMs": now, "deadlineMs": authority.deadlineMs,
+                "stopAtMs": authority.deadlineMs, "inputRef": runID, "media": inputs.media,
+                "audioChunks": inputs.audio.count, "includeVision": !inputs.frames.isEmpty, "records": []]
+            _ = try await runtime.start(spec: Self.encode(spec), configuration: route.configuration)
+            let cancelling = OSAllocatedUnfairLock(initialState: nil as Task<Data?, any Swift.Error>?)
+            let output = await withTaskCancellationHandler {
+                do { return Result<Data?, any Swift.Error>.success(try await runtime.run()) }
+                catch { return .failure(error) }
+            } onCancel: { cancelling.withLock { $0 = Task { try await runtime.cancel() } } }
+            if let cancelled = cancelling.withLock({ $0 }) { _ = try? await cancelled.value; throw CancellationError() }
+            try consentCurrent()
+            guard let data = try output.get() else { throw Error.runtimeRejected }
+            let view = try Self.object(data)
+            let status = view["status"] as? String ?? "unconfirmed"
+            var attached = false
+            if status == "completed", let artifact = view["artifact"] as? Object {
+                try await attachMedia(record, source: source, inputs: inputs, artifact: artifact, authorize: consentCurrent)
+                attached = true
+            }
+            #if DEBUG
+            let ledger = try Self.decode(QuestionRun.Ledger.self, view["ledger"] as Any)
+            await RouteEvidence.shared.finish(runID: runID,
+                run: QuestionRun(kind: .voice, runID: runID, status: status, ledger: ledger), error: nil)
+            #endif
+            await finishMediaRun(runID)
+            return MediaAnalysisResult(runID: runID, status: status, attached: attached)
+        } catch {
+            // Stop this known scope; UNKNOWN model outcomes remain in their original journal.
+            _ = await IOSQuestionWithdrawals.withdraw(runID: runID)
+            #if DEBUG
+            await RouteEvidence.shared.finish(runID: runID, run: nil, error: error)
+            #endif
+            await finishMediaRun(runID)
+            throw error
+        }
+    }
+
+    /// Expire an abandoned local run without renewing a lease, grant, nonce or SDK dispatch.
+    private func closeExpiredMediaAnalysis(runID: String, record: Record) async throws {
+        let journal = try store.workflowJournal(runID: runID, generation: record.generation, analysisSourceID: record.id)
+        guard let saved = try await journal.load(runID: runID),
+              let state = try Self.object(saved)["state"] as? Object, let spec = state["spec"] as? Object,
+              let deadline = spec["deadlineMs"] as? Int64, deadline <= Self.wallTime(),
+              !["completed", "partial", "failed", "deferred", "expired", "invalidated", "cancelled", "privacy_violation"]
+                .contains(state["status"] as? String ?? ""),
+              (try Self.object(saved)["view"] as? Object)?["artifact"] is NSNull else { return }
+        let runtime = MemoedRuntime(core: MemoedNative.process, ports: ExpiredMediaPorts(), journal: journal)
+        _ = try await runtime.restore(runID: runID)
+        _ = try await runtime.run()
+    }
+
+    private struct ExpiredMediaPorts: MemoedPorts {
+        func authority() throws -> Data { throw IOSAuthorityError.client("expired_analysis_authority_unavailable") }
+        func execute(effect: Data, context: MemoedExecutionContext) throws -> Data {
+            let e = try AppServices.object(effect)
+            guard let id = e["id"] as? String else { throw Error.runtimeRejected }
+            if e["kind"] as? String == "cancel_operation" {
+                return try AppServices.encode(["type": "cleanup_finished", "effectId": id, "success": true])
+            }
+            return try AppServices.encode(["type": "effect_failed", "effectId": id, "error": "unknown"])
+        }
+    }
+
+    private func finishMediaRun(_ runID: String) async {
+        let withdrawal = cloudQuestion.withLock { state -> Task<Void, Never>? in
+            defer { state = CloudQuestionState() }
+            return state.withdrawal
+        }
+        await withdrawal?.value
+        await IOSQuestionWithdrawals.finish(runID: runID)
+    }
+
+    private func attachMedia(_ record: Record, source: Object, inputs: IOSMediaAnalysisInputs,
+                             artifact: Object, authorize: @escaping @Sendable () throws -> Void) async throws {
+        try authorize()
+        guard record.generation == (try store.generation()), let current = try store.source(record.id),
+              try Self.decode(Version.self, Self.object(current)) == record.version else { throw Error.staleEvidence }
+        let content = try inputs.content(source: source, artifact: artifact)
+        try await mutate(source, type: "attach_derived_content",
+                         changes: ["content": content, "recordedAtMs": max(Self.wallTime(), source["recordedAtMs"] as? Int64 ?? 0)],
+                         generation: record.generation, authorize: authorize)
     }
 
     func voiceQuestionStaging() throws -> (directory: URL, generation: Int64) {
@@ -1034,12 +1344,29 @@ extension AppServices {
         var identity = questionIdentity(existing.request, generation: location.generation)
         identity.runID = existing.runID
         identity.restoring = true
+        let journal = try store.workflowJournal(runID: existing.runID, generation: location.generation)
+        if let saved = try await journal.load(runID: existing.runID),
+           let spec = (try Self.object(saved)["state"] as? Object)?["spec"] as? Object,
+           let scope = spec["scope"] as? Object {
+            identity.sourceSnapshot = try Self.encode(["records": spec["records"] ?? [],
+                "sourceVersions": scope["sourceVersions"] ?? [], "sources": scope["sources"] ?? []])
+            if let query = spec["inputText"] as? String {
+                var short = query
+                while short.utf8.count > 1_024 { short.removeLast() }
+                identity.originals = try search(short).cards.filter { evidence in
+                    identity.sourceVersions.contains { version in
+                        version["sourceId"] as? String == evidence.sourceID &&
+                            (version["rowRevision"] as? NSNumber)?.int64Value == evidence.version.rowRevision
+                    }
+                }
+            }
+        }
         var route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
         if route == nil { route = await validatedQuestionRoute(questionRoute, for: identity, local: false) }
         let runtime = try questionRuntime(identity: identity, runID: existing.runID, route: route, audio: nil)
         _ = try await runtime.restore(runID: existing.runID)
         try await runtime.reconcileRecordedOutcomes()
-        return try await questionView(runtime, kind: existing.request.kind)
+        return try await questionView(runtime, kind: existing.request.kind, route: route)
     }
 
     private func boundQuestion(at path: URL, generation: Int64) throws
@@ -1090,8 +1417,13 @@ extension AppServices {
 
     private func validatedQuestionRoute(_ provider: QuestionRouteProvider?, for identity: QuestionIdentity,
                                         local: Bool) async -> QuestionCloudRoute? {
-        guard let provider, let digest = identity.cloudScopeDigest,
-              let route = try? await provider(identity),
+        guard let provider, let route = try? await provider(identity) else { return nil }
+        return validateQuestionRoute(route, for: identity, local: local)
+    }
+
+    private func validateQuestionRoute(_ route: QuestionCloudRoute, for identity: QuestionIdentity,
+                                       local: Bool) -> QuestionCloudRoute? {
+        guard let digest = identity.cloudScopeDigest,
               let configuration = try? Self.object(route.configuration),
               let host = configuration["host"] as? Object,
               host["platform"] as? String == "ios", host["surface"] as? String == "firebase_apple",
@@ -1099,8 +1431,10 @@ extension AppServices {
               configuration["mode"] as? String == (local ? "only_on_device" : "only_in_cloud"),
               configuration["localAllowed"] as? Bool == local,
               let scope = try? Self.object(route.scope), scope["digest"] as? String == digest,
-              let sources = scope["sources"] as? [Object], sources.isEmpty,
-              let versions = scope["sourceVersions"] as? [Object], versions.isEmpty else { return nil }
+              let sources = scope["sources"] as? [Object],
+              NSDictionary(dictionary: ["values": sources]).isEqual(to: ["values": identity.sourceRefs]),
+              let versions = scope["sourceVersions"] as? [Object],
+              NSDictionary(dictionary: ["values": versions]).isEqual(to: ["values": identity.sourceVersions]) else { return nil }
         if local {
             guard configuration["transportId"] as? String == "ios-question-native-v1",
                   host["cloudApi"] as? Bool == false, host["noCloudGuardVerified"] as? Bool == true,
@@ -1122,13 +1456,15 @@ extension AppServices {
 
     private func questionRuntime(identity: QuestionIdentity, runID: String, route: QuestionCloudRoute?,
                                  audio: Data?, checkCancellation: @escaping @Sendable () throws -> Void = {}) throws -> MemoedRuntime {
-        let journal = try store.workflowJournal(runID: runID, generation: identity.generation)
+        let journal = try store.workflowJournal(runID: runID, generation: identity.generation,
+                                                 analysisSourceID: identity.analysisSourceID)
         let ports = QuestionPorts(store: store, identity: identity, runID: runID, journal: journal,
                                   route: route, audio: audio, checkCancellation: checkCancellation)
         return MemoedRuntime(core: MemoedNative.process, ports: ports, journal: journal)
     }
 
-    private func questionView(_ runtime: MemoedRuntime, kind: QuestionKind) async throws -> QuestionRun {
+    private func questionView(_ runtime: MemoedRuntime, kind: QuestionKind,
+                              route: QuestionCloudRoute? = nil) async throws -> QuestionRun {
         guard let snapshot = await runtime.snapshot(),
               let state = try Self.object(snapshot)["state"] as? Object else { throw Error.runtimeRejected }
         let data: Data
@@ -1142,7 +1478,30 @@ extension AppServices {
             data = view
         }
         let view = try JSONDecoder().decode(QuestionView.self, from: data)
-        return QuestionRun(kind: kind, runID: view.runId, status: view.status, ledger: view.ledger)
+        var result = QuestionRun(kind: kind, runID: view.runId, status: view.status, ledger: view.ledger)
+        guard ["completed", "partial"].contains(view.status) else { return result }
+        guard let currentSnapshot = await runtime.snapshot(),
+              let current = try Self.object(currentSnapshot)["state"] as? Object,
+              let spec = current["spec"] as? Object, let scope = spec["scope"] as? Object,
+              let versions = scope["sourceVersions"] as? [Object],
+              try store.questionSourcesCurrent(generation: store.generation(), versions: Self.encode(versions)),
+              let artifact = try Self.object(data)["artifact"] as? Object,
+              let answer = artifact["answer"] as? Object, let message = answer["message"] as? String else { return result }
+        if scope["cloudAi"] as? Bool == true {
+            let allowed = route?.consentCurrent?() ??
+                (IOSCloudQuestions.consentGranted && (versions.isEmpty || IOSCloudQuestions.originalsConsentGranted))
+            if !allowed { return result }
+        }
+        result.answer = message
+        if let query = spec["inputText"] as? String, let refs = answer["sources"] as? [Object] {
+            var short = query
+            while short.utf8.count > 1_024 { short.removeLast() }
+            result.evidence = try search(short).cards.filter { evidence in
+                refs.contains { $0["originalId"] as? String == evidence.sourceID &&
+                    ($0["revision"] as? NSNumber)?.int64Value == evidence.version.rowRevision }
+            }
+        }
+        return result
     }
 
     /// The configuration without a cloud route. On-device-only requests ask Core for
@@ -1398,3 +1757,92 @@ extension AppServices {
     }
 }
 #endif
+
+/// Immutable original bytes remain in the Store. Only bounded, hash-bound SDK parts are made here.
+private struct IOSMediaAnalysisInputs {
+    typealias Object = [String: Any]
+    let originalBytes: Int
+    let audio: [Object]
+    let frames: [Object]
+    let parts: [String: Data]
+    let durationMs: Int?
+    let media: Object
+
+    init(raw: Data, kind: AppServices.Kind, runID: String) throws {
+        guard !raw.isEmpty, raw.count <= 10 * 1_024 * 1_024 else { throw AppServices.Error.invalidInput }
+        originalBytes = raw.count
+        var audio: [Object] = [], frames: [Object] = [], parts: [String: Data] = [:]
+        let duration: Int?
+        if kind == .audio {
+            guard let layout = recordingLayout(raw) else { throw AppServices.Error.invalidInput }
+            duration = layout.durationMs
+            for offset in stride(from: 0, to: layout.pcmRange.count, by: 320_000) {
+                let count = min(320_000, layout.pcmRange.count - offset)
+                let start = layout.pcmRange.lowerBound + offset
+                var chunk = Self.waveHeader(count)
+                chunk.append(raw[start..<(start + count)])
+                let id = runID + ":audio:" + String(offset / 320_000)
+                parts[id] = chunk
+                audio.append(["id": id, "sha256": WireJSON.sha256(chunk), "mimeType": "audio/wav",
+                    "startMs": offset / 32, "endMs": (offset + count + 31) / 32, "serializedBytes": chunk.count])
+            }
+        } else {
+            guard kind == .photo, let target = try boundedAnalysisPhoto(raw),
+                  let mime = try WireJSON.object(target)["mimeType"] as? String else { throw AppServices.Error.invalidInput }
+            duration = nil
+            let id = runID + ":image"
+            parts[id] = raw
+            frames = [["id": id, "sha256": WireJSON.sha256(raw), "mimeType": mime,
+                       "acquiredStartMs": 0, "acquiredEndMs": 0, "serializedBytes": raw.count]]
+        }
+        self.audio = audio; self.frames = frames; self.parts = parts; durationMs = duration
+        media = IOSCaptureInput.manifest(runID: runID, audio: audio, frames: frames, durationMs: duration)
+    }
+
+    private static func waveHeader(_ count: Int) -> Data {
+        var out = Data("RIFF".utf8)
+        func append(_ value: UInt32, _ size: Int) {
+            for byte in 0..<size { out.append(UInt8(truncatingIfNeeded: value >> (byte * 8))) }
+        }
+        append(UInt32(36 + count), 4)
+        out.append(Data("WAVEfmt ".utf8)); append(16, 4); append(1, 2); append(1, 2)
+        append(16_000, 4); append(32_000, 4); append(2, 2); append(16, 2)
+        out.append(Data("data".utf8)); append(UInt32(count), 4)
+        return out
+    }
+
+    func content(source: Object, artifact: Object) throws -> Object {
+        guard let candidates = artifact["transcripts"] as? [Object],
+              candidates.count == (durationMs != nil ? audio.count : 1),
+              let original = source["original"] as? Object, let digest = original["sha256"] as? String else {
+            throw AppServices.Error.runtimeRejected
+        }
+        var bodies: [String] = []
+        for (index, candidate) in candidates.enumerated() {
+            guard (candidate["sourceRevision"] as? Int) == 1,
+                  candidate["method"] as? String == (durationMs != nil ? "capture_asr" : "vision"),
+                  candidate["candidateMethod"] as? String == (durationMs != nil ? "speech_transcription" : "visible_text"),
+                  let text = candidate["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AppServices.Error.runtimeRejected
+            }
+            if durationMs != nil {
+                guard try WireJSON.digest(candidate["anchor"]) == WireJSON.digest(audio[index]) else {
+                    throw AppServices.Error.runtimeRejected
+                }
+            } else {
+                guard let refs = candidate["frameRefs"] as? [Object], refs.count == 1,
+                      try WireJSON.digest(refs[0]) == WireJSON.digest(frames[0]) else { throw AppServices.Error.runtimeRejected }
+            }
+            bodies.append(text)
+        }
+        let body = bodies.joined(separator: "\n")
+        guard body.utf8.count <= 32_768 else { throw AppServices.Error.invalidInput }
+        let anchor: Object
+        if let durationMs { anchor = ["kind": "audio", "startMs": 0, "endMs": durationMs] }
+        else { anchor = ["kind": "frame", "atMs": 0, "frameSha256": digest] }
+        return ["schemaVersion": 1, "contentRevision": source["contentRevision"] as Any,
+                "purpose": source["origin"] as? String == "own_capture" ? "own_record" : "reference",
+                "originalSha256": digest, "body": body, "method": durationMs != nil ? "asr" : "ocr",
+                "methodVersion": durationMs != nil ? "firebase-ai13.2.0:asr-v1" : "firebase-ai13.2.0:ocr-v1", "anchor": anchor]
+    }
+}

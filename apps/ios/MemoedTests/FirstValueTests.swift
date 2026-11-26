@@ -10,6 +10,17 @@ import UIKit
 
 @Suite("Protected iOS first value")
 struct FirstValueTests {
+    @Test @MainActor func testRecordingPlaybackSeeksOnlyWithinItsVerifiedDuration() throws {
+        let player = OriginalAudioPlayback(activateSession: {}, deactivateSession: {}, startPlayer: { _ in true })
+        let raw = Self.waveFixture(payloadSize: 64_000)
+        try player.play(raw, startAtMs: 1_000)
+        #expect(abs((player.player?.currentTime ?? 0) - 1) < 0.01)
+        player.stop()
+        #expect(throws: (any Error).self) { try player.play(raw, startAtMs: -1) }
+        #expect(throws: (any Error).self) { try player.play(raw, startAtMs: 2_000) }
+        #expect(player.player == nil && !player.sessionActive)
+    }
+
     @Test @MainActor func testAudioOriginalCompletionReleasesPlayerAndSession() async throws {
         let session = PlaybackSessionProbe()
         let playback = session.playback()
@@ -193,6 +204,7 @@ struct FirstValueTests {
         #expect(await fixture.effects == ["cancel_operation"])
         #expect(!model.questionBusy)
         #expect(model.questionMessage == "Question cancelled.")
+        #expect(model.questionAnswer == nil)
     }
 
     @Test(arguments: [false, true])
@@ -267,6 +279,35 @@ struct FirstValueTests {
         #expect(await fixture.payloads.isEmpty)
         #expect(await fixture.effects.isEmpty)
         try await app.close()
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func testSearchOriginalViewKeepsTheCompleteStoredText(_ corrected: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "SYNTHETIC TRAVEL NOTE. Gate code: 8462. Arrival: 18:30."
+        let seed = try AppServices(root: root)
+        _ = try await seed.saveNote(original)
+        if corrected {
+            let lookup = try await seed.search("Gate")
+            let selected = try #require(lookup.cards.first)
+            try await seed.correct(selected, body: "Correction: Gate code: 9231.")
+        }
+        try await seed.close()
+
+        let model = MemoryModel(questionRoute: nil, localQuestionRoute: nil, storeRoot: root)
+        await model.load()
+        try #require(model.ready)
+        model.query = corrected ? "9231" : "Gate"
+        await model.search()
+        let evidence = try #require(model.lookup?.cards.first)
+        await model.open(evidence)
+        let opened = try #require(model.opened)
+        guard case let .text(text) = opened.content else {
+            Issue.record("The selected original did not open as text")
+            return
+        }
+        #expect(text == original)
     }
 
     @Test func searchScopeSelectsOriginalsBeforeRanking() async throws {

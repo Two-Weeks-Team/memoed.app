@@ -291,6 +291,28 @@ async function main() {
     const {id} = await browserCdp.send('Extensions.loadUnpacked', {path: extensionDist});
     if (id !== expectedId) throw new Error('EXTENSION_ID_MISMATCH ' + id);
     step('extension_loaded', {id});
+    const workerUrl = 'chrome-extension://' + id + '/background.js';
+    if (!context.serviceWorkers().some(worker => worker.url() === workerUrl)) {
+      const waitStarted = Date.now();
+      await context.waitForEvent('serviceworker', {
+        predicate: worker => worker.url() === workerUrl, timeout: 15_000,
+      }).catch(async () => {
+        // Observe readiness failure without changing its deadline or starting a worker.
+        const targets = await Promise.race([
+          browserCdp.send('Target.getTargets').then(result => result.targetInfos).catch(() => null),
+          sleep(500).then(() => null),
+        ]);
+        step('extension_worker_not_ready', {
+          elapsedMs: Date.now() - waitStarted,
+          expectedWorkerVisible: context.serviceWorkers().some(worker => worker.url() === workerUrl),
+          expectedTargets: targets?.filter(target => target.type === 'service_worker' && target.url === workerUrl)
+            .map(target => ({attached: target.attached, browserContextId: target.browserContextId ?? null})) ?? null,
+          otherWorkerTargetCount: targets?.filter(target => target.type === 'service_worker' && target.url !== workerUrl).length ?? null,
+        });
+        throw new Error('EXTENSION_WORKER_NOT_READY');
+      });
+    }
+    step('extension_worker_ready', {url: workerUrl});
     if (o['prepare-device']) {
       const preparation = await context.newPage();
       await preparation.goto(o['companion-url']);
@@ -320,7 +342,8 @@ async function main() {
     for (let i = 0; i < 50 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(100); }
     // Chrome 158 may expose a native panel target after the original CDP auto-attach missed it.
     // Reconnect to that same browser once; this discovers the real panel without opening a substitute tab.
-    if (!panel && panelMode === 'native' && panelTargets.some(target => target.type === 'page')) {
+    if (!panel && panelMode === 'native' && (await browserCdp.send('Target.getTargets')).targetInfos
+      .some(target => target.url === panelUrl && target.type === 'page')) {
       await browser.close(); // connectOverCDP: disconnect this automation connection, keep Chrome running.
       browser = await chromium.connectOverCDP(endpoint);
       context = browser.contexts()[0];
@@ -333,6 +356,7 @@ async function main() {
       operator('Click the Memoed toolbar button on the "' + fixture.title + '" tab so the side panel opens.');
       for (let i = 0; i < operatorTimeout / 200 && !panel; i++) { panel = context.pages().find(p => p.url() === panelUrl) ?? null; if (!panel) await sleep(200); }
     }
+    if (!panel && panelMode === 'native') throw new Error('NATIVE_PANEL_NOT_READY');
     ui.panelMode = panel ? 'native' : 'tab';
     if (!panel) { panel = await context.newPage(); await panel.goto(panelUrl); }
     step('panel_ready', {mode: ui.panelMode});
@@ -513,9 +537,16 @@ async function main() {
         ui.koreanNoteShown = await panel.evaluate(() => !document.getElementById('local-language-note').hidden);
         const popup = await cloudOpen();
         ui.cloudPageLang = await popup.evaluate(() => document.documentElement.lang);
+        await popup.locator('#prefer-device').uncheck();
+        const preferDeviceChecked = await popup.locator('#prefer-device').isChecked();
+        if (preferDeviceChecked) throw new Error('CLOUD_ONLY_PREFERENCE_NOT_APPLIED');
+        step('cloud_only_selected', {preferDeviceChecked});
         await cloudSend(popup);
         Object.assign(ui, await waitAnswer(operatorTimeout));
         ui.cloud = await cloudTrace(popup);
+        if (ui.cloud ? ui.cloud.requestedMode !== 'only_in_cloud' : ui.outcome === 'answered') {
+          ui.precondition = 'requested_mode_' + (ui.cloud?.requestedMode ?? 'not_read') + ' (needs only_in_cloud)';
+        }
         ui.signInError = await popup.evaluate(() => document.body.dataset.signInError ?? null).catch(() => null);
         // The answer text stays in the run record (synthetic fixture only); reopening the original is checked.
         ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);

@@ -12,7 +12,7 @@
             <key>Title</key>
             <string>Questions</string>
             <key>FooterText</key>
-            <string>Cloud AI sends only the question you ask, never your originals. On-device only keeps questions on this iPhone; they wait until an on-device model is available.</string>
+            <string>Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate.</string>
         </dict>
         <dict>
             <key>Type</key>
@@ -21,6 +21,16 @@
             <string>Cloud AI questions</string>
             <key>Key</key>
             <string>memoed.cloudAiQuestions</string>
+            <key>DefaultValue</key>
+            <false/>
+        </dict>
+        <dict>
+            <key>Type</key>
+            <string>PSToggleSwitchSpecifier</string>
+            <key>Title</key>
+            <string>Use matching original text with Cloud AI</string>
+            <key>Key</key>
+            <string>memoed.cloudAiOriginals</string>
             <key>DefaultValue</key>
             <false/>
         </dict>

@@ -1,11 +1,193 @@
 {
+  "capture": [
+    {
+      "dispatch": {
+        "mediaSha256": "73459a56cb5fd403b96d2182bc1b32cc6e6c8c655d24bb712af58acb79b86f19"
+      },
+      "kind": "audio",
+      "measurement": {
+        "capture": {
+          "grantId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+          "manifest": {
+            "acquisitionEndMs": 10001,
+            "acquisitionStartMs": 0,
+            "audioSegments": [
+              {
+                "endMs": 10000,
+                "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:0",
+                "mimeType": "audio/wav",
+                "serializedBytes": 320044,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "startMs": 0
+              }
+            ],
+            "clockDomain": "original-pcm-samples",
+            "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+            "frames": []
+          },
+          "mediaSha256": "73459a56cb5fd403b96d2182bc1b32cc6e6c8c655d24bb712af58acb79b86f19",
+          "members": [
+            {
+              "durationMs": 10000,
+              "kind": "audio_chunk",
+              "memberId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:0",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      },
+      "media": {
+        "acquisitionEndMs": 10001,
+        "acquisitionStartMs": 0,
+        "audioSegments": [
+          {
+            "endMs": 10000,
+            "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:0",
+            "mimeType": "audio/wav",
+            "serializedBytes": 320044,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "startMs": 0
+          },
+          {
+            "endMs": 10001,
+            "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:1",
+            "mimeType": "audio/wav",
+            "serializedBytes": 46,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "startMs": 10000
+          }
+        ],
+        "clockDomain": "original-pcm-samples",
+        "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+        "frames": []
+      },
+      "reservation": {
+        "capture": {
+          "grantId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+          "manifest": {
+            "acquisitionEndMs": 10001,
+            "acquisitionStartMs": 0,
+            "audioSegments": [
+              {
+                "endMs": 10000,
+                "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:0",
+                "mimeType": "audio/wav",
+                "serializedBytes": 320044,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "startMs": 0
+              }
+            ],
+            "clockDomain": "original-pcm-samples",
+            "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+            "frames": []
+          },
+          "mediaSha256": "73459a56cb5fd403b96d2182bc1b32cc6e6c8c655d24bb712af58acb79b86f19",
+          "members": [
+            {
+              "durationMs": 10000,
+              "kind": "audio_chunk",
+              "memberId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio:audio:0",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      },
+      "runId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-audio",
+      "task": "capture_asr"
+    },
+    {
+      "dispatch": {
+        "mediaSha256": "8a119271be32c3140a8bef333a7073cf00a53c973fa6b6aefaebb6b31046e381"
+      },
+      "kind": "photo",
+      "measurement": {
+        "capture": {
+          "grantId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+          "manifest": {
+            "acquisitionEndMs": 1,
+            "acquisitionStartMs": 0,
+            "audioSegments": [],
+            "clockDomain": "original-image",
+            "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+            "frames": [
+              {
+                "acquiredEndMs": 0,
+                "acquiredStartMs": 0,
+                "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo:image",
+                "mimeType": "image/png",
+                "serializedBytes": 100,
+                "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ]
+          },
+          "mediaSha256": "8a119271be32c3140a8bef333a7073cf00a53c973fa6b6aefaebb6b31046e381",
+          "members": [
+            {
+              "kind": "image",
+              "memberId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo:image",
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          ]
+        }
+      },
+      "media": {
+        "acquisitionEndMs": 1,
+        "acquisitionStartMs": 0,
+        "audioSegments": [],
+        "clockDomain": "original-image",
+        "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+        "frames": [
+          {
+            "acquiredEndMs": 0,
+            "acquiredStartMs": 0,
+            "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo:image",
+            "mimeType": "image/png",
+            "serializedBytes": 100,
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      },
+      "reservation": {
+        "capture": {
+          "grantId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+          "manifest": {
+            "acquisitionEndMs": 1,
+            "acquisitionStartMs": 0,
+            "audioSegments": [],
+            "clockDomain": "original-image",
+            "contextRef": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+            "frames": [
+              {
+                "acquiredEndMs": 0,
+                "acquiredStartMs": 0,
+                "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo:image",
+                "mimeType": "image/png",
+                "serializedBytes": 100,
+                "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ]
+          },
+          "mediaSha256": "8a119271be32c3140a8bef333a7073cf00a53c973fa6b6aefaebb6b31046e381",
+          "members": [
+            {
+              "kind": "image",
+              "memberId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo:image",
+              "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          ]
+        }
+      },
+      "runId": "7c9e6679-7425-40de-944b-e07fc1f90ae7-capture-photo",
+      "task": "vision"
+    }
+  ],
   "description": "Synthetic iOS question vector produced by the iOS client code (IOSCloudQuestions.swift, IOSCloudHost.swift)",
   "enrollment": {
-    "body": "{\"operation\":\"register_ios_device\",\"selection\":{\"enrollmentProof\":\"eyJjaGFsbGVuZ2UiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFIiwia2V5U2lnbmF0dXJlIjoieXZSMHZobmZlSnNqbFFQMU5OcFVMUnQ4UWpNWFROY2ljVmYtSUNhd2NzQ2cxOUxTRnVNd2pobkl1SkpPeVNRNVhRRndEcGhvS09JU0ZTY0lSY2xQYXciLCJzdGFnZSI6ImRlYnVnIn0\",\"firebaseAppId\":\"1:000000000000:ios:0123456789abcdef\",\"publicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ\",\"sessionId\":\"synthetic-ios-session\",\"workspaceId\":\"synthetic-workspace-ios\"}}",
+    "body": "{\"operation\":\"register_ios_device\",\"selection\":{\"enrollmentProof\":\"eyJjaGFsbGVuZ2UiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFIiwia2V5U2lnbmF0dXJlIjoiMUl3MkNicFZlSlJXcl9XdVBFbzd6dG1vUVdrb0lORllyQkE4S2xmb181Sl8zcXBZb0xQTWk3TVFhVE54Q0JRc3BrMEtSazQydDJaUFdXSTRGT09zU1EiLCJzdGFnZSI6ImRlYnVnIn0\",\"firebaseAppId\":\"1:000000000000:ios:0123456789abcdef\",\"publicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQp7nBHRWxJMLy9VHIzdDgzud90jvJJC5YiHg4V14BYwPvtahMsCQTihRJimlSUHa7ArDQRX-qEuXjdW8edPpNg\",\"sessionId\":\"synthetic-ios-session\",\"workspaceId\":\"synthetic-workspace-ios\"}}",
     "challenge": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
     "expiresAtMs": 1795000120000,
     "issuedAtMs": 1795000000000,
-    "signedJson": "[\"memoed-ios-enrollment@1\",\"synthetic-owner-ios\",\"synthetic-workspace-ios\",\"synthetic-ios-session\",\"1:000000000000:ios:0123456789abcdef\",\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"debug\"]"
+    "signedJson": "[\"memoed-ios-enrollment@1\",\"synthetic-owner-ios\",\"synthetic-workspace-ios\",\"synthetic-ios-session\",\"1:000000000000:ios:0123456789abcdef\",\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQp7nBHRWxJMLy9VHIzdDgzud90jvJJC5YiHg4V14BYwPvtahMsCQTihRJimlSUHa7ArDQRX-qEuXjdW8edPpNg\",\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"debug\"]"
   },
   "firebaseAppId": "1:000000000000:ios:0123456789abcdef",
   "keyStorage": "software_simulator",
@@ -18,11 +200,11 @@
         "expiresAtMs": 1795000030000,
         "generation": 1,
         "issuedAtMs": 1795000000000,
-        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "keyId": "434888ccfb35661ef30dd45793109bda5f49371646e5bd154584a0055e2d5c0c",
         "nonce": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
       },
       "path": "/v0/authority",
-      "proof": "eyJib2R5U2hhMjU2IjoiMDE4MWNhMDNlMDIzYjczNWYwOTAzZDFjNjA1NDc4MDgxOWU2YWIyOGYxYzM1Y2FiZTQyMGFiNWQ2NjNkN2I1MyIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOnRydWUsImdlbmVyYXRpb24iOjEsImlzc3VlZEF0TXMiOjE3OTUwMDAwMDAwMDAsImtleUlkIjoiOWQ4MmNmMGQ3M2IxYjU1NGQ1YzhlMDVmZWUyYjU3YjIxMDllYzZhZjMxMTcxMmZiYTQ0MmFjODYyN2Y5NWRhNSIsIm5vbmNlIjoiQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TSIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicm9sZSI6Imlvc19yZXF1ZXN0ZXIiLCJzZXNzaW9uSWQiOiJzeW50aGV0aWMtaW9zLXNlc3Npb24iLCJzaWduYXR1cmUiOiJvTW1TUDM3MzIwS2RlQTVySEJYVXhzbTFOVGM1c1NSWUN0YWItLW5hVWJCWmhQblc5YzJmOUxjOXhyUDFDY2JtM0dPS2NEZGVvS3dELWcxN201QmRVZyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ"
+      "proof": "eyJib2R5U2hhMjU2IjoiMDE4MWNhMDNlMDIzYjczNWYwOTAzZDFjNjA1NDc4MDgxOWU2YWIyOGYxYzM1Y2FiZTQyMGFiNWQ2NjNkN2I1MyIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOnRydWUsImdlbmVyYXRpb24iOjEsImlzc3VlZEF0TXMiOjE3OTUwMDAwMDAwMDAsImtleUlkIjoiNDM0ODg4Y2NmYjM1NjYxZWYzMGRkNDU3OTMxMDliZGE1ZjQ5MzcxNjQ2ZTViZDE1NDU4NGEwMDU1ZTJkNWMwYyIsIm5vbmNlIjoiQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TSIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicm9sZSI6Imlvc19yZXF1ZXN0ZXIiLCJzZXNzaW9uSWQiOiJzeW50aGV0aWMtaW9zLXNlc3Npb24iLCJzaWduYXR1cmUiOiJKN21ubTFCSk1pTklndV9XTnlpRUJ2c3ZtV1djVjBZX2VuTXU2R3pqNnBlcUcyTVhCUHp0a0FPbkRkYWM5NTVhVDlKTEh4S3ZfTGY2RXN3cjZuOVFRdyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ"
     },
     {
       "body": "{\"operation\":\"snapshot\",\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"workspaceId\":\"synthetic-workspace-ios\"}",
@@ -30,28 +212,28 @@
         "expiresAtMs": 1795000030000,
         "generation": 1,
         "issuedAtMs": 1795000000000,
-        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "keyId": "434888ccfb35661ef30dd45793109bda5f49371646e5bd154584a0055e2d5c0c",
         "nonce": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"
       },
       "path": "/v0/authority",
-      "proof": "eyJib2R5U2hhMjU2IjoiOTIwZWY1ZTQxYTI2MTg5MmZkYTI3NWUxYjMyOGRjMjQzOWZkYmJjNTg3YzE3YzBhZWI2ODk3MmZhYTM0MjczNiIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjlkODJjZjBkNzNiMWI1NTRkNWM4ZTA1ZmVlMmI1N2IyMTA5ZWM2YWYzMTE3MTJmYmE0NDJhYzg2MjdmOTVkYTUiLCJub25jZSI6IkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVUiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoibG85bTBfanNmTUtPTVBEVHc3VlkwYU1peTgxYWxwVlU1Yjd5emlWQ01ORXMzZENDR1ZMcy1WTzNPTmoyZE5oUlQ1Ym1wNjBiVGJaSXpLZDJZTkd6ZWciLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
+      "proof": "eyJib2R5U2hhMjU2IjoiOTIwZWY1ZTQxYTI2MTg5MmZkYTI3NWUxYjMyOGRjMjQzOWZkYmJjNTg3YzE3YzBhZWI2ODk3MmZhYTM0MjczNiIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjQzNDg4OGNjZmIzNTY2MWVmMzBkZDQ1NzkzMTA5YmRhNWY0OTM3MTY0NmU1YmQxNTQ1ODRhMDA1NWUyZDVjMGMiLCJub25jZSI6IkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVVGQlFVRkJRVUZCUVUiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoiQ1IwbVN2QnRDcDlvVGstZTBJQnRNdXJocU9DNWN3VmZ4cmRkVkc4bFNBaGtTMlhvVmE0dFdLRjY2ODVMTUhOcGpzVzhvNm1yUG9YT0lFa0dCeWlMdkEiLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
     },
     {
-      "body": "{\"deviceReceipt\":\"eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJKcnJUNnR4bWJzRUp1WlpGLUdxcWo5UkRkUC0wVm9NRWVpTklmdktWNkVsNGZmX3hYTnhvOXpRZDkxRDlCOU96UkgzVUlYT3ZOQnMxcHQzWUNiLWVLdyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ\",\"effectId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1\",\"effectSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"operation\":\"question_verify_invocation\",\"receiptSha256\":\"49b4e08ac642a5bdf5c52a710ec380684d7c8f6ae123b4335937a467f59683b2\",\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"workspaceId\":\"synthetic-workspace-ios\"}",
+      "body": "{\"deviceReceipt\":\"eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJmbFFtWjBUY0FGbXotM19XX0dFRlVkaW9CMWhhOXVrRDJhMjY0QVNqZy02UktfMzN0V1dEOHU5bS1scWl6UXU3RDJLRDhRWENOQ1VQSjdOYm9fcEhadyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ\",\"effectId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1\",\"effectSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"operation\":\"question_verify_invocation\",\"receiptSha256\":\"a5518760a1a1fab8180069f8f9f96de3db24b9b9b6638bc642d88bab0f48c730\",\"runId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"scopeDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scopeId\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"workspaceId\":\"synthetic-workspace-ios\"}",
       "challenge": {
         "expiresAtMs": 1795000030000,
         "generation": 1,
         "issuedAtMs": 1795000000000,
-        "keyId": "9d82cf0d73b1b554d5c8e05fee2b57b2109ec6af311712fba442ac8627f95da5",
+        "keyId": "434888ccfb35661ef30dd45793109bda5f49371646e5bd154584a0055e2d5c0c",
         "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
       },
       "path": "/v0/ios-question-verification",
-      "proof": "eyJib2R5U2hhMjU2IjoiMWI2M2IyNjVjZGQzMDE3YzZhNDE2ZWU0YjkyZGI2N2ZiMTc1YTRkMTY5OTdlYmRkNjYzM2NiZTQyN2MyZGIyNiIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjlkODJjZjBkNzNiMWI1NTRkNWM4ZTA1ZmVlMmI1N2IyMTA5ZWM2YWYzMTE3MTJmYmE0NDJhYzg2MjdmOTVkYTUiLCJub25jZSI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoiN0M1RU9iMjFRUm0xaDJxSGZPdkt5dnVjSEJkVjQ5MTI5WE04T3k3SGtBNjcxSkNaSFdfbU15S1hENG5EMmVBczVIOXQ1QVhwaHphZ3g1dkw1M3pGd0EiLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
+      "proof": "eyJib2R5U2hhMjU2IjoiNzZjZmI0MGFkYWY4NzU4NjRlZjEyMTU3N2UyODFiMWZkNDE4MzY0MWJjYjg2NTA2NzA2YTMwMWJmNjRlZWFjNSIsImV4cGlyZXNBdE1zIjoxNzk1MDAwMDMwMDAwLCJleHBsaWNpdFJlcXVlc3QiOmZhbHNlLCJnZW5lcmF0aW9uIjoxLCJpc3N1ZWRBdE1zIjoxNzk1MDAwMDAwMDAwLCJrZXlJZCI6IjQzNDg4OGNjZmIzNTY2MWVmMzBkZDQ1NzkzMTA5YmRhNWY0OTM3MTY0NmU1YmQxNTQ1ODRhMDA1NWUyZDVjMGMiLCJub25jZSI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJvd25lcklkIjoic3ludGhldGljLW93bmVyLWlvcyIsInJvbGUiOiJpb3NfcmVxdWVzdGVyIiwic2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwic2lnbmF0dXJlIjoicEF0cG03QkxUdko4dmE4bTZlS0JCZ0F0YkRPanJJdmFEaUhCUDJFdlAwNkljdDZvNUYxemRQeVhmeXBwdGhOVWVCdEFDQWpoUHh1UlBRY1RFRE53LWciLCJ3b3Jrc3BhY2VJZCI6InN5bnRoZXRpYy13b3Jrc3BhY2UtaW9zIn0"
     }
   ],
-  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdNGO8mUqx8PZyBQvfLd9NJUI_Wz8vivuEnL4qdZG2IltqkVtk488w9NDuF-r9wZKuv6undXlDoY_IDtKBmneHQ",
+  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQp7nBHRWxJMLy9VHIzdDgzud90jvJJC5YiHg4V14BYwPvtahMsCQTihRJimlSUHa7ArDQRX-qEuXjdW8edPpNg",
   "receipt": {
-    "deviceReceipt": "eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJKcnJUNnR4bWJzRUp1WlpGLUdxcWo5UkRkUC0wVm9NRWVpTklmdktWNkVsNGZmX3hYTnhvOXpRZDkxRDlCOU96UkgzVUlYT3ZOQnMxcHQzWUNiLWVLdyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ",
+    "deviceReceipt": "eyJlZmZlY3RJZCI6IjdjOWU2Njc5LTc0MjUtNDBkZS05NDRiLWUwN2ZjMWY5MGFlNzppbnZva2UtMSIsImVmZmVjdFNoYTI1NiI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJnZW5lcmF0aW9uIjoxLCJpbnB1dFNoYTI1NiI6ImMzMjBmZjA5NDViMTRmMWZlOWRiZmIzNjJhZjQzNWU2ZjZlZGRhZmY1MjBjN2E0ZmNlYjVjYmNjMzU1ZTkxYmYiLCJraW5kIjoiaW52b2tlX3NkayIsIm9ic2VydmVkQXRNcyI6MTc5NTAwMDAwMTIzNCwib3V0Y29tZSI6InNka19yZXR1cm5lZCIsIm93bmVySWQiOiJzeW50aGV0aWMtb3duZXItaW9zIiwicmVxdWVzdGVyU2Vzc2lvbklkIjoic3ludGhldGljLWlvcy1zZXNzaW9uIiwicnVuSWQiOiI3YzllNjY3OS03NDI1LTQwZGUtOTQ0Yi1lMDdmYzFmOTBhZTciLCJzY29wZURpZ2VzdCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJzaWduYXR1cmUiOiJmbFFtWjBUY0FGbXotM19XX0dFRlVkaW9CMWhhOXVrRDJhMjY0QVNqZy02UktfMzN0V1dEOHU5bS1scWl6UXU3RDJLRDhRWENOQ1VQSjdOYm9fcEhadyIsIndvcmtzcGFjZUlkIjoic3ludGhldGljLXdvcmtzcGFjZS1pb3MifQ",
     "effectId": "7c9e6679-7425-40de-944b-e07fc1f90ae7:invoke-1",
     "effectSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "generation": 1,
@@ -60,7 +242,7 @@
     "observedAtMs": 1795000001234,
     "outcome": "sdk_returned",
     "ownerId": "synthetic-owner-ios",
-    "receiptSha256": "49b4e08ac642a5bdf5c52a710ec380684d7c8f6ae123b4335937a467f59683b2",
+    "receiptSha256": "a5518760a1a1fab8180069f8f9f96de3db24b9b9b6638bc642d88bab0f48c730",
     "requesterSessionId": "synthetic-ios-session",
     "runId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
     "scopeDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -74,18 +256,20 @@
   "workspaceId": "synthetic-workspace-ios",
   "client": {
     "files": {
-      "apps/ios/Memoed/IOSCloudQuestions.swift": "d16f37cbd28b4f3b46e4fd851bdea2c70cc8d6e4f1d53d7b82576d5ee94923f3",
-      "apps/ios/Memoed/IOSCloudHost.swift": "04575c3b4d2d3086284836f0211a03742ebdbb95fa27ae35ee199345544d6051"
+      "apps/ios/Memoed/IOSCloudQuestions.swift": "3a8ebe14ffbac90ddeaecec0c87b320c3c37471bed6390a5aae242858c56d40e",
+      "apps/ios/Memoed/IOSCloudHost.swift": "fbfb8b497c8c80f7fe90bfd9f55bd64c67cf0277025f677685f88e463a618631"
     },
-    "commit": "f3db1d6fe1e88bd3aca3ee181cb5040be42e0c2f",
-    "uncommittedChanges": false,
+    "commit": "f5058775794325f945e165046ac4dc8fc6fa62af",
+    "uncommittedChanges": true,
     "compiled": [
       "WireJSON",
       "IOSRegistration",
       "SoftwareSigner",
       "IOSAuthorityClient",
       "IOSEnrollment.register",
-      "IOSQuestionRun.deviceReceipt"
+      "IOSQuestionRun.deviceReceipt",
+      "IOSCaptureInput.manifest",
+      "IOSCaptureInput.claim"
     ]
   }
 }

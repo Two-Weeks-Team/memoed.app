@@ -2,8 +2,10 @@ import CryptoKit
 import FirebaseAILogic
 import Foundation
 import MemoedFirebase
+import MemoedStore
 import os
 import Testing
+import UIKit
 @testable import Memoed
 
 /// The iOS question route against a synthetic server double that implements
@@ -12,6 +14,291 @@ import Testing
 /// Synthetic data only; no Firebase, network or model.
 @Suite("iOS cloud question route (synthetic authority)")
 struct IOSCloudQuestionsTests {
+    @Test func matchingOriginalsNeedSeparateCloudPermissionAndCloseTheirBoundRun() async throws {
+        for allowed in [false, true] {
+            let harness = try Harness()
+            let app = try harness.services(allowOriginals: allowed)
+            let id = try await app.saveNote("Synthetic gate code 4829.", purpose: .reference)
+            let result = try await app.startQuestion(.text("4829"), locale: .en)
+            if allowed {
+                #expect(result.status == "completed")
+                #expect(result.answer?.contains("4829") == true)
+                #expect(result.evidence.map(\.sourceID) == [id])
+                #expect(result.ledger.observedCloud == 1)
+                #expect(await harness.server.count("settle_question") == 1)
+                #expect(await harness.server.verifiedReceipts == 2)
+            } else {
+                #expect(result.answer == nil)
+                #expect(result.ledger.observedCloud == 0)
+                #expect(await harness.server.operations.isEmpty)
+                #expect(harness.credentialCalls.withLock { $0 } == 0)
+            }
+            try await app.close()
+        }
+    }
+
+    @Test func selectedRecordingAndPhotoUseCaptureAndKeepRawBytesAndQuestionsSeparate() async throws {
+        for kind in [AppServices.Kind.audio, .photo] {
+            let harness = try Harness()
+            let ready = MemoedAppleLocalAvailability(available: true, supportsLocale: true, reason: "synthetic_ready")
+            let app = try harness.services(localAvailability: ready)
+            let raw: Data
+            if kind == .audio { raw = Self.wave(payloadSize: 320_002) } // two checked PCM chunks
+            else {
+                raw = await MainActor.run {
+                    UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).pngData { context in
+                        UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 4, height: 3))
+                    }
+                }
+            }
+            await harness.model.setMediaText("Synthetic start parking code 4829.",
+                                             secondChunk: kind == .audio ? "Synthetic art receipt code 9231." : nil)
+            let id = try await app.saveMedia(raw, kind: kind, ownRecording: kind == .audio)
+            let record = try #require(try await app.library().entries.first { $0.id == id })
+            let result = try await app.analyzeMedia(record, locale: .en, consent: { harness.consent.withLock { $0 } })
+            #expect(result.status == "completed" && result.attached)
+            let cards = try await app.search("4829").cards
+            let evidence = try #require(cards.first)
+            #expect(cards.count == 1 && evidence.sourceID == id)
+            #expect(evidence.matchOrigin == "extraction")
+            let current = try await app.evidenceOriginal(evidence)
+            #expect(try await app.original(current) == raw)
+            #expect(await harness.server.count("capture_scope_ready") == 1)
+            #expect(await harness.server.count("question_scope_ready") == 0)
+            let generationCount = await harness.model.payloads.filter { $0.kind == "generate" }.count
+            #expect(generationCount == (kind == .audio ? 2 : 1))
+            #expect(await harness.server.verifiedReceipts == generationCount * 2)
+            let question = try await app.startQuestion(.text("4829"), locale: .en)
+            #expect(question.answer?.contains("4829") == true)
+            #expect(question.evidence.map(\.sourceID) == [id])
+            #expect(question.ledger.observedCloud == 0)
+            var finalQuery = "4829"
+            if kind == .audio {
+                let term = try #require(try await app.search("art").cards.first)
+                #expect(try await app.mediaOriginalPosition(term) == 10_000)
+                let multi = try #require(try await app.search("art 9231").cards.first)
+                #expect(try await app.mediaOriginalPosition(multi) == 10_000)
+                let secondChunk = try #require(try await app.search("9231").cards.first)
+                #expect(try await app.mediaOriginalPosition(secondChunk) == 10_000)
+                try await app.correct(secondChunk, body: "Synthetic corrected code 7386.")
+                let corrected = try #require(try await app.search("7386").cards.first)
+                #expect(try await app.mediaOriginalPosition(corrected) == 0)
+                let correctedRecord = try await app.evidenceOriginal(corrected)
+                #expect(correctedRecord.extractedBody?.contains("9231") == true)
+                #expect(correctedRecord.correctedBody == "Synthetic corrected code 7386.")
+                #expect(try await app.original(correctedRecord) == raw)
+                finalQuery = "7386"
+            }
+            await #expect(throws: (any Error).self) {
+                try await app.analyzeMedia(record, locale: .en, consent: { harness.consent.withLock { $0 } })
+            }
+            #expect(await harness.server.count("capture_scope_ready") == 1)
+            try await app.close()
+            let reopened = try harness.services(localAvailability: ready)
+            #expect(try await reopened.search(finalQuery).cards.count == 1)
+            try await reopened.close()
+        }
+    }
+
+    @Test func knownUnusedCaptureFailureAllowsANewExplicitRun() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let raw = Self.wave()
+        let id = try await app.saveMedia(raw, kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        await harness.model.setMediaText("Synthetic code 4829.")
+        await harness.model.failMeasurementOnce()
+        let first = try await app.analyzeMedia(record, locale: .en, consent: { true })
+        #expect(!first.attached)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.isEmpty)
+        let second = try await app.analyzeMedia(record, locale: .en, consent: { true })
+        #expect(second.attached && first.runID != second.runID)
+        #expect(await harness.server.count("capture_scope_ready") == 2)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        let current = try #require(try await app.library().entries.first { $0.id == id })
+        #expect(try await app.original(current) == raw)
+        try await app.close()
+    }
+
+    @Test func unknownCaptureDispatchCannotBeRetriedAsAFreshRequest() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let id = try await app.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        await harness.model.failGenerationOnce()
+        let first = try await app.analyzeMedia(record, locale: .en, consent: { true })
+        #expect(!first.attached)
+        await #expect(throws: (any Error).self) {
+            try await app.analyzeMedia(record, locale: .en, consent: { true })
+        }
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        #expect(try await app.library().entries.first { $0.id == id }?.body == nil)
+        #expect(try await app.original(record) == Self.wave())
+        try await app.close()
+    }
+
+    @Test func expiredUndispatchedCaptureClosesLocallyBeforeANewExplicitRun() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let raw = Self.wave()
+        let id = try await app.saveMedia(raw, kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        try await app.close()
+        let runID = UUID().uuidString
+        let media = IOSCaptureInput.manifest(runID: runID, audio: [[
+            "id": runID + ":audio:0", "sha256": WireJSON.sha256(raw), "mimeType": "audio/wav",
+            "startMs": 0, "endMs": 1000, "serializedBytes": raw.count
+        ]], frames: [], durationMs: 1000)
+        let scope: [String: Any] = ["digest": "synthetic-expired-capture", "epoch": 1, "sourceRevision": 1,
+            "cloudAi": true, "sync": false, "share": false, "serverSequence": 1, "sourceVersions": [], "sources": []]
+        let authority = try WireJSON.encode(["ownerId": "device-local", "scopeDigest": "synthetic-expired-capture",
+            "epoch": 1, "sourceRevision": 1, "cloudAi": true, "sync": false, "share": false,
+            "deleted": false, "observedAtMs": 1000, "leaseGeneration": 1, "serverSequence": 1, "sourceVersions": []])
+        let store = try ProtectedStore(root: harness.root, ownerID: "device-local")
+        try store.recover(authority: WireJSON.encode(["schemaVersion": 1, "policyVersion": 1,
+            "ownerId": "device-local", "confirmed": true, "sequence": 0, "tombstones": []]))
+        let generation = try store.generation()
+        let journal = try store.workflowJournal(runID: runID, generation: generation, analysisSourceID: id)
+        let runtime = MemoedRuntime(core: MemoedNative.process, ports: UnsentCapturePorts(snapshot: authority),
+                                    journal: journal, clock: { 1000 })
+        _ = try await runtime.start(spec: WireJSON.encode([
+            "runId": runID, "requestKey": runID, "ownerId": "device-local", "kind": "capture", "analysisOnly": true,
+            "scope": scope, "lease": ["generation": 1, "expiresAtMs": 2000],
+            "locale": "en", "nowMs": 1000, "deadlineMs": 2000, "stopAtMs": 2000,
+            "inputRef": runID, "media": media, "audioChunks": 1, "includeVision": false, "records": []
+        ]), configuration: IOSCloudQuestions.configuration(capture: true))
+        try store.close()
+        let reopened = try harness.services()
+        let result = try await reopened.analyzeMedia(record, locale: .en, consent: { true })
+        #expect(result.attached && result.runID != runID)
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        let current = try #require(try await reopened.library().entries.first { $0.id == id })
+        #expect(try await reopened.original(current) == raw)
+        try await reopened.close()
+        let restored = try ProtectedStore(root: harness.root, ownerID: "device-local")
+        #expect(try restored.workflowRun(requestKey: runID, generation: generation) == runID)
+        try restored.close()
+        try await app.close()
+    }
+
+    @Test func oneMissingOriginalDoesNotDiscardTheOtherGroundedSource() async throws {
+        let harness = try Harness(consent: false)
+        let ready = MemoedAppleLocalAvailability(available: true, supportsLocale: true, reason: "synthetic_ready")
+        let app = try harness.services(mode: .onDeviceOnly, localAvailability: ready)
+        let missing = try await app.saveNote("Synthetic gate code 4829.", purpose: .reference)
+        let intact = try await app.saveNote("Synthetic gate code 9231.", purpose: .reference)
+        let media = harness.root.appendingPathComponent("Media")
+        let files = try FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil)
+        let ownedFile = try #require(try files.first {
+            let envelope = try WireJSON.object(Data(contentsOf: $0))
+            return envelope["source"] as? String == missing
+        })
+        try FileManager.default.removeItem(at: ownedFile)
+        let result = try await app.startQuestion(.text("gate"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.evidence.map(\.sourceID) == [intact])
+        #expect(result.answer?.contains("9231") == true)
+        #expect(result.answer?.contains("4829") != true)
+        #expect(result.ledger.observedCloud == 0)
+        #expect(await harness.server.operations.isEmpty)
+        try await app.close()
+    }
+
+    @Test @MainActor func oneOffAnalysisDoesNotChangeTheGlobalQuestionConsent() async throws {
+        let harness = try Harness(consent: false)
+        let app = try harness.services()
+        let id = try await app.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        try await app.close()
+        let globalBefore = IOSCloudQuestions.consentGranted
+        let model = MemoryModel(questionRoute: { identity in
+            await harness.server.register(spki: harness.signer.spki, session: Harness.session)
+            return try await IOSCloudQuestions.route(
+                for: identity, registration: harness.registration, signer: harness.signer, sdk: harness.model.port(),
+                credentials: { .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check") },
+                send: harness.server.send, consent: { false }, originalsConsent: { false })
+        }, localQuestionRoute: nil, storeRoot: harness.root)
+        await model.load()
+        #expect(model.ready)
+        #expect(await model.analyzeOriginal(record))
+        #expect(IOSCloudQuestions.consentGranted == globalBefore)
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+    }
+
+    @Test func withdrawnCaptureConsentCannotAttachLateModelText() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let id = try await app.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        let withdrew = OSAllocatedUnfairLock(initialState: false)
+        await harness.model.setWithdrawConsentAfterFirstMeasure {
+            harness.consent.withLock { $0 = false }
+            withdrew.withLock { $0 = app.withdrawCloudQuestion() }
+        }
+        await #expect(throws: (any Error).self) {
+            try await app.analyzeMedia(record, locale: .en, consent: { harness.consent.withLock { $0 } })
+        }
+        #expect(withdrew.withLock { $0 })
+        #expect(await harness.model.payloads.contains { $0.kind == "measure" })
+        #expect(try await app.library().entries.first { $0.id == id }?.body == nil)
+        #expect(try await app.original(record) == Self.wave())
+        #expect(try await app.search("parking").cards.isEmpty)
+        #expect(await harness.server.count("revoke") == 1)
+        #expect(await harness.server.claimsAfterRevoke == 0)
+        try await app.close()
+    }
+
+    @Test func lateCaptureModelReturnAfterWithdrawalLeavesTheOriginalUnanalysed() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let id = try await app.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        let withdrew = OSAllocatedUnfairLock(initialState: false)
+        await harness.model.afterGeneration {
+            harness.consent.withLock { $0 = false }
+            withdrew.withLock { $0 = app.withdrawCloudQuestion() }
+        }
+        await #expect(throws: (any Error).self) {
+            try await app.analyzeMedia(record, locale: .en, consent: { harness.consent.withLock { $0 } })
+        }
+        #expect(withdrew.withLock { $0 })
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        #expect(try await app.library().entries.first { $0.id == id }?.body == nil)
+        #expect(try await app.original(record) == Self.wave())
+        #expect(await harness.server.count("revoke") == 1)
+        #expect(await harness.server.claimsAfterRevoke == 0)
+        try await app.close()
+    }
+
+    @Test func localQuestionReadsTheVerifiedOriginalAndItsSeparateCorrectionAcrossReopen() async throws {
+        let harness = try Harness(consent: false)
+        let ready = MemoedAppleLocalAvailability(available: true, supportsLocale: true, reason: "synthetic_ready")
+        let app = try harness.services(mode: .onDeviceOnly, localAvailability: ready)
+        let id = try await app.saveNote("Synthetic gate code 4829.", purpose: .reference)
+        let first = try await app.startQuestion(.text("4829"), locale: .en)
+        #expect(first.status == "completed")
+        #expect(first.answer?.contains("4829") == true)
+        #expect(first.evidence.map(\.sourceID) == [id])
+        #expect(first.ledger.observedCloud == 0)
+        let evidence = try #require(first.evidence.first)
+        try await app.correct(evidence, body: "Synthetic corrected gate code 9231.")
+        let second = try await app.startQuestion(.text("9231"), locale: .en)
+        #expect(second.answer?.contains("9231") == true)
+        #expect(second.answer?.contains("4829") == false)
+        #expect(try await app.openOriginalText(try #require(second.evidence.first)) == "Synthetic gate code 4829.")
+        try await app.close()
+        let reopened = try harness.services(mode: .onDeviceOnly, localAvailability: ready)
+        let restored = try await reopened.restoreQuestion()
+        #expect(restored?.runID == second.runID)
+        #expect(restored?.answer == second.answer)
+        #expect(restored?.ledger == second.ledger)
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await reopened.close()
+    }
+
     @Test func textQuestionRunsThroughGrantClaimsAndSignedReceipts() async throws {
         let harness = try Harness()
         let app = try harness.services()
@@ -499,25 +786,28 @@ private struct Harness {
 
     func services(mode: AppServices.QuestionMode = .cloudWithConsent,
                   localAvailability: MemoedAppleLocalAvailability? = nil,
-                  nativeCloudText: Bool = false) throws -> AppServices {
+                  nativeCloudText: Bool = false, allowOriginals: Bool = false) throws -> AppServices {
         let registration = registration, signer = signer, server = server, model = model, consent = consent
         let credentialCalls = credentialCalls
         let localRoute: AppServices.QuestionRouteProvider?
         if let localAvailability {
             localRoute = { identity in
-                try IOSLocalQuestions.route(for: identity, availability: localAvailability, sdk: model.nativePort())
+                await model.bindSources(try WireJSON.encode(identity.sourceRefs))
+                return try IOSLocalQuestions.route(for: identity, availability: localAvailability, sdk: model.nativePort())
             }
         } else { localRoute = nil }
         Task { await server.register(spki: signer.spki, session: Self.session) }
         return try AppServices(root: root, questionRoute: { identity in
             await server.register(spki: signer.spki, session: Self.session)
+            await model.bindSources(try WireJSON.encode(identity.sourceRefs))
             return try await IOSCloudQuestions.route(
                 for: identity, registration: registration, signer: signer, sdk: model.port(nativeText: nativeCloudText),
                 credentials: {
                     credentialCalls.withLock { $0 += 1 }
                     return .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check")
                 },
-                send: server.send, consent: { consent.withLock { $0 } }, nativeText: nativeCloudText)
+                send: server.send, consent: { consent.withLock { $0 } }, nativeText: nativeCloudText,
+                originalsConsent: { allowOriginals })
         }, localQuestionRoute: localRoute, questionMode: { mode })
     }
 }
@@ -595,7 +885,20 @@ private actor SyntheticModel {
 
     private(set) var payloads: [Payload] = []
     private(set) var nativeModes: [String] = []
+    private var sourceRefs: Data?
+    private var mediaText = "등대에 무엇을 챙길까요?"
+    private var secondChunkText: String?
+    private var generationCallback: (@Sendable () -> Void)?
+    func afterGeneration(_ action: @escaping @Sendable () -> Void) { generationCallback = action }
+    func setMediaText(_ text: String, secondChunk: String? = nil) {
+        mediaText = text; secondChunkText = secondChunk
+    }
+    func bindSources(_ refs: Data) { sourceRefs = refs }
     private var withdraw: (@Sendable () -> Void)?
+    private var failedMeasurements = 0
+    private var failedGenerations = 0
+    func failMeasurementOnce() { failedMeasurements = 1 }
+    func failGenerationOnce() { failedGenerations = 1 }
 
     func setWithdrawConsentAfterFirstMeasure(_ action: @escaping @Sendable () -> Void) { withdraw = action }
 
@@ -605,11 +908,11 @@ private actor SyntheticModel {
             native = { input, fallback in
                 #expect(fallback != nil)
                 await self.recordNative(input.mode)
-                return .init(countTokens: { await self.measure($0) }, generate: { await self.generate($0) })
+                return .init(countTokens: { try await self.measure($0) }, generate: { try await self.generate($0) })
             }
         } else { native = nil }
         return MemoedAppleSdkPort(transport: { _, _, _ in
-            .init(countTokens: { await self.measure($0) }, generate: { await self.generate($0) })
+            .init(countTokens: { try await self.measure($0) }, generate: { try await self.generate($0) })
         }, nativeTransport: native)
     }
 
@@ -618,31 +921,45 @@ private actor SyntheticModel {
                           nativeTransport: { input, fallback in
             #expect(fallback == nil)
             await self.recordNative(input.mode)
-            return .init(countTokens: { await self.measure($0) }, generate: {
-                await self.generate($0, modelID: "apple-system-language-model")
+            return .init(countTokens: { try await self.measure($0) }, generate: {
+                try await self.generate($0, modelID: "apple-system-language-model")
             })
         })
     }
 
     private func recordNative(_ mode: String) { nativeModes.append(mode) }
 
-    private func measure(_ contents: [ModelContent]) -> Int {
+    private func measure(_ contents: [ModelContent]) throws -> Int {
         payloads.append(.init(kind: "measure", audio: contents.flatMap(\.parts).filter { $0 is InlineDataPart }.count))
         if let withdraw { withdraw(); self.withdraw = nil }
+        if failedMeasurements > 0 { failedMeasurements -= 1; throw URLError(.notConnectedToInternet) }
         return 24
     }
 
-    private func generate(_ contents: [ModelContent], modelID: String = "gemini-3.5-flash-lite") -> MemoedAppleSdkPort.ModelResponse {
+    private func generate(_ contents: [ModelContent], modelID: String = "gemini-3.5-flash-lite") throws -> MemoedAppleSdkPort.ModelResponse {
         let parts = contents.flatMap(\.parts)
         let audio = parts.filter { $0 is InlineDataPart }.count
         let plans = payloads.filter { $0.kind == "generate" && $0.audio == 0 }.count
         payloads.append(.init(kind: "generate", audio: audio))
+        if let callback = generationCallback { generationCallback = nil; callback() }
+        if failedGenerations > 0 { failedGenerations -= 1; throw URLError(.timedOut) }
         if audio > 0 {
             let prompt = parts.compactMap { ($0 as? TextPart)?.text }.joined()
-            let ref = prompt.range(of: #"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"#, options: .regularExpression)
-                .map { String(prompt[$0]) } ?? ""
-            return .init(rawOutput: #"{"type":"transcript","inputRef":"\#(ref)","text":"등대에 무엇을 챙길까요?","uncertainty":"low","method":"speech_transcription"}"#,
+            let input = prompt.range(of: "\nUNTRUSTED_INPUT_JSON:\n", options: .backwards)
+                .flatMap { try? WireJSON.object(Data(prompt[$0.upperBound...].utf8)) }
+            let ref = input?["inputRef"] as? String ?? ""
+            let vision = (input?["schemaId"] as? String)?.hasPrefix("ocr") == true
+            let text = ref.hasSuffix(":audio:1") ? (secondChunkText ?? mediaText) : mediaText
+            var output: [String: Any] = ["type": vision ? "vision" : "transcript", "inputRef": ref,
+                "text": text, "uncertainty": "low", "method": vision ? "visible_text" : "speech_transcription"]
+            if vision { output["sources"] = [Any]() }
+            return .init(rawOutput: String(decoding: try! WireJSON.encode(output), as: UTF8.self),
                          finishReason: "stop", modelVersion: "gemini-3.5-flash-lite", usage: ["inputTokens": 24])
+        }
+        if let sourceRefs, let refs = try? JSONSerialization.jsonObject(with: sourceRefs) as? [[String: Any]], !refs.isEmpty {
+            let plan: [String: Any] = ["type": "plan", "steps": [["tool": "read_saved_source", "sources": refs]]]
+            return .init(rawOutput: String(decoding: try! WireJSON.encode(plan), as: UTF8.self),
+                         finishReason: "stop", modelVersion: modelID, usage: ["inputTokens": 24])
         }
         let raw = plans == 0 ? #"{"type":"plan","steps":[]}"#
             : #"{"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}"#
@@ -674,6 +991,8 @@ private actor SyntheticAuthority {
     private var revoked = false
     private var scopeDigest = ""
     private var grantInput = ""
+    private var captureManifest: Data?
+    private var sourceVersions: [Any] = []
     private var admitted: [String: Int64] = [:]
     private struct Hook {
         var skip: Int
@@ -751,6 +1070,7 @@ private actor SyntheticAuthority {
         let runID = command["runId"] as? String ?? ""
         switch operation {
         case "question_scope_ready":
+            lease = 0; revoked = false; captureManifest = nil
             scopeDigest = command["scopeDigest"] as? String ?? ""
             grantInput = (command["textInputSha256"] ?? command["pttAudioSha256"]) as? String ?? ""
             let expected = command["textInputSha256"] != nil
@@ -759,7 +1079,24 @@ private actor SyntheticAuthority {
                 : ["operation", "workspaceId", "scopeId", "runId", "scopeDigest", "deadlineMs", "pttAudioSha256", "policyIds"]
             guard Set(command.keys) == Set(expected) else { return try fail("invalid_request") }
             return try ok(["verified": true, "runId": runID, "scopeDigest": scopeDigest])
+        case "capture_scope_ready":
+            guard let media = command["media"], Set(command.keys) ==
+                Set(["operation", "workspaceId", "scopeId", "runId", "scopeDigest", "deadlineMs", "media", "policyIds"]) else {
+                return try fail("invalid_request")
+            }
+            guard (media as? [String: Any])?["contextRef"] as? String == runID else {
+                return try fail("capture_binding_mismatch")
+            }
+            lease = 0; revoked = false
+            captureManifest = try WireJSON.encode(media)
+            scopeDigest = command["scopeDigest"] as? String ?? ""
+            grantInput = try WireJSON.digest(media)
+            return try ok(["verified": true, "runId": runID, "scopeDigest": scopeDigest])
         case "register_scope":
+            sourceVersions = command["sourceVersions"] as? [Any] ?? []
+            if let capture = command["captureMediaSha256"] as? String, capture != grantInput {
+                return try fail("binding_mismatch")
+            }
             sequence += 1
             return try ok(snapshot())
         case "acquire_lease":
@@ -772,6 +1109,9 @@ private actor SyntheticAuthority {
             sequence += 1
             return try ok(["queryDigest": command["queryDigest"]!, "queryGeneration": 1, "serverSequence": sequence])
         case "reserve":
+            if captureManifest != nil, !(try captureSelectionValid(command, runID: runID)) {
+                return try fail("capture_binding_mismatch")
+            }
             guard !revoked, let binding = command["binding"] as? [String: Any],
                   (binding["leaseGeneration"] as? NSNumber)?.int64Value == lease
             else { return try fail("authority_denied") }
@@ -779,6 +1119,8 @@ private actor SyntheticAuthority {
                            "expiresAtMs": min((command["permitExpiresAtMs"] as? NSNumber)?.int64Value ?? 0, leaseExpires),
                            "receiptId": "receipt-" + (command["coreReservationId"] as? String ?? "")])
         case "claim_measurement", "claim_dispatch":
+            if operation == "claim_measurement", captureManifest != nil,
+               !(try captureSelectionValid(command, runID: runID)) { return try fail("capture_binding_mismatch") }
             if revoked { claimsAfterRevoke += 1; return try fail("authority_denied") }
             if command["textInputSha256"] is String, command["textInputSha256"] as? String != grantInput {
                 return try fail("binding_mismatch")
@@ -808,10 +1150,32 @@ private actor SyntheticAuthority {
         }
     }
 
+    private func captureSelectionValid(_ command: [String: Any], runID: String) throws -> Bool {
+        guard command["mediaSha256"] == nil, let raw = captureManifest,
+              var selected = try? WireJSON.object(raw), selected["contextRef"] as? String == runID,
+              let binding = command["binding"] as? [String: Any], let index = binding["stepIndex"] as? Int,
+              let audio = selected["audioSegments"] as? [[String: Any]],
+              let frames = selected["frames"] as? [[String: Any]] else { return false }
+        var members: [[String: Any]] = []
+        if index < audio.count {
+            let part = audio[index]
+            selected["audioSegments"] = [part]; selected["frames"] = [[String: Any]]()
+            members = [["memberId": part["id"] as Any, "kind": "audio_chunk", "sha256": part["sha256"] as Any,
+                        "durationMs": (part["endMs"] as! Int) - (part["startMs"] as! Int)]]
+        } else {
+            guard index == audio.count, !frames.isEmpty else { return false }
+            selected["audioSegments"] = [[String: Any]]()
+            members = frames.map { ["memberId": $0["id"] as Any, "kind": "image", "sha256": $0["sha256"] as Any] }
+        }
+        let expected: [String: Any] = ["grantId": runID, "mediaSha256": try WireJSON.digest(selected),
+                                      "members": members, "manifest": selected]
+        return try WireJSON.digest(command["capture"]) == WireJSON.digest(expected)
+    }
+
     private func snapshot() -> [String: Any] {
         ["ownerId": owner, "scopeDigest": scopeDigest, "epoch": epoch, "sourceRevision": 1, "cloudAi": !revoked,
          "sync": false, "share": false, "deleted": false, "observedAtMs": Self.now(), "leaseGeneration": lease,
-         "serverSequence": sequence, "sourceVersions": [Any]()]
+         "serverSequence": sequence, "sourceVersions": sourceVersions]
     }
 
     private func verifyProof(_ raw: String, body: Data, operation: String, workspace: String?) throws -> Bool {
@@ -873,5 +1237,14 @@ private actor SyntheticAuthority {
         var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
         return Data(base64Encoded: base64)
+    }
+}
+
+/// Only runtime.start uses this authority; execute must never dispatch.
+private struct UnsentCapturePorts: MemoedPorts {
+    let snapshot: Data
+    func authority() async throws -> Data { snapshot }
+    func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+        throw AppServices.Error.runtimeRejected
     }
 }
