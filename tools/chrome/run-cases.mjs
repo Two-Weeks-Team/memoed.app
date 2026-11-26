@@ -293,9 +293,24 @@ async function main() {
     step('extension_loaded', {id});
     const workerUrl = 'chrome-extension://' + id + '/background.js';
     if (!context.serviceWorkers().some(worker => worker.url() === workerUrl)) {
+      const waitStarted = Date.now();
       await context.waitForEvent('serviceworker', {
         predicate: worker => worker.url() === workerUrl, timeout: 15_000,
-      }).catch(() => { throw new Error('EXTENSION_WORKER_NOT_READY'); });
+      }).catch(async () => {
+        // Observe readiness failure without changing its deadline or starting a worker.
+        const targets = await Promise.race([
+          browserCdp.send('Target.getTargets').then(result => result.targetInfos).catch(() => null),
+          sleep(500).then(() => null),
+        ]);
+        step('extension_worker_not_ready', {
+          elapsedMs: Date.now() - waitStarted,
+          expectedWorkerVisible: context.serviceWorkers().some(worker => worker.url() === workerUrl),
+          expectedTargets: targets?.filter(target => target.type === 'service_worker' && target.url === workerUrl)
+            .map(target => ({attached: target.attached, browserContextId: target.browserContextId ?? null})) ?? null,
+          otherWorkerTargetCount: targets?.filter(target => target.type === 'service_worker' && target.url !== workerUrl).length ?? null,
+        });
+        throw new Error('EXTENSION_WORKER_NOT_READY');
+      });
     }
     step('extension_worker_ready', {url: workerUrl});
     if (o['prepare-device']) {
