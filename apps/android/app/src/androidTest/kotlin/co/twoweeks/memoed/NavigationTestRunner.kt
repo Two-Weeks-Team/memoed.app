@@ -32,6 +32,8 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         private set
     var questionDiagnostics: Boolean = false
         private set
+    var mediaDiagnosticsSha256: String? = null
+        private set
 
     override fun onCreate(arguments: Bundle) {
         expectedLanguage = arguments.getString("expectedLanguage")
@@ -41,6 +43,7 @@ class NavigationTestRunner : InstrumentationTestRunner() {
         firebaseOnDeviceProbe = arguments.getString("firebaseOnDeviceProbe") == "true"
         voiceIntegration = arguments.getString("voiceIntegration")
         questionDiagnostics = arguments.getString("questionDiagnostics") == "true"
+        mediaDiagnosticsSha256 = arguments.getString("mediaDiagnosticsSha256")
         super.onCreate(arguments)
     }
 
