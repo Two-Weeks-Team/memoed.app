@@ -8,8 +8,11 @@ const FROZEN = 'case_id,host,run_id,status,reason,source,app_commit,app_sha256,f
 test('runner rows use the frozen CSV header and the frozen Chrome case IDs', () => {
   assert.equal(COLUMNS.join(','), FROZEN);
   // Every runner case is frozen (CHR-CLOUD/EXT-CLOUD joined the table with D-13); none is held apart.
-  assert.deepEqual(Object.keys(CASES).sort(), ['CHR-CANCEL','CHR-CLOUD','CHR-DENY','CHR-FAIL-DEADLINE','CHR-LOCAL','CHR-ONLY','CHR-REVOKE',
-    'EXT-CANCEL','EXT-CLOUD','EXT-DENY','EXT-FAIL-COMPANION','EXT-LOCAL','EXT-REVOKE']);
+  // CHR-AUTO-CLOUD/CHR-PREFER-LOCAL joined with D-21 (hybrid PREFER_ON_DEVICE on the cloud page).
+  assert.deepEqual(Object.keys(CASES).sort(), ['CHR-AUTO-CLOUD','CHR-CANCEL','CHR-CLOUD','CHR-DENY','CHR-FAIL-DEADLINE','CHR-LOCAL','CHR-ONLY',
+    'CHR-PREFER-LOCAL','CHR-REVOKE','EXT-CANCEL','EXT-CLOUD','EXT-DENY','EXT-FAIL-COMPANION','EXT-LOCAL','EXT-REVOKE']);
+  assert.deepEqual([CASES['CHR-AUTO-CLOUD'].klass, CASES['CHR-AUTO-CLOUD'].needs], ['AUTO_CLOUD', 'api_missing']);
+  assert.deepEqual([CASES['CHR-PREFER-LOCAL'].klass, CASES['CHR-PREFER-LOCAL'].needs], ['PREFER_LOCAL', 'available']);
   assert.ok(Object.values(CASES).every(c => !('proposed' in c)));
 });
 
@@ -29,8 +32,10 @@ test('NetLog: AI requests, upload bytes and connections are counted apart from o
     event(1, 14, 1, {url: 'https://memoed-app-20261125.web.app/main.js', method: 'GET'}),
     event(1, 15, 1, {url: 'https://edgedl.me.gvt1.com/edgedl/model.crx', method: 'GET'}),
   ]};
-  const {counts, other} = parseNetLog(JSON.stringify(log), {authorityHost: 'api.memoed.test'});
+  const {counts, other, generation} = parseNetLog(JSON.stringify(log), {authorityHost: 'api.memoed.test'});
   assert.deepEqual(counts, {ai_requests: 2, ai_payload_bytes: 1112, inference_connections: 1});
+  // Of the two AI requests only generateContent is a generation; countTokens is not (PREFER_LOCAL judges this).
+  assert.equal(generation, 1);
   assert.equal(other.app_check.requests, 1);
   assert.equal(other.authority.requests, 1);
   assert.equal(other.hosting.requests, 1);
@@ -42,4 +47,22 @@ test('NetLog: a capture cut off by a crash still parses; a local-only run counts
   const {counts, other} = parseNetLog(text);
   assert.deepEqual(counts, {ai_requests: 0, ai_payload_bytes: 0, inference_connections: 0});
   assert.equal(other.local.requests, 1);
+});
+
+test('NetLog: a PREFER run answered on the device shows countTokens only, no generation', () => {
+  const log = {constants, events: [
+    event(1, 10, 1, {url: 'https://firebasevertexai.googleapis.com/v1beta/projects/x/models/m:countTokens', method: 'POST'}),
+    event(2, 10, 1, {total_size: 300, is_chunked: false}),
+  ]};
+  const {counts, generation} = parseNetLog(JSON.stringify(log));
+  assert.equal(counts.ai_requests, 1);
+  assert.equal(generation, 0);
+  const streamed = {constants, events: [event(1, 11, 1, {url: 'https://firebasevertexai.googleapis.com/v1beta/m:streamGenerateContent?alt=sse', method: 'POST'})]};
+  assert.equal(parseNetLog(JSON.stringify(streamed)).generation, 1);
+  // Chrome sends a CORS preflight before the cloud POST (observed 2026-11-26): only the POST is a generation.
+  const preflighted = {constants, events: [
+    event(1, 12, 1, {url: 'https://firebasevertexai.googleapis.com/v1beta/m:generateContent', method: 'OPTIONS'}),
+    event(1, 13, 1, {url: 'https://firebasevertexai.googleapis.com/v1beta/m:generateContent', method: 'POST'}),
+  ]};
+  assert.equal(parseNetLog(JSON.stringify(preflighted)).generation, 1);
 });

@@ -8,7 +8,10 @@ import type { TranslatorFactory, TranslatorLike } from './translate-goal.ts';
 
 // Chrome's on-device Translator; a pack this origin has not used reports 'downloadable', and creating it
 // needs the user's click. The Continue click therefore creates both directions for a Korean Goal.
-const translatorApi = (globalThis as { Translator?: TranslatorFactory }).Translator;
+// D-24: the submission build leaves this route off (MEMOED_KOREAN_ON_DEVICE); Korean questions then go to the
+// consented cloud page only, and no Translator is created.
+const koreanOnDevice = MEMOED_KOREAN_ON_DEVICE === true;
+const translatorApi = koreanOnDevice ? (globalThis as { Translator?: TranslatorFactory }).Translator : undefined;
 let offeredLocale: string | null = null;
 let warmed: Promise<[TranslatorLike, TranslatorLike]> | null = null;
 const translator: TranslatorFactory | undefined = translatorApi && {
@@ -58,7 +61,7 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
         process_bytes: loadWasm().process_bytes, firebaseAi, sdkVersion: SDK_VERSION,
         createAi: () => firebaseAi.getAI(initializeApp(config, 'memoed-chrome-local')),
         // Chrome's on-device Translator (ko<->en) for Korean Goals; absent in other browsers.
-        translator,
+        translator, koreanOnDevice,
         noCloudGuard: () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')
           ?.getAttribute('content')?.split(';').some(value => value.trim() === "connect-src 'none'") === true,
       });

@@ -9,6 +9,7 @@
  *     --companion-url https://memoed-app-20261125.web.app/ [--cloud-url https://…/cloud/] \
  *     [--authority-origin https://api.memoed.app] [--profile DIR] [--panel native|tab]
  *     [--local-model NAME] [--operator-timeout 180] [--cancel-after-ms 400] [--fixture route-fixture.ko.json] [--ui-lang ko|en]
+ *     [--disable-prompt-api]   (CHR-AUTO-CLOUD: Chrome without the on-device Prompt API, see below)
  *   node tools/chrome/run-cases.mjs --list
  *   node tools/chrome/run-cases.mjs --case CHR-LOCAL --rehearsal --evidence-root DIR …   (no packet; source=synthetic)
  *
@@ -33,6 +34,14 @@
  * The runner never edits the repository CSV; copy reviewed rows into
  * evidence/submission-evidence.csv. Every case here, CHR-CLOUD/EXT-CLOUD
  * included, is in the frozen table.
+ *
+ * Hybrid (D-21, docs/execution/v5.5/chrome-hybrid-contract.md): CHR-AUTO-CLOUD and CHR-PREFER-LOCAL tick
+ * "Answer on this device first" on the cloud page. Chrome 158 exposes LanguageModel by default, and this Core
+ * narrows a downloadable model to ONLY_IN_CLOUD before the SDK call, so the only SDK fallback cause is an
+ * absent API: --disable-prompt-api starts Chrome with --disable-features=AIPromptAPI (a browser
+ * configuration recorded in the run record, not app state). Provenance, the selected mode and the SDK
+ * fallback come from the cloud page trace (the SDK's inferenceSource); the network file also splits the
+ * AI requests that were generations (ai_generation_requests) from Core's countTokens.
  *
  * Server link: the authority keys a cloud-page run by the Goal id (a UUID), not
  * by this runner's run_id. The run record carries it as authority_run_id (from
@@ -72,7 +81,13 @@ export const CASES = {
   'EXT-FAIL-COMPANION': {host: 'chrome_extension', klass: 'FAIL_COMPANION', script: 'closeCompanion', brief: 'X-2 (closed)'},
   'CHR-CLOUD': {host: 'chrome_browser', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, brief: 'D-13'},
   'EXT-CLOUD': {host: 'chrome_extension', klass: 'CLOUD_ONLY', script: 'cloudAnswer', cloud: true, brief: 'D-13'},
+  'CHR-AUTO-CLOUD': {host: 'chrome_browser', klass: 'AUTO_CLOUD', script: 'hybridAnswer', cloud: true, needs: 'api_missing', brief: 'D-21 (HY-02)'},
+  'CHR-PREFER-LOCAL': {host: 'chrome_browser', klass: 'PREFER_LOCAL', script: 'hybridAnswer', cloud: true, needs: 'available', brief: 'D-21 (HY-01 PREFER)'},
 };
+/** The Chrome switch that removes the on-device Prompt API (verified on Chrome 158: LanguageModel undefined). */
+export const NO_PROMPT_API_SWITCH = '--disable-features=AIPromptAPI';
+/** Generation calls of the Firebase AI Logic REST surface; countTokens is not one. */
+const GENERATION = /:(stream)?generateContent$/i;
 /** AI inference destinations. Everything else is operational or unrelated. */
 export const AI_HOSTS = ['firebasevertexai.googleapis.com', 'generativelanguage.googleapis.com', 'aiplatform.googleapis.com'];
 const CATEGORIES = [
@@ -119,9 +134,12 @@ export function parseNetLog(text, {aiHosts = AI_HOSTS, authorityHost = null} = {
   }
   const counts = {ai_requests: 0, ai_payload_bytes: 0, inference_connections: connections.size};
   const other = {};
+  let generation = 0;
   for (const [source, request] of requests) {
     if (isAi(request.host)) {
       counts.ai_requests++;
+      // A CORS preflight (OPTIONS) to the same URL carries no prompt and is not a generation.
+      if (GENERATION.test(request.path) && request.method !== 'OPTIONS') generation++;
       counts.ai_payload_bytes += uploads.get(source) ?? 0;
       continue;
     }
@@ -131,7 +149,7 @@ export function parseNetLog(text, {aiHosts = AI_HOSTS, authorityHost = null} = {
     other[category].requests++;
     if (!other[category].hosts.includes(request.host)) other[category].hosts.push(request.host);
   }
-  return {counts, other};
+  return {counts, other, generation};
 }
 
 function csvCell(value) {
@@ -143,7 +161,7 @@ function options(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i].replace(/^--/, '');
-    if (['rehearsal', 'list'].includes(name)) out[name] = true;
+    if (['rehearsal', 'list', 'disable-prompt-api'].includes(name)) out[name] = true;
     else out[name] = argv[++i];
   }
   return out;
@@ -170,11 +188,11 @@ function profileInUse(profile) {
   try { return readlinkSync(join(profile, 'SingletonLock')); } catch { return null; }
 }
 
-async function launchChrome({profile, netlog, lang}) {
+async function launchChrome({profile, netlog, lang, switches = []}) {
   await mkdir(profile, {recursive: true});
   const portFile = join(profile, 'DevToolsActivePort');
   await rm(portFile, {force: true});
-  const child = spawn(CHROME, ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
+  const child = spawn(CHROME, [...switches, '--user-data-dir=' + profile, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
     '--no-first-run', '--no-default-browser-check', '--lang=' + lang, '--accept-lang=' + lang, '--log-net-log=' + netlog, '--net-log-capture-mode=Default',
     // Keep rendering when the window is covered or the screen is locked (input waits on frames).
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', 'about:blank'],
@@ -257,7 +275,8 @@ async function main() {
   // --ui-lang ko|en overrides the UI language (e.g. an English question on a Korean Chrome).
   const uiLang = o['ui-lang'] ?? fixture.locale;
   if (uiLang !== 'ko' && uiLang !== 'en') throw new Error('INVALID_UI_LANG');
-  const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: uiLang === 'ko' ? 'ko-KR' : 'en-US'});
+  const switches = o['disable-prompt-api'] ? [NO_PROMPT_API_SWITCH] : [];
+  const {child, endpoint} = await launchChrome({profile, netlog: netlogPath, lang: uiLang === 'ko' ? 'ko-KR' : 'en-US', switches});
   step('chrome_started');
   let browser;
   const ui = {};
@@ -435,6 +454,21 @@ async function main() {
         ui.cloud = await cloudTrace(popup);
         break;
       }
+      case 'hybridAnswer': {
+        const popup = await cloudOpen();
+        await popup.waitForFunction(() => !document.getElementById('goal').hidden);
+        await popup.locator('#prefer-device').check();
+        step('prefer_device_checked');
+        await cloudSend(popup);
+        Object.assign(ui, await waitAnswer(operatorTimeout));
+        ui.cloud = await cloudTrace(popup);
+        availability = ui.cloud?.localAvailability ?? 'not_read';
+        if (spec.needs && availability !== spec.needs) ui.precondition = 'local_' + availability + ' (needs ' + spec.needs + ')';
+        ui.signInError = await popup.evaluate(() => document.body.dataset.signInError ?? null).catch(() => null);
+        ui.routeShown = await popup.evaluate(() => document.getElementById('route')?.dataset.provenance ?? null).catch(() => null);
+        ui.answerText = (await panel.evaluate(() => document.getElementById('answer').textContent ?? '')).slice(0, 2000);
+        break;
+      }
       case 'cloudAnswer': {
         ui.koreanNoteShown = await panel.evaluate(() => !document.getElementById('local-language-note').hidden);
         const popup = await cloudOpen();
@@ -474,8 +508,8 @@ async function main() {
   try {
     const capture = await readFile(netlogPath, 'utf8');
     const authorityHost = o['authority-origin'] ? new URL(o['authority-origin']).hostname : null;
-    const {counts, other} = parseNetLog(capture, {authorityHost});
-    network = {run_id: runId, status: 'observed', method: 'chrome_netlog', ...counts, capture_sha256: sha256(capture),
+    const {counts, other, generation} = parseNetLog(capture, {authorityHost});
+    network = {run_id: runId, status: 'observed', method: 'chrome_netlog', ...counts, ai_generation_requests: generation, capture_sha256: sha256(capture),
       capture_ref: relative(root, netlogPath), capture_mode: 'Default', other};
   } catch (error) {
     network = {run_id: runId, status: 'UNKNOWN', method: 'none', ai_requests: 'UNKNOWN', ai_payload_bytes: 'UNKNOWN',
@@ -488,12 +522,16 @@ async function main() {
   const cloudRoute = ui.route === 'cloud';
   const reason = outcome.includes(':') ? outcome.split(':')[1] : '';
   const outcomeEnum = answered ? 'response' : outcome.startsWith('cancelled') ? 'cancelled' : outcome.startsWith('failed') ? 'failed' : outcome ? 'held' : 'failed';
-  const label = answered ? (cloudRoute ? 'cloud_only' : 'local')
+  const cloud = ui.cloud ?? null;
+  const hybrid = spec.script === 'hybridAnswer';
+  // Hybrid rows take the side that answered from the SDK's inferenceSource (cloud page trace), never from the route.
+  const hybridProvenance = cloud?.provenance === 'on_device' || cloud?.provenance === 'in_cloud' ? cloud.provenance : 'UNVERIFIABLE';
+  const label = answered && hybrid ? ({on_device: 'local', in_cloud: 'auto_cloud'}[hybridProvenance] ?? 'none')
+    : answered ? (cloudRoute ? 'cloud_only' : 'local')
     : reason === 'consent_withdrawn' ? 'revoked'
     : reason === 'consent_declined' || (spec.klass === 'DENY' && outcomeEnum !== 'response') ? 'denied'
     : outcomeEnum === 'cancelled' ? (spec.klass === 'REVOKE' ? 'revoked' : 'cancelled')
     : outcomeEnum === 'failed' ? 'failed' : 'held';
-  const cloud = ui.cloud ?? null;
   // A dismissed or cancelled sign-in popup is the operator's environment, not the route: the run did not
   // happen. Other sign-in errors (unauthorized domain, configuration) stay product results.
   const dismissed = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(ui.signInError);
@@ -510,7 +548,7 @@ async function main() {
       korean_note_shown: ui.koreanNoteShown ?? null, translator_availability: ui.translatorAvailability ?? null,
       original_excerpt_sha256: sha256(fixture.paragraphs.join('\n')), cloud_page_lang: ui.cloudPageLang ?? null,
       sign_in_error: ui.signInError ?? null, original_reopened: ui.originalReopened ?? null, answer_text: ui.answerText ?? null},
-    native_panel_target: ui.nativePanelTarget ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
+    native_panel_target: ui.nativePanelTarget ?? null, chrome_switches: switches, route_shown: ui.routeShown ?? null, cloud_trace: cloud, precondition: ui.precondition ?? null, runner_error: ui.error ?? null, steps,
     attempts_source: cloud ? 'cloud page trace (dispatches)' : 'Core bound (one local generation per answered Goal)'};
   const recordText = JSON.stringify(record, null, 1) + '\n';
   const networkText = JSON.stringify(network, null, 1) + '\n';
@@ -524,15 +562,18 @@ async function main() {
     source: o.rehearsal ? 'synthetic' : 'submission', app_commit: packet?.app_commit ?? '', app_sha256: appSha,
     firebase_project: packet?.firebase_project ?? 'memoed-app-20261125', sdk: hostPacket?.sdk ?? 'firebase-js-13.3.0',
     toolchain: hostPacket?.toolchain ?? '', host_version: (ui.chromeVersion ?? '') + ' macOS ' + execFileSync('sw_vers', ['-productVersion'], {encoding: 'utf8'}).trim(),
-    model: answered ? (cloudRoute ? (cloud?.model ?? 'UNVERIFIABLE') : (o['local-model'] ?? 'UNVERIFIABLE')) : 'UNVERIFIABLE',
-    provenance: answered ? (cloudRoute ? (cloud?.provenance === 'in_cloud' ? 'in_cloud' : 'UNVERIFIABLE') : 'on_device') : 'none',
+    model: !answered ? 'UNVERIFIABLE' : hybrid ? (hybridProvenance === 'in_cloud' ? (cloud?.model ?? 'UNVERIFIABLE') : (o['local-model'] ?? 'UNVERIFIABLE'))
+      : cloudRoute ? (cloud?.model ?? 'UNVERIFIABLE') : (o['local-model'] ?? 'UNVERIFIABLE'),
+    provenance: !answered ? 'none' : hybrid ? hybridProvenance : cloudRoute ? (cloud?.provenance === 'in_cloud' ? 'in_cloud' : 'UNVERIFIABLE') : 'on_device',
     locale: fixture.locale, prompt_sha256: record.prompt_sha256, schema_sha256: packet?.schema_sha256 ?? '', policy_sha256: packet?.policy_sha256 ?? '',
     fixture_sha256: packet?.fixture_sha256 ?? sha256(fixtureText), model_config_sha256: packet?.model_config_sha256 ?? '',
     nonce_sha256: nonceSha ?? '', input_sha256: 'NA', availability_raw: availability ?? 'not_read', connectivity: 'online',
-    requested_mode: spec.cloud ? 'only_in_cloud' : 'only_on_device', consent_cloud: spec.cloud && spec.klass !== 'DENY' ? 'granted' : 'denied',
+    requested_mode: hybrid ? 'prefer_on_device' : spec.cloud ? 'only_in_cloud' : 'only_on_device', consent_cloud: spec.cloud && spec.klass !== 'DENY' ? 'granted' : 'denied',
     state_injection: 'none', fault_origin: spec.klass === 'FAIL_DEADLINE' || spec.klass === 'FAIL_COMPANION' ? 'real' : 'none',
     server_permits: cloud ? cloud.permits : 0, attempts: cloud ? cloud.dispatches : answered ? 1 : 0, auto_retries: 0, app_recalls: 0,
-    outcome: outcomeEnum, error: answered ? '' : outcome, fallback_observed: 'false', ui_route_label: label, new_external_actions: 0,
+    outcome: outcomeEnum, error: answered ? '' : outcome,
+    fallback_observed: hybrid ? (cloud?.fallbackObserved === true ? 'true' : cloud?.fallbackObserved === false ? 'false' : 'UNKNOWN') : 'false',
+    ui_route_label: label, new_external_actions: 0,
     started_at: iso(started), ended_at: iso(ended),
     sent_before_cancel: spec.klass === 'CANCEL' ? (cloud ? String(!!cloud.sentAtMs) : 'UNKNOWN') : 'NA',
     consent_revoked: String(spec.klass === 'REVOKE'), late_response_used: String(!!ui.lateResponseUsed),

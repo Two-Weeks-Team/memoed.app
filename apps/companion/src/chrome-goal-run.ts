@@ -7,7 +7,10 @@ import type {LocalRunOptions} from './local-run.ts';
 import type {ChromeGoal, GoalResult} from './chrome-goal-channel.ts';
 
 type HostPort = Pick<LocalRunOptions, 'process_bytes' | 'firebaseAi' | 'sdkVersion' | 'createAi' | 'noCloudGuard' | 'environment' | 'port'>
-  & {translator?: TranslatorFactory};
+  & {translator?: TranslatorFactory;
+    /** D-24: the on-device Translator route for Korean Goals. Off unless set (the submission build answers
+     * Korean questions only through the consented cloud page); a Korean Goal then defers as 'language'. */
+    koreanOnDevice?: boolean};
 const OWNER = 'chrome-profile-local';
 const DATABASE = 'memoed-chrome-goals-v1';
 
@@ -48,6 +51,8 @@ export async function runChromeGoal(offered: ChromeGoal, signal: AbortSignal, ho
   // A Korean Goal runs as English analysis text translated on the device; its answer lines are
   // mapped back to the reading's own Korean sentences (translate-goal.ts). Nothing leaves the device.
   let korean: Awaited<ReturnType<typeof prepareKoreanGoal>> | null = null;
+  // D-24: without the Korean on-device setting no Translator is touched and nothing runs.
+  if (offered.locale === 'ko' && host.koreanOnDevice !== true) return {status: 'deferred', reason: 'language'};
   if (offered.locale === 'ko') {
     korean = await prepareKoreanGoal(offered, host.translator, {signal});
     if (korean.status !== 'ready') return {status: 'deferred', reason: 'language'};

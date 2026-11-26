@@ -28,6 +28,8 @@ export MEMOED_LOCAL_FIREBASE_CONFIG="${MEMOED_LOCAL_FIREBASE_CONFIG:-$HOME/.conf
 default_cloud="$HOME/.config/memoed/chrome/build/cloud-options.json"
 if [[ -z "${MEMOED_CLOUD_OPTIONS:-}" && -f "$default_cloud" ]]; then export MEMOED_CLOUD_OPTIONS="$default_cloud"; fi
 unset MEMOED_APPCHECK_DEBUG
+# D-24: the submission build answers Korean questions only through the consented cloud page.
+unset MEMOED_KOREAN_ON_DEVICE
 MEMOED_CHROME_EXTENSION_ID="$(node "$root/tools/chrome/extension-key.mjs" id)"
 export MEMOED_CHROME_EXTENSION_ID
 
@@ -36,6 +38,7 @@ node -e '
 const id = JSON.parse(process.argv[1]);
 if (id.extensionOrigin !== "chrome-extension://" + process.argv[2]) throw new Error("EXTENSION_ORIGIN_MISMATCH");
 if (id.cloud && id.cloud.appCheckDebug !== false) throw new Error("APPCHECK_DEBUG_BUILD");
+if (id.koreanOnDevice !== false) throw new Error("KOREAN_ON_DEVICE_BUILD");
 console.log(JSON.stringify({files: Object.keys(id.files), extensionOrigin: id.extensionOrigin, cloud: id.cloud ?? null}));
 ' "$identity" "$MEMOED_CHROME_EXTENSION_ID"
 
