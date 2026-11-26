@@ -4,7 +4,7 @@ Draft as of November 26, 2026. This text must be matched to the final submission
 
 ## What we built during the submission period
 
-During the #BuildHybridAI 2026 submission period, we built Memoed's current shared execution core and its iOS, Android, Chrome web companion and Chrome extension integrations. The current implementation repository began on November 12, 2026, after the submission period opened on November 11 at 1:30 p.m. Pacific Time. Repository dates describe this implementation history; earlier work is disclosed below.
+During the #BuildHybridAI 2026 submission period, we built Memoed's current shared execution core and its iOS, Android, Chrome web companion and Chrome extension integrations. The current implementation repository began on November 12, 2026, after the submission period opened on November 11 at 1:30 p.m. Pacific Time. Its initial commits also imported earlier code, research and specifications, disclosed below; those commit dates do not establish when the imported material was created.
 
 The work includes:
 
@@ -19,7 +19,9 @@ These implementation and test results do not establish completed formal particip
 
 ## Pre-existing work and third-party components
 
-Memoed builds on earlier Memoed and iOS Lab product exploration, research, specifications and experimental material. The reference archive under `references/ios-lab/` preserves selected earlier material and its provenance. We disclose that prior work rather than treating the repository's creation date as proof that every idea or reference was created during this hackathon.
+Memoed incorporates earlier Memoed and iOS Lab code and product exploration. This prior work includes the experimental apps, benchmark programs, tools and measurement records in the root `ios-lab/` directory, including `Bench/`, `Spikes/`, `tools/` and `evidence/`. Some measurements were recorded on November 10–11, before the submission period opened. The initial November 12 import also brought in research, product specifications, architecture and validation documents; we disclose that imported foundation as prior work instead of attributing its creation to the import date.
+
+The separate reference archive under `references/ios-lab/` preserves selected earlier research, specifications, document-generation scripts and experimental material with provenance. These prior materials informed the current product. Their benchmark and device observations retain their original dates and limitations and do not establish validation of the current submission build.
 
 The current application also uses third-party tools and libraries, including Firebase AI Logic, platform SDKs, Rust and its dependencies, and the Android and web build toolchains. Their versions and license observations are recorded in the dependency receipt; applicable licenses and notices must accompany the public submission package. AI coding assistants were used during development and review.
 
