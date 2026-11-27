@@ -359,6 +359,7 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             resolver.delete(uri, null, null)
         }
 
+        val extracted = "Synthetic committed gate code 4829"
         fun verifyPhoto(activity: Activity, checkCorrectionNotice: Boolean) {
             click(activity, "latest_open_original")
             await("exact pixels in the protected photo original") {
@@ -383,6 +384,12 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
                     }
                 }
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            } else {
+                await("reopened original shows committed OCR and enables correction") {
+                    activity.findViewById<TextView>(R.id.feed_text_original)?.text?.toString() == extracted &&
+                        activity.findViewById<View>(R.id.media_correction_notice) == null &&
+                        activity.findViewById<View>(R.id.original_correct_action)?.let { it.isShown && it.tag == null } == true
+                }
             }
             click(activity, "feed_close_original")
             await("photo view is released and capture home remains") {
@@ -391,6 +398,29 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             }
         }
         verifyPhoto(screen, checkCorrectionNotice = true)
+        val application = screen.application as MemoedApplication
+        runBlocking {
+            val selected = application.useStore { checkNotNull(latestRecord()) }
+            assertEquals(MediaKind.PHOTO, selected.media?.kind)
+            ProtectedStore(screen.applicationContext, AppServices.OWNER).use { store ->
+                store.recover("""{"schemaVersion":1,"policyVersion":1,"ownerId":"device-local","sequence":0,"confirmed":true,"tombstones":[]}""")
+                val result = mutateSource(store, selected.id) { source ->
+                    val digest = source.getJSONObject("original").getString("sha256")
+                    val content = JSONObject().put("schemaVersion", 1).put("contentRevision", source.getLong("contentRevision"))
+                        .put("purpose", "reference").put("originalSha256", digest).put("body", extracted)
+                        .put("method", "ocr").put("methodVersion", "fixture-ocr-v1")
+                        .put("anchor", JSONObject().put("kind", "frame").put("atMs", 0).put("frameSha256", digest))
+                    JSONObject().put("type", "attach_derived_content").put("content", content)
+                }
+                assertTrue(result.getBoolean("saved") && result.getBoolean("indexed"))
+            }
+            application.useStore {
+                val feed = checkNotNull(latestRecord())
+                assertEquals(selected.id, feed.id)
+                assertNull("The feed must keep lazy media records", feed.originalBody)
+                assertEquals(extracted, currentRecord(selected.id)?.originalBody)
+            }
+        }
         instrumentation.runOnMainSync { screen.finish() }
         instrumentation.waitForIdleSync()
         val relaunched = launch()
@@ -981,7 +1011,11 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
         fail("Timed out waiting for $description")
     }
 
-    private suspend fun revoke(store: ProtectedStore, id: String) = coroutineScope {
+    private suspend fun revoke(store: ProtectedStore, id: String) {
+        mutateSource(store, id) { JSONObject().put("type", "revoke") }
+    }
+
+    private suspend fun mutateSource(store: ProtectedStore, id: String, command: (JSONObject) -> JSONObject) = coroutineScope {
         val source = JSONObject(checkNotNull(store.source(id)))
         val generation = store.generation()
         val runId = UUID.randomUUID().toString()
@@ -995,10 +1029,9 @@ class FirstValueNavigationTest : InstrumentationTestCase() {
             scope = this, engine = MemoedEngine.SOURCE, clockDomain = "question-revoke-test", clock = clock,
         )
         val now = clock()
-        val mutation = JSONObject().put("type", "revoke").put("source", source)
-            .put("recordedAtMs", source.getLong("recordedAtMs"))
+        val mutation = command(source).put("source", source).put("recordedAtMs", source.getLong("recordedAtMs"))
         runtime.start(JSONObject().put("runId", runId).put("clockDomain", "question-revoke-test")
             .put("startedAtMs", now).put("stopAtMs", now + 120_000).put("mutation", mutation).toString())
-        assertNotNull(runtime.run())
+        JSONObject(checkNotNull(runtime.run()))
     }
 }

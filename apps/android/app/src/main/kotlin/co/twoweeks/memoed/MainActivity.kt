@@ -1050,12 +1050,15 @@ class MainActivity : Activity() {
                     if (!canOpen()) return@perform
                     originalDetailView.showTextOriginal(record, originalText, largerReadingText)
                 } else {
-                    val reader = memoed.useStore {
-                        openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
+                    val (fresh, reader) = memoed.useStore {
+                        val current = currentRecord(record.id)?.takeIf {
+                            it.generation == record.generation && it.version == record.version
+                        } ?: throw StoreException("STALE_ORIGINAL")
+                        current to openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
                     }
                     if (!canOpen()) return@perform
                     pendingReader = null
-                    originalDetailView.showMediaOriginal(record, selection.kind, reader, largerReadingText)
+                    originalDetailView.showMediaOriginal(fresh, selection.kind, reader, largerReadingText)
                 }
                 shareEvidence = null
                 originalOpen = true
