@@ -114,6 +114,8 @@ Use checked-in toolchains and lockfiles. On this project's macOS build host, run
 | [Decisions](docs/decisions/README.md) | Selected contracts and tradeoffs |
 | [Implementation](docs/implementation/README.md) | Schemas, modules and reproducible integration |
 | [Validation](docs/validation/README.md) | Protocols, counterexamples and evidence limits |
+| [Open-issue triage](docs/execution/v5.5/reports/github-open-issue-triage-2026-11-27.md) | Hackathon blocker, follow-up priorities and verified closure |
+| [Chrome production investigation](tools/chrome/reports/v4-production-attestation-20261127.md) | App Check observations and the missing provider evidence |
 | [Submission](docs/submission/README.md) | English materials, access and submission requirements |
 | [Historical experiments](ios-lab/README.md) | Earlier studies with original SDK, device and failure records |
 
