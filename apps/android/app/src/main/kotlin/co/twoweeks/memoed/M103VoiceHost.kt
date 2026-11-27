@@ -56,7 +56,17 @@ internal class M103VoiceHost(
         when (outcome.getString("type")) {
             "input_measured" -> { check(measuring); verifyCurrent() }
             "sdk_returned" -> { check(!measuring); verifyCurrent() }
-            "input_measurement_failed" -> check(measuring)
+            "sdk_typed_plan_returned_v2" -> {
+                check(!measuring && allowedMode(JSONObject(effect).getJSONObject("request")))
+                if (outcome.optString("provenance") in setOf("on_device", "in_cloud")) verifyCurrent()
+            }
+            "input_measurement_failed" -> {
+                check(measuring)
+                val request = JSONObject(effect).getJSONObject("request")
+                if (outcome.optBoolean("localUnavailable") && request.optString("mode") == "prefer_on_device" &&
+                    request.optString("transportId") == dev.memoed.core.ANDROID_HYBRID_TYPED_PLAN_TRANSPORT &&
+                    policies["plan"] == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY) verifyCurrent()
+            }
             "sdk_failed" -> check(!measuring)
             else -> error("INVALID_QUESTION_OUTCOME")
         }
@@ -94,7 +104,7 @@ internal class M103VoiceHost(
         val effect = JSONObject(admission.effect)
         val request = effect.getJSONObject("request")
         check(request.getString("runId") == question.runId && request.getString("scopeDigest") == question.scopeDigest &&
-            request.getLong("leaseGeneration") == run.lease.leaseGeneration && request.getString("mode") == "only_in_cloud")
+            request.getLong("leaseGeneration") == run.lease.leaseGeneration && allowedMode(request))
         val policy = policies.getValue(request.getString("task"))
         val id = effect.getString("id")
         val payload = request.getJSONObject("payload").getString("sha256")
@@ -116,6 +126,7 @@ internal class M103VoiceHost(
         if (operation == "claim_measurement") {
             command.put("binding", binding(id, request, payload, policy))
                 .put("sourceVersions", request.getJSONArray("sourceVersions")).put("policyId", policy.id)
+            if (policy == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY) command.put("selectedMode", request.getString("mode"))
         } else {
             command.put("effectId", id).put("payloadSha256", payload).put("policyDigest", policy.digest)
                 .put("reservationId", request.getString("reservationId")).put("receiptId", effect.getString("reservationReceipt"))
@@ -144,6 +155,7 @@ internal class M103VoiceHost(
                     .put("textInputSha256", question.textInputSha256)
                     .put("attempts", input.getInt("attempts")).put("cloudAttempts", input.getInt("cloudAttempts"))
                     .put("permitExpiresAtMs", expiry)
+                if (policy == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY) reservation.put("selectedMode", intent.getString("mode"))
                 if (question.captureMedia != null) {
                     reservation.remove("mediaSha256")
                     reservation.put("capture", AndroidCaptureInputs.claim(question.runId, question.captureMedia, intent))
@@ -171,7 +183,7 @@ internal class M103VoiceHost(
             input.getLong("epoch") == current.getLong("epoch") && current.getLong("epoch") == run.scope.getLong("epoch") &&
             input.getLong("leaseGeneration") == run.lease.leaseGeneration &&
             sameSourceVersions(input.getJSONArray("sourceVersions"), question.sourceVersions) &&
-            input.getString("mode") == "only_in_cloud")
+            allowedMode(input))
         return JSONObject().put("workspaceId", workspaceId).put("scopeId", question.runId)
             .put("runId", question.runId).put("requestKey", question.runId).put("requesterId", requesterId)
             .put("effectId", id).put("stepIndex", input.getInt("stepIndex")).put("leaseGeneration", run.lease.leaseGeneration)
@@ -179,6 +191,14 @@ internal class M103VoiceHost(
             .put("sourceRevision", current.getLong("sourceRevision")).put("serverSequence", current.getLong("serverSequence"))
             .put("payloadSha256", payload).put("policyDigest", policy.digest).put("deadlineMs", question.deadlineMs)
             .put("queryDigest", input.opt("queryDigest").takeUnless { input.isNull("queryDigest") })
+    }
+
+    private fun allowedMode(input: JSONObject): Boolean {
+        if (input.optString("mode") == "only_in_cloud") return true
+        return question.pttAudio == null && question.captureMedia == null && question.textInputSha256 != null &&
+            question.sourceVersions.isNotEmpty() && policies["plan"] == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY &&
+            input.optString("mode") == "prefer_on_device" && input.optString("task") == "plan" &&
+            input.optString("transportId") == dev.memoed.core.ANDROID_HYBRID_TYPED_PLAN_TRANSPORT
     }
 
     /**

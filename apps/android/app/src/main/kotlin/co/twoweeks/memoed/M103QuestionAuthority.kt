@@ -132,7 +132,8 @@ internal class M103QuestionAuthority(
 
     /**
      * Completes a typed run whose saved answer needs no further model step. The server accepts it only when every
-     * step the run opened is reconciled; the run then opens no new step.
+     * step the run opened is reconciled, or its signed hybrid cloud result retains an unknown local attempt;
+     * the run then opens no new step and UNKNOWN is never refunded.
      */
     suspend fun settle(workspaceId: String, question: Questions.RouteRequest) {
         val settled = submit(command("settle_question", workspaceId, question.runId, question.runId)

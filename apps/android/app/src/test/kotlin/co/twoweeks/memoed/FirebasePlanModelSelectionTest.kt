@@ -9,11 +9,11 @@ import org.junit.Test
 
 @OptIn(PublicPreviewAPI::class)
 class FirebasePlanModelSelectionTest {
-    @Test fun typedPlanMeasuresAndGeneratesWithPreviewModel() {
+    @Test fun typedPlanMeasuresAndGeneratesWithStableModel() {
         val request = firebasePlanRequest(TypedPlanInput("synthetic plan", 37, "nano-v4-synthetic"))
         val config = request.onDeviceConfig()
         assertEquals(InferenceMode.ONLY_ON_DEVICE, config.mode)
-        assertEquals(OnDeviceModelOption.PREVIEW, config.modelOption)
+        assertEquals(OnDeviceModelOption.STABLE, config.modelOption)
         assertEquals(37, config.maxOutputTokens)
         assertEquals(1, config.candidateCount)
     }

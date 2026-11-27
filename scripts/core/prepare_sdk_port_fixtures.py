@@ -188,9 +188,10 @@ def rehashed(effect, change):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--core-cli', type=Path, default=ROOT / 'target/debug/memoed-cli')
     args = parser.parse_args(); args.output.mkdir(parents=True, exist_ok=True)
     fixture = json.loads((ROOT / 'fixtures/core/runtime-begin.json').read_text())
-    executable = ROOT / 'target/debug/memoed-cli'
+    executable = args.core_cli.resolve()
     def core(request):
         result = json.loads(subprocess.check_output([str(executable)], input=json.dumps(request).encode(), timeout=10))
         if not result['ok']: raise RuntimeError(result['error']['code'])
@@ -233,7 +234,76 @@ def main():
                     write(f'{platform}-asr-output-type.json',
                           rehashed(effect, lambda c: c['schema']['properties']['type'].update(enum=['vision'])))
         write(f'{platform}-receipts.json', goldens + route_goldens(core, fixture))
+    for label, ready in [('prefer', True), ('cloud-subset', False)]:
+        for name, effect in android_hybrid_effects(core, fixture, ready).items():
+            write(f'android-hybrid-{label}{name}.json', effect)
+    # Exercise the actual Core transition, not just an initially unready configuration.
+    android_hybrid_effects(core, fixture, True, lose_ready=True)
     print('Actual Rust effects and receipt goldens prepared for Apple/Android SDK guard tests; no account/network')
+
+
+def android_hybrid_effects(core, fixture, ready, lose_ready=False):
+    """Real Core A2 effects; the model/readiness and measurements are synthetic."""
+    request = json.loads(json.dumps(fixture))
+    now = int(time.time() * 1000)
+    spec = request['spec']
+    spec.update(nowMs=now, deadlineMs=now + 3600000, stopAtMs=now + 3600000,
+                inputText='Find the synthetic saved lighthouse reference.')
+    spec['lease']['expiresAtMs'] = now + 3600000
+    c = request['configuration']
+    c['host'].update(platform='android', surface='firebase_android', sdkVersion='18.2.0+ondevice16.0.0-beta08',
+                     localApi=True, localReady=ready, noCloudGuardVerified=ready)
+    c.update(mode='prefer_on_device', localAllowed=True, transportId='android-text-hybrid-v1')
+    c['modelProfile'].update(id='android-text-hybrid-v1', localModel='nano-v4-synthetic',
+                             thinkingLevel=None, modalities=['text'])
+    c['bounds'] = [dict(mode='prefer_on_device', maximum=2, cloudMaximum=1,
+                        evidenceId='synthetic-android-hybrid', configDigest=c['modelProfile']['configDigest'])]
+    result = core(request)
+    out, unavailable_id = {}, None
+    for _ in range(8):
+        state = result['state']
+        scope = state['spec']['scope']
+        authority = dict(ownerId=spec['ownerId'], scopeDigest=scope['digest'], epoch=scope['epoch'],
+                         sourceRevision=scope['sourceRevision'], cloudAi=True, sync=False, share=False, deleted=False,
+                         observedAtMs=now, leaseGeneration=spec['lease']['generation'], serverSequence=scope['serverSequence'],
+                         sourceVersions=scope['sourceVersions'])
+        if not result.get('effect'):
+            result = core(dict(schemaVersion=1, operation='runtime_prepare_effect', state=state,
+                               expectedRevision=state['revision'], nowMs=now, authority=authority))
+            continue
+        e = result['effect']
+        if e['kind'] == 'invoke_sdk':
+            if lose_ready:
+                assert unavailable_id and e['request']['mode'] == 'only_in_cloud' and state['ledger']['limit'] == 2
+            out[''] = e
+            return out
+        if e['kind'] == 'refresh_authority':
+            event = dict(type='authority_refreshed', effectId=e['id'])
+        elif e['kind'] == 'measure_input':
+            out['-measure'] = e
+            r = e['request']
+            modes = ['only_in_cloud'] if r['mode'] == 'only_in_cloud' else ['only_on_device', 'only_in_cloud']
+            event = dict(type='input_measured', effectId=e['id'], measurements=[dict(
+                method='firebase_cloud_count_tokens' if mode == 'only_in_cloud' else 'ml_kit_android_typed_plan_count_tokens_v1',
+                payloadSha256=r['payload']['sha256'], mediaSha256=None, sdkVersion=r['sdkVersion'],
+                modelId=r['modelProfile']['cloudModel' if mode == 'only_in_cloud' else 'localModel'],
+                modelConfigDigest=r['modelProfile']['configDigest'], totalTokens=1, startedAtMs=now, finishedAtMs=now,
+                completeEnvelope=True, responseSha256='a' * 64) for mode in modes])
+            if lose_ready and unavailable_id is None:
+                assert r['mode'] == 'prefer_on_device'
+                unavailable_id = e['id']
+                event = dict(type='input_measurement_failed', effectId=e['id'], error='unsupported', localUnavailable=True)
+            elif unavailable_id:
+                assert r['mode'] == 'only_in_cloud' and e['id'] != unavailable_id
+        elif e['kind'] == 'reserve_attempts':
+            if unavailable_id:
+                assert e['attempts'] == 1 and e['cloudAttempts'] == 1
+            event = dict(type='reservation_committed', effectId=e['id'], receiptId='synthetic-android-hybrid')
+        else:
+            raise RuntimeError('Unexpected Android hybrid effect ' + str(e))
+        result = core(dict(schemaVersion=1, operation='runtime_advance', state=state,
+                           expectedRevision=state['revision'], nowMs=now, authority=authority, event=event))
+    raise RuntimeError('Android hybrid did not produce a measured SDK effect')
 
 
 def capture_effects(core, now, platform, surface, version, case_id, golden):

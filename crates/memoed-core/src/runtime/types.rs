@@ -301,6 +301,16 @@ pub enum RuntimeEvent {
         request: Box<RequestIdentity>,
         observation: Box<InferenceObservation>,
     },
+    /// Android PREFER/its cloud subset: the SDK source is observed, while
+    /// dispatch/unused accounting is derived by Core, never supplied by a host.
+    SdkTypedPlanReturnedV2 {
+        effect_id: String,
+        provenance: Provenance,
+        typed_object: Option<serde_json::Value>,
+        typed_receipt: TypedPlanReceiptV1,
+        request: Box<RequestIdentity>,
+        observation: Box<InferenceObservation>,
+    },
     SdkFailed {
         effect_id: String,
         error: SdkFailure,

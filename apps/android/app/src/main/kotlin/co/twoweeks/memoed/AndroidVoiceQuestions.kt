@@ -5,7 +5,7 @@ import org.json.JSONObject
 internal class AndroidVoiceQuestions(
     val online: () -> Boolean,
     val completedSnapshot: suspend (Questions.RestoreRequest) -> String? = { null },
-    /** The on-device text model when it is ready to answer; a ready model keeps text questions on the device. */
+    /** The observed local model; consent and the registered policy decide whether Core may use PREFER. */
     val textDevice: suspend () -> Questions.TextDevice? = { firebaseTextDevice() },
     private val registration: suspend (Questions.RouteRequest) -> Registration?,
 ) {
@@ -54,26 +54,41 @@ internal class AndroidVoiceQuestions(
     }
 
     /**
-     * The app chooses a text question's route from the on-device model's readiness when the question starts; the
-     * SDK does not fall back between them. A ready model keeps the question on the device route and no server scope
-     * is opened. Otherwise a registered device with current Cloud AI consent and at least one verified original
-     * opens a server-bound route configured as PREFER_ON_DEVICE with the local model unready, so Core selects its
-     * ONLY_IN_CLOUD subset. The grant names exactly those originals, and Core reads and cites only them.
+     * Current consent and verified originals open the registered text route. The new hybrid policy lets Core
+     * hand a ready model to the official SDK's PREFER branch, or narrow an unready model to cloud subset1/1.
+     * Old registrations keep their cloud-only/unready route. Without a cloud route, Questions retains ONLY.
+     * The grant names exactly those originals, and Core reads and cites only them.
      */
     private suspend fun textRoute(request: Questions.RouteRequest): Questions.Route? {
         val input = request.textInputSha256 ?: return null
-        if (request.deviceTextReady || request.sourceVersions.isEmpty()) return null
+        if (request.sourceVersions.isEmpty()) return null
         request.requireCurrentConsent()
         val connection = registration(request)?.takeIf { it.textPolicies.isNotEmpty() } ?: return null
+        val hybrid = connection.textPolicies["plan"] == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY
+        // Existing cloud-only registrations never gain hybrid authority from local readiness.
+        if (request.deviceTextReady && !hybrid) return null
         val run = connection.authority.openTextRun(connection.workspaceId, connection.ownerId, request, input,
             connection.textPolicies.values.map { it.id }, request.requireCurrentConsent)
         return M103VoiceHost(connection.authority, connection.workspaceId, connection.requesterId,
-            request, run, connection.textPolicies).route(textConfiguration(), connection.verify,
+            request, run, connection.textPolicies).route(
+                if (hybrid) hybridTextConfiguration(request.deviceTextModel) else textConfiguration(), connection.verify,
                 connection.registrationDigest, connection.invoke)
     }
 
     companion object {
         const val TEXT_TRANSPORT = "android-text-firebase-v1"
+
+        fun hybridTextConfiguration(localModel: String?): JSONObject {
+            require(localModel == null || localModel.matches(Regex("[A-Za-z0-9._:-]{1,128}")))
+            val transport = dev.memoed.core.ANDROID_HYBRID_TYPED_PLAN_TRANSPORT
+            return textConfiguration().apply {
+                put("transportId", transport)
+                getJSONObject("host").put("localReady", localModel != null).put("noCloudGuardVerified", localModel != null)
+                getJSONObject("modelProfile").put("id", transport).put("localModel", localModel ?: JSONObject.NULL)
+                    .put("configDigest", transport).put("evidenceId", transport).put("thinkingLevel", JSONObject.NULL)
+                getJSONArray("bounds").getJSONObject(0).put("configDigest", transport).put("evidenceId", transport)
+            }
+        }
 
         fun captureConfiguration() = JSONObject("""{
           "host":{"platform":"android","surface":"firebase_android","sdkVersion":"18.2.0+ondevice16.0.0-beta08",

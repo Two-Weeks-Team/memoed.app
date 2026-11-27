@@ -15,11 +15,17 @@ import org.json.JSONObject
 
 private const val HEX = "0123456789abcdef"
 const val ANDROID_TYPED_PLAN_TRANSPORT = "android-question-mlkit-typed-plan-v1"
+const val ANDROID_HYBRID_TYPED_PLAN_TRANSPORT = "android-text-hybrid-v1"
 private const val TYPED_PLAN_EVENT = "sdk_typed_plan_returned_v1"
+private const val HYBRID_TYPED_PLAN_EVENT = "sdk_typed_plan_returned_v2"
 private const val TYPED_PLAN_MEASUREMENT = "ml_kit_android_typed_plan_count_tokens_v1"
-private fun typedPlan(request: JSONObject) = request.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT &&
+private fun legacyTypedPlan(request: JSONObject) = request.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT &&
     request.optString("surface") == "firebase_android" && request.optString("mode") == "only_on_device" &&
     request.optString("task") == "plan" && request.optString("schemaId") == "plan@1" && request.isNull("media")
+private fun hybridTypedPlan(request: JSONObject) = request.optString("transportId") == ANDROID_HYBRID_TYPED_PLAN_TRANSPORT &&
+    request.optString("surface") == "firebase_android" && request.optString("mode") in setOf("prefer_on_device", "only_in_cloud") &&
+    request.optString("task") == "plan" && request.optString("schemaId") == "plan@1" && request.isNull("media")
+private fun typedPlan(request: JSONObject) = legacyTypedPlan(request) || hybridTypedPlan(request)
 private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 /** serde_json string encoding (the Rust payload hash): escape only quote,
  * backslash and C0 controls (short \b \t \n \f \r, otherwise \u00xx); every
@@ -62,6 +68,7 @@ class MemoedFirebaseSdkPort(
     private val sdkVersion: String = "18.2.0+ondevice16.0.0-beta08",
     private val clock: () -> Long = System::currentTimeMillis,
     private val typedDevice: TypedPlanDevice? = null,
+    private val hybridDevice: HybridPlanDevice? = null,
 ) {
     interface TypedPlanDevice {
         suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int
@@ -70,6 +77,15 @@ class MemoedFirebaseSdkPort(
 
     data class TypedPlanInput(val prompt: String, val maxOutputTokens: Int, val model: String)
     data class TypedPlanResult(val candidateCount: Int, val sdkFinish: Int?, val typedObject: JSONObject?)
+
+    interface HybridPlanDevice {
+        suspend fun count(request: HybridPlanInput, mode: InferenceMode, authorize: suspend () -> Unit): Int
+        suspend fun generate(request: HybridPlanInput, authorize: suspend () -> Unit): HybridPlanResult
+    }
+    data class HybridPlanInput(val prompt: String, val maxOutputTokens: Int, val cloudModel: String,
+        val localModel: String?, val mode: InferenceMode)
+    data class HybridPlanResult(val candidateCount: Int, val sdkFinish: Int?, val typedObject: JSONObject?,
+        val source: InferenceSource?, val usage: JSONObject? = null, val returnedModelId: String? = null)
 
     /** A [TypedPlanDevice] throws this when the on-device model refuses use while the app is not in the
      * foreground (AICore BACKGROUND_USE_BLOCKED). A measurement then reports `unavailable`: nothing was counted
@@ -89,7 +105,7 @@ class MemoedFirebaseSdkPort(
         /** Readiness, typed-plan dispatch and measurement must select the same local model category. */
         fun onDeviceConfiguration(mode: InferenceMode, maxOutputTokens: Int? = null, candidateCount: Int = 1): OnDeviceConfig =
             if (mode == InferenceMode.ONLY_IN_CLOUD) OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, candidateCount = candidateCount)
-            else OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, candidateCount = candidateCount, modelOption = OnDeviceModelOption.PREVIEW)
+            else OnDeviceConfig(mode, maxOutputTokens = maxOutputTokens, candidateCount = candidateCount, modelOption = OnDeviceModelOption.STABLE)
 
         fun localTypedPlanPort(device: TypedPlanDevice, localGuard: suspend (String) -> Boolean): MemoedFirebaseSdkPort =
             MemoedFirebaseSdkPort(app = { error("TYPED_PORT_REQUIRES_LOCAL_PLAN") }, localGuard = localGuard, typedDevice = device)
@@ -165,7 +181,7 @@ class MemoedFirebaseSdkPort(
             val selected = r.getString("mode")
             if (selected == "only_on_device" && !localGuard(r.toString())) return fail("unsupported")
             if (r.optString("transportId") == ANDROID_TYPED_PLAN_TRANSPORT) {
-                if (!typedPlan(r) || selected != e.getString("mode")) return fail("unsupported")
+                if (!legacyTypedPlan(r) || selected != e.getString("mode")) return fail("unsupported")
                 val device = typedDevice ?: return fail("unsupported")
                 val profile = r.getJSONObject("modelProfile")
                 val model = profile.getString("localModel")
@@ -207,6 +223,63 @@ class MemoedFirebaseSdkPort(
                 "prefer_on_device" -> InferenceMode.PREFER_ON_DEVICE
                 "prefer_in_cloud" -> InferenceMode.PREFER_IN_CLOUD
                 else -> return fail("unsupported")
+            }
+            if (r.optString("transportId") == ANDROID_HYBRID_TYPED_PLAN_TRANSPORT) {
+                if (!hybridTypedPlan(r) || selected != e.getString("mode")) return fail("unsupported")
+                val device = hybridDevice ?: return fail("unsupported")
+                val profile = r.getJSONObject("modelProfile")
+                if (!content.isNull("thinkingLevel") ||
+                    canonical(content).encodeToByteArray().size + 1024 >
+                    minOf(10 * 1024 * 1024, r.getJSONObject("envelope").getInt("serializedBytes"))) return fail("invalid_response")
+                val localModel = profile.optString("localModel").takeUnless { profile.isNull("localModel") || it.isBlank() }
+                if (mode == InferenceMode.PREFER_ON_DEVICE && localModel == null) return fail("unsupported")
+                val input = HybridPlanInput(content.getString("prompt"), content.getInt("maxOutputTokens"),
+                    profile.getString("cloudModel"), localModel, mode)
+                authorize()
+                val response = JSONObject().put("effectId", id)
+                if (measuring) {
+                    val measurements = JSONArray()
+                    suspend fun count(route: InferenceMode, method: String, model: String) {
+                        val started = clock()
+                        val tokens = withTimeout(left()) { device.count(input, route, ::authorize) }
+                        measurements.put(JSONObject().put("method", method).put("payloadSha256", payload.getString("sha256"))
+                            .put("mediaSha256", JSONObject.NULL).put("sdkVersion", sdkVersion).put("modelId", model)
+                            .put("modelConfigDigest", profile.getString("configDigest")).put("totalTokens", tokens)
+                            .put("startedAtMs", started).put("finishedAtMs", clock()).put("completeEnvelope", true)
+                            .put("responseSha256", sha(canonical(JSONObject().put("totalTokens", tokens)).encodeToByteArray())))
+                    }
+                    if (mode == InferenceMode.PREFER_ON_DEVICE) {
+                        measuringLocal = true
+                        count(InferenceMode.ONLY_ON_DEVICE, TYPED_PLAN_MEASUREMENT, requireNotNull(localModel))
+                    }
+                    measuringLocal = false
+                    count(InferenceMode.ONLY_IN_CLOUD, "firebase_cloud_count_tokens", input.cloudModel)
+                    return response.put("type", "input_measured").put("measurements", measurements).toString()
+                }
+                beforeDispatch(effect)
+                val started = clock()
+                val result = withTimeout(left()) {
+                    device.generate(input) {
+                        authorize()
+                        invoked = true
+                    }
+                }
+                val source = when (result.source) {
+                    InferenceSource.ON_DEVICE -> "on_device"
+                    InferenceSource.IN_CLOUD -> "in_cloud"
+                    else -> "unknown"
+                }
+                val typed = result.typedObject
+                return response.put("type", HYBRID_TYPED_PLAN_EVENT).put("request", r).put("provenance", source)
+                    .put("typedObject", typed ?: JSONObject.NULL)
+                    .put("typedReceipt", JSONObject().put("candidateCount", result.candidateCount)
+                        .put("sdkFinish", result.sdkFinish ?: JSONObject.NULL)
+                        .put("typedObjectSha256", typed?.let { sha(canonical(it).encodeToByteArray()) } ?: JSONObject.NULL))
+                    .put("observation", JSONObject().put("sdkVersion", sdkVersion)
+                        .put("modelId", if (source == "on_device") localModel ?: JSONObject.NULL else input.cloudModel)
+                        .put("returnedModelId", result.returnedModelId ?: JSONObject.NULL)
+                        .put("startedAtMs", started).put("finishedAtMs", clock()).put("traceId", id)
+                        .put("usage", result.usage ?: JSONObject.NULL).put("rawSha256", JSONObject.NULL)).toString()
             }
             authorize()
             val parts = Content.Builder().text(content.getString("prompt"))
@@ -314,7 +387,7 @@ class MemoedReceiptException(val code: String) : Exception(code)
 private val ROUTE_ORIGINS = mapOf("only_on_device" to "core_local_only", "only_in_cloud" to "core_cloud_only",
     "prefer_on_device" to "sdk_hybrid", "prefer_in_cloud" to "sdk_hybrid")
 private val RECEIPT_EVENTS = mapOf("measure_input" to setOf("input_measured", "input_measurement_failed"),
-    "invoke_sdk" to setOf("sdk_returned", TYPED_PLAN_EVENT, "sdk_failed"))
+    "invoke_sdk" to setOf("sdk_returned", TYPED_PLAN_EVENT, HYBRID_TYPED_PLAN_EVENT, "sdk_failed"))
 private val MEASUREMENT_FIELDS = listOf("method", "payloadSha256", "mediaSha256", "sdkVersion", "modelId", "modelConfigDigest", "totalTokens",
     "startedAtMs", "finishedAtMs", "completeEnvelope", "responseSha256")
 private val OBSERVATION_FIELDS = listOf("sdkVersion", "modelId", "returnedModelId", "startedAtMs", "finishedAtMs", "usage", "traceId", "rawSha256",
@@ -357,22 +430,31 @@ fun inferenceReceipt(effect: String, event: String, ownerId: String, requestedMo
             .put("finishReason", nil).put("error", ev.opt("error") ?: nil).put("observation", nil)
             .put("fallbackObserved", if (origin == "sdk_hybrid" && counted == nil) nil else false).let(::canonical)
     }
-    if (type == TYPED_PLAN_EVENT) {
+    if (type == TYPED_PLAN_EVENT || type == HYBRID_TYPED_PLAN_EVENT) {
+        val hybrid = type == HYBRID_TYPED_PLAN_EVENT
         val typed = ev.optJSONObject("typedReceipt") ?: throw MemoedReceiptException("receipt_event_mismatch")
         val observation = ev.optJSONObject("observation")
         val obj = ev.opt("typedObject")?.takeUnless { it == nil }
         val hash = obj?.let { sha(canonical(it).encodeToByteArray()) } ?: nil
-        if (!typedPlan(r) || !typedPlan(ev.getJSONObject("request")) || canonical(ev.getJSONObject("request")) != canonical(r) ||
+        if (!(if (hybrid) hybridTypedPlan(r) else legacyTypedPlan(r)) || canonical(ev.getJSONObject("request")) != canonical(r) ||
             ev.has("rawOutput") || observation == null || !observation.isNull("rawSha256") ||
             typed.opt("typedObjectSha256") != hash) throw MemoedReceiptException("receipt_event_mismatch")
+        val source = if (hybrid) ev.optString("provenance", "unknown") else "on_device"
+        if (source !in setOf("on_device", "in_cloud", "unknown")) throw MemoedReceiptException("receipt_event_mismatch")
+        if (hybrid && selected == "only_in_cloud" && source != "in_cloud") throw MemoedReceiptException("receipt_route_violation")
         val finish = when (typed.optInt("sdkFinish", Int.MIN_VALUE)) {
             0 -> "stop"
             1 -> "max_tokens"
             else -> "other"
         }
-        return out.put("provenance", "on_device").put("observedLocal", 1).put("observedCloud", 0).put("verifiedUnused", 0)
+        val known = source != "unknown"
+        return out.put("provenance", source)
+            .put("observedLocal", if (known) if (source == "on_device") 1 else 0 else nil)
+            .put("observedCloud", if (known) if (source == "in_cloud") 1 else 0 else nil)
+            .put("verifiedUnused", if (known) if (hybrid && source == "on_device") 1 else 0 else nil)
             .put("finishReason", finish).put("error", nil).put("typedPlanReceiptV1", typed)
-            .put("observation", pick(observation, OBSERVATION_FIELDS)).put("fallbackObserved", false).let(::canonical)
+            .put("observation", pick(observation, OBSERVATION_FIELDS))
+            .put("fallbackObserved", if (!known) nil else hybrid && selected == "prefer_on_device" && source == "in_cloud").let(::canonical)
     }
     if (typedPlan(r)) throw MemoedReceiptException("receipt_event_mismatch")
     val rawSha256 = sha(ev.optString("rawOutput", "").toByteArray(Charsets.UTF_8))

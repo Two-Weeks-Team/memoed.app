@@ -19,6 +19,8 @@ import { createDemoAuthorityService } from '../src/main.mjs';
 import { exportQuestionEvents } from '../src/question-events.mjs';
 import { webEnrollmentBytes } from '../src/web-enrollment.mjs';
 import { webReceiptBytes } from '../src/web-receipt.mjs';
+import { createAuthority, workspacePaths } from '../src/authority.mjs';
+import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
 
 const projectId = process.env.GCLOUD_PROJECT;
 const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -37,6 +39,33 @@ const policy = (flag, workflow, task, digest) => ({ id: flag + '-' + task, task,
   cloudAttempts: 1, countTokens: true, [flag]: true });
 const iosText = ['plan', 'explain'].map((task) => policy('iosQuestion', 'text_goal', task, 'ios-' + task));
 const webText = ['plan', 'explain'].map((task) => policy('webQuestion', 'text_goal', task, 'web-' + task));
+
+test('Android hybrid 2/1 local refund and cloud UNKNOWN settle in Firestore transactions', async () => {
+  const admin = initializeAdminApp({ projectId }, 'android-hybrid-' + randomUUID());
+  try {
+    const store = createFirestoreAuthorityStore(getAdminFirestore(admin));
+    const policies = [{ ...androidTextPolicies[0], androidHybrid: true, attempts: 2 }, androidTextPolicies[1]];
+    for (const [source, localUnavailable] of [['on_device', false], ['in_cloud', false], ['in_cloud', true]]) {
+      const ownerId = randomUUID(), workspaceId = randomUUID(), runId = randomUUID();
+      const paths = workspacePaths(ownerId, workspaceId);
+      const actor = { ownerId, workspaceId, requesterId: 'synthetic-android', requesterSessionId: 'synthetic-session',
+        generation: 1, role: 'android_requester', explicitRequest: true };
+      await store.runTransaction(async (tx) => tx.set(paths('androidDeviceSessions', actor.requesterSessionId),
+        { requesterId: actor.requesterId, generation: 1, revoked: false }));
+      const authority = createAuthority({ store, policies, clock: () => 10_000 });
+      const run = await planOnlyRun({ authority, actor, workspaceId, runId, now: () => 10_000, policies,
+        localUnavailable, attempts: localUnavailable ? 1 : 2,
+        observation: { inferenceSource: source, observedLocal: source === 'on_device' ? 1 : 0,
+          observedCloud: source === 'in_cloud' ? 1 : 0 } });
+      assert.deepEqual(await authority.execute(actor, { operation: 'settle_question', workspaceId, scopeId: runId,
+        runId, scopeDigest: run.read.scopeDigest }), { complete: true });
+      assert.equal((await authority.execute(actor, run.read)).scopeDigest, run.read.scopeDigest);
+      const saved = await store.runTransaction((tx) => tx.get(paths('runs', runId)));
+      assert.equal(saved.charged, source === 'on_device' || localUnavailable ? 1 : 2);
+      assert.equal(saved.cloudCharged, source === 'on_device' ? 0 : 1);
+    }
+  } finally { await deleteAdminApp(admin); }
+});
 
 // One device's client: owner-only calls, proven calls and signed receipts.
 function deviceClient({ origin, idToken, appCheck, role, workspaceId, sessionId, ownerId, key, browserOrigin }) {

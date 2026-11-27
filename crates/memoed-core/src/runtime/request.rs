@@ -5,14 +5,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 pub(super) const TYPED_PLAN_TRANSPORT: &str = "android-question-mlkit-typed-plan-v1";
+pub(super) const HYBRID_TYPED_PLAN_TRANSPORT: &str = "android-text-hybrid-v1";
+
+fn typed_plan_route(
+    surface: super::Surface,
+    mode: super::InferenceMode,
+    task: Task,
+    transport: &str,
+) -> bool {
+    surface == super::Surface::FirebaseAndroid
+        && task == Task::Plan
+        && ((transport == TYPED_PLAN_TRANSPORT && mode == super::InferenceMode::OnlyOnDevice)
+            || (transport == HYBRID_TYPED_PLAN_TRANSPORT
+                && matches!(
+                    mode,
+                    super::InferenceMode::PreferOnDevice | super::InferenceMode::OnlyInCloud
+                )))
+}
 
 pub(super) fn is_typed_plan(r: &super::RequestIdentity) -> bool {
-    r.transport_id == TYPED_PLAN_TRANSPORT
-        && r.surface == super::Surface::FirebaseAndroid
-        && r.mode == super::InferenceMode::OnlyOnDevice
-        && r.task == Task::Plan
+    typed_plan_route(r.surface, r.mode, r.task, &r.transport_id)
         && r.schema_id == "plan@1"
         && r.media.is_none()
+}
+
+pub(super) fn is_hybrid_typed_plan(r: &super::RequestIdentity) -> bool {
+    r.transport_id == HYBRID_TYPED_PLAN_TRANSPORT && is_typed_plan(r)
 }
 
 pub(super) fn bound_prompt_version(task: Task, locale: Locale, typed: bool) -> String {
@@ -353,7 +371,8 @@ pub(super) fn build_payload(
         prompt_version: bound_prompt_version(
             task,
             locale,
-            task == Task::Plan && policy.transport_id == TYPED_PLAN_TRANSPORT,
+            typed_plan_route(policy.host.surface, policy.mode, task, &policy.transport_id)
+                && super::media::step_media(spec, task, step_index).is_none(),
         ),
         validator_version: validator_version(task, locale),
     };

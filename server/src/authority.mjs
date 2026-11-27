@@ -397,7 +397,12 @@ async function settledTypedQuestion(tx, key, scope, run) {
       continue;
     }
     const reservation = await tx.get(key('reservations', [run.runId, step.reservationId]));
-    if (reservation?.status !== 'reconciled') return false;
+    const knownHybridCloud = scopeLane(scope)?.role === 'android_requester'
+      && reservation?.hybridResultSource === 'in_cloud' && reservation.status === 'unknown_consumption'
+      && reservation.attempts === 2 && reservation.cloudAttempts === 1
+      && reservation.outcome?.observedLocal === 0 && reservation.outcome.observedCloud === 1
+      && reservation.outcome.verifiedUnused === 0 && reservation.outcome.verifiedUnusedCloud === 0;
+    if (reservation?.status !== 'reconciled' && !knownHybridCloud) return false;
     reconciled += 1;
   }
   return reconciled > 0;
@@ -557,6 +562,15 @@ function lookupPolicy(policies, policyId, scope, run, binding) {
   return policy;
 }
 
+function selectedHybridMode(policy, command) {
+  if (policy.androidHybrid !== true) {
+    requireAuthority(command.selectedMode === undefined, 'policy_denied');
+    return null;
+  }
+  requireAuthority(['prefer_on_device', 'only_in_cloud'].includes(command.selectedMode), 'policy_denied');
+  return command.selectedMode;
+}
+
 async function claimMeasurement(tx, key, scope, workspace, command, policies, clock, relay = false) {
   const { binding, idempotencyKey, policyId, effectSha256 } = command;
   validateBinding(binding, nullQuery(scope));
@@ -565,9 +579,11 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   requireRunBinding(binding, scope, run, command.workspaceId);
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
   requireAuthority(policy.countTokens === true && Boolean(policy.relay) === relay, 'policy_denied');
+  const selectedMode = selectedHybridMode(policy, command);
   const versions = sourceVersions(command.sourceVersions);
   const identity = hash({ binding, versions, policyId, effectSha256, capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }),
-    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }) });
+    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }),
+    ...(selectedMode === null ? {} : { selectedMode }) });
   const mutationKey = key('mutations', ['measure', scope.requesterId, idempotencyKey]);
   const mutation = await tx.get(mutationKey);
   const measurementKey = key('measurements', [binding.runId, binding.stepIndex]);
@@ -575,10 +591,14 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   if (mutation || measurement?.identity === identity) {
     requireAuthority((mutation ?? measurement).identity === identity, 'idempotency_conflict');
     if (!mutation) tx.set(mutationKey, { identity });
-    return { dispatch: false, status: measurement?.confirmedAtMs === undefined ? 'unknown_consumption' : 'confirmed' };
+    return { dispatch: false, status: measurement?.localUnavailableAtMs !== undefined ? 'local_unavailable'
+      : measurement?.confirmedAtMs === undefined ? 'unknown_consumption' : 'confirmed' };
   }
   requirePttQuery(binding, run, nullQuery(scope));
-  requireAuthority(!measurement, 'idempotency_conflict');
+  const cloudSubset = measurement?.localUnavailableAtMs !== undefined && measurement.selectedMode === 'prefer_on_device'
+    && selectedMode === 'only_in_cloud' && measurement.binding.effectId !== binding.effectId
+    && canonical(inputBinding(measurement.binding)) === canonical(inputBinding(binding));
+  requireAuthority(!measurement || cloudSubset, 'idempotency_conflict');
   requireAuthority(run.complete !== true, 'claim_closed');
   const records = await scopeSources(tx, key, scope);
   requireCurrentVersions(records, scope.sourceVersions);
@@ -590,7 +610,8 @@ async function claimMeasurement(tx, key, scope, workspace, command, policies, cl
   const expiresAtMs = Math.min(now + PERMIT_MS, run.expiresAtMs, run.deadlineMs, captureExpiresAt);
   requireAuthority(now < expiresAtMs, 'expired');
   tx.set(measurementKey, { identity, binding, effectSha256,
-    issuedAtMs: now, expiresAtMs, captureHash: hash(command.capture ?? null) });
+    issuedAtMs: now, expiresAtMs, captureHash: hash(command.capture ?? null),
+    ...(selectedMode === null ? {} : { selectedMode }) });
   tx.set(mutationKey, { identity });
   return { dispatch: true, status: 'claimed', expiresAtMs };
 }
@@ -627,7 +648,8 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   const versions = sourceVersions(command.sourceVersions);
   const identity = hash({ binding, coreReservationId, attempts, cloudAttempts, permitExpiresAtMs, policyId, versions,
     capture: command.capture ?? null, ...(command.mediaSha256 === undefined ? {} : { mediaSha256: command.mediaSha256 }),
-    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }) });
+    ...(command.textInputSha256 === undefined ? {} : { textInputSha256: command.textInputSha256 }),
+    ...(command.selectedMode === undefined ? {} : { selectedMode: command.selectedMode }) });
   const requestKey = key('mutations', ['reserve', scope.requesterId, idempotencyKey]);
   const previous = await tx.get(requestKey);
   const stepKey = key('steps', [binding.runId, binding.stepIndex]);
@@ -645,10 +667,14 @@ async function reserve(tx, key, scope, workspace, command, receiptId, policies, 
   requireCurrentVersions(records, scope.sourceVersions);
   await requireCurrentRun(tx, key, run);
   const policy = lookupPolicy(policies, policyId, scope, run, binding);
-  requireAuthority(attempts === policy.attempts && cloudAttempts === policy.cloudAttempts, 'policy_denied');
+  const selectedMode = selectedHybridMode(policy, command);
+  requireAuthority(cloudAttempts === policy.cloudAttempts && (attempts === policy.attempts
+    || (policy.androidHybrid === true && attempts === 1)), 'policy_denied');
   const measurement = policy.countTokens === true
     ? await tx.get(key('measurements', [run.runId, binding.stepIndex]))
     : null;
+  requireAuthority(selectedMode === null || (measurement?.selectedMode === selectedMode
+    && attempts === (selectedMode === 'prefer_on_device' ? 2 : 1)), 'policy_denied');
   requireAuthority(!step && !oldReservation, 'step_conflict');
   const limit = run.maxAttempts ?? goalLimits.get(run.workflow);
   requireAuthority(run.charged + attempts <= limit && run.cloudCharged + cloudAttempts <= limit, 'budget_exhausted');
@@ -768,7 +794,7 @@ async function release(tx, key, scope, command) {
   return { status, refunded: unused ? reservation.attempts : 0 };
 }
 
-async function reconcile(tx, key, scope, evidence) {
+async function reconcile(tx, key, scope, evidence, verifiedHybridSource = null) {
   const { reservationKey, reservation, run } = await loadReservation(tx, key, scope, evidence);
   const { effectId, effectSha256, observedLocal, observedCloud, verifiedUnused, verifiedUnusedCloud = 0 } = evidence;
   requireAuthority(reservation.effect && reservation.effect.id === effectId && reservation.effect.sha256 === effectSha256, 'binding_mismatch');
@@ -793,7 +819,8 @@ async function reconcile(tx, key, scope, evidence) {
     complete: status === 'reconciled' && reservation.permit.binding.stepIndex === run.steps.length - 1,
     chargedByTask: { ...run.chargedByTask, [reservation.task]: run.chargedByTask[reservation.task] - refunded },
   });
-  tx.set(reservationKey, { ...reservation, status, outcome: totals });
+  tx.set(reservationKey, { ...reservation, status, outcome: totals,
+    ...(verifiedHybridSource === null ? {} : { hybridResultSource: verifiedHybridSource }) });
   return { status, refunded, replayed: false };
 }
 
@@ -890,7 +917,8 @@ function deviceQuestionBinding(lane, actor, command, catalog) {
   return { ownerId: actor.ownerId, workspaceId: actor.workspaceId, requesterId: actor.requesterId,
     requesterSessionId: actor.requesterSessionId, generation: actor.generation, runId, scopeDigest,
     ...(text ? { workflow, textInputSha256, sourceVersions: versions } : { pttAudioSha256 }),
-    deadlineMs, policyIds: orderedIds, policyDigests: policies.map((policy) => policy.digest) };
+    deadlineMs, policyIds: orderedIds, policyDigests: policies.map((policy) => policy.digest),
+    ...(policies.some((policy) => policy.androidHybrid === true) ? { androidHybrid: true } : {}) };
 }
 
 async function requireDeviceQuestion(tx, key, lane, actor, command, catalog, clock) {
@@ -945,6 +973,7 @@ async function recordDeviceClaim(tx, key, lane, command, kind, decision, clock) 
   const admittedAtMs = readTime(clock);
   requireAuthority(admittedAtMs < decision.expiresAtMs, 'expired');
   tx.set(effectPath, { kind, effectId, effectSha256: command.effectSha256,
+    ...(command.selectedMode === undefined ? {} : { selectedMode: command.selectedMode }),
     ...(measuring ? { measurement: command.binding } : { reservationId: command.reservationId, receiptId: command.receiptId }),
     admittedAtMs, expiresAtMs: decision.expiresAtMs, deleteAfterMs: admittedAtMs + DAY_MS });
   recordQuestionEvent(tx, key, runId, 'claim', admittedAtMs, effectId);
@@ -969,6 +998,13 @@ async function inspectDeviceQuestionOutcome(tx, key, lane, actor, command, catal
   const binding = { kind: effect.kind, ownerId: actor.ownerId, requesterId: actor.requesterId,
     requesterSessionId: actor.requesterSessionId, generation: actor.generation, workspaceId: command.workspaceId,
     runId, scopeDigest, effectId, effectSha256, receiptSha256, admittedAtMs: effect.admittedAtMs, deadlineMs };
+  if (actor.role === 'android_requester' && grant.androidHybrid === true) {
+    const reservation = measuring ? null : await tx.get(key('reservations', [runId, effect.reservationId]));
+    binding.androidHybridPlan = measuring
+      ? [...catalog.values()].some((policy) => policy.digest === effect.measurement.policyDigest && policy.androidHybrid === true)
+      : catalog.get(reservation?.policyId)?.androidHybrid === true;
+    binding.androidHybridMode = measuring ? effect.selectedMode : reservation.attempts === 2 ? 'prefer_on_device' : 'only_in_cloud';
+  }
   const bindingSha256 = hash(binding);
   if (effect.confirmed) requireAuthority(effect.confirmed === bindingSha256, 'outcome_conflict');
   return { binding: { ...binding, bindingSha256 }, effect, effectPath, scope, now };
@@ -1276,11 +1312,15 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
     // A device question policy belongs to exactly one lane.
     const lanes = Object.values(deviceQuestionLanes).filter((lane) => policy[lane.policyFlag] === true);
     requireAuthority(lanes.length <= 1, 'policy_denied');
+    if (Object.hasOwn(policy, 'androidHybrid')) requireAuthority(policy.androidHybrid === true
+      && lanes.length === 1 && lanes[0].role === 'android_requester' && workflow === 'text_goal' && task === 'plan'
+      && attempts === 2 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
     if (lanes.length === 1) requireAuthority(((lanes[0].voice && workflow === 'ptt_goal' && ['ptt_asr', 'plan', 'explain'].includes(task))
       || (workflow === 'text_goal' && ['plan', 'explain'].includes(task))
       || (['android_requester','ios_requester'].includes(lanes[0].role) && workflow === 'capture'
         && ['capture_asr', 'vision', 'memo'].includes(task) && validId(policy.capturePolicyId)))
-      && attempts === 1 && cloudAttempts === 1 && policy.countTokens === true && !policy.relay, 'policy_denied');
+      && attempts === (policy.androidHybrid === true ? 2 : 1) && cloudAttempts === 1
+      && policy.countTokens === true && !policy.relay, 'policy_denied');
     return [id, structuredClone(policy)];
   }));
   requireAuthority(catalog.size === policies.length);
@@ -1506,12 +1546,35 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           return current;
         };
         if (effect.kind === 'measure_input') {
-          await confirmMeasurement(tx, key, scope, { workspaceId: command.workspaceId, binding: effect.measurement,
-            effectSha256: effect.effectSha256, observedAtMs: observation.observedAtMs }, freshClock);
+          if (observation.localUnavailable === true) {
+            const measurementKey = key('measurements', [command.runId, effect.measurement.stepIndex]);
+            const measurement = await tx.get(measurementKey);
+            const step = await tx.get(key('steps', [command.runId, effect.measurement.stepIndex]));
+            requireAuthority(actor.role === 'android_requester' && binding.androidHybridPlan === true
+              && binding.androidHybridMode === 'prefer_on_device' && !step
+              && measurement?.confirmedAtMs === undefined && measurement?.localUnavailableAtMs === undefined
+              && measurement?.effectSha256 === effect.effectSha256
+              && canonical(measurement.binding) === canonical(effect.measurement), 'question_observation_unverified');
+            tx.set(measurementKey, { ...measurement, localUnavailableAtMs: observation.observedAtMs });
+          } else {
+            await confirmMeasurement(tx, key, scope, { workspaceId: command.workspaceId, binding: effect.measurement,
+              effectSha256: effect.effectSha256, observedAtMs: observation.observedAtMs }, freshClock);
+          }
         } else {
           const source = observation.inferenceSource;
           const sourceAware = source !== undefined;
-          requireAuthority(!sourceAware || (actor.role === 'web_requester' && ['on_device', 'in_cloud'].includes(source)),
+          const grant = actor.role === 'android_requester' ? await tx.get(key(lane.grants, command.runId)) : null;
+          const reservation = grant?.androidHybrid === true
+            ? await tx.get(key('reservations', [command.runId, effect.reservationId])) : null;
+          const hybrid = reservation && catalog.get(reservation.policyId)?.androidHybrid === true;
+          const hybridExplain = reservation && catalog.get(reservation.policyId)?.androidQuestion === true
+            && reservation.task === 'explain' && reservation.attempts === 1 && reservation.cloudAttempts === 1;
+          requireAuthority((!sourceAware && !grant?.androidHybrid) || (sourceAware
+            && (actor.role === 'web_requester' || hybrid || (hybridExplain && source === 'in_cloud'))
+            && ['on_device', 'in_cloud'].includes(source)),
+            'question_observation_unverified');
+          requireAuthority(!hybrid || (reservation.cloudAttempts === 1
+            && (reservation.attempts === 2 || (reservation.attempts === 1 && source === 'in_cloud'))),
             'question_observation_unverified');
           const observedLocal = source === 'on_device' ? 1 : 0, observedCloud = 1 - observedLocal;
           requireAuthority(observation.observedCloud === observedCloud
@@ -1522,13 +1585,16 @@ export function createAuthority({ store, policies, clock = Date.now, newId = ran
           requireAuthority(!sourceAware || (claim?.kind === 'claim' && claim.runId === command.runId), 'question_observation_unverified');
           await reconcile(tx, key, scope, { workspaceId: command.workspaceId, scopeId: command.scopeId, runId: command.runId,
             reservationId: effect.reservationId, receiptId: effect.receiptId, effectId: effect.effectId,
-            effectSha256: effect.effectSha256, observedLocal, observedCloud, verifiedUnused: 0 });
+            effectSha256: effect.effectSha256, observedLocal, observedCloud,
+            verifiedUnused: hybrid && source === 'on_device' ? 1 : 0,
+            verifiedUnusedCloud: hybrid && source === 'on_device' ? 1 : 0 }, hybrid ? source : null);
           if (claimPath) tx.set(claimPath, { ...claim, inferenceSource: source, provenanceEvidence: 'device_signed_receipt',
             receiptSha256: binding.receiptSha256, sourceRecordedAtMs: now });
         }
         tx.set(evidencePath, { bindingSha256: binding.bindingSha256, observedAtMs: observation.observedAtMs,
           deleteAfterMs: freshClock() + DAY_MS });
-        tx.set(effectPath, { ...effect, confirmed: binding.bindingSha256 });
+        tx.set(effectPath, { ...effect, confirmed: binding.bindingSha256,
+          ...(observation.localUnavailable === true ? { localUnavailable: true } : {}) });
         return questionResult(command);
       });
     },

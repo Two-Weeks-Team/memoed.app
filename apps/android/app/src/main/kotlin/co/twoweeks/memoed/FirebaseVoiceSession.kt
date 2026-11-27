@@ -32,6 +32,10 @@ internal class FirebaseVoiceSession private constructor(
         },
         resolveMedia = media,
         useLimitedUseAppCheckTokens = true,
+        hybridDevice = FirebaseHybridPlanDevice {
+            check(auth.currentUser?.uid == ownerId)
+            app
+        },
     )
 
     companion object {

@@ -19,6 +19,7 @@ import java.util.Base64
  */
 internal object AndroidQuestionReceipt {
     const val VERSION = "memoed-android-question-receipt@1"
+    const val HYBRID_VERSION = "memoed-android-question-receipt@2"
     val FIELDS = listOf(
         "ownerId", "workspaceId", "requesterSessionId", "generation", "runId", "scopeDigest",
         "effectId", "effectSha256", "kind", "inputSha256", "outcome", "observedAtMs",
@@ -42,27 +43,37 @@ internal object AndroidQuestionReceipt {
         val inputSha256: String,
         val outcome: String,
         val observedAtMs: Long,
+        val sourceAware: Boolean = false,
+        val inferenceSource: String? = null,
     ) {
         init {
             require(listOf(ownerId, workspaceId, requesterSessionId, runId).all(ID::matches)) { "RECEIPT_ID" }
             require(EFFECT_ID.matches(effectId)) { "RECEIPT_EFFECT_ID" }
             require(listOf(scopeDigest, effectSha256, inputSha256).all(DIGEST::matches)) { "RECEIPT_DIGEST" }
-            require(OUTCOMES[kind] == outcome) { "RECEIPT_OUTCOME" }
+            require(if (sourceAware) when (kind) {
+                "measure_input" -> outcome in setOf("input_measured", "input_measurement_failed") && inferenceSource == null
+                "invoke_sdk" -> outcome in setOf("sdk_returned", "sdk_typed_plan_returned_v2") &&
+                    inferenceSource in setOf("on_device", "in_cloud")
+                else -> false
+            } else OUTCOMES[kind] == outcome && inferenceSource == null) { "RECEIPT_OUTCOME" }
             require(generation in 1..MAX_SAFE_INTEGER && observedAtMs in 0..MAX_SAFE_INTEGER) { "RECEIPT_INTEGER" }
         }
 
         /** Values in [FIELDS] order. */
-        fun values(): List<Any> = listOf(
+        fun values(): List<Any?> = listOf(
             ownerId, workspaceId, requesterSessionId, generation, runId, scopeDigest,
             effectId, effectSha256, kind, inputSha256, outcome, observedAtMs,
-        )
+        ) + if (sourceAware) listOf(inferenceSource) else emptyList()
+
+        fun names() = FIELDS + if (sourceAware) listOf("inferenceSource") else emptyList()
     }
 
     fun outcomeFor(kind: String): String = requireNotNull(OUTCOMES[kind]) { "RECEIPT_KIND" }
 
     /** UTF-8 of `JSON.stringify([VERSION, ...values])`, the bytes the server verifies. */
     fun signedBytes(fields: Fields): ByteArray =
-        (listOf<Any>(VERSION) + fields.values()).joinToString(",", "[", "]", transform = ::json).encodeToByteArray()
+        (listOf(if (fields.sourceAware) HYBRID_VERSION else VERSION) + fields.values())
+            .joinToString(",", "[", "]", transform = ::json).encodeToByteArray()
 
     /** Signs [fields] with the enrolled key and returns the `deviceReceipt` string. */
     fun sign(fields: Fields, key: PrivateKey): String {
@@ -77,7 +88,7 @@ internal object AndroidQuestionReceipt {
     /** The `deviceReceipt` for [fields] and a 64-byte raw r‖s [signature]. */
     fun encode(fields: Fields, signature: ByteArray): String {
         require(signature.size == 64) { "RECEIPT_SIGNATURE" }
-        val members = FIELDS.zip(fields.values()) + ("signature" to base64Url(signature))
+        val members = fields.names().zip(fields.values()) + ("signature" to base64Url(signature))
         val receipt = members.joinToString(",", "{", "}") { (name, value) -> json(name) + ":" + json(value) }
         return base64Url(receipt.encodeToByteArray()).also { check(it.length <= 4_096) { "RECEIPT_TOO_LARGE" } }
     }
@@ -106,7 +117,8 @@ internal object AndroidQuestionReceipt {
     }
 
     /** JSON text for a string or safe integer, as `JSON.stringify` writes it. */
-    internal fun json(value: Any): String = when (value) {
+    internal fun json(value: Any?): String = when (value) {
+        null -> "null"
         is Long -> value.also { require(it in -MAX_SAFE_INTEGER..MAX_SAFE_INTEGER) }.toString()
         is Int -> value.toString()
         is String -> quote(value)

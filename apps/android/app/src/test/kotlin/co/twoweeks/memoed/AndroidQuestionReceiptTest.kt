@@ -50,7 +50,7 @@ class AndroidQuestionReceiptTest {
                 "description" to "Synthetic Kotlin-generated memoed-android-question-receipt@1 vector (test key only)",
                 "version" to AndroidQuestionReceipt.VERSION,
             )
-            AndroidQuestionReceipt.FIELDS.zip(fields.values()).forEach { (name, value) -> members[name] = value }
+            AndroidQuestionReceipt.FIELDS.zip(fields.values()).forEach { (name, value) -> members[name] = requireNotNull(value) }
             members["publicKeySpki"] = b64(pair.public.encoded)
             members["privateKeyPkcs8"] = b64(pair.private.encoded)
             members["signedJson"] = AndroidQuestionReceipt.signedBytes(fields).decodeToString()

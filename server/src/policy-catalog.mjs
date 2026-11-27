@@ -7,7 +7,7 @@ import { createAuthority } from './authority.mjs';
 const maxCatalogBytes = 262_144;
 const policyFields = new Set([
   'id', 'digest', 'attempts', 'cloudAttempts', 'workflow', 'task',
-  'countTokens', 'capturePolicyId', 'relay', 'windowsQuestion', 'androidQuestion', 'iosQuestion', 'webQuestion',
+  'countTokens', 'capturePolicyId', 'relay', 'windowsQuestion', 'androidQuestion', 'iosQuestion', 'webQuestion', 'androidHybrid',
 ]);
 
 function invalid(reason) {
@@ -39,7 +39,7 @@ export function loadPolicyCatalog({ file, sha256 }) {
   for (const policy of catalog.policies) {
     if (!policy || typeof policy !== 'object' || Array.isArray(policy)
       || !Object.keys(policy).every((field) => policyFields.has(field))) throw invalid('policy_fields');
-    for (const flag of ['countTokens', 'windowsQuestion', 'androidQuestion', 'iosQuestion', 'webQuestion']) {
+    for (const flag of ['countTokens', 'windowsQuestion', 'androidQuestion', 'iosQuestion', 'webQuestion', 'androidHybrid']) {
       if (Object.hasOwn(policy, flag) && typeof policy[flag] !== 'boolean') throw invalid('policy_fields');
     }
     if (policy.windowsQuestion === true) throw invalid('windows_question_disabled');

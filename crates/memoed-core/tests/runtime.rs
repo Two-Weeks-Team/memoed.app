@@ -455,6 +455,167 @@ fn start_spec() -> Value {
         "policies":[policy()["policy"].clone(),explain_policy()],"inputRef":"query-1","inputText":"Find saved references."
     }})
 }
+
+// A2: exercise the real Core workflow, with SDK I/O represented only by its
+// versioned observation. No model, account, or Android host is invoked here.
+fn android_hybrid_typed_in_flight() -> Value {
+    android_hybrid_typed_in_flight_ready(true)
+}
+fn android_hybrid_typed_in_flight_ready(ready: bool) -> Value {
+    let mut spec = start_spec();
+    for p in spec["spec"]["policies"].as_array_mut().unwrap() {
+        p["host"]["platform"] = json!("android");
+        p["host"]["surface"] = json!("firebase_android");
+        p["host"]["sdkVersion"] = json!("18.2.0+ondevice16.0.0-beta08");
+        p["host"]["localReady"] = json!(ready);
+        p["host"]["noCloudGuardVerified"] = json!(ready);
+        p["transportId"] = json!("android-text-hybrid-v1");
+        p["modelProfile"]["id"] = json!("android-text-hybrid-v1");
+        p["modelProfile"]["localModel"] = json!("nano-v4-synthetic");
+        p["modelProfile"]["modalities"] = json!(["text"]);
+        p["modelProfile"]["thinkingLevel"] = Value::Null;
+        p["dispatchBound"]["maximum"] = json!(2);
+        p["dispatchBound"]["cloudMaximum"] = json!(1);
+        p["dispatchBound"]["binding"]["modelProfileId"] = json!("android-text-hybrid-v1");
+        p["remainingStageAttempts"] = json!(2);
+        bind_policy(p);
+    }
+    let r = run(&spec);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"authority_refreshed","effectId":r["result"]["effect"]["id"]}),
+        1100,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "reserve_attempts", "{r}");
+    assert_eq!(r["result"]["effect"]["attempts"], if ready { 2 } else { 1 });
+    assert_eq!(r["result"]["effect"]["cloudAttempts"], 1);
+    let r = advance(
+        &r["result"]["state"],
+        json!({"type":"reservation_committed","effectId":r["result"]["effect"]["id"],"receiptId":"android-hybrid-reservation"}),
+        1200,
+    );
+    assert_eq!(r["result"]["effect"]["kind"], "invoke_sdk", "{r}");
+    r
+}
+
+fn android_hybrid_typed_event(r: &Value, source: &str) -> Value {
+    use sha2::{Digest, Sha256};
+    let object = json!({"type":"plan","steps":[]});
+    let object_sha: String = Sha256::digest(serde_json::to_vec(&object).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let request = &r["result"]["effect"]["request"];
+    json!({"type":"sdk_typed_plan_returned_v2","effectId":r["result"]["effect"]["id"],
+        "request":request,"provenance":source,"typedObject":object,
+        "typedReceipt":{"candidateCount":1,"sdkFinish":0,"typedObjectSha256":object_sha},
+        "observation":{"sdkVersion":request["sdkVersion"],
+            "modelId":request["modelProfile"][if source=="on_device" {"localModel"} else {"cloudModel"}],
+            "startedAtMs":1200,"finishedAtMs":1300,"traceId":"android-hybrid-synthetic",
+            "usage":null,"rawSha256":null}})
+}
+
+#[test]
+fn android_hybrid_typed_local_settles_unused_cloud_without_inventing_usage() {
+    let r = android_hybrid_typed_in_flight();
+    let next = advance(
+        &r["result"]["state"],
+        android_hybrid_typed_event(&r, "on_device"),
+        1300,
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    let ledger = &next["result"]["state"]["ledger"];
+    assert_eq!(ledger["limit"], 2);
+    assert_eq!(ledger["logicalCalls"], 1);
+    assert_eq!(ledger["observedLocal"], 1);
+    assert_eq!(ledger["observedCloud"], 0);
+    assert_eq!(ledger["unknown"], 0);
+    assert_eq!(
+        next["result"]["state"]["reservations"][0]["verifiedUnused"],
+        1
+    );
+}
+
+#[test]
+fn android_hybrid_typed_cloud_keeps_unobserved_local_attempt_unknown() {
+    let r = android_hybrid_typed_in_flight();
+    let next = advance(
+        &r["result"]["state"],
+        android_hybrid_typed_event(&r, "in_cloud"),
+        1300,
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    let ledger = &next["result"]["state"]["ledger"];
+    assert_eq!(ledger["limit"], 2);
+    assert_eq!(ledger["logicalCalls"], 1);
+    assert_eq!(ledger["observedLocal"], 0);
+    assert_eq!(ledger["observedCloud"], 1);
+    assert_eq!(ledger["unknown"], 1);
+    assert_eq!(
+        next["result"]["state"]["reservations"][0]["verifiedUnused"],
+        0
+    );
+}
+
+#[test]
+fn android_hybrid_typed_cloud_subset_settles_one_and_rejects_a_local_result() {
+    let r = android_hybrid_typed_in_flight_ready(false);
+    assert_eq!(r["result"]["effect"]["request"]["mode"], "only_in_cloud");
+    let next = advance(
+        &r["result"]["state"],
+        android_hybrid_typed_event(&r, "in_cloud"),
+        1300,
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["result"]["state"]["ledger"]["observedCloud"], 1);
+    assert_eq!(next["result"]["state"]["ledger"]["unknown"], 0);
+    let wrong = advance(
+        &r["result"]["state"],
+        android_hybrid_typed_event(&r, "on_device"),
+        1300,
+    );
+    assert_eq!(wrong["ok"], false, "{wrong}");
+    assert_eq!(wrong["error"]["code"], "invalid_state");
+}
+
+#[test]
+fn android_hybrid_typed_unknown_source_keeps_both_attempts_unknown_without_a_result() {
+    let r = android_hybrid_typed_in_flight();
+    let next = advance(
+        &r["result"]["state"],
+        android_hybrid_typed_event(&r, "unknown"),
+        1300,
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["result"]["state"]["ledger"]["unknown"], 2);
+    assert_eq!(next["result"]["state"]["ledger"]["committed"], 0);
+    assert!(next["result"]["view"]["artifact"].is_null());
+}
+
+#[test]
+fn android_hybrid_typed_rejects_legacy_completion_or_host_supplied_unused_counts() {
+    let r = android_hybrid_typed_in_flight();
+    let mut legacy = android_hybrid_typed_event(&r, "on_device");
+    legacy["type"] = json!("sdk_typed_plan_returned_v1");
+    legacy.as_object_mut().unwrap().remove("provenance");
+    let rejected = advance(&r["result"]["state"], legacy, 1300);
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    let mut forged = android_hybrid_typed_event(&r, "in_cloud");
+    forged["verifiedUnused"] = json!(1);
+    let rejected = advance(&r["result"]["state"], forged, 1300);
+    assert_eq!(rejected["ok"], false, "{rejected}");
+}
+
+#[test]
+fn android_hybrid_typed_object_must_match_its_observed_hash() {
+    let r = android_hybrid_typed_in_flight();
+    let mut forged = android_hybrid_typed_event(&r, "on_device");
+    forged["typedObject"]["steps"] = json!([{"tool":"read_saved_source","sources":[]}]);
+    let rejected = advance(&r["result"]["state"], forged, 1300);
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["error"]["code"], "invalid_state");
+}
 fn advance(state: &Value, event: Value, now: u64) -> Value {
     let result = run(
         &json!({"schemaVersion":1,"operation":"runtime_advance","state":state,
@@ -484,7 +645,7 @@ fn advance(state: &Value, event: Value, now: u64) -> Value {
                         .collect::<String>()
                 )
             };
-            measurements.push(json!({"method":if cloud {"firebase_cloud_count_tokens"} else if r["surface"]=="firebase_android" {"firebase_android_on_device_count_tokens"} else if r["surface"]=="firebase_apple" {"apple_system_token_count"} else {"chrome_prompt_measure_context"},
+            measurements.push(json!({"method":if cloud {"firebase_cloud_count_tokens"} else if r["surface"]=="firebase_android" {if r["transportId"]=="android-text-hybrid-v1" {"ml_kit_android_typed_plan_count_tokens_v1"} else {"firebase_android_on_device_count_tokens"}} else if r["surface"]=="firebase_apple" {"apple_system_token_count"} else {"chrome_prompt_measure_context"},
                 "payloadSha256":r["payload"]["sha256"],"mediaSha256":media_hash,"sdkVersion":r["sdkVersion"],
                 "modelId":r["modelProfile"][if cloud {"cloudModel"} else {"localModel"}],"modelConfigDigest":r["modelProfile"]["configDigest"],
                 "totalTokens":1,"startedAtMs":now,"finishedAtMs":now,"completeEnvelope":true,"responseSha256":"a".repeat(64)}));
