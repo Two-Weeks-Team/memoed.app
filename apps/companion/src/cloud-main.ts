@@ -169,6 +169,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,
         send: sendAuthority,
+        cleanupSend: httpsSend(reg.authorityOrigin),
         requireCurrent: () => {
           if (!consented) throw Object.assign(new Error('consent_withdrawn'), { code: 'consent_withdrawn' });
           if (auth.currentUser?.uid !== ownerId) throw Object.assign(new Error('authority_denied'), { code: 'authority_denied' });
