@@ -13,6 +13,8 @@ internal class AutomaticMediaAnalysis(
     private val saveChoice: (Choice) -> Unit,
     loadPending: () -> List<Item> = { emptyList() },
     private val savePending: (List<Item>) -> Unit = {},
+    private val hasRecordedRun: suspend (Item) -> Boolean? = { null },
+    private val online: () -> Boolean = { true },
     private val analyze: suspend (Item, Permit) -> Status,
 ) {
     enum class Choice { UNDECIDED, ENABLED, DISABLED }
@@ -35,6 +37,7 @@ internal class AutomaticMediaAnalysis(
 
     private val lock = Any()
     private val pending = linkedMapOf<Pair<String, Long>, Item>()
+    private val waitingThisWake = mutableSetOf<Pair<String, Long>>()
     private var choice = loadChoice()
     private var revision = 0L
     private var wake = 0L
@@ -114,6 +117,7 @@ internal class AutomaticMediaAnalysis(
 
     private fun resumeLocked() {
         wake++
+        waitingThisWake.clear()
         schedule()
     }
 
@@ -129,25 +133,40 @@ internal class AutomaticMediaAnalysis(
 
     private fun schedule() {
         if (running || choice != Choice.ENABLED) return
-        val item = pending.values.firstOrNull() ?: return
+        val item = pending.values.firstOrNull { (it.id to it.generation) !in waitingThisWake } ?: return
         val token = revision
         val observedWake = wake
         running = true
         scope.launch {
             val permit = Permit(item, token)
-            val status = try {
+            val outcome = try {
                 analyze(item, permit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 Status.FAILED
             }
+            // RUNNING is a UI marker before routing. Only a checked absence of the durable
+            // pointer allows a held attempt; an unreadable pointer remains terminal.
+            val unrecordedFailure = outcome == Status.FAILED && try {
+                hasRecordedRun(item) == false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            val status = if (unrecordedFailure) {
+                if (online()) Status.WAITING_CLOUD else Status.WAITING_NETWORK
+            } else outcome
             synchronized(lock) {
                 running = false
                 val stillWaiting = status in setOf(Status.WAITING_CLOUD, Status.WAITING_NETWORK)
                 if (!stillWaiting) {
                     pending.remove(item.id to item.generation)
+                    waitingThisWake.remove(item.id to item.generation)
                     savePending(pending.values.toList())
+                } else if (observedWake == wake) {
+                    waitingThisWake += item.id to item.generation
                 }
                 val current = updates.value
                 updates.value = current.copy(
@@ -156,9 +175,10 @@ internal class AutomaticMediaAnalysis(
                     // Stay observable even if StateFlow conflates this transition with a later wait or completion.
                     completionRevision = current.completionRevision + if (status == Status.COMPLETE) 1 else 0,
                 )
-                if (stillWaiting && token == revision) current.latest?.item?.let { publish(it, status) }
-                else if (token == revision || permit.began || status == Status.COMPLETE) publish(item, status)
-                if (!stillWaiting || observedWake != wake) schedule()
+                if (stillWaiting) {
+                    if (token == revision) current.latest?.item?.let { publish(it, status) }
+                } else if (token == revision || permit.began || status == Status.COMPLETE) publish(item, status)
+                schedule()
             }
         }
     }

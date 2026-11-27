@@ -209,6 +209,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                     assertEquals(0, cloud.scopeOpens)
                     assertEquals(0, cloud.generations)
                     app.chooseAutomaticMedia(true).await()
+                    app.awaitAnalysis(first, AutomaticMediaAnalysis.Status.WAITING_CLOUD)
+                    app.useStore {
+                        assertFalse(purposeConsent().cloudAi)
+                        assertFalse(purposeConsent().sync)
+                        assertFalse(purposeConsent().share)
+                    }
+                    assertEquals(0, cloud.scopeOpens)
+                    assertEquals(0, cloud.generations)
+                    app.changePurposeConsent("cloudAi", true).await()
                     app.awaitAnalysis(first, AutomaticMediaAnalysis.Status.COMPLETE)
                     assertEquals(1, cloud.scopeOpens)
                     assertEquals(1, cloud.generations)

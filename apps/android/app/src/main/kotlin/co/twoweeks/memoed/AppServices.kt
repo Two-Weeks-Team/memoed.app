@@ -83,7 +83,13 @@ open class MemoedApplication internal constructor(
                     preferences.edit().putString("pending", previous).apply()
                     error("AUTO_MEDIA_PENDING_NOT_SAVED")
                 }
-            }) { item, permit ->
+            }, hasRecordedRun = { item ->
+                useStore {
+                    val record = currentRecord(item.id)
+                    if (record == null || record.generation != item.generation) null
+                    else mediaAnalysis.hasRecordedRun(record)
+                }
+            }, online = ::validatedNetwork) { item, permit ->
             val (record, analysis) = useStore { currentRecord(item.id) to mediaAnalysis }
             if (record == null || record.generation != item.generation) AutomaticMediaAnalysis.Status.FAILED
             else analysis.run(record, item.locale, permit).let { result ->
@@ -110,9 +116,7 @@ open class MemoedApplication internal constructor(
 
     internal fun chooseAutomaticMedia(allowed: Boolean) = localWrites.async(start = CoroutineStart.UNDISPATCHED) {
         automaticChoiceAccess.withLock {
-            val purposes = if (allowed && !useStore { purposeConsent().cloudAi }) changePurposeConsent("cloudAi", true).await() else null
             automaticMedia.choose(if (allowed) AutomaticMediaAnalysis.Choice.ENABLED else AutomaticMediaAnalysis.Choice.DISABLED)
-            purposes
         }
     }
 
