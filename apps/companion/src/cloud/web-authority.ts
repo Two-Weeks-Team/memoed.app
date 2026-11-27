@@ -244,8 +244,17 @@ export async function enrollWebDevice({ ownerId, workspaceId, sessionId, firebas
   return { workspaceId, sessionId, firebaseAppId, requesterId: registered.requesterId as string, generation: 1 };
 }
 
-/** HTTPS sender for the authority origin (§3): CORS without cookies, no redirects, 4 s. */
-export function httpsSend(origin: string, fetcher: typeof fetch = fetch): Send {
+type AuthorityGoal = { deadline: number; signal: AbortSignal };
+
+function remainingGoalTime(goal: AuthorityGoal): number {
+  goal.signal.throwIfAborted();
+  const remaining = goal.deadline - Date.now();
+  if (remaining <= 0) throw new DOMException('The Goal deadline has passed.', 'TimeoutError');
+  return remaining;
+}
+
+/** HTTPS sender for the authority origin (§3). Requests outside a Goal have a 4 s timeout. */
+export function httpsSend(origin: string, fetcher: typeof fetch = fetch, goal?: AuthorityGoal): Send {
   const parsed = URL.parse(origin);
   if (parsed?.protocol !== 'https:' || parsed.origin !== origin) throw new TypeError('INVALID_AUTHORITY_ORIGIN');
   return async (path, body, credentials, proof) => {
@@ -258,12 +267,19 @@ export function httpsSend(origin: string, fetcher: typeof fetch = fetch): Send {
       'x-firebase-appcheck': credentials.appCheck,
     };
     if (proof !== null) headers['x-memoed-requester-proof'] = proof;
+    const timeout = AbortSignal.timeout(goal ? remainingGoalTime(goal) : 4_000);
+    const signal = goal ? AbortSignal.any([goal.signal, timeout]) : timeout;
     const response = await fetcher(origin + path, {
       method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store',
-      referrerPolicy: 'no-referrer', body, headers, signal: AbortSignal.timeout(4_000),
+      referrerPolicy: 'no-referrer', body, headers, signal,
     });
     if (response.status !== 200 && (response.status < 400 || response.status > 599)) fail('INVALID_RESPONSE');
     const text = await response.text();
+    if (goal) {
+      // The browser's timeout uses active time. The Goal still expires by wall-clock time.
+      signal.throwIfAborted();
+      remainingGoalTime(goal);
+    }
     if (encoder.encode(text).length > MAX_BODY) fail('INVALID_RESPONSE');
     return text;
   };

@@ -4,9 +4,10 @@
  * Not live inference, server or real-host evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {holdOpen,process_bytes,sdkStub} from './companion-fixture.mjs';
 import {APP_ID,OWNER,POLICIES,SESSION,WORKSPACE,credentials,webAuthorityDouble} from './cloud-fixture.mjs';
-import {createDeviceKeyPair,createWebAuthority,deviceKey,enrollWebDevice,httpsSend,signDeviceReceipt} from '../src/cloud/web-authority.ts';
+import {createDeviceKeyPair,createWebAuthority,deviceKey,enrollWebDevice,httpsSend,keyIdOf,signDeviceReceipt} from '../src/cloud/web-authority.ts';
 import {CLOUD_MODEL,runCloudGoal} from '../src/cloud/cloud-goal-run.ts';
 
 const makeGoal=(question='parking')=>({id:crypto.randomUUID(),deadline:Date.now()+45_000,question,excerpt:'Check the parking sign before dawn.',locale:'en'});
@@ -145,6 +146,74 @@ test('HTTPS sender: CORS without cookies or redirects, exact headers, proof requ
  assert.equal('x-memoed-requester-proof' in seen[1].init.headers,false);
  assert.throws(()=>httpsSend('http://api.memoed.test'),/INVALID_AUTHORITY_ORIGIN/);
  await assert.rejects(send('/v0/sync','{}',await credentials(),'p'),/INVALID_AUTHORITY_PATH/);
+});
+
+const authorityOrigin = 'https://api.memoed.test';
+const challengeBody = '{"operation":"issue_device_challenge"}';
+function delayedAuthorityResponse(milliseconds) {
+ return async (_url, {signal}) => {
+  try { await delay(milliseconds, undefined, {signal}); }
+  catch (error) { throw signal.aborted ? signal.reason : error; }
+  return new Response('{"result":{}}');
+ };
+}
+async function sendChallenge(send) {
+ return send('/v0/authority', challengeBody, await credentials(), null);
+}
+
+test('HTTPS sender lets a Goal request finish past four seconds and retains the default outside a Goal', {timeout: 10_000}, async () => {
+ const fetcher = delayedAuthorityResponse(4_250);
+ const signal = new AbortController().signal;
+ const withinGoal = httpsSend(authorityOrigin, fetcher, {deadline: Date.now() + 8_000, signal});
+ await Promise.all([
+  assert.rejects(sendChallenge(httpsSend(authorityOrigin, fetcher)), {name: 'TimeoutError'}),
+  sendChallenge(withinGoal).then(response => assert.equal(response, '{"result":{}}')),
+ ]);
+});
+
+test('HTTPS sender only uses the remaining Goal time and does not send after the deadline', async () => {
+ let requests = 0;
+ const delayed = delayedAuthorityResponse(150);
+ const send = httpsSend(authorityOrigin, (url, init) => {
+  requests++;
+  return delayed(url, init);
+ }, {deadline: Date.now() + 60, signal: new AbortController().signal});
+ await assert.rejects(sendChallenge(send), {name: 'TimeoutError'});
+ await assert.rejects(sendChallenge(send), {name: 'TimeoutError'});
+ assert.equal(requests, 1);
+});
+
+test('HTTPS sender aborts an in-flight Goal request on external cancellation', async () => {
+ const controller = new AbortController();
+ const delayed = delayedAuthorityResponse(150);
+ let entered;
+ const started = new Promise(resolve => { entered = resolve; });
+ const send = httpsSend(authorityOrigin, (url, init) => {
+  entered();
+  return delayed(url, init);
+ }, {deadline: Date.now() + 8_000, signal: controller.signal});
+ const request = sendChallenge(send);
+ await started;
+ controller.abort(new DOMException('Question stopped', 'AbortError'));
+ await assert.rejects(request, {name: 'AbortError', message: 'Question stopped'});
+});
+
+test('HTTPS sender can wait within the Goal without allowing an expired challenge to be used', async () => {
+ const key = await deviceKey(await createDeviceKeyPair());
+ const keyId = await keyIdOf(key.publicKey);
+ const wall = 1200;
+ let elapsed = 0;
+ const operations = [];
+ const goal = {deadline: Date.now() + 90_000, signal: new AbortController().signal};
+ const send = httpsSend(authorityOrigin, async (_url, init) => {
+  operations.push(JSON.parse(init.body).operation);
+  elapsed = 30_001;
+  return Response.json({result:{issuedAtMs:wall,expiresAtMs:wall+30_000,generation:1,nonce:'n'.repeat(43),keyId}});
+ }, goal);
+ const authority = createWebAuthority({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,key,credentials,
+  requireCurrent:()=>{},send,clock:()=>wall,monotonic:()=>elapsed});
+ await assert.rejects(authority.submit({operation:'snapshot',workspaceId:WORKSPACE}), /expired/);
+ assert.deepEqual(operations, ['issue_device_challenge']);
 });
 
 test('the cloud page listens only on the cloud channel; the local page ignores cloud offers',async()=>{
