@@ -5131,14 +5131,22 @@ fn current_flow_to_commit(legacy: &Value) -> Value {
 }
 
 #[test]
-fn fi1_the_current_projector_writes_explain_literal_6_and_publishes_it() {
+fn fi1_the_current_projector_publishes_current_question_and_prepare_policies() {
     let doc = legacy5_packets();
     for kind in ["textGoal", "prepare"] {
         let old = &doc["bec8932"][format!("{kind}Completed")];
         let r = current_flow_to_commit(&old["spec"]);
         let s = &r["result"]["state"];
         let packet = &s["artifact"]["explainPacket"];
-        assert_eq!(packet["policyVersion"], "explain-literal@6", "{kind}");
+        assert_eq!(
+            packet["policyVersion"],
+            if kind == "textGoal" {
+                "explain-literal@7"
+            } else {
+                "explain-literal@6"
+            },
+            "{kind}"
+        );
         // The same synthetic bodies are projected differently than under @5.
         assert_ne!(
             packet["cards"], old["artifact"]["explainPacket"]["cards"],

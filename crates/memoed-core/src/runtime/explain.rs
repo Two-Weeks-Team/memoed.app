@@ -8,6 +8,8 @@ use crate::{
     project,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1137,6 +1139,7 @@ pub fn build_explain_packet(
         return Ok(None);
     }
     let mut cards = Vec::new();
+    let mut kinds = Vec::new();
     let mut focus_count = 0;
     for source in artifact.sources.iter().take(8) {
         // Only a successful actual tool result supplies content, never a merely
@@ -1149,6 +1152,7 @@ pub fn build_explain_packet(
             .find(|r| r.original.id == source.original_id && r.revision == source.revision)
             .ok_or(ErrorCode::UnknownSource)?;
         let projection = project(record, source.revision)?;
+        kinds.push(record.original.kind.clone());
         let confirmed = projection.confirmed_visit_place_id.is_some();
         let evidence = record
             .content
@@ -1215,10 +1219,22 @@ pub fn build_explain_packet(
             allowed_body,
         });
     }
+    // Existing protected @6 answers retain their original selection and hashes. New questions
+    // select within the same actual-read packet; no source, correction or scope is rewritten.
+    let legacy = artifact
+        .explain_packet
+        .as_ref()
+        .is_some_and(|p| p.policy_version == "explain-literal@6");
+    let question_focus = !legacy && select_question_focus(&mut cards, &kinds, spec);
     let decisions = serde_json::to_value(&cards).map_err(|_| ErrorCode::InternalError)?;
     let mut packet = ExplainPacket {
         schema_version: 1,
-        policy_version: "explain-literal@6".into(),
+        policy_version: if question_focus {
+            "explain-literal@7"
+        } else {
+            "explain-literal@6"
+        }
+        .into(),
         prompt_version: "explain-packet@1".into(),
         locale: spec.locale,
         query_digest: sha256(spec.input_text.as_deref().unwrap_or("").as_bytes()),
@@ -1239,6 +1255,172 @@ pub fn build_explain_packet(
     packet.packet_sha256 =
         sha256(&serde_json::to_vec(&value).map_err(|_| ErrorCode::InternalError)?);
     Ok(Some(packet))
+}
+
+fn question_words(text: &str) -> BTreeSet<String> {
+    text.nfkc()
+        .collect::<String>()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+fn identifier(term: &str) -> bool {
+    term.chars().count() >= 3 && term.chars().any(|c| c.is_ascii_digit())
+}
+
+/// A bounded focus choice, not a semantic answer generator. Lexical matches displace unrelated
+/// front cards; a shared identifier can retain the other medium even when ASR lost query words.
+fn select_question_focus(
+    cards: &mut [ExplainCard],
+    kinds: &[crate::SourceKind],
+    spec: &RunSpec,
+) -> bool {
+    let Some(query) = spec.input_text.as_deref().filter(|_| {
+        matches!(
+            spec.kind,
+            super::WorkflowKind::TextGoal | super::WorkflowKind::PttGoal
+        )
+    }) else {
+        return false;
+    };
+    let raw_terms = question_words(query);
+    let personal = ["i", "my", "내", "내가", "제가"]
+        .iter()
+        .any(|t| raw_terms.contains(*t));
+    let query_terms: BTreeSet<_> = raw_terms
+        .into_iter()
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "a" | "an"
+                    | "and"
+                    | "are"
+                    | "actually"
+                    | "can"
+                    | "did"
+                    | "do"
+                    | "does"
+                    | "for"
+                    | "how"
+                    | "i"
+                    | "in"
+                    | "is"
+                    | "it"
+                    | "me"
+                    | "my"
+                    | "of"
+                    | "on"
+                    | "or"
+                    | "say"
+                    | "should"
+                    | "tell"
+                    | "that"
+                    | "the"
+                    | "this"
+                    | "to"
+                    | "was"
+                    | "were"
+                    | "what"
+                    | "when"
+                    | "where"
+                    | "which"
+                    | "who"
+                    | "with"
+                    | "would"
+                    | "you"
+            )
+        })
+        .collect();
+    let requested: BTreeSet<_> = query_terms
+        .iter()
+        .filter(|t| identifier(t))
+        .cloned()
+        .collect();
+    let terms: Vec<_> = cards
+        .iter()
+        .map(|c| {
+            c.evidence
+                .as_ref()
+                .map(|e| question_words(&e.text))
+                .unwrap_or_default()
+        })
+        .collect();
+    let ids: Vec<BTreeSet<_>> = terms
+        .iter()
+        .map(|words| words.iter().filter(|t| identifier(t)).cloned().collect())
+        .collect();
+    let scores: Vec<_> = terms
+        .iter()
+        .map(|words| {
+            if requested.is_subset(words) {
+                words.intersection(&query_terms).count()
+            } else {
+                0
+            }
+        })
+        .collect();
+    let Some(maximum) = scores.iter().copied().max().filter(|s| *s > 0) else {
+        // A model-selected nonlexical relation cannot be disproved by this surface rule.
+        // An explicitly requested identifier, however, must occur in a focused excerpt.
+        if requested.is_empty() {
+            return false;
+        }
+        for card in cards {
+            card.focus = false;
+        }
+        return true;
+    };
+    let linked = |a: usize, b: usize| {
+        a != b
+            && kinds[a] != kinds[b]
+            && cards[a]
+                .evidence
+                .as_ref()
+                .zip(cards[b].evidence.as_ref())
+                .is_some_and(|(x, y)| {
+                    x.payload_sha256 != y.payload_sha256 && !ids[a].is_disjoint(&ids[b])
+                })
+    };
+    let mut order: Vec<_> = (0..cards.len()).filter(|i| scores[*i] > 0).collect();
+    order.sort_by_key(|i| {
+        std::cmp::Reverse((
+            scores[*i],
+            (0..cards.len()).any(|j| linked(*i, j)),
+            personal && cards[*i].source_purpose == crate::content::ContentPurpose::OwnRecord,
+        ))
+    });
+    let first = order[0];
+    let second = (0..cards.len())
+        .filter(|j| linked(first, *j) && requested.is_subset(&terms[*j]))
+        .max_by_key(|j| (scores[*j], std::cmp::Reverse(*j)))
+        .or_else(|| {
+            order.iter().copied().skip(1).find(|j| {
+                cards[first]
+                    .evidence
+                    .as_ref()
+                    .zip(cards[*j].evidence.as_ref())
+                    .is_some_and(|(a, b)| a.payload_sha256 != b.payload_sha256)
+            })
+        });
+    let differing = !ids[first].is_empty()
+        && (0..cards.len())
+            .any(|j| scores[j] == maximum && !ids[j].is_empty() && ids[first].is_disjoint(&ids[j]));
+    for (i, card) in cards.iter_mut().enumerate() {
+        card.focus = i == first || second == Some(i);
+        if differing && (scores[i] == maximum || card.focus) {
+            card.hold_reason = Some("matching_records_differ".into());
+            card.allowed_body = format!(
+                "{}{}",
+                match spec.locale {
+                    Locale::En => "Matching records differ; check originals · ",
+                    Locale::Ko => "내용이 다른 일치 자료가 있어 원본 확인 필요 · ",
+                },
+                card.allowed_body
+            );
+        }
+    }
+    true
 }
 pub fn template_lines(packet: &ExplainPacket) -> Vec<CheckedExplanation> {
     packet

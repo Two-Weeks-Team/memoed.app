@@ -11,6 +11,43 @@ import org.json.JSONObject
  * Opening ProtectedStore still performs its normal schema, readiness and lease initialization. */
 @Suppress("DEPRECATION")
 class QuestionDiagnosticsTest : InstrumentationTestCase() {
+    /** Explicit private readback of a preserved run; no runtime, SDK, consent or source mutation. */
+    fun testOptInPreservedQuestionScope() {
+        val runner = instrumentation as NavigationTestRunner
+        if (!runner.questionDiagnostics) return
+        val id = runner.questionDiagnosticsRunId ?: return
+        require(id.matches(Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))
+        val context = instrumentation.targetContext
+        val ids = AppServices.open(context).use { services -> services.feedPage().records.map { it.id } }
+        val report = ProtectedStore(context, AppServices.OWNER).use { store ->
+            val generation = store.generation()
+            val saved = checkNotNull(store.questionJournal(id, generation).load())
+            val purpose = store.purposeConsent()
+            JSONObject().put("savedQuestion", JSONObject(saved))
+                .put("currentWindowIds", JSONArray(ids))
+                .put("currentSources", JSONArray(ids.mapNotNull { store.source(it)?.let(::JSONObject) }))
+                .put("generation", generation)
+                .put("purposes", JSONObject().put("cloudAi", purpose.cloudAi).put("sync", purpose.sync).put("share", purpose.share))
+        }
+        val spec = report.getJSONObject("savedQuestion").getJSONObject("state").getJSONObject("spec")
+        val sources = report.getJSONArray("currentSources")
+        val historical = (0 until sources.length()).map { sources.getJSONObject(it) }
+            .filter { it.getLong("recordedAtMs") <= spec.getLong("nowMs") }.map { it.getString("id") }
+        // Replay only the deterministic local candidate stage, against the current versions of
+        // sources which already existed at the preserved run. Never start/restore its runtime.
+        val method = AppServices::class.java.getDeclaredMethod("questionCandidates", String::class.java,
+            List::class.java, java.lang.Long.TYPE).apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val candidates = AppServices.open(context).use { services -> method.invoke(services,
+            spec.getString("inputText"), historical, report.getLong("generation")) as List<AppServices.Evidence> }
+        report.put("candidateReplay", JSONObject().put("sourceWindowIds", JSONArray(historical))
+            .put("currentVersionCandidates", JSONArray(candidates.map { JSONObject(it.card) })))
+        val preferences = context.getSharedPreferences("automatic-media-analysis", android.content.Context.MODE_PRIVATE)
+        report.put("automaticChoice", preferences.getString("choice", null))
+            .put("pendingAutomaticCount", preferences.getString("pending", "").orEmpty().lineSequence().count { it.isNotBlank() })
+        File(context.filesDir, "question-scope-private.json").writeText(report.toString())
+    }
+
     /** Reads only analysis of the explicitly selected original hash; never starts or retries it. */
     fun testOptInMediaAnalysisMetadata() {
         val runner = instrumentation as NavigationTestRunner

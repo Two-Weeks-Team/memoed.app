@@ -733,14 +733,8 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     private fun questionCandidates(input: String, ids: List<String>, generation: Long): List<Evidence> {
-        val query = questionSearchText(input)
-        val literal = searchSources(query, ids, generation).cards
-        if (literal.isNotEmpty() || ids.isEmpty()) return literal
-        // Each word uses the same local search scope. A source gets one vote per matching word.
-        return QUESTION_WORD.findAll(query).map { it.value.lowercase() }
-            .filter { (it.length > 1 || it.first().isDigit()) && it !in QUESTION_STOP_WORDS }
-            .distinct().take(8).flatMap { searchSources(it, ids, generation).cards.asSequence() }
-            .groupBy(Evidence::sourceId).values.sortedByDescending { it.size }.take(8).map { it.first() }
+        if (ids.isEmpty()) return emptyList()
+        return selectQuestionCandidates(questionSearchText(input)) { searchSources(it, ids, generation).cards }
     }
 
     private fun questionSearchText(input: String): String {
@@ -987,11 +981,6 @@ internal class AppServices private constructor(private val store: ProtectedStore
     companion object {
         const val OWNER = "device-local"
         private const val CLOCK_DOMAIN = "android-boot-elapsed-v1"
-        private val QUESTION_WORD = Regex("""[\p{L}\p{N}][\p{L}\p{M}\p{N}]*""")
-        private val QUESTION_STOP_WORDS = setOf("a", "an", "and", "are", "actually", "can", "could", "did", "do", "does",
-            "for", "how", "in", "is", "it", "me", "my", "of", "on", "or", "say", "should", "tell", "that", "the", "this",
-            "to", "was", "were", "what", "when", "where", "which", "who", "with", "would", "you")
-
         fun validNote(body: String, byteCount: Int = body.encodeToByteArray().size): Boolean =
             body.isNotBlank() && byteCount <= 32_768 && body.none { it.isISOControl() && it !in "\t\n\r" }
 
