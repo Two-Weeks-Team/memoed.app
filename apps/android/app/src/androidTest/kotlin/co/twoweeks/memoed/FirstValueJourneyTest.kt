@@ -35,6 +35,7 @@ import example.memoed.MemoedPorts
 import example.memoed.MemoedRuntime
 import example.memoed.MemoedSourceStorePorts
 import example.memoed.MemoedStoreJournal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -2959,6 +2960,222 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
             Log.i("MemoedTypedPlan", "background=deferred reason=sdk_input_measurement_unavailable invoke=0 " +
                 "foreground=completed answer=grounded_evidence invoke=1 cloud=0")
+        }
+    }
+
+    fun testInterruptedLocalQuestionRestoresWithoutReplayingOrRefundingTheSdkCall() = runBlocking {
+        withStoreFixture { context ->
+            val question = "합성 재시작 기록 2486이 있나요?"
+            val original = UUID.randomUUID()
+            val generating = CompletableDeferred<Unit>()
+            var interrupt = true
+            var probes = 0
+            var counts = 0
+            var generations = 0
+            val sdk = MemoedFirebaseSdkPort.localTypedPlanPort(object : MemoedFirebaseSdkPort.TypedPlanDevice {
+                override suspend fun count(request: TypedPlanInput, authorize: suspend () -> Unit): Int {
+                    authorize()
+                    counts++
+                    return 120
+                }
+
+                override suspend fun generate(request: TypedPlanInput, authorize: suspend () -> Unit): TypedPlanResult {
+                    authorize()
+                    generations++
+                    if (interrupt) {
+                        generating.complete(Unit)
+                        awaitCancellation()
+                    }
+                    val source = JSONObject().put("originalId", original.toString()).put("revision", 1)
+                    val step = JSONObject().put("tool", "read_saved_source").put("sources", JSONArray().put(source))
+                    return TypedPlanResult(1, 0, JSONObject().put("type", "plan").put("steps", JSONArray().put(step)))
+                }
+            }, localGuard = { true })
+
+            fun application() = (Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
+                as SyntheticQuestionsApplication).apply {
+                host = Questions.Host(online = { false }, localText = {
+                    probes++
+                    Questions.TextDevice("synthetic-nano", typedPlan = true) { effect, authorize ->
+                        if (JSONObject(effect).getString("kind") == "measure_input") sdk.measure(effect, authorize)
+                        else sdk.invoke(effect, authorizeDispatch = authorize)
+                    }
+                }, wrapJournal = { journal ->
+                    object : MemoedJournal by journal {
+                        override suspend fun recordOutcome(effect: String, event: String) {
+                            // Drop the in-memory SDK return at the same durable boundary as a process kill.
+                            if (interrupt && JSONObject(effect).getString("kind") == "invoke_sdk") {
+                                throw CancellationException("SIMULATED_PROCESS_EXIT")
+                            }
+                            journal.recordOutcome(effect, event)
+                        }
+                    }
+                }, completedSnapshot = { error("UNEXPECTED_CLOUD_SNAPSHOT") },
+                    routeFor = { error("UNEXPECTED_CLOUD_ROUTE") })
+            }
+
+            val app = application()
+            val active = try {
+                assertEquals(original.toString(), app.useStore { saveNote(question, id = original) })
+                val sending = async { app.askText(question, "ko") }
+                try {
+                    withTimeout(10_000) { generating.await() }
+                    val restored = checkNotNull(app.useStore { questions.restore() })
+                    assertEquals("in_flight", restored.status)
+                    assertEquals(question, restored.inputText)
+                    assertNull(restored.artifact)
+                    assertTrue(sending.isActive)
+                    restored
+                } finally {
+                    sending.cancelAndJoin()
+                }
+            } finally {
+                app.useStore { close() }
+            }
+
+            fun savedRun() = ProtectedStore(context, AppServices.OWNER).use { store ->
+                assertEquals(active.id, store.latestQuestion(active.generation))
+                val journal = store.questionJournal(active.id, active.generation)
+                checkNotNull(journal.load())
+            }
+            val before = JSONObject(savedRun())
+            val beforeState = before.getJSONObject("state")
+            val beforeLedger = beforeState.getJSONObject("ledger")
+            assertEquals("in_flight", beforeState.getString("status"))
+            assertEquals("invoke_sdk", beforeState.getJSONObject("pending").getString("kind"))
+            assertEquals(1, beforeLedger.getInt("reserved"))
+            assertEquals(0, beforeLedger.getInt("unknown"))
+
+            val restarted = application()
+            try {
+                val restored = checkNotNull(restarted.useStore { questions.restore() })
+                assertEquals("cancelled", restored.status)
+                assertEquals(active.id, restored.id)
+                assertEquals(active.inputText, restored.inputText)
+                assertEquals(active.createdAtMs, restored.createdAtMs)
+                assertEquals(active.generation, restored.generation)
+                assertNull(restored.artifact)
+                val afterCleanup = savedRun()
+                val after = JSONObject(afterCleanup)
+                val afterState = after.getJSONObject("state")
+                val afterLedger = afterState.getJSONObject("ledger")
+                assertEquals(beforeState.getJSONObject("spec").toString(), afterState.getJSONObject("spec").toString())
+                assertEquals(before.getJSONObject("view").getInt("remainingAttempts"),
+                    after.getJSONObject("view").getInt("remainingAttempts"))
+                assertEquals(0, afterLedger.getInt("reserved"))
+                assertEquals(1, afterLedger.getInt("unknown"))
+                assertEquals(1, afterLedger.getInt("logicalCalls"))
+                assertEquals(0, afterLedger.getInt("observedLocal"))
+                assertEquals(0, afterLedger.getInt("observedCloud"))
+                assertTrue(afterState.isNull("pending"))
+                assertFalse(after.getJSONObject("view").getBoolean("cleanupRequired"))
+                assertEquals(restored, restarted.useStore { questions.restore() })
+                assertEquals(afterCleanup, savedRun())
+                assertEquals(1, probes)
+                assertEquals(1, counts)
+                assertEquals(1, generations)
+
+                interrupt = false
+                val completed = restarted.askText(question, "ko")
+                assertEquals("completed", completed.status)
+                assertTrue(active.id != completed.id)
+                val cached = checkNotNull(restarted.useStore { questions.restore() })
+                assertEquals(completed.id, cached.id)
+                assertEquals("completed", cached.status)
+                assertEquals(completed.artifact, cached.artifact)
+                reopenGroundedCitation(restarted, cached, original, question)
+                assertEquals(2, probes)
+                assertEquals(2, counts)
+                assertEquals(2, generations)
+
+                // Drive each terminal release through Core and the real journal, with past time for expiry.
+                for ((status, claimed) in listOf("failed" to false, "invalidated" to false, "expired" to false,
+                    "failed" to true, "expired" to true)) {
+                    val id = UUID.randomUUID().toString()
+                    val pastDeadline = status == "expired"
+                    val started = System.currentTimeMillis() - if (pastDeadline) 60_000 else 1_000
+                    val deadline = started + 45_000
+                    val spec = JSONObject(beforeState.getJSONObject("spec").toString())
+                        .put("runId", id).put("requestKey", id).put("inputRef", id)
+                        .put("nowMs", started).put("deadlineMs", deadline).put("stopAtMs", started + 90_000)
+                    spec.getJSONObject("lease").put("expiresAtMs", started + 90_000)
+                    val scope = spec.getJSONObject("scope")
+                    val authority = JSONObject(scope.toString()).apply {
+                        remove("digest")
+                        remove("sources")
+                        put("scopeDigest", scope.getString("digest"))
+                        put("ownerId", AppServices.OWNER)
+                        put("leaseGeneration", active.generation)
+                    }
+                    fun core(operation: String, fields: JSONObject.() -> Unit): JSONObject {
+                        val request = JSONObject().put("schemaVersion", 1).put("operation", operation).apply(fields)
+                        val reply = JSONObject(MemoedCore.process(request.toString().encodeToByteArray()).decodeToString())
+                        assertTrue("$status $operation: $reply", reply.getBoolean("ok"))
+                        return reply.getJSONObject("result")
+                    }
+                    val releaseId = ProtectedStore(context, AppServices.OWNER).use { store ->
+                        val journal = store.questionJournal(id, active.generation)
+                        var snapshot = core("runtime_start") { put("spec", spec) }
+                        assertTrue(journal.commit(0, snapshot.toString()))
+                        fun advance(type: String, now: Long, eventFields: JSONObject.() -> Unit = {}) {
+                            val state = snapshot.getJSONObject("state")
+                            val effect = state.getJSONObject("pending")
+                            val effectId = effect.getString("id")
+                            val revision = state.getLong("revision")
+                            val event = JSONObject().put("type", type).put("effectId", effectId).apply(eventFields)
+                            assertTrue(journal.claim(effectId, revision))
+                            journal.recordOutcome(effect.toString(), event.toString())
+                            snapshot = core("runtime_advance") {
+                                put("state", state).put("expectedRevision", revision).put("nowMs", now).put("event", event)
+                                put("authority", authority.put("observedAtMs", now)
+                                    .put("deleted", type == "sdk_failed" && status == "invalidated"))
+                            }
+                            assertTrue(journal.commit(revision, snapshot.toString()))
+                        }
+                        advance("authority_refreshed", started + 1)
+                        val payload = snapshot.getJSONObject("effect").getJSONObject("request").getJSONObject("payload")
+                        val measurement = JSONObject(beforeState.getJSONArray("inputMeasurements").getJSONObject(0).toString())
+                            .put("payloadSha256", payload.getString("sha256"))
+                            .put("startedAtMs", started + 1).put("finishedAtMs", started + 2)
+                        advance("input_measured", started + 2) { put("measurements", JSONArray().put(measurement)) }
+                        advance("reservation_committed", started + 3) { put("receiptId", "synthetic-local-reservation") }
+                        advance("sdk_failed", if (pastDeadline) deadline else started + 4) {
+                            put("error", "unknown").put("noDispatchVerified", true)
+                        }
+                        val view = snapshot.getJSONObject("view")
+                        val state = snapshot.getJSONObject("state")
+                        assertEquals(status, view.getString("status"))
+                        assertTrue(view.getBoolean("cleanupRequired"))
+                        val release = state.getJSONObject("pending")
+                        assertEquals("release_reservation", release.getString("kind"))
+                        release.getString("id").also {
+                            if (claimed) assertTrue(journal.claim(it, state.getLong("revision")))
+                        }
+                    }
+                    val terminal = checkNotNull(restarted.useStore { questions.restore() })
+                    assertEquals(id, terminal.id)
+                    assertEquals(status, terminal.status)
+                    assertNull(terminal.artifact)
+                    ProtectedStore(context, AppServices.OWNER).use { store ->
+                        val journal = store.questionJournal(id, active.generation)
+                        val snapshot = JSONObject(checkNotNull(journal.load()))
+                        val state = snapshot.getJSONObject("state")
+                        val strandedBeforeDeadline = claimed && !pastDeadline
+                        assertEquals(strandedBeforeDeadline, snapshot.getJSONObject("view").getBoolean("cleanupRequired"))
+                        assertEquals(deadline, state.getJSONObject("spec").getLong("deadlineMs"))
+                        if (strandedBeforeDeadline) assertEquals(releaseId, state.getJSONObject("pending").getString("id"))
+                        else assertTrue(state.isNull("pending"))
+                        val outcome = journal.loadOutcome(releaseId, "release_reservation")
+                        if (claimed) assertNull(outcome)
+                        else assertEquals("cleanup_finished", JSONObject(checkNotNull(outcome)).getString("type"))
+                    }
+                }
+                assertEquals(2, probes)
+                assertEquals(2, counts)
+                assertEquals(2, generations)
+            } finally {
+                restarted.useStore { close() }
+            }
         }
     }
 

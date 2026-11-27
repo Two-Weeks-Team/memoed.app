@@ -14,11 +14,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.supervisorScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 internal class Questions(
@@ -30,6 +32,8 @@ internal class Questions(
     private val completedSnapshot: suspend (RestoreRequest) -> String? = { null },
     private val routeFor: suspend (RouteRequest) -> Route? = { null },
 ) {
+    private val activeRuns = ConcurrentHashMap.newKeySet<String>()
+
     data class RouteRequest(
         val scopeDigest: String,
         val runId: String,
@@ -155,6 +159,8 @@ internal class Questions(
     private suspend fun run(kind: String, locale: String, text: String?, audio: ByteArray?,
         lookup: (suspend (Long) -> List<AppServices.Evidence>)? = null): Result = supervisorScope {
         val id = UUID.randomUUID().toString()
+        activeRuns.add(id)
+        coroutineContext.job.invokeOnCompletion { activeRuns.remove(id) }
         val generation = store.generation()
         val consent = store.purposeConsent()
         val localOriginals = available { lookup?.invoke(generation).orEmpty() }.orEmpty().map { LocalOriginal(id, it) }
@@ -287,10 +293,13 @@ internal class Questions(
             return@coroutineScope Result("ptt_goal", id, "deferred", null, createdAtMs = pending.createdAtMs,
                 durationMs = pending.durationMs, generation = generation)
         }
+        val hasWorker = id in activeRuns
         val journal = store.questionJournal(id, generation)
-        val state = JSONObject(checkNotNull(journal.load())).getJSONObject("state")
+        val saved = JSONObject(checkNotNull(journal.load()))
+        val state = saved.getJSONObject("state")
         val spec = state.getJSONObject("spec")
         val scope = spec.getJSONObject("scope")
+        val local = !scope.getBoolean("cloudAi")
         // Voice and text Cloud AI answers restore only with the consent revision and registration they were saved under.
         val cloudCache = scope.getBoolean("cloudAi") &&
             (state.optString("status") in setOf("completed", "partial") ||
@@ -312,12 +321,31 @@ internal class Questions(
             }
         }
         suspend fun restoreView(allowCloud: Boolean): String {
+            val savedView = saved.getJSONObject("view")
+            // The live runtime owns all execution and journal revisions until its workers finish.
+            if (local && hasWorker && (savedView.getBoolean("canCancel") || savedView.getBoolean("cleanupRequired"))) {
+                return savedView.toString()
+            }
+            val resumeLocalCleanup = local && !hasWorker
             val readOnlyAuthority = if (allowCloud) ::readCompletedSnapshot else null
             val runtime = MemoedRuntime(::core, ports(journal, id, generation, scope, -1, null, null, "",
-                restoreAuthority = readOnlyAuthority), journal.adapter(consentRevision = consentRevision.takeIf { allowCloud }),
+                restoreAuthority = readOnlyAuthority, resumeLocalCleanup = resumeLocalCleanup),
+                journal.adapter(consentRevision = consentRevision.takeIf { allowCloud }),
                 this)
             runtime.restore(id)
-            return checkNotNull(runtime.view())
+            val view = checkNotNull(runtime.view())
+            if (!resumeLocalCleanup) return view
+            val restored = JSONObject(view)
+            if (restored.getBoolean("canCancel")) return checkNotNull(runtime.cancel())
+            if (!restored.getBoolean("cleanupRequired")) return view
+            val cleanup = checkNotNull(runtime.run())
+            val remaining = JSONObject(cleanup)
+            if (remaining.getBoolean("cleanupRequired") && remaining.getBoolean("canRetryCleanup")) {
+                // Core only reissues a previously claimed cleanup after its original deadline.
+                runtime.send(json("type" to "retry_cleanup").toString())
+                return checkNotNull(runtime.run())
+            }
+            return cleanup
         }
         val view = try {
             restoreView(allowCloud = consentRevision != null)
@@ -441,7 +469,8 @@ internal class Questions(
     private fun ports(journal: ProtectedStore.QuestionJournal, id: String, generation: Long, scope: JSONObject,
         revision: Long, route: Route?, audio: ByteArray?, hash: String,
         scoped: List<ScopedOriginal> = emptyList(),
-        restoreAuthority: (suspend () -> String?)? = null): MemoedPorts = object : MemoedPorts {
+        restoreAuthority: (suspend () -> String?)? = null,
+        resumeLocalCleanup: Boolean = false): MemoedPorts = object : MemoedPorts {
         private val versions = scope.getJSONArray("sourceVersions")
         private val boundVersions = (0 until versions.length()).map { versions.getJSONObject(it).toString() }
         private val serverSequence = AtomicLong(scope.getLong("serverSequence"))
@@ -545,7 +574,10 @@ internal class Questions(
                     authorize()
                     checkNotNull(route).host.execute(effect, context)
                 }
-                "release_reservation", "cancel_operation" -> checkNotNull(route).host.execute(effect, context)
+                "release_reservation", "cancel_operation" -> if (resumeLocalCleanup) {
+                    check(journal.matchesPending(effect)) { "FOREIGN_QUESTION_CLEANUP" }
+                    event("cleanup_finished").put("success", true).toString()
+                } else checkNotNull(route).host.execute(effect, context)
                 "read_tool" -> {
                     authorize()
                     check(scoped.isNotEmpty() && journal.matchesPending(effect)) { "FOREIGN_QUESTION_READ" }
