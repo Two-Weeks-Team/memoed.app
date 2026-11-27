@@ -13,7 +13,7 @@ Memoed is a personal memory agent for photos, voice recordings, notes and saved 
 [![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-dd8614?logo=firebase&logoColor=white)](adapters/)
 [![Status: development preview](https://img.shields.io/badge/Status-development%20preview-64748b)](docs/execution/v5.5/roadmap-v2.md)
 
-[Web preview](https://memoed-app-20261125.web.app/) · [Product](docs/product/README.md) · [Android](apps/android/README.md) · [iOS](apps/ios/README.md) · [Chrome](apps/chrome/README.md) · [Architecture](docs/architecture/README.md) · [Evidence](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/README.md) · [Judge access](docs/submission/README.md)
+[Web preview](https://memoed-app-20261125.web.app/) · [Product](docs/product/README.md) · [Android](apps/android/README.md) · [iOS](apps/ios/README.md) · [Chrome](apps/chrome/README.md) · [Architecture](docs/architecture/README.md) · [Evidence](docs/execution/v5.5/reports/2026-11-28-video-physical-closeout.md) · [Judge access](docs/submission/README.md)
 
 > **Development preview for #BuildHybridAI 2026.** Android, iOS, Chrome Companion and the Chrome extension are the hackathon surfaces. Builds, actual inference and full product acceptance are reported separately below. The CI badge tracks `main`; pending PRs have their own checks.
 
@@ -58,15 +58,25 @@ The iPhone also completed one new photo and one new microphone recording automat
 
 [iPhone run, package and independent server evidence](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/README.md) and [Chrome's three production questions, answers and reopened originals](tools/chrome/reports/v4-production-recovery-20261127.md) provide the corresponding records.
 
+The latest shared-Core check retains conflicting read originals in the answer. The iPhone's separate Firebase cloud batch completed three questions and three original reopens, with three independently reconciled server runs. UI interruptions and the helper source-binding correction remain recorded in the [dated physical report](docs/execution/v5.5/reports/2026-11-28-video-physical-closeout.md).
+
+<table>
+  <tr><td align="center"><strong>Fold8: four linked originals</strong></td><td align="center"><strong>iPhone: actual cloud receipt retrieval</strong></td></tr>
+  <tr>
+    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/q2-answer.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/q2-answer.png" width="300" alt="Actual Fold8 answer retaining all four conflicting read originals"></a></td>
+    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/05-q3-answer.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/05-q3-answer.png" width="300" alt="Actual iPhone Firebase cloud answer retrieving historical synthetic receipt facts"></a></td>
+  </tr>
+</table>
+
 ## What is verified today
 
-Snapshot: **2026-11-27**, implementation candidates [PR #212](https://github.com/Two-Weeks-Team/memoed.app) and [Android follow-up #214](https://github.com/Two-Weeks-Team/memoed.app). These counts describe the checks actually run and do not imply that the candidates are merged.
+Recorded on **2026-11-28**, including shared Core `8df36c4`. [PR #212](https://github.com/Two-Weeks-Team/memoed.app) and [follow-up #214](https://github.com/Two-Weeks-Team/memoed.app) track integration separately from these observations.
 
 | Surface | Current evidence | Remaining boundary |
 | --- | --- | --- |
-| **Android / Fold8** | Automatic recording/photo **2/2**, manual Analyse taps **0**. `02ff793` question candidate: **3/3 actual Nano local questions**, originals and one affected-preparation refresh. Subsequent automatic-analysis correction: **93/93 JVM tests**, source review and actual SDK0 consent check. | [PR #214's correction and four captures](https://github.com/Two-Weeks-Team/memoed.app) await integration and final CI. Earlier semantic failures remain recorded. Preparation organized evidence; generated parking advice was not provided. |
+| **Android / Fold8** | Automatic recording/photo **2/2**, manual Analyse taps **0**. `02ff793`: **3/3 actual Nano local questions**, originals and one affected-preparation refresh. Automatic-analysis correction: **93/93 JVM tests** and SDK0 consent check. `8df36c4`: one actual STABLE Nano Q2 impact check, local1/cloud0 and Host original. | [Latest actual build and three captures](docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/README.md). Integration/final CI remain separate. Earlier failures are retained. Preparation organized evidence; generated parking advice was not provided. |
 | **Android recovery** | **3/3 physical interrupted-question trials**, duplicate SDK starts and late answers 0; uncertain consumption stays UNKNOWN. | Client recovery evidence does not establish provider billing. |
-| **iOS / iPhone16** | Automatic photo/recording **2/2**, manual Analyse taps **0**; actual cloud generations **3**, independently reconciled on the server. **101/101 unit tests**. Final question candidate installed while preserving existing data and registration. | Final-candidate video journey and separate cloud-question **3-run batch** pending. Automatic-intake success does not establish perfect transcription; final consent restoration is tracked separately. |
+| **iOS / iPhone16** | Automatic photo/recording **2/2**, manual Analyse taps **0**, with three cloud extraction generations. Prior Q1/preparation/correction retained; `8df36c4` remaining Q2/Q3 local checks completed. Separate Firebase cloud batch: **3 questions / 3 originals**, cloud3/local0, all three server runs reconciled. | [Cloud batch and six unedited captures](docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/README.md). UI interruptions and helper source-binding correction are retained; this is not an uninterrupted UI stability run. All used consents OFF. Integration/final CI and transcription quality remain separate. |
 | **Chrome Companion + extension** | New production batch **3/3**: grounded answer, original reopening, actual cloud call and matching server receipt each time. Production App Check, debug **false**. | Local availability was `downloadable`; these three runs used cloud. Initial original-tab failure is preserved separately. The earlier 403's internal reason remains unverified. |
 
 The official roadmap remains **20/27 accepted**, including **20/23 through M4**. Implementation commits and these observations do not close M4 automatically. See the [roadmap](docs/execution/v5.5/roadmap-v2.md) and [task contracts](docs/execution/v5.5/task-contracts.json).
