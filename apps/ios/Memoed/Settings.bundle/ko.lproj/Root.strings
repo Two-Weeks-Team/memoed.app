@@ -1,5 +1,9 @@
 "Questions" = "질문";
 "Cloud AI questions" = "Cloud AI 질문";
 "On-device only" = "기기에서만";
-"Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI는 질문을 전송할 수 있습니다. 일치하는 원문 텍스트에는 아래 별도 동의가 필요합니다. 사진·녹음 분석은 해당 원본에서 확인해야 합니다. 기기에서만을 켜면 클라우드 AI를 사용하지 않습니다. 동기화와 공유는 별도입니다.";
+"Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Automatic photo and recording analysis has its own permission. A one-off analysis can still be confirmed on an original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI는 질문을 전송할 수 있습니다. 일치하는 원문 텍스트에는 아래 별도 동의가 필요합니다. 텍스트 질문에 클라우드 사용을 켜면 기기 내 모델을 사용할 수 있어도 클라우드를 선택합니다. 사진·녹음 자동 분석은 별도 동의입니다. 원본에서 한 번만 분석하는 선택도 할 수 있습니다. 기기에서만을 켜면 클라우드 AI를 사용하지 않습니다. 동기화와 공유는 별도입니다.";
 "Use matching original text with Cloud AI" = "일치하는 원문 텍스트를 Cloud AI에 사용";
+"Use cloud for text questions" = "텍스트 질문에 클라우드 사용";
+"Automatic media analysis" = "자동 미디어 분석";
+"Automatically analyse new photos and recordings" = "새 사진과 녹음을 자동으로 분석";
+"Send this saved item and future new photos and recordings to Google Cloud AI for text extraction. Minimal request-control records are kept on the server. Existing library items are not uploaded. Originals remain on this device. Turn off to stop new transmissions and withdraw an active analysis. Questions, matching original text, sync and sharing stay separate. On-device only holds cloud analysis." = "현재 저장한 항목과 앞으로 새로 저장할 사진·녹음을 텍스트 추출을 위해 Google Cloud AI로 전송합니다. 최소 요청 제어 기록이 서버에 보관됩니다. 기존 보관함 항목은 업로드하지 않으며 원본은 이 기기에 남습니다. 끄면 새 전송을 막고 진행 중 분석 동의를 철회합니다. 질문·일치 원문·동기화·공유는 별도 동의이며 기기에서만을 켜면 클라우드 분석을 보류합니다.";

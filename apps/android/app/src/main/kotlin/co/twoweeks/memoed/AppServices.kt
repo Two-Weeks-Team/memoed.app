@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
@@ -19,6 +20,7 @@ import example.memoed.searchSources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,6 +51,85 @@ open class MemoedApplication internal constructor(
     internal val cameraOutputs = CameraOutputs(this)
     private var services: AppServices? = null
 
+    private val automaticMediaPreferences by lazy { getSharedPreferences("automatic-media-analysis", MODE_PRIVATE) }
+    private val watchAutomaticNetwork by lazy {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        runCatching {
+            connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) automaticMedia.resume()
+                }
+            })
+        }
+    }
+    internal val automaticMedia by lazy {
+        val preferences = automaticMediaPreferences
+        AutomaticMediaAnalysis(localWrites,
+            loadChoice = {
+                AutomaticMediaAnalysis.Choice.entries.firstOrNull { it.name == preferences.getString("choice", null) }
+                    ?: AutomaticMediaAnalysis.Choice.UNDECIDED
+            }, saveChoice = { check(preferences.edit().putString("choice", it.name).commit()) },
+            loadPending = {
+                preferences.getString("pending", "").orEmpty().lineSequence().mapNotNull { line ->
+                    val fields = line.split('|', limit = 3)
+                    val generation = fields.getOrNull(1)?.toLongOrNull()
+                    if (fields.size == 3 && generation != null) AutomaticMediaAnalysis.Item(fields[0], generation, fields[2]) else null
+                }.toList()
+            }, savePending = { items ->
+                val pending = items.joinToString("\n") { "${it.id}|${it.generation}|${it.locale}" }
+                val previous = preferences.getString("pending", null)
+                if (!preferences.edit().putString("pending", pending).commit()) {
+                    // A failed commit can still expose its new value to readers in this process.
+                    preferences.edit().putString("pending", previous).apply()
+                    error("AUTO_MEDIA_PENDING_NOT_SAVED")
+                }
+            }, hasRecordedRun = { item ->
+                useStore {
+                    val record = currentRecord(item.id)
+                    if (record == null || record.generation != item.generation) null
+                    else mediaAnalysis.hasRecordedRun(record)
+                }
+            }, online = ::validatedNetwork) { item, permit ->
+            val (record, analysis) = useStore { currentRecord(item.id) to mediaAnalysis }
+            if (record == null || record.generation != item.generation) AutomaticMediaAnalysis.Status.FAILED
+            else analysis.run(record, item.locale, permit).let { result ->
+                when {
+                    result.attached -> AutomaticMediaAnalysis.Status.COMPLETE
+                    result.status == "waiting_cloud" -> AutomaticMediaAnalysis.Status.WAITING_CLOUD
+                    result.status == "waiting_network" -> AutomaticMediaAnalysis.Status.WAITING_NETWORK
+                    result.status == "unsupported" -> AutomaticMediaAnalysis.Status.UNSUPPORTED
+                    else -> AutomaticMediaAnalysis.Status.FAILED
+                }
+            }
+        }
+    }
+
+    internal fun resumeAutomaticMedia() {
+        watchAutomaticNetwork
+        automaticMedia.resume()
+    }
+
+    internal fun automaticMediaAllowed(): Boolean =
+        automaticMediaPreferences.getString("choice", null) == AutomaticMediaAnalysis.Choice.ENABLED.name
+
+    private val automaticChoiceAccess = Mutex()
+
+    internal fun chooseAutomaticMedia(allowed: Boolean) = localWrites.async(start = CoroutineStart.UNDISPATCHED) {
+        automaticChoiceAccess.withLock {
+            automaticMedia.choose(if (allowed) AutomaticMediaAnalysis.Choice.ENABLED else AutomaticMediaAnalysis.Choice.DISABLED)
+        }
+    }
+
+    internal suspend fun finishMediaWrite(result: MediaWriteResult): MediaWriteResult {
+        val id = result.id ?: return result
+        val record = useStore { currentRecord(id) } ?: return result
+        if (record.media?.kind in setOf(MediaKind.AUDIO, MediaKind.PHOTO)) {
+            automaticMedia.saved(AutomaticMediaAnalysis.Item(id, record.generation, resources.configuration.locales[0].language))
+            watchAutomaticNetwork
+        }
+        return result
+    }
+
     internal fun writeNote(body: String, reference: Boolean, draft: UUID) =
         localWrites.async { saveNote(body, reference, draft) }
 
@@ -73,12 +154,12 @@ open class MemoedApplication internal constructor(
 
     internal fun importMedia(uri: Uri) = localWrites.async {
         val kind = CaptureCoordinator.selectionKind(contentResolver, uri)
-        useStore {
+        finishMediaWrite(useStore {
             val id = saveMedia(kind) { output ->
                 checkNotNull(contentResolver.openInputStream(uri)).use { it.copyTo(output) }
             }
             MediaWriteResult(id)
-        }
+        })
     }
 
     internal open fun cameraIntent(intent: Intent): Intent = intent
@@ -88,18 +169,20 @@ open class MemoedApplication internal constructor(
         return localWrites.async {
             try {
                 revoked.getOrThrow()
-                useStore {
+                finishMediaWrite(useStore {
                     MediaWriteResult(saveMedia(capture.kind, id = capture.id, ownCapture = true) { output ->
                         capture.copyTo(this@MemoedApplication, output)
                     })
-                }
+                })
             } finally {
                 cameraOutputs.release(capture)
             }
         }
     }
 
-    internal fun record(session: RecordingSession) = localWrites.async { captureMicrophone(this@MemoedApplication, session) }
+    internal fun record(session: RecordingSession) = localWrites.async {
+        finishMediaWrite(captureMicrophone(this@MemoedApplication, session))
+    }
 
     internal suspend fun askText(input: String, locale: String) = withContext(Dispatchers.IO) {
         useStore { questions }.text(input, locale) { generation ->
@@ -138,11 +221,13 @@ open class MemoedApplication internal constructor(
      * a destroyed one can drop it, and a screen opened before the write lands already reads the changed consent.
      */
     internal fun changePurposeConsent(purpose: String, allowed: Boolean): Deferred<ProtectedStore.PurposeConsent> {
+        if (purpose == "cloudAi" && !allowed) automaticMedia.cloudRevoked()
         val change = PurposeChange(purpose, allowed)
         purposeChanges.add(change)
         localWrites.launch {
             try {
                 useStore {}
+                if (purpose == "cloudAi") automaticMedia.resume()
             } catch (error: Exception) {
                 // The Store did not open: no queued change was applied, so report it instead of waiting.
                 generateSequence { purposeChanges.poll() }.forEach { it.saved.completeExceptionally(error) }
@@ -638,14 +723,22 @@ internal class AppServices private constructor(private val store: ProtectedStore
     }
 
     fun questionOriginals(input: String, generation: Long): List<Evidence> {
-        return search(questionSearchText(input)).cards.filter { evidence ->
+        recoverSearchIfNeeded()
+        val scope = store.localSourceWindow()
+        if (scope.generation != generation) return emptyList()
+        return questionCandidates(input, scope.ids, generation).filter { evidence ->
             evidence.generation == generation && runCatching { readEvidenceOriginal(evidence, false).media?.close() }.isSuccess
         }
     }
 
     private fun restoreQuestionOriginals(input: String, generation: Long, ids: List<String>): List<Evidence> {
         recoverSearchIfNeeded()
-        return searchSources(questionSearchText(input), ids, generation).cards
+        return questionCandidates(input, ids, generation)
+    }
+
+    private fun questionCandidates(input: String, ids: List<String>, generation: Long): List<Evidence> {
+        if (ids.isEmpty()) return emptyList()
+        return selectQuestionCandidates(questionSearchText(input)) { searchSources(it, ids, generation).cards }
     }
 
     private fun questionSearchText(input: String): String {
@@ -892,7 +985,6 @@ internal class AppServices private constructor(private val store: ProtectedStore
     companion object {
         const val OWNER = "device-local"
         private const val CLOCK_DOMAIN = "android-boot-elapsed-v1"
-
         fun validNote(body: String, byteCount: Int = body.encodeToByteArray().size): Boolean =
             body.isNotBlank() && byteCount <= 32_768 && body.none { it.isISOControl() && it !in "\t\n\r" }
 

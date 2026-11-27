@@ -5131,14 +5131,156 @@ fn current_flow_to_commit(legacy: &Value) -> Value {
 }
 
 #[test]
-fn fi1_the_current_projector_writes_explain_literal_6_and_publishes_it() {
+fn grounded_question_keeps_all_read_conflicting_codes_in_the_answer() {
+    use memoed_core::{
+        Record,
+        content::{content_manifest, sha256},
+    };
+    let doc = legacy5_packets();
+    let inputs = [
+        (
+            "photo",
+            "reference",
+            "SYNTHETIC TRAVEL NOTE. Gate code: 8462.",
+        ),
+        (
+            "audio",
+            "own_record",
+            "Harvard Gate Code 7319. 모리나 코드 2486",
+        ),
+        (
+            "note",
+            "own_record",
+            "Correction: Gate code: 9231. Arrival: 18:30.",
+        ),
+        (
+            "photo",
+            "reference",
+            "HOST MESSAGE · SYNTHETIC TEST DOCUMENT Gate code #4829* — keypad on left post, gravel driveway past cedars.",
+        ),
+    ];
+    for (query, expected_sources) in [
+        (
+            "Airbnb gate code?",
+            vec!["src-0", "src-1", "src-2", "src-3"],
+        ),
+        ("Gate code 4829?", vec!["src-3"]),
+    ] {
+        let mut spec = doc["bec8932"]["textGoalCompleted"]["spec"].clone();
+        spec["inputText"] = json!(query);
+        for (i, (kind, purpose, body)) in inputs.iter().enumerate() {
+            let hash = if *kind == "note" {
+                sha256(body.as_bytes())
+            } else {
+                sha256(format!("synthetic-{kind}-original-{i}").as_bytes())
+            };
+            let (method, anchor) = match *kind {
+                "photo" => ("ocr", json!({"kind":"frame","atMs":0,"frameSha256":hash})),
+                "audio" => ("asr", json!({"kind":"audio","startMs":0,"endMs":1000})),
+                _ => (
+                    "original_text",
+                    json!({"kind":"text","startByte":0,"endByte":body.len()}),
+                ),
+            };
+            let record = &mut spec["records"][i];
+            record["original"]["kind"] = json!(kind);
+            record["content"] = json!({"schemaVersion":1,"purpose":purpose,"body":body,"contentRevision":1,
+                "originalSha256":hash,"method":method,"methodVersion":"synthetic-v1","anchor":anchor});
+            let parsed: Record = serde_json::from_value(record.clone()).unwrap();
+            let manifest =
+                content_manifest(&parsed.original.kind, parsed.content.as_ref().unwrap()).unwrap();
+            spec["scope"]["sourceVersions"][i]["contentDigest"] = json!(manifest.content_digest);
+        }
+        let r = current_flow_to_commit(&spec);
+        let s = &r["result"]["state"];
+        let packet = &s["artifact"]["explainPacket"];
+        assert_eq!(packet["policyVersion"], "explain-literal@7");
+        let focus_count = packet["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["focus"] == true)
+            .count();
+        assert!(focus_count <= 2);
+        let answer = &s["artifact"]["answer"];
+        assert_eq!(answer["status"], "grounded_evidence");
+        let ids: Vec<_> = answer["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["originalId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected_sources, "{query}");
+        assert!(answer["message"].as_str().unwrap().contains("#4829*"));
+        let commit = &r["result"]["effect"];
+        let now = s["lastNowMs"].as_u64().unwrap() + 10;
+        let done = auth_op(
+            s,
+            "runtime_advance",
+            now,
+            Some(
+                json!({"type":"host_completed","effectId":commit["id"],"success":true,"receiptId":"commit-conflict","records":[]}),
+            ),
+            false,
+        );
+        assert_eq!(done["result"]["state"]["status"], "completed");
+        let restored = auth_op(
+            &done["result"]["state"],
+            "runtime_restore",
+            now + 10,
+            None,
+            false,
+        );
+        assert_eq!(restored["ok"], true);
+        assert_eq!(restored["result"]["view"]["artifact"]["answer"], *answer);
+        assert_eq!(
+            restored["result"]["view"]["artifact"]["explainPacket"],
+            *packet
+        );
+        if query == "Airbnb gate code?" {
+            // Previously saved @7 answers had two focus rows. Do not silently rewrite
+            // a historical answer when restoring it under the corrected projector.
+            let mut old = done["result"]["state"].clone();
+            old["artifact"]["answer"]["sources"] = json!([
+                {"originalId":"src-0","revision":1}, {"originalId":"src-1","revision":1}
+            ]);
+            old["artifact"]["answer"]["message"] = json!(format!(
+                "{}\n{}",
+                packet["cards"][0]["allowedBody"].as_str().unwrap(),
+                packet["cards"][1]["allowedBody"].as_str().unwrap()
+            ));
+            let historical = auth_op(&old, "runtime_restore", now + 20, None, false);
+            assert_eq!(historical["ok"], true);
+            assert_eq!(historical["result"]["state"]["artifact"], old["artifact"]);
+            assert_eq!(
+                historical["result"]["view"]["artifact"]["answer"],
+                old["artifact"]["answer"]
+            );
+            assert_eq!(
+                historical["result"]["view"]["artifact"]["explainPacket"],
+                *packet
+            );
+        }
+    }
+}
+
+#[test]
+fn fi1_the_current_projector_publishes_current_question_and_prepare_policies() {
     let doc = legacy5_packets();
     for kind in ["textGoal", "prepare"] {
         let old = &doc["bec8932"][format!("{kind}Completed")];
         let r = current_flow_to_commit(&old["spec"]);
         let s = &r["result"]["state"];
         let packet = &s["artifact"]["explainPacket"];
-        assert_eq!(packet["policyVersion"], "explain-literal@6", "{kind}");
+        assert_eq!(
+            packet["policyVersion"],
+            if kind == "textGoal" {
+                "explain-literal@7"
+            } else {
+                "explain-literal@6"
+            },
+            "{kind}"
+        );
         // The same synthetic bodies are projected differently than under @5.
         assert_ne!(
             packet["cards"], old["artifact"]["explainPacket"]["cards"],

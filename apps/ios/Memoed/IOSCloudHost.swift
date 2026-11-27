@@ -31,7 +31,6 @@ extension IOSCloudQuestions {
         let events: @Sendable (String, [String: String]) async -> Void = { name, detail in
             await RouteEvidence.shared.event(runID: runID, name, detail)
         }
-        guard !identity.restoring else { return nil }
         // Without Cloud AI consent the route touches nothing Firebase (no token, no sign-in).
         guard (identity.requestConsent?() ?? IOSCloudQuestions.consentGranted),
               identity.sourceVersions.isEmpty || IOSCloudQuestions.originalsConsentGranted else {
@@ -60,7 +59,10 @@ extension IOSCloudQuestions {
                     return IOSAuthorityCredentials(idToken: identity.token,
                                                    appCheck: try await MemoedFirebaseSession.appCheckToken(app: app))
                 },
-                send: IOSAuthorityHTTP.https(origin: origin), consent: { IOSCloudQuestions.consentGranted },
+                send: IOSAuthorityHTTP.https(origin: origin), consent: {
+                    IOSCloudQuestions.consentGranted && (!identity.restoring ||
+                        (try? IOSRegistration.defaultURL()).flatMap { IOSRegistration.load(from: $0) } == registration)
+                },
                 nativeText: IOSLocalQuestions.nativeTextSupported && identity.kind == .text, events: events)
         } catch {
             await events("route_failed", ["error": IOSQuestionRun.code(error)])

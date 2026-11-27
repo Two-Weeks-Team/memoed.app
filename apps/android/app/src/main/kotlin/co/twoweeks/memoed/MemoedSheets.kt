@@ -544,6 +544,7 @@ internal object MemoedSheets {
         palette: MemoedPalette,
         largerReading: Boolean,
         purposes: ProtectedStore.PurposeConsent?,
+        automaticMediaAllowed: Boolean,
         onToggleLargerReading: (Boolean) -> Unit,
         onUpdatePurpose: (purpose: String, allowed: Boolean) -> Unit,
         onOpenAppSettings: () -> Unit,
@@ -629,7 +630,7 @@ internal object MemoedSheets {
                 addView(palette.iconView(R.drawable.ic_chevron_right, 18, palette.muted))
                 setOnClickListener {
                     dialog.dismiss()
-                    showPurposeConsentDialog(context, purposes, onUpdatePurpose)
+                    showPurposeConsentDialog(context, purposes, automaticMediaAllowed, onUpdatePurpose)
                 }
             }
             privacyCard.addView(purposeRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -711,14 +712,16 @@ internal object MemoedSheets {
     fun showPurposeConsentDialog(
         context: Context,
         current: ProtectedStore.PurposeConsent,
+        automaticMediaAllowed: Boolean,
         onUpdatePurpose: (String, Boolean) -> Unit,
     ) {
         val items = listOf(
             Triple("sync", R.string.purpose_sync, R.string.purpose_sync_reason),
             Triple("cloudAi", R.string.purpose_ai, R.string.purpose_ai_reason),
             Triple("share", R.string.purpose_share, R.string.purpose_share_reason),
+            Triple("automaticMedia", R.string.auto_media_title, R.string.auto_media_settings_scope),
         )
-        val enabled = listOf(current.sync, current.cloudAi, current.share)
+        val enabled = listOf(current.sync, current.cloudAi, current.share, automaticMediaAllowed)
         val labels = items.mapIndexed { index, (_, title, _) ->
             context.getString(
                 R.string.purpose_state,

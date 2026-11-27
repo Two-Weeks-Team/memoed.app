@@ -327,7 +327,7 @@ final class IOSAuthorityClient: Sendable {
     static let role = "ios_requester"
     static let explicitOperations: Set<String> = ["register_scope", "acquire_lease", "question_scope_ready", "capture_scope_ready"]
     static let controlOperations: Set<String> = ["register_scope", "acquire_lease", "snapshot", "register_ptt_query",
-        "claim_measurement", "reserve", "claim_dispatch", "release", "revoke", "settle_question"]
+        "claim_measurement", "reserve", "claim_dispatch", "release", "revoke", "settle_question", "completed_question_snapshot"]
     static let verifyOperations: Set<String> = ["question_scope_ready", "capture_scope_ready", "question_verify_measurement", "question_verify_invocation"]
     static let ownerOperations: Set<String> = ["issue_device_challenge", "issue_ios_enrollment_challenge", "register_ios_device"]
     private static let maxServerAheadMs: Int64 = 5_000
@@ -397,7 +397,7 @@ final class IOSAuthorityClient: Sendable {
             throw IOSAuthorityError.client("invalid_request")
         }
         let body = try WireJSON.encode(command)
-        let mutating = operation != "snapshot"
+        let mutating = operation != "snapshot" && operation != "completed_question_snapshot"
         if mutating { state.withLock { $0.mutations += 1 } }
         defer { if mutating { state.withLock { $0.mutations += 1 } } }
         try Task.checkCancellation()
@@ -1235,7 +1235,7 @@ enum IOSCloudQuestions {
                       originalsConsent: @escaping @Sendable () -> Bool = { originalsConsentGranted },
                       events: @escaping @Sendable (String, [String: String]) async -> Void = { _, _ in })
         async throws -> AppServices.QuestionCloudRoute? {
-        guard !identity.restoring, let runID = identity.runID, let scopeDigest = identity.cloudScopeDigest,
+        guard let runID = identity.runID, let scopeDigest = identity.cloudScopeDigest,
               let input = identity.inputSHA256 else { return nil }
         let scopeConsent: @Sendable () -> Bool = {
             (identity.requestConsent?() ?? consent()) && (identity.sourceVersions.isEmpty || originalsConsent())
@@ -1243,6 +1243,22 @@ enum IOSCloudQuestions {
         guard scopeConsent() else {
             await events("consent_denied", [:])
             return nil
+        }
+        let client = try IOSAuthorityClient(ownerID: registration.ownerId, workspaceID: registration.workspaceId,
+                                            sessionID: registration.sessionId, signer: signer, credentials: credentials,
+                                            send: send, clock: clock, record: { operation, outcome in
+            await events("server", ["operation": operation, "outcome": outcome])
+        })
+        if identity.restoring {
+            guard let data = identity.restoreSpec, let spec = try? WireJSON.object(data),
+                  spec["runId"] as? String == runID, spec["ownerId"] as? String == identity.ownerID,
+                  let scope = spec["scope"] as? [String: Any], scope["cloudAi"] as? Bool == true,
+                  scope["digest"] as? String == scopeDigest,
+                  let lease = spec["lease"] as? [String: Any],
+                  let generation = (lease["generation"] as? NSNumber)?.int64Value, generation > 0 else { return nil }
+            return .init(scope: try WireJSON.encode(scope), configuration: try configuration(nativeText: nativeText),
+                         host: CompletedHost(identity: identity, client: client, leaseGeneration: generation,
+                                             consent: scopeConsent, clock: clock), sdk: sdk, consentCurrent: scopeConsent)
         }
         let inputDigest: String
         if let capture = identity.captureMedia {
@@ -1253,11 +1269,6 @@ enum IOSCloudQuestions {
             guard let media = identity.media else { return nil }
             inputDigest = try WireJSON.digest(WireJSON.object(media))
         } }
-        let client = try IOSAuthorityClient(ownerID: registration.ownerId, workspaceID: registration.workspaceId,
-                                            sessionID: registration.sessionId, signer: signer, credentials: credentials,
-                                            send: send, clock: clock, record: { operation, outcome in
-            await events("server", ["operation": operation, "outcome": outcome])
-        })
         let question = IOSQuestionRun.Question(runID: runID, scopeDigest: scopeDigest, kind: identity.kind,
                                                inputSHA256: inputDigest, pttAudio: identity.media,
                                                deadlineMs: clock() + (identity.captureMedia == nil ? 90_000 : 120_000), coreOwnerID: identity.ownerID,
@@ -1272,6 +1283,42 @@ enum IOSCloudQuestions {
             authority: await run.cloudAuthority,
             admit: { try await run.admit($0) }, verify: { try await run.verify($0, $1) },
             consentCurrent: scopeConsent, settle: { try await run.settle() })
+    }
+
+    /// Existing completed-question read: no grant, scope, lease, effect or SDK dispatch.
+    private struct CompletedHost: MemoedPorts {
+        let identity: AppServices.QuestionIdentity
+        let client: IOSAuthorityClient
+        let leaseGeneration: Int64
+        let consent: @Sendable () -> Bool
+        let clock: @Sendable () -> Int64
+
+        func authority() async throws -> Data {
+            guard let runID = identity.runID, let digest = identity.cloudScopeDigest else {
+                throw IOSAuthorityError.client("question_scope_denied")
+            }
+            let consent = consent
+            let requireCurrent: @Sendable () async throws -> Void = {
+                try Task.checkCancellation()
+                guard consent() else { throw IOSAuthorityError.client("consent_withdrawn") }
+            }
+            var current = try await client.post(IOSAuthorityHTTP.controlPath, [
+                "operation": "completed_question_snapshot", "workspaceId": client.workspaceID,
+                "scopeId": runID, "runId": runID, "scopeDigest": digest,
+            ], requireCurrent: requireCurrent)
+            try await requireCurrent()
+            try IOSQuestionRun.requireScope(current, ownerID: client.ownerID, scopeDigest: digest,
+                lease: leaseGeneration, clock: clock, sourceVersions: identity.sourceVersions)
+            current["ownerId"] = identity.ownerID
+            if let observed = (current["observedAtMs"] as? NSNumber)?.int64Value, observed > clock() {
+                current["observedAtMs"] = clock()
+            }
+            return try WireJSON.encode(current)
+        }
+
+        func execute(effect: Data, context: MemoedExecutionContext) async throws -> Data {
+            throw IOSAuthorityError.client("restore_read_only")
+        }
     }
 }
 
