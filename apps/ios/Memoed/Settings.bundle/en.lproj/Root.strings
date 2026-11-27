@@ -1,5 +1,6 @@
 "Questions" = "Questions";
 "Cloud AI questions" = "Cloud AI questions";
 "On-device only" = "On-device only";
-"Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate.";
+"Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate.";
 "Use matching original text with Cloud AI" = "Use matching original text with Cloud AI";
+"Use cloud for text questions" = "Use cloud for text questions";

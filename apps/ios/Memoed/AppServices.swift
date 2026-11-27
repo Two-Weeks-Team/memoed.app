@@ -276,8 +276,13 @@ actor AppServices {
     func search(_ query: String, scope requestedScope: SearchScope = .all) throws -> Lookup {
         guard query.utf8.count <= 1_024 else { throw Error.invalidInput }
         let scope = try store.localSourceWindow(scope: requestedScope)
+        return try search(query, sourceIDs: scope.ids, truncated: scope.next != nil)
+    }
+
+    private func search(_ query: String, sourceIDs: [String], truncated: Bool = false) throws -> Lookup {
+        guard query.utf8.count <= 1_024 else { throw Error.invalidInput }
         let raw = try store.searchSources(spec: Self.encode([
-            "ownerId": Self.ownerID, "sourceIds": scope.ids, "query": query, "limit": 8,
+            "ownerId": Self.ownerID, "sourceIds": sourceIDs, "query": query, "limit": 8,
         ]))
         let body = try Self.coreResult(raw)
         guard let access = try Self.object(raw)["originalAccess"] as? Object,
@@ -294,8 +299,38 @@ actor AppServices {
                             version: try Self.decode(Version.self, version), card: try Self.encode(card),
                             access: accessBytes, generation: generation)
         }
-        return Lookup(cards: evidence, checked: scope.ids.count, withoutText: withoutText,
-                      truncated: scope.next != nil || body["truncated"] as? Bool == true)
+        return Lookup(cards: evidence, checked: sourceIDs.count, withoutText: withoutText,
+                      truncated: truncated || body["truncated"] as? Bool == true)
+    }
+
+    private static let questionWord = try! NSRegularExpression(pattern: #"[\p{L}\p{N}][\p{L}\p{M}\p{N}]*"#)
+    private static let questionStopWords: Set<String> = [
+        "a", "an", "and", "are", "actually", "can", "could", "did", "do", "does",
+        "for", "how", "in", "is", "it", "me", "my", "of", "on", "or", "say", "should", "tell", "that", "the", "this",
+        "to", "was", "were", "what", "when", "where", "which", "who", "with", "would", "you",
+    ]
+
+    /// Question candidates only. Ordinary search keeps its full AND semantics.
+    private func questionCandidates(_ query: String, pinned: [String]? = nil) throws -> [Evidence] {
+        let ids: [String]
+        if let pinned { ids = pinned } else { ids = try store.localSourceWindow().ids }
+        let literal = try search(query, sourceIDs: ids).cards
+        if !literal.isEmpty || ids.isEmpty { return literal }
+        var seen = Set<String>()
+        let words = Self.questionWord.matches(in: query, range: NSRange(query.startIndex..., in: query))
+            .compactMap { Range($0.range, in: query).map { String(query[$0]).lowercased() } }
+            .filter { ($0.utf16.count > 1 || $0.first?.isNumber == true) &&
+                !Self.questionStopWords.contains($0) && seen.insert($0).inserted }.prefix(8)
+        var hits: [String: (evidence: Evidence, count: Int, order: Int)] = [:]
+        for word in words {
+            for card in try search(word, sourceIDs: ids).cards {
+                if var hit = hits[card.sourceID] { hit.count += 1; hits[card.sourceID] = hit }
+                else { hits[card.sourceID] = (card, 1, hits.count) }
+            }
+        }
+        return hits.values.sorted {
+            $0.count != $1.count ? $0.count > $1.count : $0.order < $1.order
+        }.prefix(8).map { $0.evidence }
     }
 
     func openOriginalText(_ evidence: Evidence) throws -> String {
@@ -738,6 +773,8 @@ extension AppServices {
         var runID: String? = nil
         /// Restore never opens a new server run; a provider returns no route.
         var restoring = false
+        /// An existing completed run's binding; its authority is re-read from the server.
+        var restoreSpec: Data? = nil
         /// The PTT media manifest bound into the spec (voice questions only).
         var media: Data? = nil
         var locale: QuestionLocale = .en
@@ -775,12 +812,16 @@ extension AppServices {
     enum QuestionMode: String, Sendable {
         /// Prefer supported Apple-local text; cloud may run with Cloud AI consent.
         case cloudWithConsent
+        /// Explicitly use the consented cloud route for text, even when Apple local is ready.
+        case cloudTextOnly
         /// Remote AI is forbidden. Unavailable Apple-local requests remain held.
         case onDeviceOnly
 
         static let onDeviceOnlyKey = "memoed.onDeviceOnlyQuestions"
+        static let cloudTextOnlyKey = "memoed.cloudTextOnlyQuestions"
         static var current: Self {
-            UserDefaults.standard.bool(forKey: onDeviceOnlyKey) ? .onDeviceOnly : .cloudWithConsent
+            if UserDefaults.standard.bool(forKey: onDeviceOnlyKey) { return .onDeviceOnly }
+            return UserDefaults.standard.bool(forKey: cloudTextOnlyKey) ? .cloudTextOnly : .cloudWithConsent
         }
     }
 
@@ -1033,7 +1074,8 @@ extension AppServices {
         if let expectedGeneration, expectedGeneration != location.generation { throw StoreError.staleGeneration }
         let key = UUID()
         let now = Self.wallTime()
-        let onDeviceOnly = questionMode() == .onDeviceOnly
+        let mode = questionMode()
+        let onDeviceOnly = mode == .onDeviceOnly
         var spec = Self.questionSpec(key: key, runID: runID, generation: location.generation,
                                      locale: locale, now: now, permissions: .localOnly)
         let kind: QuestionKind
@@ -1081,7 +1123,7 @@ extension AppServices {
             while short.utf8.count > 1_024 { short.removeLast() }
             var records: [Object] = [], versions: [Object] = [], refs: [Object] = []
             var digests = Set<String>()
-            for evidence in try search(short).cards where evidence.generation == location.generation {
+            for evidence in try questionCandidates(short) where evidence.generation == location.generation {
                 let raw: Data?
                 do { raw = try store.questionSource(access: evidence.access, card: evidence.card) }
                 catch StoreError.missingOriginal { continue }
@@ -1106,9 +1148,13 @@ extension AppServices {
             spec["scope"] = scope
         }
         if let media = spec["media"] { identity.media = try Self.encode(media) }
-        // Local preparation never resolves Firebase credentials or opens a server
-        // scope. If it is unavailable, ONLY stays held; consent gates cloud as before.
-        var route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
+        // The explicit text selection skips Apple local; the cloud provider still
+        // requires question and matching-original consent. All other requests
+        // keep local-first routing, and On-device only never asks the cloud provider.
+        var route: QuestionCloudRoute? = nil
+        if kind != .text || mode != .cloudTextOnly || questionRoute == nil {
+            route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
+        }
         if route == nil && !onDeviceOnly {
             route = await validatedQuestionRoute(questionRoute, for: identity, local: false)
         }
@@ -1345,15 +1391,23 @@ extension AppServices {
         identity.runID = existing.runID
         identity.restoring = true
         let journal = try store.workflowJournal(runID: existing.runID, generation: location.generation)
+        var cloudRun = false
         if let saved = try await journal.load(runID: existing.runID),
-           let spec = (try Self.object(saved)["state"] as? Object)?["spec"] as? Object,
+           let state = try Self.object(saved)["state"] as? Object,
+           let spec = state["spec"] as? Object,
            let scope = spec["scope"] as? Object {
+            cloudRun = scope["cloudAi"] as? Bool == true
+            if cloudRun, ["completed", "partial"].contains(state["status"] as? String ?? "") ||
+                (state["status"] as? String == "invalidated" && state["reason"] as? String == "artifact_authority_changed") {
+                identity.restoreSpec = try Self.encode(spec)
+            }
             identity.sourceSnapshot = try Self.encode(["records": spec["records"] ?? [],
                 "sourceVersions": scope["sourceVersions"] ?? [], "sources": scope["sources"] ?? []])
             if let query = spec["inputText"] as? String {
                 var short = query
                 while short.utf8.count > 1_024 { short.removeLast() }
-                identity.originals = try search(short).cards.filter { evidence in
+                identity.originals = try questionCandidates(short,
+                    pinned: identity.sourceVersions.compactMap { $0["sourceId"] as? String }).filter { evidence in
                     identity.sourceVersions.contains { version in
                         version["sourceId"] as? String == evidence.sourceID &&
                             (version["rowRevision"] as? NSNumber)?.int64Value == evidence.version.rowRevision
@@ -1361,7 +1415,8 @@ extension AppServices {
                 }
             }
         }
-        var route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true)
+        var route: QuestionCloudRoute? = nil
+        if !cloudRun { route = await validatedQuestionRoute(localQuestionRoute, for: identity, local: true) }
         if route == nil { route = await validatedQuestionRoute(questionRoute, for: identity, local: false) }
         let runtime = try questionRuntime(identity: identity, runID: existing.runID, route: route, audio: nil)
         _ = try await runtime.restore(runID: existing.runID)
@@ -1496,7 +1551,8 @@ extension AppServices {
         if let query = spec["inputText"] as? String, let refs = answer["sources"] as? [Object] {
             var short = query
             while short.utf8.count > 1_024 { short.removeLast() }
-            result.evidence = try search(short).cards.filter { evidence in
+            result.evidence = try questionCandidates(short,
+                pinned: refs.compactMap { $0["originalId"] as? String }).filter { evidence in
                 refs.contains { $0["originalId"] as? String == evidence.sourceID &&
                     ($0["revision"] as? NSNumber)?.int64Value == evidence.version.rowRevision }
             }

@@ -364,6 +364,168 @@ struct IOSCloudQuestionsTests {
         try await app.close()
     }
 
+    @Test func explicitCloudTextUsesCloudWithAReadyAppleModelAndReopensItsOriginal() async throws {
+        let harness = try Harness()
+        let app = try harness.services(mode: .cloudTextOnly,
+            localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+            nativeCloudText: true, allowOriginals: true)
+        let id = try await app.saveNote("Synthetic gate code 4829.", purpose: .reference)
+        let result = try await app.startQuestion(.text("4829"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.ledger.observedCloud > 0)
+        #expect(await harness.model.nativeModes.allSatisfy { $0 == "only_in_cloud" })
+        #expect(await harness.server.count("claim_dispatch") > 0)
+        #expect(result.evidence.map(\.sourceID) == [id])
+        #expect(result.answer?.contains("4829") == true)
+        let original = try await app.evidenceOriginal(try #require(result.evidence.first))
+        #expect(original.body == "Synthetic gate code 4829.")
+        let payloadsBeforeRestore = await harness.model.payloads.count
+        let claimsBeforeRestore = await harness.server.count("claim_dispatch")
+        try await app.close()
+        // A saved cloud answer keeps its route even when the next question is local-only.
+        let reopened = try harness.services(mode: .onDeviceOnly,
+            localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+            nativeCloudText: true, allowOriginals: true)
+        let restored = try await reopened.restoreQuestion()
+        #expect(restored?.status == "completed")
+        #expect(restored?.runID == result.runID)
+        #expect(restored?.answer == result.answer)
+        #expect(restored?.ledger == result.ledger)
+        #expect(restored?.evidence.map(\.sourceID) == [id])
+        #expect(await harness.model.payloads.count == payloadsBeforeRestore)
+        #expect(await harness.server.count("claim_dispatch") == claimsBeforeRestore)
+        #expect(await harness.server.count("completed_question_snapshot") > 0)
+        #expect(await harness.server.count("question_scope_ready") == 1)
+        #expect(await harness.server.count("register_scope") == 1)
+        #expect(await harness.server.count("acquire_lease") == 1)
+        if let evidence = restored?.evidence.first {
+            let reopenedOriginal = try await reopened.evidenceOriginal(evidence)
+            #expect(reopenedOriginal.body == "Synthetic gate code 4829.")
+        }
+        await harness.server.denyCompletedSnapshots(true)
+        let unavailable = try await reopened.restoreQuestion()
+        #expect(unavailable?.status == "invalidated")
+        #expect(unavailable?.answer == nil)
+        await harness.server.denyCompletedSnapshots(false)
+        let revalidated = try await reopened.restoreQuestion()
+        #expect(revalidated?.status == "completed")
+        #expect(revalidated?.runID == result.runID)
+        #expect(revalidated?.answer == result.answer)
+        #expect(revalidated?.ledger == result.ledger)
+        #expect(revalidated?.evidence.map(\.sourceID) == [id])
+        if let evidence = revalidated?.evidence.first {
+            #expect(try await reopened.evidenceOriginal(evidence).body == "Synthetic gate code 4829.")
+        }
+        #expect(await harness.model.payloads.count == payloadsBeforeRestore)
+        #expect(await harness.server.count("claim_dispatch") == claimsBeforeRestore)
+        #expect(await harness.server.count("question_scope_ready") == 1)
+        #expect(await harness.server.count("register_scope") == 1)
+        #expect(await harness.server.count("acquire_lease") == 1)
+        // Withdrawn consent closes restore before another token or server request.
+        harness.consent.withLock { $0 = false }
+        let commandsBeforeWithdrawal = await harness.server.operations.count
+        let credentialsBeforeWithdrawal = harness.credentialCalls.withLock { $0 }
+        let withdrawn = try await reopened.restoreQuestion()
+        #expect(withdrawn?.answer == nil)
+        #expect(await harness.server.operations.count == commandsBeforeWithdrawal)
+        #expect(harness.credentialCalls.withLock { $0 } == credentialsBeforeWithdrawal)
+        #expect(await harness.model.payloads.count == payloadsBeforeRestore)
+        try await reopened.close()
+    }
+
+    @Test func unavailableCloudRouteDoesNotDisableReadyLocalText() async throws {
+        let harness = try Harness()
+        let app = try AppServices(root: harness.root, questionRoute: nil, localQuestionRoute: { identity in
+            try IOSLocalQuestions.route(for: identity,
+                availability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+                sdk: harness.model.nativePort())
+        }, questionMode: { .cloudTextOnly })
+        let result = try await app.startQuestion(.text("Synthetic lighthouse"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.ledger.observedCloud == 0)
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await app.close()
+    }
+
+    @Test func videoNaturalQuestionsFindVerifiedSourcesWithoutChangingLiteralSearch() async throws {
+        let harness = try Harness(consent: false)
+        let app = try harness.services(mode: .onDeviceOnly,
+            localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"))
+        let beach = try await app.saveNote("I visited Caramel River State Beach on August 17. Prepare for parking this weekend.")
+        let gate = try await app.saveNote("Host arrival note: gate code #4829*. The keypad is on the left post.", purpose: .reference)
+        let vet = try await app.saveNote("Milo October 14 vet receipt: 12.5 mg twice daily. This is a past receipt.")
+        let cases = [
+            ("Which beach did I actually visit, and what should I prepare for Carmel this weekend?", beach, "Caramel"),
+            ("Airbnb gate code?", gate, "4829"),
+            ("What does Milo's October vet receipt say?", vet, "12.5"),
+        ]
+        for (question, source, originalText) in cases {
+            #expect(try await app.search(question).cards.isEmpty)
+            let result = try await app.startQuestion(.text(question), locale: .en)
+            #expect(result.status == "completed")
+            #expect(result.evidence.contains { $0.sourceID == source })
+            #expect(result.evidence.count <= 8)
+            #expect(Set(result.evidence.map(\.sourceID)).count == result.evidence.count)
+            #expect(result.answer?.contains(originalText) == true)
+            if let evidence = result.evidence.first(where: { $0.sourceID == source }) {
+                let original = try await app.evidenceOriginal(evidence)
+                #expect(original.body?.contains(originalText) == true)
+            }
+            #expect(result.ledger.observedCloud == 0)
+            let calls = await harness.model.payloads.count
+            let restored = try await app.restoreQuestion()
+            #expect(restored?.runID == result.runID)
+            #expect(restored?.answer == result.answer)
+            #expect(restored?.evidence.contains { $0.sourceID == source } == true)
+            #expect(await harness.model.payloads.count == calls)
+        }
+        #expect(await harness.server.operations.isEmpty)
+        try await app.close()
+    }
+
+    @Test func explicitCloudTextWithoutQuestionConsentDoesNotFallBackToAppleLocal() async throws {
+        let harness = try Harness(consent: false)
+        let app = try harness.services(mode: .cloudTextOnly,
+            localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+            nativeCloudText: true)
+        let result = try await app.startQuestion(.text("Synthetic lighthouse"), locale: .en)
+        #expect(result.status == "deferred")
+        #expect(result.ledger.logicalCalls == 0 && result.ledger.observedCloud == 0)
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await app.close()
+    }
+
+    @Test func explicitCloudTextCannotSendMatchingOriginalsWithoutTheirSeparateConsent() async throws {
+        let harness = try Harness()
+        let app = try harness.services(mode: .cloudTextOnly,
+            localAvailability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+            nativeCloudText: true, allowOriginals: false)
+        _ = try await app.saveNote("Synthetic gate code 4829.", purpose: .reference)
+        let result = try await app.startQuestion(.text("4829"), locale: .en)
+        #expect(result.status == "deferred")
+        #expect(result.ledger.logicalCalls == 0 && result.ledger.observedCloud == 0)
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await app.close()
+    }
+
+    @Test func defaultQuestionStillPrefersAppleLocalWhenCloudIsConsented() async throws {
+        let harness = try Harness()
+        let app = try harness.services(localAvailability:
+            .init(available: true, supportsLocale: true, reason: "synthetic_ready"), nativeCloudText: true)
+        let result = try await app.startQuestion(.text("Synthetic lighthouse"), locale: .en)
+        #expect(result.status == "completed")
+        #expect(result.ledger.observedCloud == 0)
+        #expect(await harness.model.nativeModes.allSatisfy { $0 == "only_on_device" })
+        #expect(await harness.server.operations.isEmpty)
+        #expect(harness.credentialCalls.withLock { $0 } == 0)
+        try await app.close()
+    }
+
     /// C2: only the harness G1 launch (`MEMOED_ROUTE_PROBE=1`) exchanges App Check and signs in.
     /// Every other launch, consent on or off, makes no Firebase request.
     @Test func launchWithoutTheOperatorProbeMakesNoFirebaseRequest() {
@@ -989,6 +1151,8 @@ private actor SyntheticAuthority {
     private var lease: Int64 = 0
     private var leaseExpires: Int64 = 0
     private var revoked = false
+    private var completed = false
+    private var completedSnapshotsDenied = false
     private var scopeDigest = ""
     private var grantInput = ""
     private var captureManifest: Data?
@@ -1009,6 +1173,7 @@ private actor SyntheticAuthority {
 
     func register(spki: Data, session: String) { keys[session] = spki }
     func count(_ operation: String) -> Int { operations.filter { $0 == operation }.count }
+    func denyCompletedSnapshots(_ denied: Bool) { completedSnapshotsDenied = denied }
 
     private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
     private static func nonce() -> String { WireJSON.base64url(Data((0..<32).map { _ in UInt8.random(in: 0...255) })) }
@@ -1093,6 +1258,7 @@ private actor SyntheticAuthority {
             grantInput = try WireJSON.digest(media)
             return try ok(["verified": true, "runId": runID, "scopeDigest": scopeDigest])
         case "register_scope":
+            completed = false
             sourceVersions = command["sourceVersions"] as? [Any] ?? []
             if let capture = command["captureMediaSha256"] as? String, capture != grantInput {
                 return try fail("binding_mismatch")
@@ -1104,6 +1270,11 @@ private actor SyntheticAuthority {
             leaseExpires = ((command["deadlineMs"] as? NSNumber)?.int64Value ?? 0) + 30_000
             return try ok(["runId": runID, "deadlineMs": command["deadlineMs"]!, "generation": lease, "expiresAtMs": leaseExpires])
         case "snapshot":
+            return try ok(snapshot())
+        case "completed_question_snapshot":
+            if completedSnapshotsDenied { return try fail("authority_denied") }
+            guard completed, command.count == 5, command["scopeId"] as? String == runID,
+                  command["scopeDigest"] as? String == scopeDigest else { return try fail("authority_denied") }
             return try ok(snapshot())
         case "register_ptt_query":
             sequence += 1
@@ -1139,6 +1310,7 @@ private actor SyntheticAuthority {
         case "release":
             return try ok(["released": true])
         case "settle_question":
+            completed = true
             return try ok(["complete": true])
         case "revoke":
             revoked = true

@@ -1,5 +1,6 @@
 "Questions" = "질문";
 "Cloud AI questions" = "Cloud AI 질문";
 "On-device only" = "기기에서만";
-"Cloud AI can send your question. Matching original text needs the separate permission below. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI는 질문을 전송할 수 있습니다. 일치하는 원문 텍스트에는 아래 별도 동의가 필요합니다. 사진·녹음 분석은 해당 원본에서 확인해야 합니다. 기기에서만을 켜면 클라우드 AI를 사용하지 않습니다. 동기화와 공유는 별도입니다.";
+"Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate." = "Cloud AI는 질문을 전송할 수 있습니다. 일치하는 원문 텍스트에는 아래 별도 동의가 필요합니다. 텍스트 질문에 클라우드 사용을 켜면 기기 내 모델을 사용할 수 있어도 클라우드를 선택합니다. 사진·녹음 분석은 해당 원본에서 확인해야 합니다. 기기에서만을 켜면 클라우드 AI를 사용하지 않습니다. 동기화와 공유는 별도입니다.";
 "Use matching original text with Cloud AI" = "일치하는 원문 텍스트를 Cloud AI에 사용";
+"Use cloud for text questions" = "텍스트 질문에 클라우드 사용";
