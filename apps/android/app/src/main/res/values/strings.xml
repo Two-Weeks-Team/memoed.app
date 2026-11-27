@@ -168,7 +168,7 @@
     <string name="purpose_ai">Cloud AI</string>
     <string name="purpose_share">Share</string>
     <string name="purpose_sync_reason">Allow eligible data to sync between your devices. Sync is unavailable in this build.</string>
-    <string name="purpose_ai_reason">Allow explicitly selected media and approved question data to be analyzed by Google Cloud AI, including token measurement. Originals stay on this device unless you separately enable Sync.</string>
+    <string name="purpose_ai_reason">Allow explicitly selected media and approved question data to be analyzed by Google Cloud AI, including token measurement. Even if the answer is produced on this device, the question and approved data may be sent once to Google Cloud AI for token measurement. Originals stay on this device unless you separately enable Sync.</string>
     <string name="purpose_share_reason">Allow selected data to be shared with recipients you choose. Sharing is unavailable in this build.</string>
     <string name="purpose_state">%1$s: %2$s</string>
     <string name="purpose_allowed">Allowed</string>
