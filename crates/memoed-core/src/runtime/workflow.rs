@@ -2776,6 +2776,7 @@ pub fn advance_run(
                 task,
                 s.step_index,
                 &s.current_input_ref(task),
+                None,
             ) {
                 Ok(payload) => payload,
                 Err(_) => {
@@ -2984,21 +2985,24 @@ pub fn advance_run(
             } else {
                 s.bound_request_fields(task)
             };
-            let build = if pre_a1 {
-                super::request::build_pre_a1_payload
-            } else {
-                super::request::build_payload
-            };
-            let payload = super::request::preserve_measured_plan_payload(
-                build(
+            let payload = if pre_a1 {
+                super::request::build_pre_a1_payload(
                     s.query_spec().as_ref(),
                     &s.artifact,
                     task,
                     s.step_index,
                     &s.current_input_ref(task),
-                )?,
-                s.input_request.as_ref().map(|q| &q.payload),
-            )?;
+                )
+            } else {
+                super::request::build_payload(
+                    s.query_spec().as_ref(),
+                    &s.artifact,
+                    task,
+                    s.step_index,
+                    &s.current_input_ref(task),
+                    s.input_request.as_ref().map(|q| &q.payload),
+                )
+            }?;
             let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
                 effect_id: s.id(),

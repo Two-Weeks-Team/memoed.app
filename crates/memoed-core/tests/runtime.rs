@@ -1867,8 +1867,7 @@ fn plan_sources_schema_keeps_the_no_source_empty_plan_valid() {
     );
     assert_eq!(accepted["result"]["effect"]["kind"], "refresh_authority");
 }
-#[test]
-fn plan_sources_schema_preserves_a_previously_measured_a1_payload() {
+fn previously_measured_a1_plan() -> (Value, Value) {
     use sha2::{Digest, Sha256};
     let doc = legacy5_packets();
     let mut spec = doc["bec8932"]["textGoalCompleted"]["spec"].clone();
@@ -1914,6 +1913,11 @@ fn plan_sources_schema_preserves_a_previously_measured_a1_payload() {
     if state["inputRequest"].is_object() {
         state["inputRequest"]["payload"] = payload.clone();
     }
+    (state, payload)
+}
+#[test]
+fn plan_sources_schema_preserves_a_previously_measured_a1_payload() {
+    let (state, payload) = previously_measured_a1_plan();
     assert_usable(&state, 1101, "stored A1 measurement");
     let (done, kinds, requests) = drive_checkpoint(
         &state,
@@ -1932,6 +1936,56 @@ fn plan_sources_schema_preserves_a_previously_measured_a1_payload() {
         final_state["lastNowMs"].as_u64().unwrap() + 1,
         "finished stored A1 request",
     );
+}
+#[test]
+fn plan_sources_schema_checks_the_selected_payload_at_the_byte_limit() {
+    let (base, payload) = previously_measured_a1_plan();
+    let old_bytes = serde_json::to_vec(&payload["content"]).unwrap().len() as u64;
+    for extra in [0, 27] {
+        let limit = old_bytes + extra;
+        let mut state = base.clone();
+        state["spec"]["policies"][0]["input"]["serializedBytes"] = json!(limit);
+        state["pending"]["request"]["envelope"]["serializedBytes"] = json!(limit);
+        assert_usable(&state, 1101, "old Plan at the byte limit");
+        let (done, _, requests) = drive_checkpoint(
+            &state,
+            &[
+                json!({"type":"plan","steps":[]}),
+                json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+            ],
+        );
+        assert_eq!(requests[0]["payload"], payload);
+        assert_eq!(requests[0]["envelope"]["serializedBytes"], limit);
+        assert_eq!(done["result"]["state"]["status"], "completed");
+    }
+    // The new canonical request needs 28 more bytes. Its original guard stays
+    // strict: N+27 rejects before measurement, while N+28 fits exactly.
+    for extra in [27, 28] {
+        let mut spec = base["spec"].clone();
+        spec["policies"][0]["input"]["serializedBytes"] = json!(old_bytes + extra);
+        let start = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+        let result = auth_op(
+            &start["result"]["state"],
+            "runtime_advance",
+            1100,
+            Some(json!({"type":"authority_refreshed","effectId":start["result"]["effect"]["id"]})),
+            false,
+        );
+        if extra == 27 {
+            assert_eq!(
+                result["result"]["state"]["reason"],
+                "request_envelope_exceeded"
+            );
+            assert!(result["result"]["effect"].is_null());
+        } else {
+            assert_eq!(result["result"]["effect"]["kind"], "measure_input");
+            let current = &result["result"]["effect"]["request"]["payload"]["content"];
+            assert_eq!(
+                serde_json::to_vec(current).unwrap().len() as u64,
+                old_bytes + 28
+            );
+        }
+    }
 }
 #[test]
 fn pending_effect_dispatch_is_rechecked_by_rust_without_creating_a_new_call() {

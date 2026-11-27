@@ -251,6 +251,7 @@ pub(super) fn build_payload(
     task: Task,
     step_index: u16,
     input_ref: &str,
+    measured_plan: Option<&BoundPayload>,
 ) -> CoreResult<BoundPayload> {
     let policy = spec
         .policies
@@ -383,6 +384,15 @@ pub(super) fn build_payload(
     let canonical =
         serde_json::to_vec(&serde_json::to_value(&content).map_err(|_| ErrorCode::InternalError)?)
             .map_err(|_| ErrorCode::InternalError)?;
+    let sha256 = Sha256::digest(&canonical)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let payload = preserve_measured_plan_payload(BoundPayload { content, sha256 }, measured_plan)?;
+    let canonical = serde_json::to_vec(
+        &serde_json::to_value(&payload.content).map_err(|_| ErrorCode::InternalError)?,
+    )
+    .map_err(|_| ErrorCode::InternalError)?;
     // Declared envelope includes prompt/schema/base64. Actual media bytes are
     // checked again by the Shell while resolving these exact hashed handles.
     let media_bytes = super::media::step_media(spec, task, step_index).map_or(0, |m| {
@@ -395,11 +405,7 @@ pub(super) fn build_payload(
     if canonical.len() as u64 + media_bytes > policy.input.serialized_bytes {
         return Err(ErrorCode::InputTooLarge.into());
     }
-    let sha256 = Sha256::digest(&canonical)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok(BoundPayload { content, sha256 })
+    Ok(payload)
 }
 /// A measured Plan predating sources.minItems must keep its reserved bytes.
 /// Accept only the exact previous canonical payload, not arbitrary stored text.
