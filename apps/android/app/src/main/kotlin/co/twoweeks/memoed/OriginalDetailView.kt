@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
@@ -54,6 +55,12 @@ internal class OriginalDetailView(
     private var activeRecord: AppServices.LatestRecord? = null
     private var busy = false
     private var analysisRunning = false
+
+    fun showAutomaticAnalysisStatus(message: Int, running: Boolean) {
+        val notice = contentHost.findViewById<ViewGroup>(R.id.media_correction_notice)
+        (notice?.getChildAt(0) as? TextView)?.setText(message)
+        bottomBar.findViewById<View>(R.id.original_analyze_action)?.isEnabled = !running && !busy
+    }
 
     fun setAnalysisRunning(value: Boolean) {
         analysisRunning = value

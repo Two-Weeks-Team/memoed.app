@@ -192,6 +192,16 @@
     <string name="correction_media_unavailable_reason">Original media is preserved as captured. Text correction is only available for notes, saved readings, or media that already has transcribed or analyzed text.</string>
     <string name="settings_section_reading">Reading</string>
     <string name="settings_section_privacy">Storage &amp; permissions</string>
+    <string name="auto_media_title">Automatic media analysis</string>
+    <string name="auto_media_scope">Allow Google Cloud AI to receive supported new photos and recordings for analysis and token measurement. This applies to the photo or recording just saved and supported media you save later. It also enables Cloud AI permission if it is off. Originals stay on this device. Sync and Share require separate permission. You can turn automatic analysis off in Settings.</string>
+    <string name="auto_media_settings_scope">Allow Google Cloud AI to receive supported photos and recordings you save from now on for analysis and token measurement. This also enables Cloud AI permission if it is off. Sync and Share require separate permission.</string>
+    <string name="auto_media_needs_choice">Original saved. Choose whether to analyze media automatically.</string>
+    <string name="auto_media_disabled">Original saved. Automatic analysis was off for this save.</string>
+    <string name="auto_media_waiting_cloud">Original saved. Waiting for Cloud AI permission.</string>
+    <string name="auto_media_waiting_network">Original saved. Waiting for a network connection.</string>
+    <string name="auto_media_running">Analyzing the saved original…</string>
+    <string name="auto_media_complete">Analysis complete. The original is still on this device.</string>
+    <string name="auto_media_unsupported">Original saved. This format or size is unsupported for analysis.</string>
     <string name="analysis_action">Analyze original</string>
     <string name="analysis_cancel">Cancel analysis</string>
     <string name="analysis_scope">Analyze this selected photo or recording with Google Cloud AI. Its bytes and token measurements are sent only for this request; the original stays on this device. Cloud AI permission must already be enabled.</string>

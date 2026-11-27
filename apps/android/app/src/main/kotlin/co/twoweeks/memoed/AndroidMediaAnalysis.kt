@@ -18,9 +18,24 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
     data class Result(val runId: String, val status: String, val attached: Boolean)
     private val active = Mutex()
 
-    suspend fun run(record: AppServices.LatestRecord, locale: String): Result = active.withLock {
+    fun hasRecordedRun(record: AppServices.LatestRecord): Boolean =
+        store.mediaAnalysisRun(record.id, record.generation) != null
+
+    suspend fun run(record: AppServices.LatestRecord, locale: String,
+        automatic: AutomaticMediaAnalysis.Permit? = null): Result = active.withLock {
         coroutineScope {
             val consent = store.purposeConsent()
+            if (automatic != null) {
+                automatic.use {}
+                val already = store.mediaAnalysisRun(record.id, record.generation)
+                val source = current(record)
+                if (!source.isNull("content") || !source.isNull("correction"))
+                    return@coroutineScope Result(already.orEmpty(), "completed", true)
+                if (already != null) return@coroutineScope Result(already, "previous_run", false)
+                if (!consent.cloudAi) return@coroutineScope Result("", "waiting_cloud", false)
+                if (!host.online()) return@coroutineScope Result("", "waiting_network", false)
+                automatic.started()
+            }
             check(consent.cloudAi) { "ANALYSIS_SCOPE_DENIED" }
             check(host.online()) { "ANALYSIS_OFFLINE" }
             val source = current(record)
@@ -33,7 +48,11 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
             val id = previous ?: UUID.randomUUID().toString()
             val oldJournal = store.mediaAnalysisJournal(id, record.id, record.generation)
             val saved = if (previous != null) checkNotNull(oldJournal.load()) else null
-            val payload = inputs(source, id, record)
+            val payload = try { inputs(source, id, record) } catch (failure: IllegalStateException) {
+                if (automatic != null && failure.message in setOf("ANALYSIS_INPUT_TOO_LARGE", "ANALYSIS_AUDIO_FORMAT_UNSUPPORTED", "ANALYSIS_FORMAT_UNSUPPORTED"))
+                    return@coroutineScope Result("", "unsupported", false)
+                throw failure
+            }
             try {
                 val media = saved?.let { JSONObject(it).getJSONObject("state").getJSONObject("spec").getJSONObject("media") }
                     ?: payload.media
@@ -46,6 +65,7 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
                 }
                 suspend fun authorize() {
                     currentCoroutineContext().ensureActive()
+                    automatic?.use {}
                     check(store.purposeConsent().let { it.cloudAi && it.revision == consent.revision }) { "ANALYSIS_SCOPE_DENIED" }
                     current(record)
                 }
@@ -54,7 +74,7 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
                 val savedView = saved?.let { JSONObject(it).getJSONObject("view") }
                 if (savedView?.getString("status") == "completed" && savedView.optJSONObject("artifact") != null) {
                     authorize()
-                    attach(record, source, payload.content(source, savedView.getJSONObject("artifact")), consent.revision)
+                    attach(record, source, payload.content(source, savedView.getJSONObject("artifact")), consent.revision, automatic)
                     return@coroutineScope Result(id, "completed", true)
                 }
                 val request = Questions.RouteRequest(digest, id,
@@ -119,7 +139,7 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
                 authorize()
                 val artifact = view.optJSONObject("artifact") ?: return@coroutineScope Result(id, view.getString("status"), false)
                 val content = payload.content(source, artifact)
-                attach(record, source, content, consent.revision)
+                attach(record, source, content, consent.revision, automatic)
                 Result(id, view.getString("status"), true)
             } finally { payload.close() }
         }
@@ -169,12 +189,16 @@ internal class AndroidMediaAnalysis(private val store: ProtectedStore, private v
         return source
     }
 
-    private suspend fun attach(record: AppServices.LatestRecord, source: JSONObject, content: JSONObject, consentRevision: Long) = coroutineScope {
+    private suspend fun attach(record: AppServices.LatestRecord, source: JSONObject, content: JSONObject,
+        consentRevision: Long, automatic: AutomaticMediaAnalysis.Permit?) = coroutineScope {
         val runId = UUID.randomUUID().toString()
         val ports = object : MemoedPorts {
             override suspend fun authority() = store.authority(record.id, source.getLong("sourceEpoch"), SystemClock.elapsedRealtime())
-            override suspend fun execute(effect: String, context: MemoedExecutionContext) =
-                store.execute(effect, record.id, record.generation, expectedCloudConsentRevision = consentRevision)
+            override suspend fun execute(effect: String, context: MemoedExecutionContext): String {
+                fun commit() = store.execute(effect, record.id, record.generation, expectedCloudConsentRevision = consentRevision)
+                return if (automatic != null && JSONObject(effect).getString("kind") == "commit_source") automatic.use(::commit)
+                else commit()
+            }
         }
         val runtime = MemoedRuntime(::core, ports, MemoedStoreJournal(store.journal(runId, record.id, record.generation)), this,
             engine = MemoedEngine.SOURCE, clockDomain = "android-boot-elapsed-v1", clock = SystemClock::elapsedRealtime)

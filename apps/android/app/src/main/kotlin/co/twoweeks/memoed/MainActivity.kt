@@ -36,6 +36,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -252,6 +253,11 @@ class MainActivity : Activity() {
             }
         }
 
+        screenScope.launch {
+            memoed.automaticMedia.state.collect { update ->
+                if (foreground) renderAutomaticMedia(update)
+            }
+        }
         retained?.media?.let { observeMediaWrite(it, retained.mediaFailureMessage) }
         if (cameraOutput != null) captureTab.setMediaWriting(true)
 
@@ -878,6 +884,7 @@ class MainActivity : Activity() {
                 val result = write.await()
                 if (result.id != null) refreshAllData()
                 captureTab.showStatus(result.status())
+                memoed.automaticMedia.state.value.takeIf { it.latest?.item?.id == result.id }?.let { renderAutomaticMedia(it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1050,15 +1057,21 @@ class MainActivity : Activity() {
                     if (!canOpen()) return@perform
                     originalDetailView.showTextOriginal(record, originalText, largerReadingText)
                 } else {
-                    val (fresh, reader) = memoed.useStore {
+                    val (fresh, reader, didNotFinish) = memoed.useStore {
                         val current = currentRecord(record.id)?.takeIf {
                             it.generation == record.generation && it.version == record.version
                         } ?: throw StoreException("STALE_ORIGINAL")
-                        current to openMedia(selection, JSONObject(record.version)).also { pendingReader = it }
+                        val didNotFinish = current.originalBody.isNullOrBlank() && mediaAnalysis.hasRecordedRun(current)
+                        Triple(current, openMedia(selection, JSONObject(record.version)).also { pendingReader = it }, didNotFinish)
                     }
                     if (!canOpen()) return@perform
                     pendingReader = null
                     originalDetailView.showMediaOriginal(fresh, selection.kind, reader, largerReadingText)
+                    val automatic = memoed.automaticMedia.state.value.statusFor(fresh.id)
+                    if (automatic != null || didNotFinish) {
+                        originalDetailView.showAutomaticAnalysisStatus(automatic?.message() ?: R.string.analysis_unavailable,
+                            automatic == AutomaticMediaAnalysis.Status.RUNNING)
+                    }
                 }
                 shareEvidence = null
                 originalOpen = true
@@ -1421,8 +1434,77 @@ class MainActivity : Activity() {
 
     private var mediaAnalysisJob: kotlinx.coroutines.Job? = null
 
+    private var automaticMediaPrompt: AlertDialog? = null
+    private var renderedAutomaticCompletion = 0L
+
+    private fun AutomaticMediaAnalysis.Status.message() = when (this) {
+        AutomaticMediaAnalysis.Status.NEEDS_CONSENT -> R.string.auto_media_needs_choice
+        AutomaticMediaAnalysis.Status.DISABLED -> R.string.auto_media_disabled
+        AutomaticMediaAnalysis.Status.WAITING_CLOUD -> R.string.auto_media_waiting_cloud
+        AutomaticMediaAnalysis.Status.WAITING_NETWORK -> R.string.auto_media_waiting_network
+        AutomaticMediaAnalysis.Status.RUNNING -> R.string.auto_media_running
+        AutomaticMediaAnalysis.Status.COMPLETE -> R.string.auto_media_complete
+        AutomaticMediaAnalysis.Status.FAILED -> R.string.analysis_unavailable
+        AutomaticMediaAnalysis.Status.UNSUPPORTED -> R.string.auto_media_unsupported
+    }
+
+    private suspend fun renderAutomaticMedia(snapshot: AutomaticMediaAnalysis.Snapshot) {
+        if (!foreground) return
+        val update = snapshot.latest
+        update?.let { captureTab.showStatus(it.status.message()) }
+        originalDetailView.currentRecordId?.let(snapshot::statusFor)?.let { status ->
+            originalDetailView.showAutomaticAnalysisStatus(status.message(), status == AutomaticMediaAnalysis.Status.RUNNING)
+        }
+        if (snapshot.completionRevision > renderedAutomaticCompletion) {
+            renderedAutomaticCompletion = snapshot.completionRevision
+            val unanalyzedOpenId = originalDetailView.currentRecordId?.takeIf {
+                originalDetailView.findViewById<View>(R.id.media_correction_notice) != null
+            }
+            try { refreshAnalyzedMedia(unanalyzedOpenId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { captureTab.showStatus(R.string.original_unavailable) }
+        }
+        if (update?.status == AutomaticMediaAnalysis.Status.NEEDS_CONSENT && automaticMediaPrompt == null) {
+            automaticMediaPrompt = AlertDialog.Builder(this).setTitle(R.string.auto_media_title).setMessage(R.string.auto_media_scope)
+                .setPositiveButton(R.string.purpose_allow) { _, _ -> changeAutomaticMedia(true) }
+                .setNegativeButton(R.string.purpose_deny) { _, _ -> changeAutomaticMedia(false) }
+                .setOnCancelListener { changeAutomaticMedia(false) }
+                .create().also { prompt ->
+                    prompt.setOnDismissListener { if (automaticMediaPrompt === prompt) automaticMediaPrompt = null }
+                    prompt.show()
+                }
+        }
+    }
+
+    private fun changeAutomaticMedia(allowed: Boolean) {
+        screenScope.launch {
+            try {
+                memoed.chooseAutomaticMedia(allowed).await()?.let { cachedPurposes = it }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                captureTab.showStatus(R.string.analysis_unavailable)
+            }
+        }
+    }
+
+    private suspend fun refreshAnalyzedMedia(id: String?) {
+        refreshAllData()
+        if (id == null) return
+        fun showingOriginal() = foreground && originalOpen && originalDetailView.currentRecordId == id
+        if (!showingOriginal()) return
+        val opened = memoed.useStore {
+            val record = currentRecord(id)?.takeIf { !it.originalBody.isNullOrBlank() } ?: return@useStore null
+            val media = record.media ?: return@useStore null
+            record to openMedia(media, JSONObject(record.version))
+        } ?: return
+        if (showingOriginal()) originalDetailView.showMediaOriginal(opened.first, checkNotNull(opened.first.media).kind, opened.second, largerReadingText)
+        else opened.second.close()
+    }
+
     private fun confirmMediaAnalysis(record: AppServices.LatestRecord) {
         mediaAnalysisJob?.let { it.cancel(); return }
+        if (memoed.automaticMedia.state.value.statusFor(record.id) == AutomaticMediaAnalysis.Status.RUNNING) return
         if (busy || voiceCapture != null) return
         AlertDialog.Builder(this).setTitle(R.string.analysis_action).setMessage(R.string.analysis_scope)
             .setNegativeButton(android.R.string.cancel, null)
@@ -1434,16 +1516,7 @@ class MainActivity : Activity() {
                     try {
                         val result = memoed.analyzeMedia(record, resources.configuration.locales[0].language)
                         check(result.attached) { "ANALYSIS_INCOMPLETE" }
-                        refreshAllData()
-                        if (foreground && originalOpen && originalDetailView.currentRecordId == record.id) {
-                            val fresh = memoed.useStore { currentRecord(record.id) }
-                            if (fresh != null && fresh.media != null) {
-                                val reader = memoed.useStore { openMedia(fresh.media, JSONObject(fresh.version)) }
-                                if (foreground && originalOpen && originalDetailView.currentRecordId == record.id)
-                                    originalDetailView.showMediaOriginal(fresh, fresh.media.kind, reader, largerReadingText)
-                                else reader.close()
-                            }
-                        }
+                        refreshAnalyzedMedia(record.id)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -1530,12 +1603,17 @@ class MainActivity : Activity() {
             palette = palette,
             largerReading = largerReadingText,
             purposes = cachedPurposes,
+            automaticMediaAllowed = memoed.automaticMediaAllowed(),
             onToggleLargerReading = { enabled ->
                 largerReadingText = enabled
                 getPreferences(MODE_PRIVATE).edit().putBoolean(LARGER_READING_TEXT, enabled).apply()
                 applyLargerReadingText(enabled)
             },
             onUpdatePurpose = { purpose, allowed ->
+                if (purpose == "automaticMedia") {
+                    changeAutomaticMedia(allowed)
+                    return@showSettings
+                }
                 if (purpose == "cloudAi" && !allowed) {
                     cloudAiWithdrawals++
                     cancelVoiceQuestion()
@@ -1591,6 +1669,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        memoed.resumeAutomaticMedia()
+        screenScope.launch { renderAutomaticMedia(memoed.automaticMedia.state.value) }
         revalidateSavedQuestion()
         reloadRefusedFeedIfActive()
         maybeResumePendingMicAction()
@@ -1624,6 +1704,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        automaticMediaPrompt?.dismiss()
         restoreFeedFocus = null
         stopRecording(interrupted = true)
         interruptVoiceQuestion()

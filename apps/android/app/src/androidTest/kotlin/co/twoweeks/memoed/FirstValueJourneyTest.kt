@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.os.SystemClock
@@ -42,6 +43,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -60,6 +62,7 @@ import java.security.cert.CertificateFactory
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -144,6 +147,151 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
                 assertEquals(id, services.search("9231").cards.single().sourceId)
                 assertTrue(raw.contentEquals(services.readSmallMedia(checkNotNull(services.currentRecord(id)?.media))))
             }
+        }
+    }
+
+    fun testNewMediaAutomaticallyAnalyzesOnlyAfterItsOwnConsent() = runBlocking {
+        withStoreFixture { context ->
+            val settings = "synthetic-auto-${UUID.randomUUID()}"
+            val rejectPendingWrite = AtomicBoolean()
+            val preferences = context.getSharedPreferences(settings, Context.MODE_PRIVATE)
+            val settingsContext = object : ContextWrapper(context) {
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = object : SharedPreferences by preferences {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = preferences.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            private var writingPending = false
+                            override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                                writingPending = key == "pending"
+                                editor.putString(key, value)
+                                return this
+                            }
+                            override fun commit(): Boolean {
+                                if (!writingPending || !rejectPendingWrite.compareAndSet(true, false)) return editor.commit()
+                                editor.apply()
+                                return false
+                            }
+                        }
+                    }
+                }
+                override fun getSystemService(name: String): Any? =
+                    if (name == Context.CONNECTIVITY_SERVICE) null else super.getSystemService(name)
+            }
+            val cloud = SyntheticMediaCloud("Synthetic automatic analysis 2486")
+            val online = AtomicBoolean(true)
+            fun application() = (Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, settingsContext)
+                as SyntheticQuestionsApplication).apply {
+                host = Questions.Host(online = online::get, routeFor = cloud.host().routeFor)
+            }
+            val audio = recordingWavHeader(320) + ByteArray(320)
+            val photo = ByteArrayOutputStream().use { output ->
+                Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).let { image ->
+                    try { check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    finally { image.recycle() }
+                }
+                output.toByteArray()
+            }
+            suspend fun MemoedApplication.saveNew(kind: MediaKind, raw: ByteArray): String {
+                val id = useStore { saveMedia(kind, time = 1, ownCapture = true) { it.write(raw) } }
+                finishMediaWrite(MediaWriteResult(id))
+                return id
+            }
+            suspend fun MemoedApplication.awaitAnalysis(id: String, status: AutomaticMediaAnalysis.Status) {
+                withTimeout(10_000) { automaticMedia.state.first { it.statusFor(id) == status } }
+            }
+            try {
+                val app = application()
+                val (old, saved, failed) = try {
+                    val old = app.useStore { saveMedia(MediaKind.PHOTO) { it.write(photo) } }
+                    val question = app.useStore { questions.text("Synthetic previous question", "en") }
+                    val first = app.saveNew(MediaKind.AUDIO, audio)
+                    app.awaitAnalysis(first, AutomaticMediaAnalysis.Status.NEEDS_CONSENT)
+                    assertEquals(0, cloud.scopeOpens)
+                    assertEquals(0, cloud.generations)
+                    app.chooseAutomaticMedia(true).await()
+                    app.awaitAnalysis(first, AutomaticMediaAnalysis.Status.COMPLETE)
+                    assertEquals(1, cloud.scopeOpens)
+                    assertEquals(1, cloud.generations)
+                    app.finishMediaWrite(MediaWriteResult(first))
+                    val next = app.saveNew(MediaKind.PHOTO, photo)
+                    app.awaitAnalysis(next, AutomaticMediaAnalysis.Status.COMPLETE)
+                    assertEquals(2, cloud.scopeOpens)
+                    assertEquals(2, cloud.generations)
+                    app.useStore {
+                        assertTrue(purposeConsent().cloudAi)
+                        assertFalse(purposeConsent().sync)
+                        assertFalse(purposeConsent().share)
+                        assertNull(currentRecord(old)?.originalBody)
+                        assertEquals(question.id, questions.restore()?.id)
+                        assertEquals(setOf(first, next), search("2486").cards.map { it.sourceId }.toSet())
+                        assertTrue(audio.contentEquals(readSmallMedia(checkNotNull(currentRecord(first)?.media))))
+                        assertTrue(photo.contentEquals(readSmallMedia(checkNotNull(currentRecord(next)?.media))))
+                    }
+                    rejectPendingWrite.set(true)
+                    val originalOnly = app.useStore { saveMedia(MediaKind.PHOTO) { it.write(photo) } }
+                    assertEquals(originalOnly, app.finishMediaWrite(MediaWriteResult(originalOnly)).id)
+                    app.awaitAnalysis(originalOnly, AutomaticMediaAnalysis.Status.FAILED)
+                    assertFalse(preferences.getString("pending", "").orEmpty().contains(originalOnly))
+                    app.resumeAutomaticMedia()
+                    app.useStore {
+                        val record = checkNotNull(currentRecord(originalOnly))
+                        assertNull(record.originalBody)
+                        assertTrue(photo.contentEquals(readSmallMedia(checkNotNull(record.media))))
+                    }
+                    assertEquals(2, cloud.scopeOpens)
+                    assertEquals(2, cloud.generations)
+                    cloud.failMeasurements = 1
+                    val failed = app.saveNew(MediaKind.PHOTO, photo)
+                    app.awaitAnalysis(failed, AutomaticMediaAnalysis.Status.FAILED)
+                    assertEquals(3, cloud.scopeOpens)
+                    assertEquals(2, cloud.generations)
+                    Triple(old, next, failed)
+                } finally { app.useStore { close() } }
+
+                val restarted = application()
+                val waiting = try {
+                    assertTrue(restarted.automaticMediaAllowed())
+                    restarted.finishMediaWrite(MediaWriteResult(saved))
+                    restarted.awaitAnalysis(saved, AutomaticMediaAnalysis.Status.COMPLETE)
+                    restarted.finishMediaWrite(MediaWriteResult(failed))
+                    restarted.awaitAnalysis(failed, AutomaticMediaAnalysis.Status.FAILED)
+                    assertEquals(3, cloud.scopeOpens)
+                    assertEquals(2, cloud.generations)
+                    cloud.beforeReturn = { restarted.automaticMedia.choose(AutomaticMediaAnalysis.Choice.DISABLED) }
+                    val revoked = restarted.saveNew(MediaKind.AUDIO, audio)
+                    restarted.awaitAnalysis(revoked, AutomaticMediaAnalysis.Status.FAILED)
+                    assertFalse(restarted.automaticMediaAllowed())
+                    assertEquals(4, cloud.scopeOpens)
+                    assertEquals(3, cloud.generations)
+                    restarted.useStore {
+                        assertNull(currentRecord(old)?.originalBody)
+                        assertNull(currentRecord(revoked)?.originalBody)
+                        assertTrue(audio.contentEquals(readSmallMedia(checkNotNull(currentRecord(revoked)?.media))))
+                    }
+                    cloud.beforeReturn = null
+                    online.set(false)
+                    restarted.chooseAutomaticMedia(true).await()
+                    val first = restarted.saveNew(MediaKind.AUDIO, audio)
+                    val second = restarted.saveNew(MediaKind.PHOTO, photo)
+                    restarted.awaitAnalysis(second, AutomaticMediaAnalysis.Status.WAITING_NETWORK)
+                    assertEquals(4, cloud.scopeOpens)
+                    first to second
+                } finally { restarted.useStore { close() } }
+
+                val recovered = application()
+                try {
+                    online.set(true)
+                    recovered.resumeAutomaticMedia()
+                    recovered.awaitAnalysis(waiting.second, AutomaticMediaAnalysis.Status.COMPLETE)
+                    recovered.useStore {
+                        listOf(waiting.first, waiting.second).forEach { id ->
+                            assertEquals("Synthetic automatic analysis 2486", currentRecord(id)?.originalBody)
+                        }
+                    }
+                    assertEquals(6, cloud.scopeOpens)
+                    assertEquals(5, cloud.generations)
+                } finally { recovered.useStore { close() } }
+            } finally { context.deleteSharedPreferences(settings) }
         }
     }
 
