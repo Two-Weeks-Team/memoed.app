@@ -43,16 +43,31 @@ Unedited Fold8 captures using synthetic test material show one recording's trans
 
 [Consent screens, source/APK hashes and actual SDK records](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/README.md) accompany these captures. The cover is a [generated brand illustration](docs/assets/readme/README.md), with its prompt recorded separately.
 
+The iPhone also completed one new photo and one new microphone recording automatically. These are unedited normal-app captures; the original extraction, including speech-recognition errors, is preserved.
+
+<table>
+  <tr>
+    <td align="center"><strong>iPhone photo + OCR</strong></td>
+    <td align="center"><strong>iPhone recording + extraction</strong></td>
+  </tr>
+  <tr>
+    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/host-original-and-ocr.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/host-original-and-ocr.png" width="300" alt="Actual iPhone synthetic host photo with its automatically extracted text"></a></td>
+    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/new-audio-original-and-extraction.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/new-audio-original-and-extraction.png" width="300" alt="Actual iPhone microphone original and extracted text, with recognition errors preserved"></a></td>
+  </tr>
+</table>
+
+[iPhone run, package and independent server evidence](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/README.md) and [Chrome's three production questions, answers and reopened originals](tools/chrome/reports/v4-production-recovery-20261127.md) provide the corresponding records.
+
 ## What is verified today
 
-Snapshot: **2026-11-27**, implementation candidate [PR #212](https://github.com/Two-Weeks-Team/memoed.app). These counts describe the checks actually run.
+Snapshot: **2026-11-27**, implementation candidates [PR #212](https://github.com/Two-Weeks-Team/memoed.app) and [Android follow-up #214](https://github.com/Two-Weeks-Team/memoed.app). These counts describe the checks actually run and do not imply that the candidates are merged.
 
 | Surface | Current evidence | Remaining boundary |
 | --- | --- | --- |
-| **Android / Fold8** | Recording 1 + photo 1 automatically extracted: **2/2**, manual Analyse taps **0**. Strict app builds and **78/78 JVM tests**. | Full video journey incomplete; the gate-code question included an older synthetic code and lacked the drive-audio citation. |
+| **Android / Fold8** | Automatic recording/photo **2/2**, manual Analyse taps **0**. Final `02ff793` question candidate: **3/3 actual Nano local questions**, originals and one affected-preparation refresh; **88/88 JVM tests**. | Two confirmed automatic-analysis review issues are being corrected: retain unstarted work after temporary failures, and keep question Cloud AI consent separate. Earlier semantic failures remain recorded. Preparation organized evidence; generated parking advice was not provided. |
 | **Android recovery** | **3/3 physical interrupted-question trials**, duplicate SDK starts and late answers 0; uncertain consumption stays UNKNOWN. | Client recovery evidence does not establish provider billing. |
-| **iOS / iPhone16** | Automatic-media candidate: **101/101 unit tests**, signed normal app installed with existing data, registration and preferences preserved. | New automatic microphone/photo proof, full video journey and separate three-cloud-question batch pending. |
-| **Chrome Companion + extension** | Earlier product on-device and cloud route evidence is retained separately. | Fresh production batch **0/3 NOT_RUN**: App Check returned 403 before the first question. Debug-provider results do not replace it. |
+| **iOS / iPhone16** | Automatic photo/recording **2/2**, manual Analyse taps **0**; actual cloud generations **3**, independently reconciled on the server. **101/101 unit tests**. Final question candidate installed while preserving existing data and registration. | Final-candidate video journey and separate cloud-question **3-run batch** pending. Automatic-intake success does not establish perfect transcription; final consent restoration is tracked separately. |
+| **Chrome Companion + extension** | New production batch **3/3**: grounded answer, original reopening, actual cloud call and matching server receipt each time. Production App Check, debug **false**. | Local availability was `downloadable`; these three runs used cloud. Initial original-tab failure is preserved separately. The earlier 403's internal reason remains unverified. |
 
 The official roadmap remains **20/27 accepted**, including **20/23 through M4**. Implementation commits and these observations do not close M4 automatically. See the [roadmap](docs/execution/v5.5/roadmap-v2.md) and [task contracts](docs/execution/v5.5/task-contracts.json).
 
@@ -115,7 +130,7 @@ Use checked-in toolchains and lockfiles. On this project's macOS build host, run
 | [Implementation](docs/implementation/README.md) | Schemas, modules and reproducible integration |
 | [Validation](docs/validation/README.md) | Protocols, counterexamples and evidence limits |
 | [Open-issue triage](docs/execution/v5.5/reports/github-open-issue-triage-2026-11-27.md) | Hackathon blocker, follow-up priorities and verified closure |
-| [Chrome production investigation](tools/chrome/reports/v4-production-attestation-20261127.md) | App Check observations and the missing provider evidence |
+| [Chrome production recovery](tools/chrome/reports/v4-production-recovery-20261127.md) | Three actual questions, originals and reconciled server receipts; earlier failures retained |
 | [Submission](docs/submission/README.md) | English materials, access and submission requirements |
 | [Historical experiments](ios-lab/README.md) | Earlier studies with original SDK, device and failure records |
 
