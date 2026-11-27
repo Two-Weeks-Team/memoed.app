@@ -141,7 +141,9 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       goalSection.hidden = true;
       question.textContent = '';
       reference.textContent = '';
-      consented = false;
+      // Stop/deadline ends progress, but may still require signed reservation cleanup.
+      // Explicit withdrawal clears consent in its own handler before closing.
+      if (result?.status === 'answered' || result?.reason === 'consent_withdrawn') consented = false;
       output.textContent = result ? message(result.status === 'answered' ? 'answered' : result.reason) : say('questionEnded');
       showRoute(result?.status === 'answered' ? lastTrace : null);
     },
@@ -165,6 +167,9 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       const sendAuthority = httpsSend(MEMOED_CLOUD_OPTIONS!.authorityOrigin, fetch, { deadline: goal.deadline, signal });
       let device;
       try { device = await registration(ownerId, sendAuthority); } catch { return failed('enrollment_failed'); }
+      if (signal.aborted || Date.now() >= goal.deadline || !consented) {
+        return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
+      }
       const { key, registration: reg } = device;
       output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,

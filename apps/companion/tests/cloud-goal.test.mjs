@@ -12,8 +12,8 @@ import {CLOUD_MODEL,runCloudGoal} from '../src/cloud/cloud-goal-run.ts';
 
 const makeGoal=(question='parking')=>({id:crypto.randomUUID(),deadline:Date.now()+45_000,question,excerpt:'Check the parking sign before dawn.',locale:'en'});
 
-async function setup({deny,consent={value:true},gate,text}={}){
- const server=webAuthorityDouble({deny});
+async function setup({deny,consent={value:true},gate,text,now}={}){
+ const server=webAuthorityDouble({deny,now});
  const pair=await createDeviceKeyPair();
  const key=await deviceKey(pair);
  const enrolled=await enrollWebDevice({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,firebaseAppId:APP_ID,key,credentials:await credentials(),send:server.send});
@@ -231,19 +231,22 @@ test('Stop still bounds an unresponsive authority request to a four-second recei
  await assert.rejects(request,{name:'TimeoutError'});
 });
 
-test('Stop during a committed reserve preserves its receipt and sends cleanup without SDK dispatch', {timeout:15_000}, async () => {
- const s = await setup(), goal = makeGoal(), controller = new AbortController(), stub = planStub(goal);
+for (const expired of [false,true]) test(`${expired?'Deadline':'Stop'} during a committed reserve preserves its receipt and sends cleanup without SDK dispatch`, {timeout:15_000}, async () => {
+ let now = Date.now();
+ const s = await setup({now:()=>now}), goal = makeGoal(), controller = new AbortController(), stub = planStub(goal);
  const fetcher = async (url, init) => {
   const response = await s.server.send(new URL(url).pathname, init.body, await credentials(), init.headers['x-memoed-requester-proof'] ?? null);
   if (JSON.parse(init.body).operation === 'reserve') {
+   if (expired) now = goal.deadline+1;
    controller.abort();
    await delay(25, undefined, {signal:init.signal});
   }
   return new Response(response);
  };
- const authority = createWebAuthority({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,key:s.key,credentials,requireCurrent:()=>{},
+ const authority = createWebAuthority({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,key:s.key,credentials,clock:()=>now,
+  requireCurrent:()=>{if(!s.consent.value)throw new Error('consent_withdrawn');},
   send:httpsSend(authorityOrigin,fetcher,{deadline:goal.deadline,signal:controller.signal}),cleanupSend:httpsSend(authorityOrigin,fetcher)});
- const result = await runCloudGoal(goal,controller.signal,{...s.host(goal,stub),authority});
+ const result = await runCloudGoal(goal,controller.signal,{...s.host(goal,stub),authority,clock:()=>now});
  assert.deepEqual(result,{status:'cancelled',reason:'cancelled'});
  assert.equal(stub.calls.generateContent,0);
  const release = s.server.log.filter(row=>row.operation === 'release');
