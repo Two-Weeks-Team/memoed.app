@@ -23,7 +23,7 @@ import { runChromeGoal } from './chrome-goal-run.ts';
 import { runCloudGoal } from './cloud/cloud-goal-run.ts';
 import { runHybridGoal } from './cloud/hybrid-goal-run.ts';
 import type { CloudTrace } from './cloud/cloud-goal-run.ts';
-import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceReceipt } from './cloud/web-authority.ts';
+import { createWebAuthority, deviceKey, enrollWebDevice, httpsSend, signDeviceReceipt, type Send } from './cloud/web-authority.ts';
 import { openDeviceStore } from './cloud/web-device-store.ts';
 import type { WebRegistration } from './cloud/web-device-store.ts';
 import { localizeTree, text, uiLanguage } from './question-locale.ts';
@@ -97,7 +97,7 @@ async function credentials() {
   return { idToken, appCheck: check.token };
 }
 
-async function registration(ownerId: string) {
+async function registration(ownerId: string, sendAuthority: Send) {
   const store = await openDeviceStore();
   try {
     const record = await store.ensureKey();
@@ -111,7 +111,7 @@ async function registration(ownerId: string) {
     }
     const sessionId = 'web-' + crypto.randomUUID();
     const enrolled = await enrollWebDevice({ ownerId, workspaceId: WORKSPACE, sessionId, firebaseAppId: MEMOED_LOCAL_FIREBASE_CONFIG!.appId,
-      key, credentials: await credentials(), send: httpsSend(options.authorityOrigin) });
+      key, credentials: await credentials(), send: sendAuthority });
     const saved: WebRegistration = { ownerId, workspaceId: WORKSPACE, sessionId, requesterId: enrolled.requesterId, generation: enrolled.generation,
       firebaseAppId: enrolled.firebaseAppId, authorityOrigin: options.authorityOrigin, publicKey: key.publicKey, policies: options.policies };
     await store.saveRegistration(saved);
@@ -141,7 +141,9 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       goalSection.hidden = true;
       question.textContent = '';
       reference.textContent = '';
-      consented = false;
+      // Stop/deadline ends progress, but may still require signed reservation cleanup.
+      // Explicit withdrawal clears consent in its own handler before closing.
+      if (result?.status === 'answered' || result?.reason === 'consent_withdrawn') consented = false;
       output.textContent = result ? message(result.status === 'answered' ? 'answered' : result.reason) : say('questionEnded');
       showRoute(result?.status === 'answered' ? lastTrace : null);
     },
@@ -162,12 +164,17 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       if (!consented || signal.aborted) return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
       try { await credentials(); } catch { return failed('app_check_unavailable'); }
       const ownerId = auth.currentUser!.uid;
+      const sendAuthority = httpsSend(MEMOED_CLOUD_OPTIONS!.authorityOrigin, fetch, { deadline: goal.deadline, signal });
       let device;
-      try { device = await registration(ownerId); } catch { return failed('enrollment_failed'); }
+      try { device = await registration(ownerId, sendAuthority); } catch { return failed('enrollment_failed'); }
+      if (signal.aborted || Date.now() >= goal.deadline || !consented) {
+        return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
+      }
       const { key, registration: reg } = device;
       output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,
-        send: httpsSend(reg.authorityOrigin),
+        send: sendAuthority,
+        cleanupSend: httpsSend(reg.authorityOrigin),
         requireCurrent: () => {
           if (!consented) throw Object.assign(new Error('consent_withdrawn'), { code: 'consent_withdrawn' });
           if (auth.currentUser?.uid !== ownerId) throw Object.assign(new Error('authority_denied'), { code: 'authority_denied' });

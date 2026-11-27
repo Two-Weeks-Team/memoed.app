@@ -116,6 +116,8 @@ export interface WebAuthorityOptions {
   /** Throws when registration or consent no longer hold. `operation` is the one about to be sent. */
   requireCurrent: (operation: string) => void | Promise<void>;
   send: Send;
+  /** Bounded receipt cleanup remains available after the Goal has stopped. */
+  cleanupSend?: Send;
   clock?: () => number;
   monotonic?: () => number;
 }
@@ -147,11 +149,12 @@ export function createWebAuthority(options: WebAuthorityOptions) {
       fail('INVALID_AUTHORITY_COMMAND');
     }
     if (encoder.encode(body).length > MAX_BODY) fail('body_too_large');
+    const sendRequest = ['release', 'settle_question'].includes(operation) ? options.cleanupSend ?? send : send;
     await current(operation);
     const credentials = await options.credentials();
     await current(operation);
     const started = monotonic();
-    const challenge = parseEnvelope(await send(CONTROL_PATH, JSON.stringify({
+    const challenge = parseEnvelope(await sendRequest(CONTROL_PATH, JSON.stringify({
       operation: 'issue_device_challenge', workspaceId, sessionId, role: ROLE,
     }), credentials, null));
     const received = monotonic();
@@ -170,7 +173,7 @@ export function createWebAuthority(options: WebAuthorityOptions) {
     });
     await current(operation);
     if (!beforeExpiry(expiresAtMs)) fail('expired');
-    return send(path, body, credentials, proof);
+    return sendRequest(path, body, credentials, proof);
   }
 
   async function post(path: string, body: string): Promise<string> {
@@ -244,8 +247,18 @@ export async function enrollWebDevice({ ownerId, workspaceId, sessionId, firebas
   return { workspaceId, sessionId, firebaseAppId, requesterId: registered.requesterId as string, generation: 1 };
 }
 
-/** HTTPS sender for the authority origin (§3): CORS without cookies, no redirects, 4 s. */
-export function httpsSend(origin: string, fetcher: typeof fetch = fetch): Send {
+type AuthorityGoal = { deadline: number; signal: AbortSignal };
+
+function remainingGoalTime(goal: AuthorityGoal): number {
+  goal.signal.throwIfAborted();
+  const remaining = goal.deadline - Date.now();
+  if (remaining <= 0) throw new DOMException('The Goal deadline has passed.', 'TimeoutError');
+  return remaining;
+}
+
+/** HTTPS sender for the authority origin (§3). A stopped Goal starts no new requests.
+ * Already-sent requests retain a bounded 4 s receipt window after Stop/deadline. */
+export function httpsSend(origin: string, fetcher: typeof fetch = fetch, goal?: AuthorityGoal): Send {
   const parsed = URL.parse(origin);
   if (parsed?.protocol !== 'https:' || parsed.origin !== origin) throw new TypeError('INVALID_AUTHORITY_ORIGIN');
   return async (path, body, credentials, proof) => {
@@ -258,13 +271,27 @@ export function httpsSend(origin: string, fetcher: typeof fetch = fetch): Send {
       'x-firebase-appcheck': credentials.appCheck,
     };
     if (proof !== null) headers['x-memoed-requester-proof'] = proof;
-    const response = await fetcher(origin + path, {
-      method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store',
-      referrerPolicy: 'no-referrer', body, headers, signal: AbortSignal.timeout(4_000),
-    });
-    if (response.status !== 200 && (response.status < 400 || response.status > 599)) fail('INVALID_RESPONSE');
-    const text = await response.text();
-    if (encoder.encode(text).length > MAX_BODY) fail('INVALID_RESPONSE');
-    return text;
+    const controller = new AbortController();
+    const expire = () => controller.abort(new DOMException('Authority response timed out.', 'TimeoutError'));
+    let timer = setTimeout(expire, goal ? remainingGoalTime(goal) + 4_000 : 4_000);
+    const stopped = () => {
+      clearTimeout(timer);
+      timer = setTimeout(expire, Math.min(4_000, Math.max(0, goal!.deadline + 4_000 - Date.now())));
+    };
+    goal?.signal.addEventListener('abort', stopped, {once:true});
+    try {
+      const response = await fetcher(origin + path, {
+        method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store',
+        referrerPolicy: 'no-referrer', body, headers, signal: controller.signal,
+      });
+      if (response.status !== 200 && (response.status < 400 || response.status > 599)) fail('INVALID_RESPONSE');
+      const text = await response.text();
+      controller.signal.throwIfAborted();
+      if (encoder.encode(text).length > MAX_BODY) fail('INVALID_RESPONSE');
+      return text;
+    } finally {
+      clearTimeout(timer);
+      goal?.signal.removeEventListener('abort', stopped);
+    }
   };
 }

@@ -38,7 +38,8 @@
   - `Access-Control-Allow-Credentials`는 보내지 않는다(client는 `credentials: 'omit'`).
   - 실제 POST 응답에도 같은 `Access-Control-Allow-Origin`과 `Vary: Origin`을 붙인다. 목록 밖 origin에는 CORS 헤더를 붙이지 않는다.
   - Android 요청(Origin 없음)의 동작은 바뀌지 않는다.
-- client는 `mode: 'cors'`, `credentials: 'omit'`, `redirect: 'error'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`로 보낸다. 4초 제한은 Android와 같다.
+- client는 `mode: 'cors'`, `credentials: 'omit'`, `redirect: 'error'`, `cache: 'no-store'`, `referrerPolicy: 'no-referrer'`로 보낸다. Goal 밖 요청은 기존 4초 제한을 유지한다.
+- Chrome 질문의 진행 요청은 기존 Goal 기한 안에서만 시작한다. 이미 전송한 요청은 서버 커밋 영수증을 잃지 않도록 중단 또는 기한 뒤 최대 4초 동안 응답을 받는다. 그 응답으로 기한 뒤 새 진행 요청이나 SDK 호출을 시작하지 않는다. `release`·`settle_question`과 각각의 challenge는 별도 4초 sender로 정리하며 기존 동의·계정·서명 검증을 유지한다. 재전송·nonce 연장·Goal 연장은 하지 않는다.
 
 ## 4. 기기 등록
 

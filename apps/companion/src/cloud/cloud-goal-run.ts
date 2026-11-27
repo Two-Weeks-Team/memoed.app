@@ -324,9 +324,12 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
                 binding: bound, policyId: policy.id, sourceVersions: intent.sourceVersions, mediaSha256: intent.mediaSha256 ?? null,
                 textInputSha256, attempts: effect.attempts, cloudAttempts: effect.cloudAttempts, permitExpiresAtMs: effect.permitExpiresAtMs });
               if (permit.ownerId !== ownerId || permit.reservationId !== id || canonicalJson(permit.binding) !== canonicalJson(bound)
-                || !authority.beforeExpiry(permit.expiresAtMs) || permit.expiresAtMs > Math.min(effect.permitExpiresAtMs, lease.expiresAtMs)) {
+                || !Number.isSafeInteger(permit.expiresAtMs) || permit.expiresAtMs <= 0
+                || permit.expiresAtMs > Math.min(effect.permitExpiresAtMs, lease.expiresAtMs)) {
                 throw failure('QUESTION_PERMIT_DENIED');
               }
+              // Preserve the committed receipt even after Stop/expiry for Core's late cleanup.
+              // SDK admission and onDispatch independently require a live, unexpired permit.
               trace.permits++;
               return { type: 'reservation_committed', effectId: id, receiptId: permit.receiptId };
             }

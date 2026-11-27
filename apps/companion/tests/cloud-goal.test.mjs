@@ -4,15 +4,16 @@
  * Not live inference, server or real-host evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {holdOpen,process_bytes,sdkStub} from './companion-fixture.mjs';
 import {APP_ID,OWNER,POLICIES,SESSION,WORKSPACE,credentials,webAuthorityDouble} from './cloud-fixture.mjs';
-import {createDeviceKeyPair,createWebAuthority,deviceKey,enrollWebDevice,httpsSend,signDeviceReceipt} from '../src/cloud/web-authority.ts';
+import {createDeviceKeyPair,createWebAuthority,deviceKey,enrollWebDevice,httpsSend,keyIdOf,signDeviceReceipt} from '../src/cloud/web-authority.ts';
 import {CLOUD_MODEL,runCloudGoal} from '../src/cloud/cloud-goal-run.ts';
 
 const makeGoal=(question='parking')=>({id:crypto.randomUUID(),deadline:Date.now()+45_000,question,excerpt:'Check the parking sign before dawn.',locale:'en'});
 
-async function setup({deny,consent={value:true},gate,text}={}){
- const server=webAuthorityDouble({deny});
+async function setup({deny,consent={value:true},gate,text,now}={}){
+ const server=webAuthorityDouble({deny,now});
  const pair=await createDeviceKeyPair();
  const key=await deviceKey(pair);
  const enrolled=await enrollWebDevice({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,firebaseAppId:APP_ID,key,credentials:await credentials(),send:server.send});
@@ -145,6 +146,130 @@ test('HTTPS sender: CORS without cookies or redirects, exact headers, proof requ
  assert.equal('x-memoed-requester-proof' in seen[1].init.headers,false);
  assert.throws(()=>httpsSend('http://api.memoed.test'),/INVALID_AUTHORITY_ORIGIN/);
  await assert.rejects(send('/v0/sync','{}',await credentials(),'p'),/INVALID_AUTHORITY_PATH/);
+});
+
+const authorityOrigin = 'https://api.memoed.test';
+const challengeBody = '{"operation":"issue_device_challenge"}';
+function delayedAuthorityResponse(milliseconds) {
+ return async (_url, {signal}) => {
+  try { await delay(milliseconds, undefined, {signal}); }
+  catch (error) { throw signal.aborted ? signal.reason : error; }
+  return new Response('{"result":{}}');
+ };
+}
+async function sendChallenge(send) {
+ return send('/v0/authority', challengeBody, await credentials(), null);
+}
+
+test('HTTPS sender lets a Goal request finish past four seconds and retains the default outside a Goal', {timeout: 10_000}, async () => {
+ const fetcher = delayedAuthorityResponse(4_250);
+ const signal = new AbortController().signal;
+ const withinGoal = httpsSend(authorityOrigin, fetcher, {deadline: Date.now() + 8_000, signal});
+ await Promise.all([
+  assert.rejects(sendChallenge(httpsSend(authorityOrigin, fetcher)), {name: 'TimeoutError'}),
+  sendChallenge(withinGoal).then(response => assert.equal(response, '{"result":{}}')),
+ ]);
+});
+
+test('HTTPS sender receives a committed response across the deadline but starts no later request', async () => {
+ let requests = 0;
+ const delayed = delayedAuthorityResponse(150);
+ const send = httpsSend(authorityOrigin, (url, init) => {
+  requests++;
+  return delayed(url, init);
+ }, {deadline: Date.now() + 60, signal: new AbortController().signal});
+ assert.equal(await sendChallenge(send), '{"result":{}}');
+ await assert.rejects(sendChallenge(send), {name: 'TimeoutError'});
+ assert.equal(requests, 1);
+});
+
+test('HTTPS sender retains an in-flight acknowledgement after cancellation but starts no later request', async () => {
+ const controller = new AbortController();
+ const delayed = delayedAuthorityResponse(150);
+ let entered;
+ const started = new Promise(resolve => { entered = resolve; });
+ const send = httpsSend(authorityOrigin, (url, init) => {
+  entered();
+  return delayed(url, init);
+ }, {deadline: Date.now() + 8_000, signal: controller.signal});
+ const request = sendChallenge(send);
+ await started;
+ controller.abort(new DOMException('Question stopped', 'AbortError'));
+ assert.equal(await request, '{"result":{}}');
+ await assert.rejects(sendChallenge(send), {name: 'AbortError', message: 'Question stopped'});
+});
+
+test('enrollment retains the committed registration response when Stop arrives before its acknowledgement', async () => {
+ const server = webAuthorityDouble();
+ const key = await deviceKey(await createDeviceKeyPair());
+ const controller = new AbortController();
+ const send = httpsSend(authorityOrigin, async (_url, init) => {
+  const response = await server.send('/v0/authority', init.body, await credentials(), null);
+  if (JSON.parse(init.body).operation === 'register_web_device') {
+   controller.abort();
+   await delay(25, undefined, {signal:init.signal});
+  }
+  return new Response(response);
+ }, {deadline:Date.now()+8_000, signal:controller.signal});
+ const enrolled = await enrollWebDevice({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,firebaseAppId:APP_ID,key,credentials:await credentials(),send});
+ assert.equal(enrolled.requesterId, server.sessions.get(SESSION).requesterId);
+ assert.equal(enrolled.sessionId, SESSION);
+ await assert.rejects(sendChallenge(send), {name:'AbortError'});
+ assert.equal(server.log.length, 2);
+});
+
+test('Stop still bounds an unresponsive authority request to a four-second receipt window', {timeout:6_000}, async () => {
+ const controller = new AbortController();
+ let entered;
+ const started = new Promise(resolve => { entered = resolve; });
+ const delayed = delayedAuthorityResponse(4_500);
+ const send = httpsSend(authorityOrigin, (url, init) => { entered(); return delayed(url, init); },
+  {deadline:Date.now()+90_000,signal:controller.signal});
+ const request = sendChallenge(send);
+ await started;
+ controller.abort();
+ await assert.rejects(request,{name:'TimeoutError'});
+});
+
+for (const expired of [false,true]) test(`${expired?'Deadline':'Stop'} during a committed reserve preserves its receipt and sends cleanup without SDK dispatch`, {timeout:15_000}, async () => {
+ let now = Date.now();
+ const s = await setup({now:()=>now}), goal = makeGoal(), controller = new AbortController(), stub = planStub(goal);
+ const fetcher = async (url, init) => {
+  const response = await s.server.send(new URL(url).pathname, init.body, await credentials(), init.headers['x-memoed-requester-proof'] ?? null);
+  if (JSON.parse(init.body).operation === 'reserve') {
+   if (expired) now = goal.deadline+1;
+   controller.abort();
+   await delay(25, undefined, {signal:init.signal});
+  }
+  return new Response(response);
+ };
+ const authority = createWebAuthority({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,key:s.key,credentials,clock:()=>now,
+  requireCurrent:()=>{if(!s.consent.value)throw new Error('consent_withdrawn');},
+  send:httpsSend(authorityOrigin,fetcher,{deadline:goal.deadline,signal:controller.signal}),cleanupSend:httpsSend(authorityOrigin,fetcher)});
+ const result = await runCloudGoal(goal,controller.signal,{...s.host(goal,stub),authority,clock:()=>now});
+ assert.deepEqual(result,{status:'cancelled',reason:'cancelled'});
+ assert.equal(stub.calls.generateContent,0);
+ const release = s.server.log.filter(row=>row.operation === 'release');
+ assert.equal(release.length,1);
+ assert.equal(release[0].proof,true);
+});
+
+test('HTTPS sender can wait within the Goal without allowing an expired challenge to be used', async () => {
+ const key = await deviceKey(await createDeviceKeyPair());
+ const keyId = await keyIdOf(key.publicKey);
+ const wall = 1200;
+ let elapsed = 0;
+ const operations = [];
+ const goal = {deadline: Date.now() + 90_000, signal: new AbortController().signal};
+ const send = httpsSend(authorityOrigin, async (_url, init) => {
+  operations.push(JSON.parse(init.body).operation);
+  elapsed = 30_001;
+  return Response.json({result:{issuedAtMs:wall,expiresAtMs:wall+30_000,generation:1,nonce:'n'.repeat(43),keyId}});
+ }, goal);
+ const authority = createWebAuthority({ownerId:OWNER,workspaceId:WORKSPACE,sessionId:SESSION,key,credentials,
+  requireCurrent:()=>{},send,clock:()=>wall,monotonic:()=>elapsed});
+ await assert.rejects(authority.submit({operation:'snapshot',workspaceId:WORKSPACE}), /expired/);
+ assert.deepEqual(operations, ['issue_device_challenge']);
 });
 
 test('the cloud page listens only on the cloud channel; the local page ignores cloud offers',async()=>{
