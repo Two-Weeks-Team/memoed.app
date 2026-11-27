@@ -273,7 +273,16 @@ impl RunState {
             }
             out.push((
                 id.clone(),
-                if t.request.typed_plan_v1 && records.is_empty() {
+                if t.request.typed_plan_v1
+                    && t.request.mode != super::InferenceMode::OnlyOnDevice
+                    && records.is_empty()
+                {
+                    &["sdk_typed_plan_returned_v2", "sdk_failed"]
+                } else if t.request.typed_plan_v1
+                    && t.request.mode != super::InferenceMode::OnlyOnDevice
+                {
+                    &["sdk_typed_plan_returned_v2"]
+                } else if t.request.typed_plan_v1 && records.is_empty() {
                     &["sdk_typed_plan_returned_v1", "sdk_failed"]
                 } else if t.request.typed_plan_v1 {
                     &["sdk_typed_plan_returned_v1"]

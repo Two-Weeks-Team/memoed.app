@@ -15,7 +15,8 @@ export const androidVoicePolicies = ['ptt_asr', 'plan', 'explain'].map((task, in
  * before reserving it, so that step is measured but never settled.
  */
 export async function planOnlyRun({ authority, actor, workspaceId, runId, deadlineMs = 46_000, now, reconcile = true,
-  measureExplanation = false, policies = androidTextPolicies, sources }) {
+  measureExplanation = false, policies = androidTextPolicies, sources, attempts = policies[0].attempts,
+  observation = { observedCloud: 1 }, localUnavailable = false, beforeCloudClaim = async () => {} }) {
   const textInputSha256 = createHash('sha256').update('Which synthetic note mentions ' + runId + '?').digest('hex');
   const original = sources ?? [{ sourceId: 'local-' + runId, contentRevision: 1, rowRevision: 1, contentDigest: 'c'.repeat(64),
     tombstoneGeneration: 0, accessEpoch: 1 }];
@@ -39,21 +40,34 @@ export async function planOnlyRun({ authority, actor, workspaceId, runId, deadli
   const verify = { workspaceId, scopeId: runId, runId, scopeDigest, receiptSha256: 'f'.repeat(64) };
   const observed = (extra = {}) => (input) => ({ evidenceId: runId + ':' + input.kind, bindingSha256: input.bindingSha256,
     kind: input.kind, observedAtMs: now(), ...extra });
+  const hybridMode = policies[0].androidHybrid === true
+    ? { selectedMode: localUnavailable || attempts === 2 ? 'prefer_on_device' : 'only_in_cloud' } : {};
   await authority.execute(actor, { operation: 'claim_measurement', workspaceId, scopeId: runId, runId,
     idempotencyKey: runId + ':measure', binding, policyId: policies[0].id, effectSha256: 'b'.repeat(64),
-    sourceVersions: original, textInputSha256 });
-  await confirm(actor, { ...verify, operation: 'question_verify_measurement',
-    effectId: runId + ':measure', effectSha256: 'b'.repeat(64) }, observed());
+    sourceVersions: original, textInputSha256, ...hybridMode });
+  await confirm(actor, { ...verify, operation: 'question_verify_measurement', effectId: runId + ':measure',
+    effectSha256: 'b'.repeat(64) }, observed(localUnavailable ? { localUnavailable: true } : {}));
+  if (localUnavailable) {
+    hybridMode.selectedMode = 'only_in_cloud';
+    const fresh = { ...binding, effectId: runId + ':measure-cloud' };
+    const claim = { operation: 'claim_measurement', workspaceId, scopeId: runId, runId,
+      idempotencyKey: runId + ':measure-cloud', binding: fresh, policyId: policies[0].id,
+      effectSha256: 'c'.repeat(64), sourceVersions: original, textInputSha256, ...hybridMode };
+    await beforeCloudClaim(claim);
+    await authority.execute(actor, claim);
+    await confirm(actor, { ...verify, operation: 'question_verify_measurement', effectId: fresh.effectId,
+      effectSha256: 'c'.repeat(64) }, observed({ evidenceId: runId + ':cloud-measurement' }));
+  }
   const permit = await authority.execute(actor, { operation: 'reserve', workspaceId, scopeId: runId, runId,
     idempotencyKey: runId + ':reserve', coreReservationId: runId + ':reservation',
-    binding: { ...binding, effectId: runId + ':reservation' }, policyId: policies[0].id, attempts: 1, cloudAttempts: 1,
-    permitExpiresAtMs: 20_000, sourceVersions: original, textInputSha256 });
+    binding: { ...binding, effectId: runId + ':reservation' }, policyId: policies[0].id, attempts, cloudAttempts: 1,
+    permitExpiresAtMs: 20_000, sourceVersions: original, textInputSha256, ...hybridMode });
   await authority.execute(actor, { operation: 'claim_dispatch', workspaceId, scopeId: runId, runId, idempotencyKey: runId + ':invoke',
     effectId: runId + ':invoke', effectSha256: '3'.repeat(64), reservationId: runId + ':reservation', receiptId: permit.receiptId,
     payloadSha256: binding.payloadSha256, policyDigest: policies[0].digest, textInputSha256 });
   if (reconcile) {
     await confirm(actor, { ...verify, operation: 'question_verify_invocation',
-      effectId: runId + ':invoke', effectSha256: '3'.repeat(64) }, observed({ observedCloud: 1 }));
+      effectId: runId + ':invoke', effectSha256: '3'.repeat(64) }, observed(observation));
   }
   if (measureExplanation) {
     const later = await authority.execute(actor, { operation: 'snapshot', workspaceId, scopeId: runId, runId });

@@ -473,6 +473,7 @@ impl RunState {
         if q.schema_id.is_empty() {
             return c.schema_id.is_empty()
                 && q.transport_id != super::request::TYPED_PLAN_TRANSPORT
+                && q.transport_id != super::request::HYBRID_TYPED_PLAN_TRANSPORT
                 && c.locale.is_none()
                 && c.prompt_version.is_empty()
                 && c.validator_version.is_empty()
@@ -1349,6 +1350,7 @@ pub fn advance_run(
     let event_sha256 = match &event {
         RuntimeEvent::SdkReturned { .. }
         | RuntimeEvent::SdkTypedPlanReturnedV1 { .. }
+        | RuntimeEvent::SdkTypedPlanReturnedV2 { .. }
         | RuntimeEvent::SdkCompleted { .. }
         | RuntimeEvent::SdkFailed { .. } => Some(crate::content::sha256(
             &serde_json::to_vec(&event).map_err(|_| ErrorCode::InternalError)?,
@@ -1465,6 +1467,71 @@ pub fn advance_run(
     }
     let mut typed_plan_receipt_v1 = None;
     let event = match event {
+        RuntimeEvent::SdkTypedPlanReturnedV2 {
+            effect_id,
+            provenance,
+            typed_object,
+            typed_receipt,
+            request,
+            observation,
+        } => {
+            if !super::request::is_hybrid_typed_plan(&request)
+                || !s.request_contract_matches(&request)
+                || observation.raw_sha256.is_some()
+                || observation.output_token_upper_bound.is_some()
+                || (provenance == Provenance::OnDevice && observation.usage.is_some())
+                || (request.mode == InferenceMode::OnlyInCloud && provenance != Provenance::InCloud)
+                || (typed_receipt.candidate_count != 1
+                    && (typed_object.is_some() || typed_receipt.sdk_finish.is_some()))
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let object_bytes = typed_object
+                .as_ref()
+                .map(serde_json::to_vec)
+                .transpose()
+                .map_err(|_| ErrorCode::InternalError)?;
+            if object_bytes
+                .as_ref()
+                .map(|bytes| crate::content::sha256(bytes))
+                != typed_receipt.typed_object_sha256
+            {
+                return Err(ErrorCode::InvalidState.into());
+            }
+            let finish_reason = match typed_receipt.sdk_finish {
+                Some(0) => FinishReason::Stop,
+                Some(1) => FinishReason::MaxTokens,
+                _ => FinishReason::Other,
+            };
+            // A returned preferred local response did not run its cloud fallback.
+            // A cloud response cannot prove whether its failed local branch ran.
+            let (observed_local, observed_cloud, verified_unused) = match provenance {
+                Provenance::OnDevice => (1, 0, 1),
+                Provenance::InCloud => (0, 1, 0),
+                Provenance::Unknown => (0, 0, 0),
+            };
+            typed_plan_receipt_v1 = Some(typed_receipt);
+            RuntimeEvent::SdkCompleted {
+                effect_id,
+                provenance,
+                observed_local,
+                observed_cloud,
+                verified_unused,
+                finish_reason,
+                output: if object_bytes
+                    .as_ref()
+                    .is_some_and(|bytes| bytes.len() <= 65_536)
+                {
+                    typed_object
+                        .filter(serde_json::Value::is_object)
+                        .unwrap_or_default()
+                } else {
+                    serde_json::Value::Null
+                },
+                request,
+                observation,
+            }
+        }
         RuntimeEvent::SdkTypedPlanReturnedV1 {
             effect_id,
             typed_object,
@@ -1473,6 +1540,7 @@ pub fn advance_run(
             observation,
         } => {
             if !super::request::is_typed_plan(&request)
+                || super::request::is_hybrid_typed_plan(&request)
                 || !s.request_contract_matches(&request)
                 || observation.raw_sha256.is_some()
                 || observation.usage.is_some()
@@ -3022,6 +3090,7 @@ pub fn advance_run(
         | RuntimeEvent::EffectFailed { .. }
         | RuntimeEvent::SdkReturned { .. }
         | RuntimeEvent::SdkTypedPlanReturnedV1 { .. }
+        | RuntimeEvent::SdkTypedPlanReturnedV2 { .. }
         | RuntimeEvent::PttQueryEdited { .. }
         | RuntimeEvent::PttQueryRegistrationSettled { .. }
         | RuntimeEvent::RetryCleanup {}

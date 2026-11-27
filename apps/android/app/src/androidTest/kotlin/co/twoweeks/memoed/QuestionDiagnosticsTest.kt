@@ -60,6 +60,7 @@ class QuestionDiagnosticsTest : InstrumentationTestCase() {
                 val state = loaded.getJSONObject("state")
                 report.put("runId", id).put("status", state.opt("status")).put("reason", state.opt("reason"))
                     .put("hostFailures", state.optJSONArray("hostFailures") ?: JSONArray())
+                    .put("selection", state.opt("selection")).put("endedAtMs", state.opt("lastNowMs"))
                 state.optJSONObject("spec")?.let { spec ->
                     report.put("runStartedAtMs", spec.opt("nowMs")).put("deadlineMs", spec.opt("deadlineMs"))
                 }
@@ -72,7 +73,7 @@ class QuestionDiagnosticsTest : InstrumentationTestCase() {
                 }
                 val ledger = state.optJSONObject("ledger")
                 report.put("ledger", JSONObject().apply {
-                    for (key in listOf("logicalCalls", "observedCloud", "observedLocal", "reservedAttempts", "attempts")) {
+                    for (key in listOf("logicalCalls", "observedCloud", "observedLocal", "limit", "reserved", "committed", "unknown", "cloudReserved")) {
                         if (ledger?.has(key) == true) put(key, ledger.get(key))
                     }
                 })
@@ -84,9 +85,12 @@ class QuestionDiagnosticsTest : InstrumentationTestCase() {
                     }
                 }
                 report.put("traces", metadataRows("traces", listOf("request", "observation", "provenance", "error",
-                    "observedCloud", "observedLocal", "verifiedUnused", "finishReason")))
+                    "observedCloud", "observedLocal", "verifiedUnused", "finishReason", "typedPlanReceiptV1")))
+                // Core retains every dispatch trace for this bounded run; only a completed snapshot is final.
+                report.put("traceHistoryComplete", state.optString("status") == "completed" && state.has("traces"))
                 report.put("inputMeasurements", metadataRows("inputMeasurements", listOf("method", "sdkVersion",
-                    "modelId", "startedAtMs", "finishedAtMs", "totalTokens", "completeEnvelope")))
+                    "modelId", "modelConfigDigest", "payloadSha256", "mediaSha256", "responseSha256",
+                    "startedAtMs", "finishedAtMs", "totalTokens", "completeEnvelope")))
             }
             // The app's private directory retains the run ID for joining its server export; no original or token is copied.
             File(context.filesDir, "question-diagnostics.json").writeText(report.toString())

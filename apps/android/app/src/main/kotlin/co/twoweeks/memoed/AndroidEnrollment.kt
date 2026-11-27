@@ -221,8 +221,10 @@ internal class AndroidEnrollment(
             "plan" to M103VoiceHost.Policy("plan-policy", "2".repeat(64)),
             "explain" to M103VoiceHost.Policy("explain-policy", "3".repeat(64)),
         )
+        val HYBRID_TEXT_PLAN_POLICY = M103VoiceHost.Policy("android-text-hybrid-plan-v1",
+            "2568786cc7b3c4e2cc66791d97f28ea4399a0c98545b2b9d8cfb2011b9a7e928")
         val TEXT_POLICIES = mapOf(
-            "plan" to M103VoiceHost.Policy("text-plan-policy", "4".repeat(64)),
+            "plan" to HYBRID_TEXT_PLAN_POLICY,
             "explain" to M103VoiceHost.Policy("text-explain-policy", "5".repeat(64)),
         )
 

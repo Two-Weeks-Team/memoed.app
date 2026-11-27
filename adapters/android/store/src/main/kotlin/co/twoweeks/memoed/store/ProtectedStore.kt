@@ -2326,7 +2326,7 @@ class ProtectedStore(context: Context, val ownerId: String,private val keyProvid
             "recordOutcome" -> {
                 val event=input.getJSONObject("event");val claim=scoped("claim",id)
                 requireStore(saved!=null&&effect!=null&&event.getString("effectId")==id&&claim?.optString("runId")==runId&&same(claim.getJSONObject("effect"),effect),"UNCLAIMED_OR_DIFFERENT_EFFECT")
-                if (question && (event.optString("type") in setOf("input_measured", "sdk_returned", "sdk_typed_plan_returned_v1") ||
+                if (question && (event.optString("type") in setOf("input_measured", "sdk_returned", "sdk_typed_plan_returned_v1", "sdk_typed_plan_returned_v2") ||
                     (effect?.optString("kind") == "commit_artifact" && event.optBoolean("success")))) requireCurrentQuestionConsent()
                 val record=obj("effect" to effect,"event" to event);val old=scoped("outcome",id)
                 if (collection && effect?.opt("kind") == "store_context" && event.opt("type") == "command_completed" && event.opt("success") == true)

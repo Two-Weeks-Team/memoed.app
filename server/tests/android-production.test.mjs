@@ -11,6 +11,8 @@ import { createAndroidQuestionVerifier, receiptBytes, receiptFields } from '../s
 import { createAuthority, workspacePaths } from '../src/authority.mjs';
 import { createAndroidDeviceEnrollment } from '../src/provisioning.mjs';
 import { createAttestationAuthority, keyDescription } from './attestation-fixture.mjs';
+import { androidTextPolicies, planOnlyRun } from './android-text-fixture.mjs';
+import { deviceReceiptBytes } from '../src/device-receipt.mjs';
 
 const ownerId = 'owner-synthetic';
 const workspaceId = 'workspace-synthetic';
@@ -23,6 +25,124 @@ const apps = [
 ];
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const base64 = (bytes) => Buffer.from(bytes).toString('base64url');
+
+const hybridPolicies = [{ ...androidTextPolicies[0], id: 'android-text-hybrid-plan', digest: '8'.repeat(64),
+  attempts: 2, androidHybrid: true }, androidTextPolicies[1]];
+
+async function hybridHarness() {
+  const h = await harness();
+  const enrolled = await h.enroll({ ownerId }, await h.candidate());
+  const authority = createAuthority({ store: h.store, policies: hybridPolicies, clock: h.clock.get });
+  const actor = { ownerId, workspaceId, requesterSessionId: enrolled.sessionId, requesterId: enrolled.requesterId,
+    generation: 1, role: 'android_requester', explicitRequest: true };
+  return { ...h, authority, actor, paths: workspacePaths(ownerId, workspaceId) };
+}
+
+for (const source of ['on_device', 'in_cloud']) test('Android typed hybrid settles ' + source + ' without inventing attempts', async () => {
+  const h = await hybridHarness(), runId = 'hybrid-' + source;
+  const run = await planOnlyRun({ authority: h.authority, actor: h.actor, workspaceId, runId, now: h.clock.get,
+    policies: hybridPolicies, observation: { inferenceSource: source, observedLocal: source === 'on_device' ? 1 : 0,
+      observedCloud: source === 'in_cloud' ? 1 : 0 } });
+  const reservation = h.store.records.get(h.paths('reservations', [runId, runId + ':reservation']));
+  assert.equal(reservation.status, source === 'on_device' ? 'reconciled' : 'unknown_consumption');
+  assert.deepEqual(reservation.outcome, { observedLocal: source === 'on_device' ? 1 : 0,
+    observedCloud: source === 'in_cloud' ? 1 : 0, verifiedUnused: source === 'on_device' ? 1 : 0,
+    verifiedUnusedCloud: source === 'on_device' ? 1 : 0 });
+  assert.deepEqual(await h.authority.execute(h.actor, { operation: 'settle_question', workspaceId,
+    scopeId: runId, runId, scopeDigest: run.read.scopeDigest }), { complete: true });
+  assert.equal((await h.authority.execute(h.actor, run.read)).scopeDigest, run.read.scopeDigest);
+  const settled = h.store.records.get(h.paths('runs', runId));
+  assert.equal(settled.charged, source === 'on_device' ? 1 : 2);
+  assert.equal(settled.cloudCharged, source === 'on_device' ? 0 : 1);
+  // Ending a known answer never refunds the unobserved local fallback, nor widens Goal2.
+  assert.equal(settled.maxAttempts ?? 2, 2);
+});
+
+test('Android hybrid policy permits exact cloud subset1/1 and rejects a local subset result', async () => {
+  const h = await hybridHarness();
+  const run = await planOnlyRun({ authority: h.authority, actor: h.actor, workspaceId, runId: 'hybrid-subset', now: h.clock.get,
+    policies: hybridPolicies, attempts: 1, observation: { inferenceSource: 'in_cloud', observedLocal: 0, observedCloud: 1 } });
+  assert.equal(h.store.records.get(h.paths('reservations', ['hybrid-subset', 'hybrid-subset:reservation'])).status, 'reconciled');
+  assert.deepEqual(await h.authority.execute(h.actor, { operation: 'settle_question', workspaceId,
+    scopeId: 'hybrid-subset', runId: 'hybrid-subset', scopeDigest: run.read.scopeDigest }), { complete: true });
+  await assert.rejects(planOnlyRun({ authority: h.authority, actor: h.actor, workspaceId, runId: 'hybrid-bad-subset',
+    now: h.clock.get, policies: hybridPolicies, attempts: 1,
+    observation: { inferenceSource: 'on_device', observedLocal: 1, observedCloud: 0 } }), { code: 'question_observation_unverified' });
+});
+
+test('Android hybrid marker cannot expand voice, explain, Capture or another lane', () => {
+  for (const patch of [{ task: 'explain' }, { workflow: 'ptt_goal' }, { workflow: 'capture' },
+    { androidQuestion: false, webQuestion: true }, { attempts: 3 }, { cloudAttempts: 2 }]) {
+    assert.throws(() => createAuthority({ store: {}, policies: [{ ...hybridPolicies[0], ...patch }] }),
+      { code: 'policy_denied' });
+  }
+});
+
+test('Android ready-to-unavailable measurement admits one fresh cloud subset without reusing the failed claim', async () => {
+  const h = await hybridHarness(), runId = 'hybrid-measure-unavailable';
+  await planOnlyRun({ authority: h.authority, actor: h.actor, workspaceId, runId, now: h.clock.get,
+    policies: hybridPolicies, attempts: 1, localUnavailable: true,
+    beforeCloudClaim: async (claim) => {
+      for (const patch of [{ selectedMode: 'prefer_on_device' },
+        { binding: { ...claim.binding, payloadSha256: '9'.repeat(64) } },
+        { binding: { ...claim.binding, effectId: runId + ':measure' } }]) {
+        await assert.rejects(h.authority.execute(h.actor, { ...claim, ...patch }), { code: 'idempotency_conflict' });
+      }
+    },
+    observation: { inferenceSource: 'in_cloud', observedLocal: 0, observedCloud: 1 } });
+  const reservation = h.store.records.get(h.paths('reservations', [runId, runId + ':reservation']));
+  assert.equal(reservation.attempts, 1);
+  assert.equal(reservation.status, 'reconciled');
+  const failed = h.store.records.get(h.paths('androidQuestionEffects', [runId, runId + ':measure']));
+  assert.equal(failed.localUnavailable, true);
+  assert.ok(failed.confirmed);
+  const measured = h.store.records.get(h.paths('measurements', [runId, 0]));
+  const scope = h.store.records.get(h.paths('scopes', runId));
+  await assert.rejects(h.authority.execute(h.actor, { operation: 'claim_measurement', workspaceId, scopeId: runId, runId,
+    binding: { ...measured.binding, effectId: runId + ':third-measure' }, idempotencyKey: runId + ':third-measure',
+    selectedMode: 'only_in_cloud', policyId: hybridPolicies[0].id, effectSha256: '8'.repeat(64),
+    sourceVersions: scope.sourceVersions, textInputSha256: scope.textInputSha256 }), { code: 'idempotency_conflict' });
+  await assert.rejects(planOnlyRun({ authority: h.authority, actor: h.actor, workspaceId, runId: 'bad-subset-reservation',
+    now: h.clock.get, policies: hybridPolicies, attempts: 2, localUnavailable: true,
+    observation: { inferenceSource: 'in_cloud', observedLocal: 0, observedCloud: 1 } }), { code: 'policy_denied' });
+});
+
+test('Android hybrid receipts sign source and refuse downgrade, tampering and unknown provenance', async () => {
+  const h = await harness(), enrolled = await h.enroll({ ownerId }, await h.candidate());
+  const paths = workspacePaths(ownerId, workspaceId), runId = 'signed-hybrid';
+  const grant = { requesterSessionId: enrolled.sessionId, generation: 1, scopeDigest: 'd'.repeat(64),
+    textInputSha256: 'c'.repeat(64), androidHybrid: true };
+  h.store.records.set(paths('androidQuestionScopes', runId), grant);
+  const verifier = createAndroidQuestionVerifier({ store: h.store, apps, clock: h.clock.get });
+  const binding = { ownerId, workspaceId, requesterSessionId: enrolled.sessionId, requesterId: enrolled.requesterId,
+    generation: 1, runId, scopeDigest: grant.scopeDigest, kind: 'invoke_sdk', effectId: 'typed-invoke',
+    effectSha256: 'b'.repeat(64), admittedAtMs: h.clock.get(), bindingSha256: 'e'.repeat(64), androidHybridPlan: true };
+  const values = { ownerId, workspaceId, requesterSessionId: enrolled.sessionId, generation: 1, runId,
+    scopeDigest: grant.scopeDigest, effectId: binding.effectId, effectSha256: binding.effectSha256, kind: 'invoke_sdk',
+    inputSha256: grant.textInputSha256, outcome: 'sdk_typed_plan_returned_v2', observedAtMs: h.clock.get(), inferenceSource: 'on_device' };
+  async function signed(v, version = 'memoed-android-question-receipt@2', fields = [...receiptFields, 'inferenceSource']) {
+    const signature = base64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, h.device.privateKey,
+      deviceReceiptBytes(version, v, fields)));
+    return base64(Buffer.from(JSON.stringify({ ...v, signature })));
+  }
+  const read = (r) => verifier.readObservation({ ...binding, receiptSha256: sha256(r) }, r);
+  const receipt = await signed(values);
+  assert.equal((await read(receipt))?.inferenceSource, 'on_device');
+  const unavailable = await signed({ ...values, kind: 'measure_input', outcome: 'input_measurement_failed', inferenceSource: null });
+  const measure = { ...binding, kind: 'measure_input', androidHybridMode: 'prefer_on_device', receiptSha256: sha256(unavailable) };
+  assert.equal((await verifier.readObservation(measure, unavailable))?.localUnavailable, true);
+  assert.equal(await verifier.readObservation({ ...measure, androidHybridMode: 'only_in_cloud' }, unavailable), null);
+  assert.equal(await read(await signed({ ...values, inferenceSource: 'unknown' })), null);
+  const forged = JSON.parse(Buffer.from(receipt, 'base64url')); forged.inferenceSource = 'in_cloud';
+  assert.equal(await read(base64(Buffer.from(JSON.stringify(forged)))), null);
+  const { inferenceSource: _source, ...old } = values;
+  const legacy = await signed({ ...old, outcome: 'sdk_returned' }, 'memoed-android-question-receipt@1', receiptFields);
+  assert.equal(await read(legacy), null);
+  // An old cloud-only registration keeps its old signature contract.
+  h.store.records.set(paths('androidQuestionScopes', runId), { ...grant, androidHybrid: false });
+  assert.equal((await read(legacy))?.observedCloud, 1);
+  assert.equal(await read(receipt), null);
+});
 
 function memoryStore() {
   const records = new Map();

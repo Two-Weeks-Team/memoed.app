@@ -154,6 +154,10 @@ internal object AndroidVoiceProvisioning {
                     // follows the server clock even when the device clock is off.
                     outcome = JSONObject(outcome).getString("type"),
                     observedAtMs = checkNotNull(transport.serverTimeMs()) { "QUESTION_RECEIPT_CLOCK" },
+                    sourceAware = text && binding.textPolicies["plan"] == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY,
+                    inferenceSource = if (!measurement && text &&
+                        binding.textPolicies["plan"] == AndroidEnrollment.HYBRID_TEXT_PLAN_POLICY)
+                        JSONObject(outcome).getString("provenance") else null,
                 ), key.privateKey)
                 val extra = JSONObject().put("effectId", effectId).put("effectSha256", effectSha256)
                     .put("receiptSha256", AndroidQuestionReceipt.sha256Hex(receipt)).put("deviceReceipt", receipt)

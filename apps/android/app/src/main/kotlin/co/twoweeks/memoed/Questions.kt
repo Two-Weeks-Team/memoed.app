@@ -49,6 +49,7 @@ internal class Questions(
         val captureMedia: String? = null,
         /** A restore reads the original run; it never opens a new scope, lease or budget. */
         val restoreSpec: String? = null,
+        val deviceTextModel: String? = null,
         val requireCurrentConsent: suspend () -> Unit,
     )
 
@@ -181,6 +182,7 @@ internal class Questions(
         val bound = if (text != null && cloud) verifiedOriginals() else emptyList()
         val request = RouteRequest(scopeDigest, id, createdAt + 45_000, pttAudio,
             textInputSha256 = hash.takeIf { text != null }, deviceTextReady = device != null,
+            deviceTextModel = device?.model,
             sourceVersions = bound.map { it.snapshot.sourceVersion }) {
             currentCoroutineContext().ensureActive()
             check(cloudAllowed(generation, consent.revision)) { "QUESTION_SCOPE_DENIED" }

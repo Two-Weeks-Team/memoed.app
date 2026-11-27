@@ -41,7 +41,8 @@ function inputDigest(grant) {
 
 // role selects the lane's session and grant records; version is the receipt's signed label;
 // attested(session, binding) is the lane's session check (key provenance, app, revocation).
-export function createDeviceReceiptVerifier({ store, role, version, fields = receiptFields, attested, observationLimits, clock = Date.now }) {
+export function createDeviceReceiptVerifier({ store, role, version, fields = receiptFields, attested, observationLimits,
+  grantAllowed = () => true, clock = Date.now }) {
   const lane = deviceQuestionLanes[role];
   if (typeof store?.runTransaction !== 'function' || !lane || typeof version !== 'string'
     || typeof attested !== 'function' || !observationLimits) throw new TypeError('invalid_device_receipt_verifier');
@@ -80,17 +81,23 @@ export function createDeviceReceiptVerifier({ store, role, version, fields = rec
       if (raw?.length !== 64 || Object.keys(signed).length !== fields.length
         || !fields.every((field) => Object.hasOwn(signed, field))) return null;
       const sourceAware = fields.includes('inferenceSource');
-      if (sourceAware && (role !== 'web_requester' || (binding.kind === 'measure_input'
-        ? signed.inferenceSource !== null : !['on_device', 'in_cloud'].includes(signed.inferenceSource)))) return null;
       const { session, grant } = await load(binding);
       if (!current(session, binding) || grant?.requesterSessionId !== binding.requesterSessionId
-        || grant.generation !== binding.generation || grant.scopeDigest !== binding.scopeDigest) return null;
+        || grant.generation !== binding.generation || grant.scopeDigest !== binding.scopeDigest || !grantAllowed(grant)) return null;
+      const androidHybrid = role === 'android_requester' && grant.androidHybrid === true;
+      const localUnavailable = androidHybrid && sourceAware && binding.androidHybridPlan === true
+        && binding.androidHybridMode === 'prefer_on_device' && binding.kind === 'measure_input'
+        && signed.outcome === 'input_measurement_failed';
+      if (sourceAware && (!(role === 'web_requester' || androidHybrid) || (binding.kind === 'measure_input'
+        ? signed.inferenceSource !== null : !['on_device', 'in_cloud'].includes(signed.inferenceSource)))) return null;
       const now = clock();
       const matches = signed.ownerId === binding.ownerId && signed.workspaceId === binding.workspaceId
         && signed.requesterSessionId === binding.requesterSessionId && signed.generation === binding.generation
         && signed.runId === binding.runId && signed.scopeDigest === binding.scopeDigest
         && signed.effectId === binding.effectId && signed.effectSha256 === binding.effectSha256
-        && signed.kind === binding.kind && signed.outcome === outcomes.get(binding.kind)
+        && signed.kind === binding.kind && signed.outcome === (localUnavailable ? 'input_measurement_failed'
+          : androidHybrid && binding.androidHybridPlan === true && binding.kind === 'invoke_sdk'
+            ? 'sdk_typed_plan_returned_v2' : outcomes.get(binding.kind))
         && signed.inputSha256 === inputDigest(grant) && Number.isSafeInteger(signed.observedAtMs)
         && signed.observedAtMs >= binding.admittedAtMs - clockSkewMs && signed.observedAtMs <= now + clockSkewMs;
       if (!matches) return null;
@@ -106,7 +113,8 @@ export function createDeviceReceiptVerifier({ store, role, version, fields = rec
         observedLocal: signed.inferenceSource === 'on_device' ? 1 : 0, observedCloud: signed.inferenceSource === 'in_cloud' ? 1 : 0 }
         : { observedCloud: 1 };
       return { evidenceId: 'receipt:' + sha256(deviceReceipt), observedAtMs: clock(), kind: binding.kind,
-        bindingSha256: binding.bindingSha256, ...(binding.kind === 'invoke_sdk' ? invocation : {}) };
+        bindingSha256: binding.bindingSha256, ...(binding.kind === 'invoke_sdk' ? invocation : {}),
+        ...(localUnavailable ? { localUnavailable: true } : {}) };
     },
   };
 }

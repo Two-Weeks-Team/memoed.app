@@ -10,6 +10,7 @@ import com.google.firebase.ai.annotations.Generable
 import com.google.firebase.ai.annotations.Guide
 import com.google.firebase.ai.type.FinishReason
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.GenerationConfig
 import com.google.firebase.ai.type.JsonSchema
 import com.google.firebase.ai.type.PublicPreviewAPI
 import dev.memoed.core.MemoedFirebaseSdkPort
@@ -173,4 +174,49 @@ private object FirebasePlanDevice : MemoedFirebaseSdkPort.TypedPlanDevice {
             val typed = if (only == null) null else generated.getObject()
             TypedPlanResult(candidates.size, only?.finishReason.receiptCode(), typed?.json())
         }
+}
+
+/** The typed schema is shared with ONLY; the SDK owns the single PREFER fallback decision. */
+@OptIn(PublicPreviewAPI::class)
+internal class FirebaseHybridPlanDevice(private val app: suspend () -> FirebaseApp) : MemoedFirebaseSdkPort.HybridPlanDevice {
+    private suspend fun model(input: MemoedFirebaseSdkPort.HybridPlanInput, mode: InferenceMode): GenerativeModel =
+        FirebaseAI.getInstance(app(), GenerativeBackend.googleAI(), useLimitedUseAppCheckTokens = true).generativeModel(
+            modelName = input.cloudModel,
+            generationConfig = GenerationConfig.Builder().apply {
+                maxOutputTokens = input.maxOutputTokens
+                candidateCount = 1
+            }.build(),
+            onDeviceConfig = MemoedFirebaseSdkPort.onDeviceConfiguration(mode, input.maxOutputTokens),
+        )
+
+    override suspend fun count(request: MemoedFirebaseSdkPort.HybridPlanInput, mode: InferenceMode,
+        authorize: suspend () -> Unit): Int = foregroundOnly {
+        require(mode == InferenceMode.ONLY_ON_DEVICE || mode == InferenceMode.ONLY_IN_CLOUD)
+        authorize()
+        val model = model(request, mode)
+        if (mode == InferenceMode.ONLY_ON_DEVICE) {
+            val local = model.onDeviceExtension ?: throw UnsupportedOperationException()
+            if (local.checkStatus() != OnDeviceModelStatus.AVAILABLE || local.getModelName() != request.localModel) {
+                throw UnsupportedOperationException()
+            }
+        }
+        authorize()
+        model.countTokens(request.prompt).totalTokens
+    }
+
+    override suspend fun generate(request: MemoedFirebaseSdkPort.HybridPlanInput,
+        authorize: suspend () -> Unit): MemoedFirebaseSdkPort.HybridPlanResult {
+        require(request.mode == InferenceMode.PREFER_ON_DEVICE || request.mode == InferenceMode.ONLY_IN_CLOUD)
+        val model = model(request, request.mode)
+        authorize()
+        val generated = model.generateObject(TypedQuestionPlan.firebaseAISchema(), request.prompt)
+        val response = generated.response
+        val only = response.candidates.singleOrNull()
+        val usage = response.usageMetadata?.let {
+            JSONObject().put("inputTokens", it.promptTokenCount).put("outputTokens", it.candidatesTokenCount ?: JSONObject.NULL)
+                .put("thinkingTokens", it.thoughtsTokenCount).put("cachedTokens", it.cachedContentTokenCount)
+        }
+        return MemoedFirebaseSdkPort.HybridPlanResult(response.candidates.size, only?.finishReason.receiptCode(),
+            if (only == null) null else generated.getObject()?.json(), response.inferenceSource, usage, response.modelVersion)
+    }
 }

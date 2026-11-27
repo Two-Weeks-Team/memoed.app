@@ -114,6 +114,34 @@ abstract class StoreFixtureTest : InstrumentationTestCase() {
 
 @Suppress("DEPRECATION")
 class RecoveryTests : StoreFixtureTest() {
+    fun testHybridTypedOutcomeChecksConsentBeforeDurableWrite() {
+        for (revoked in listOf(false, true)) withCase { context ->
+            val store = fixtureStore(context)
+            val consent = store.setPurposeConsent("cloudAi", true)
+            val run = "synthetic-hybrid-consent"
+            val deadline = System.currentTimeMillis() + 45_000
+            val authority = ProtectedStore.QuestionAuthority("owner-synthetic", 1, deadline, deadline, "a".repeat(64))
+            val journal = store.questionJournal(run, store.generation(), authority)
+            val effect = obj("kind" to "invoke_sdk", "id" to "$run:invoke")
+            val spec = obj("kind" to "text_goal", "runId" to run, "ownerId" to "owner-synthetic",
+                "deadlineMs" to deadline, "lease" to obj("generation" to 1, "expiresAtMs" to deadline),
+                "scope" to obj("cloudAi" to true, "digest" to "a".repeat(64)))
+            assertTrue(journal.commit(0, obj("state" to obj("revision" to 1, "spec" to spec,
+                "pending" to effect)).toString(), consentRevision = consent.revision))
+            assertTrue(journal.claim("$run:invoke", 1))
+            val outcome = obj("type" to "sdk_typed_plan_returned_v2", "effectId" to "$run:invoke",
+                "typedObject" to obj("type" to "plan", "steps" to JSONArray())).toString()
+            if (revoked) {
+                store.setPurposeConsent("cloudAi", false)
+                expect("QUESTION_SCOPE_DENIED") { journal.recordOutcome(effect.toString(), outcome, consent.revision) }
+                assertNull(journal.loadOutcome("$run:invoke", "invoke_sdk"))
+            } else {
+                journal.recordOutcome(effect.toString(), outcome, consent.revision)
+                assertNotNull(journal.loadOutcome("$run:invoke", "invoke_sdk"))
+            }
+        }
+    }
+
     private fun assertJson(expected: Any?,actual: Any?) {
         if(expected is JSONObject) {
             assertTrue(actual is JSONObject);actual as JSONObject

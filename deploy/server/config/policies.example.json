@@ -2,6 +2,17 @@
   "schemaVersion": 1,
   "policies": [
     {
+      "id": "android-text-hybrid-plan-v1",
+      "digest": "2568786cc7b3c4e2cc66791d97f28ea4399a0c98545b2b9d8cfb2011b9a7e928",
+      "attempts": 2,
+      "cloudAttempts": 1,
+      "workflow": "text_goal",
+      "task": "plan",
+      "countTokens": true,
+      "androidQuestion": true,
+      "androidHybrid": true
+    },
+    {
       "id": "asr-policy",
       "digest": "1111111111111111111111111111111111111111111111111111111111111111",
       "attempts": 1,
