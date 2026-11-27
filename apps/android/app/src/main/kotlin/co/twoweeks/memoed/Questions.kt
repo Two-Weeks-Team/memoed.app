@@ -278,7 +278,7 @@ internal class Questions(
     }
 
     private fun answerSources(artifact: String?): JSONArray? =
-        artifact?.let(::JSONObject)?.optJSONObject("answer")?.optJSONArray("sources")
+        questionOriginalRefs(artifact)
 
     private fun matchesVersion(current: JSONObject, saved: JSONObject): Boolean =
         current.getString("sourceId") == saved.getString("sourceId") &&
@@ -654,6 +654,32 @@ internal class Questions(
     private fun core(request: String) = MemoedCore.process(request.encodeToByteArray()).decodeToString()
 
     private companion object { const val SDK = "18.2.0+ondevice16.0.0-beta08" }
+}
+
+/** Focused citations plus conflicting actually read originals, so "check originals" has usable links.
+ * The caller still verifies each ref against the current scoped source/version before showing it. */
+internal fun questionOriginalRefs(artifact: String?): JSONArray? {
+    val document = artifact?.let(::JSONObject) ?: return null
+    val answer = document.optJSONObject("answer")?.optJSONArray("sources") ?: return null
+    val refs = (0 until answer.length()).map { answer.getJSONObject(it) }.toMutableList()
+    val reads = document.optJSONArray("readResults") ?: return answer
+    val actual = buildSet {
+        for (i in 0 until reads.length()) {
+            val records = reads.getJSONObject(i).getJSONArray("records")
+            for (j in 0 until records.length()) {
+                val record = records.getJSONObject(j)
+                add(record.getJSONObject("original").getString("id") to record.getLong("revision"))
+            }
+        }
+    }
+    val cards = document.optJSONObject("explainPacket")?.optJSONArray("cards") ?: return answer
+    for (i in 0 until cards.length()) {
+        val card = cards.getJSONObject(i)
+        if (card.optString("holdReason") != "matching_records_differ" || card.isNull("evidence")) continue
+        val ref = card.getJSONObject("source")
+        if (ref.getString("originalId") to ref.getLong("revision") in actual) refs.add(ref)
+    }
+    return JSONArray(refs.distinctBy { it.getString("originalId") to it.getLong("revision") })
 }
 
 /** Whether [actual] holds exactly the source versions [expected] (canonical JSON objects), field for field and in order. */

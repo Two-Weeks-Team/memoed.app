@@ -196,6 +196,59 @@ fn an_android_cloud_text_answer_concludes_with_the_original_it_read() {
 }
 
 #[test]
+fn an_identifier_past_the_display_excerpt_publishes_grounded_evidence_and_its_original_ref() {
+    let body = "Parking notes for the north pier trip. Bring the blue umbrella and snacks. The gate code is 4829.";
+    for kind in ["note", "audio"] {
+        let mut s = spec(Host::Android, "en");
+        s["inputText"] = json!("Which note has 4829?");
+        s["records"][0]["original"]["kind"] = json!(kind);
+        let c = &mut s["records"][0]["content"];
+        c["body"] = json!(body);
+        c["originalSha256"] = json!(sha256(if kind == "note" {
+            body.as_bytes()
+        } else {
+            b"synthetic retained WAV bytes"
+        }));
+        if kind == "audio" {
+            c["method"] = json!("asr");
+            c["anchor"] = json!({"kind":"audio","startMs":0,"endMs":1000});
+        } else {
+            c["anchor"]["endByte"] = json!(body.len());
+        }
+        let manifest = call(
+            json!({"schemaVersion":1,"operation":"content_manifest","sourceKind":kind,"content":c}),
+        );
+        assert_eq!(manifest["ok"], true, "{manifest}");
+        s["scope"]["sourceVersions"][0]["contentDigest"] =
+            manifest["result"]["contentDigest"].clone();
+        let records = s["records"].clone();
+        let mut flow = Flow::start(s).run(read_plan(), &records);
+        let commit = flow.effect();
+        flow.advance(json!({"type":"host_completed","effectId":commit["id"],"success":true,"receiptId":"published","records":[]}));
+        let artifact = flow.r["result"]["view"]["artifact"].clone();
+        assert_eq!(
+            artifact["answer"]["status"], "grounded_evidence",
+            "{kind}: {artifact}"
+        );
+        assert_eq!(
+            artifact["answer"]["sources"],
+            json!([{"originalId":"src-0","revision":1}])
+        );
+        assert!(
+            !artifact["explainPacket"]["cards"][0]["evidence"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("4829")
+        );
+        assert!(artifact["readResults"][0]["records"][0]["content"].is_null());
+        assert_eq!(
+            flow.state()["artifact"]["readResults"][0]["records"][0]["content"]["body"],
+            body
+        );
+    }
+}
+
+#[test]
 fn an_ios_text_answer_concludes_only_with_the_original_it_actually_read() {
     let (answer, calls) = answer_after(Host::Ios, read_plan());
     assert_eq!(calls, ["plan"]);

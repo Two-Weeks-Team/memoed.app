@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -192,5 +193,142 @@ class AutomaticMediaAnalysisTest {
         automation.saved(next)
         withTimeout(1_000) { automation.state.first { it.statusFor(next.id) == AutomaticMediaAnalysis.Status.COMPLETE } }
         assertEquals(listOf(next), invoked)
+    }
+
+    @Test fun routeGrantAndRevisionFailuresBeforeDurableRunWaitForOneWake() = runBlocking {
+        for (failure in listOf("ANALYSIS_UNCONFIGURED", "GRANT_FAILED", "AUTO_MEDIA_REVOKED")) {
+            var recorded = false
+            var ready = false
+            var attempts = 0
+            var sdkCalls = 0
+            var pending = emptyList<AutomaticMediaAnalysis.Item>()
+            val automation = AutomaticMediaAnalysis(this, { AutomaticMediaAnalysis.Choice.ENABLED }, {},
+                savePending = { pending = it }, hasRecordedRun = { recorded }) { _, permit ->
+                attempts++
+                permit.started() // This UI marker precedes routing; it is not a durable run or SDK call.
+                if (!ready) error(failure)
+                recorded = true
+                sdkCalls++
+                AutomaticMediaAnalysis.Status.COMPLETE
+            }
+            automation.saved(photo)
+            yield()
+            assertEquals(failure, AutomaticMediaAnalysis.Status.WAITING_CLOUD, automation.state.value.statusFor(photo.id))
+            assertEquals(listOf(photo), pending)
+            assertEquals(1, attempts)
+            assertEquals(0, sdkCalls)
+            ready = true
+            yield()
+            assertEquals("Recovery alone does not poll or retry", 1, attempts)
+            automation.resume()
+            yield()
+            assertEquals(AutomaticMediaAnalysis.Status.COMPLETE, automation.state.value.statusFor(photo.id))
+            assertEquals(2, attempts)
+            assertEquals(1, sdkCalls)
+            automation.resume()
+            yield()
+            assertEquals(2, attempts)
+            assertTrue(pending.isEmpty())
+        }
+    }
+
+    @Test fun unrecordedFailureResultWaitsForNetworkButRecordedFailureNeverRetries() = runBlocking {
+        for (recorded in listOf(false, true)) {
+            var attempts = 0
+            var pending = emptyList<AutomaticMediaAnalysis.Item>()
+            val automation = AutomaticMediaAnalysis(this, { AutomaticMediaAnalysis.Choice.ENABLED }, {},
+                savePending = { pending = it }, hasRecordedRun = { recorded }, online = { false }) { _, _ ->
+                attempts++ // A durable pointer can exist even without Permit.started or an SDK dispatch.
+                AutomaticMediaAnalysis.Status.FAILED
+            }
+            automation.saved(photo)
+            yield()
+            assertEquals(if (recorded) AutomaticMediaAnalysis.Status.FAILED else AutomaticMediaAnalysis.Status.WAITING_NETWORK,
+                automation.state.value.statusFor(photo.id))
+            assertEquals(if (recorded) emptyList() else listOf(photo), pending)
+            if (recorded) {
+                repeat(3) { automation.resume(); yield() }
+                assertEquals(1, attempts)
+            }
+        }
+    }
+
+    @Test fun automaticChoiceWaitsForExplicitCloudGrantAndProceedsIfAlreadyGranted() = runBlocking {
+        for (initialCloud in listOf(false, true)) {
+            var cloud = initialCloud
+            var choice = AutomaticMediaAnalysis.Choice.UNDECIDED
+            var sdkCalls = 0
+            val automation = AutomaticMediaAnalysis(this, { choice }, { choice = it }) { _, _ ->
+                if (!cloud) AutomaticMediaAnalysis.Status.WAITING_CLOUD else {
+                    sdkCalls++
+                    AutomaticMediaAnalysis.Status.COMPLETE
+                }
+            }
+            automation.saved(photo)
+            automation.choose(AutomaticMediaAnalysis.Choice.ENABLED)
+            yield()
+            assertEquals(initialCloud, cloud)
+            assertEquals(if (initialCloud) 1 else 0, sdkCalls)
+            assertEquals(if (initialCloud) AutomaticMediaAnalysis.Status.COMPLETE else AutomaticMediaAnalysis.Status.WAITING_CLOUD,
+                automation.state.value.statusFor(photo.id))
+            if (!initialCloud) {
+                cloud = true // Only the independent purpose decision opens this gate.
+                automation.resume()
+                yield()
+                assertEquals(AutomaticMediaAnalysis.Status.COMPLETE, automation.state.value.statusFor(photo.id))
+                assertEquals(1, sdkCalls)
+            }
+        }
+    }
+
+    @Test fun revokedPermitBeforeDurableCommitStaysPendingUntilAnotherWake() = runBlocking {
+        var recorded = false
+        var attempts = 0
+        var sdkCalls = 0
+        var pending = emptyList<AutomaticMediaAnalysis.Item>()
+        val entered = CompletableDeferred<Unit>()
+        val finishRoute = CompletableDeferred<Unit>()
+        val automation = AutomaticMediaAnalysis(this, { AutomaticMediaAnalysis.Choice.ENABLED }, {},
+            savePending = { pending = it }, hasRecordedRun = { recorded }) { _, permit ->
+            attempts++
+            if (attempts == 1) {
+                permit.started()
+                entered.complete(Unit)
+                finishRoute.await()
+                permit.use {} // Real revision rejection, before any durable commit.
+            }
+            recorded = true
+            sdkCalls++
+            AutomaticMediaAnalysis.Status.COMPLETE
+        }
+        automation.saved(photo)
+        withTimeout(1_000) { entered.await() }
+        automation.cloudRevoked()
+        finishRoute.complete(Unit)
+        val held = withTimeout(1_000) { automation.state.first { it.active == null } }
+        assertEquals(AutomaticMediaAnalysis.Status.WAITING_CLOUD, held.statusFor(photo.id))
+        assertEquals(listOf(photo), pending)
+        assertEquals(0, sdkCalls)
+        automation.resume()
+        withTimeout(1_000) { automation.state.first { it.statusFor(photo.id) == AutomaticMediaAnalysis.Status.COMPLETE } }
+        assertEquals(2, attempts)
+        assertEquals(1, sdkCalls)
+    }
+
+    @Test fun duplicateSaveDoesNotRetryAHeldAttemptWithoutAConditionWake() = runBlocking {
+        var attempts = 0
+        val automation = AutomaticMediaAnalysis(this, { AutomaticMediaAnalysis.Choice.ENABLED }, {}) { _, _ ->
+            attempts++
+            AutomaticMediaAnalysis.Status.WAITING_NETWORK
+        }
+        automation.saved(photo)
+        yield()
+        assertEquals(1, attempts)
+        automation.saved(photo)
+        yield()
+        assertEquals(1, attempts)
+        automation.resume()
+        yield()
+        assertEquals(2, attempts)
     }
 }

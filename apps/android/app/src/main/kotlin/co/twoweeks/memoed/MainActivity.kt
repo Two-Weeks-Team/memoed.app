@@ -1479,7 +1479,7 @@ class MainActivity : Activity() {
     private fun changeAutomaticMedia(allowed: Boolean) {
         screenScope.launch {
             try {
-                memoed.chooseAutomaticMedia(allowed).await()?.let { cachedPurposes = it }
+                memoed.chooseAutomaticMedia(allowed).await()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

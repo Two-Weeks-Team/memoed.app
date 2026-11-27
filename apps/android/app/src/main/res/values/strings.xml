@@ -193,8 +193,8 @@
     <string name="settings_section_reading">Reading</string>
     <string name="settings_section_privacy">Storage &amp; permissions</string>
     <string name="auto_media_title">Automatic media analysis</string>
-    <string name="auto_media_scope">Allow Google Cloud AI to receive supported new photos and recordings for analysis and token measurement. This applies to the photo or recording just saved and supported media you save later. It also enables Cloud AI permission if it is off. Originals stay on this device. Sync and Share require separate permission. You can turn automatic analysis off in Settings.</string>
-    <string name="auto_media_settings_scope">Allow Google Cloud AI to receive supported photos and recordings you save from now on for analysis and token measurement. This also enables Cloud AI permission if it is off. Sync and Share require separate permission.</string>
+    <string name="auto_media_scope">Allow Google Cloud AI to receive supported new photos and recordings for analysis and token measurement. This applies to the photo or recording just saved and supported media you save later. Separate Cloud AI permission must also be on; analysis waits while it is off. This choice does not change Cloud AI, Sync or Share permission. Originals stay on this device. You can turn automatic analysis off in Settings.</string>
+    <string name="auto_media_settings_scope">Allow Google Cloud AI to receive supported photos and recordings you save from now on for analysis and token measurement. Separate Cloud AI permission must also be on; analysis waits while it is off. This choice does not change Cloud AI, Sync or Share permission.</string>
     <string name="auto_media_needs_choice">Original saved. Choose whether to analyze media automatically.</string>
     <string name="auto_media_disabled">Original saved. Automatic analysis was off for this save.</string>
     <string name="auto_media_waiting_cloud">Original saved. Waiting for Cloud AI permission.</string>
