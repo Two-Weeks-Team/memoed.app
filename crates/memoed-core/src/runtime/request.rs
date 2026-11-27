@@ -251,6 +251,7 @@ pub(super) fn build_payload(
     task: Task,
     step_index: u16,
     input_ref: &str,
+    measured_plan: Option<&BoundPayload>,
 ) -> CoreResult<BoundPayload> {
     let policy = spec
         .policies
@@ -337,6 +338,10 @@ pub(super) fn build_payload(
     if task == Task::Plan {
         output_schema["properties"]["steps"]["maxItems"] =
             json!(if allowed.is_empty() { 0 } else { 4 });
+        if !allowed.is_empty() {
+            output_schema["properties"]["steps"]["items"]["properties"]["sources"]["minItems"] =
+                json!(1);
+        }
     }
     if task == Task::Memo {
         let item = &mut output_schema["properties"]["items"];
@@ -379,6 +384,15 @@ pub(super) fn build_payload(
     let canonical =
         serde_json::to_vec(&serde_json::to_value(&content).map_err(|_| ErrorCode::InternalError)?)
             .map_err(|_| ErrorCode::InternalError)?;
+    let sha256 = Sha256::digest(&canonical)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let payload = preserve_measured_plan_payload(BoundPayload { content, sha256 }, measured_plan)?;
+    let canonical = serde_json::to_vec(
+        &serde_json::to_value(&payload.content).map_err(|_| ErrorCode::InternalError)?,
+    )
+    .map_err(|_| ErrorCode::InternalError)?;
     // Declared envelope includes prompt/schema/base64. Actual media bytes are
     // checked again by the Shell while resolving these exact hashed handles.
     let media_bytes = super::media::step_media(spec, task, step_index).map_or(0, |m| {
@@ -391,11 +405,49 @@ pub(super) fn build_payload(
     if canonical.len() as u64 + media_bytes > policy.input.serialized_bytes {
         return Err(ErrorCode::InputTooLarge.into());
     }
-    let sha256 = Sha256::digest(&canonical)
+    Ok(payload)
+}
+/// A measured Plan predating sources.minItems must keep its reserved bytes.
+/// Accept only the exact previous canonical payload, not arbitrary stored text.
+pub(super) fn preserve_measured_plan_payload(
+    current: BoundPayload,
+    stored: Option<&BoundPayload>,
+) -> CoreResult<BoundPayload> {
+    let Some(stored) = stored else {
+        return Ok(current);
+    };
+    if current.content.schema_id != schema_id(Task::Plan) || current == *stored {
+        return Ok(current);
+    }
+    let mut previous = current.clone();
+    if previous.content.schema["properties"]["steps"]["items"]["properties"]["sources"]
+        .as_object_mut()
+        .and_then(|sources| sources.remove("minItems"))
+        != Some(json!(1))
+    {
+        return Ok(current);
+    }
+    let current_schema =
+        serde_json::to_string(&current.content.schema).map_err(|_| ErrorCode::InternalError)?;
+    let previous_schema =
+        serde_json::to_string(&previous.content.schema).map_err(|_| ErrorCode::InternalError)?;
+    previous.content.prompt = current
+        .content
+        .prompt
+        .replacen(&current_schema, &previous_schema, 1);
+    let canonical = serde_json::to_vec(
+        &serde_json::to_value(&previous.content).map_err(|_| ErrorCode::InternalError)?,
+    )
+    .map_err(|_| ErrorCode::InternalError)?;
+    previous.sha256 = Sha256::digest(&canonical)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok(BoundPayload { content, sha256 })
+    Ok(if previous == *stored {
+        stored.clone()
+    } else {
+        current
+    })
 }
 /// Pre-A1 request contract (12428f7). A checkpoint whose pending request has
 /// no schema id reserved and measured exactly these bytes, so it is rebuilt

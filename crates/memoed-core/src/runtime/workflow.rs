@@ -2776,6 +2776,7 @@ pub fn advance_run(
                 task,
                 s.step_index,
                 &s.current_input_ref(task),
+                None,
             ) {
                 Ok(payload) => payload,
                 Err(_) => {
@@ -2984,11 +2985,24 @@ pub fn advance_run(
             } else {
                 s.bound_request_fields(task)
             };
-            let build = if pre_a1 {
-                super::request::build_pre_a1_payload
+            let payload = if pre_a1 {
+                super::request::build_pre_a1_payload(
+                    s.query_spec().as_ref(),
+                    &s.artifact,
+                    task,
+                    s.step_index,
+                    &s.current_input_ref(task),
+                )
             } else {
-                super::request::build_payload
-            };
+                super::request::build_payload(
+                    s.query_spec().as_ref(),
+                    &s.artifact,
+                    task,
+                    s.step_index,
+                    &s.current_input_ref(task),
+                    s.input_request.as_ref().map(|q| &q.payload),
+                )
+            }?;
             let request = RequestIdentity {
                 run_id: s.spec.run_id.clone(),
                 effect_id: s.id(),
@@ -3011,13 +3025,7 @@ pub fn advance_run(
                 media: super::media::step_media(&s.spec, task, s.step_index),
                 reservation_id,
                 query_digest: s.query_digest(task),
-                payload: build(
-                    s.query_spec().as_ref(),
-                    &s.artifact,
-                    task,
-                    s.step_index,
-                    &s.current_input_ref(task),
-                )?,
+                payload,
                 envelope: policy.input.clone(),
                 local_api_unavailable: mode == InferenceMode::PreferOnDevice
                     && super::policy::sdk_cloud_fallback(policy),

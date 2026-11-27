@@ -1806,6 +1806,188 @@ fn output_constraints_are_derived_from_the_current_source_scope() {
     assert_eq!(r["result"]["state"]["reason"], "invalid_task_output");
 }
 #[test]
+fn plan_sources_schema_excludes_the_observed_empty_fourth_step() {
+    let mut spec = scoped_spec();
+    spec["spec"]["scope"]["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"originalId":"source-c","revision":1}));
+    spec["spec"]["scope"]["sourceVersions"].as_array_mut().unwrap().push(json!({"sourceId":"source-c","contentRevision":1,"rowRevision":1,"contentDigest":"content-c","tombstoneGeneration":0}));
+    spec["spec"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(synthetic_record("source-c"));
+    let r = flight_from_spec(spec);
+    // Same [1, 1, 1, 0] shape as the rejected physical Apple local response.
+    let output = json!({"type":"plan","steps":[
+        {"tool":"read_saved_source","sources":[{"originalId":"source-a","revision":1}]},
+        {"tool":"read_saved_source","sources":[{"originalId":"source-b","revision":1}]},
+        {"tool":"read_saved_source","sources":[{"originalId":"source-c","revision":1}]},
+        {"tool":"read_saved_source","sources":[]}
+    ]});
+    let rejected = advance(
+        &r["result"]["state"],
+        success_event(&r, output.clone()),
+        1300,
+    );
+    assert_eq!(rejected["result"]["state"]["reason"], "invalid_task_output");
+    assert_eq!(
+        rejected["result"]["state"]["inferenceError"]["class"],
+        "schema_violation"
+    );
+    let sources = &r["result"]["effect"]["request"]["payload"]["content"]["schema"]["properties"]["steps"]
+        ["items"]["properties"]["sources"];
+    let minimum = sources["minItems"].as_u64().unwrap_or(0);
+    assert!(
+        (output["steps"][3]["sources"].as_array().unwrap().len() as u64) < minimum,
+        "the SDK schema must exclude the empty-source step already rejected by Core"
+    );
+    assert!(minimum <= 1);
+    assert_eq!(sources["maxItems"], 3);
+    let mut valid = output;
+    valid["steps"].as_array_mut().unwrap().pop();
+    let accepted = advance(&r["result"]["state"], success_event(&r, valid), 1300);
+    assert_eq!(accepted["result"]["effect"]["kind"], "read_tool");
+}
+#[test]
+fn plan_sources_schema_keeps_the_no_source_empty_plan_valid() {
+    let r = in_flight();
+    let steps =
+        &r["result"]["effect"]["request"]["payload"]["content"]["schema"]["properties"]["steps"];
+    assert_eq!(steps["maxItems"], 0);
+    let sources = &steps["items"]["properties"]["sources"];
+    assert!(sources["minItems"].as_u64().unwrap_or(0) <= sources["maxItems"].as_u64().unwrap());
+    for field in ["originalId", "revision"] {
+        assert!(sources["items"]["properties"][field]["enum"].is_null());
+    }
+    let accepted = advance(
+        &r["result"]["state"],
+        success_event(&r, json!({"type":"plan","steps":[]})),
+        1300,
+    );
+    assert_eq!(accepted["result"]["effect"]["kind"], "refresh_authority");
+}
+fn previously_measured_a1_plan() -> (Value, Value) {
+    use sha2::{Digest, Sha256};
+    let doc = legacy5_packets();
+    let mut spec = doc["bec8932"]["textGoalCompleted"]["spec"].clone();
+    for p in spec["policies"].as_array_mut().unwrap() {
+        p["modelProfile"]["languages"] = json!(["ko", "en"]);
+    }
+    let start = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+    let measured = auth_op(
+        &start["result"]["state"],
+        "runtime_advance",
+        1100,
+        Some(json!({"type":"authority_refreshed","effectId":start["result"]["effect"]["id"]})),
+        false,
+    );
+    assert_eq!(measured["result"]["effect"]["kind"], "measure_input");
+    let mut payload = measured["result"]["effect"]["request"]["payload"].clone();
+    let content = &mut payload["content"];
+    content["schema"]["properties"]["steps"]["items"]["properties"]["sources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("minItems");
+    let old_schema = serde_json::to_string(&content["schema"]).unwrap();
+    let mut lines = content["prompt"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines[2] = old_schema;
+    content["prompt"] = json!(lines.join("\n"));
+    let digest: String = Sha256::digest(serde_json::to_vec(content).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // Independently captured from the cached CLI before this schema change.
+    assert_eq!(
+        digest,
+        "587e325b53626b6a902ba21e2c73977a07c1a1050616e6b693590b1f23a4054a"
+    );
+    payload["sha256"] = json!(digest);
+    let mut state = measured["result"]["state"].clone();
+    state["pending"]["request"]["payload"] = payload.clone();
+    if state["inputRequest"].is_object() {
+        state["inputRequest"]["payload"] = payload.clone();
+    }
+    (state, payload)
+}
+#[test]
+fn plan_sources_schema_preserves_a_previously_measured_a1_payload() {
+    let (state, payload) = previously_measured_a1_plan();
+    assert_usable(&state, 1101, "stored A1 measurement");
+    let (done, kinds, requests) = drive_checkpoint(
+        &state,
+        &[
+            json!({"type":"plan","steps":[]}),
+            json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+        ],
+    );
+    assert!(kinds.iter().any(|k| k == "reserve_attempts"));
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["payload"], payload);
+    assert_eq!(done["result"]["state"]["status"], "completed");
+    let final_state = &done["result"]["state"];
+    assert_usable(
+        final_state,
+        final_state["lastNowMs"].as_u64().unwrap() + 1,
+        "finished stored A1 request",
+    );
+}
+#[test]
+fn plan_sources_schema_checks_the_selected_payload_at_the_byte_limit() {
+    let (base, payload) = previously_measured_a1_plan();
+    let old_bytes = serde_json::to_vec(&payload["content"]).unwrap().len() as u64;
+    for extra in [0, 27] {
+        let limit = old_bytes + extra;
+        let mut state = base.clone();
+        state["spec"]["policies"][0]["input"]["serializedBytes"] = json!(limit);
+        state["pending"]["request"]["envelope"]["serializedBytes"] = json!(limit);
+        assert_usable(&state, 1101, "old Plan at the byte limit");
+        let (done, _, requests) = drive_checkpoint(
+            &state,
+            &[
+                json!({"type":"plan","steps":[]}),
+                json!({"type":"explain","claim":{"placeId":null,"visited":false,"sources":[]}}),
+            ],
+        );
+        assert_eq!(requests[0]["payload"], payload);
+        assert_eq!(requests[0]["envelope"]["serializedBytes"], limit);
+        assert_eq!(done["result"]["state"]["status"], "completed");
+    }
+    // The new canonical request needs 28 more bytes. Its original guard stays
+    // strict: N+27 rejects before measurement, while N+28 fits exactly.
+    for extra in [27, 28] {
+        let mut spec = base["spec"].clone();
+        spec["policies"][0]["input"]["serializedBytes"] = json!(old_bytes + extra);
+        let start = run(&json!({"schemaVersion":1,"operation":"runtime_start","spec":spec}));
+        let result = auth_op(
+            &start["result"]["state"],
+            "runtime_advance",
+            1100,
+            Some(json!({"type":"authority_refreshed","effectId":start["result"]["effect"]["id"]})),
+            false,
+        );
+        if extra == 27 {
+            assert_eq!(
+                result["result"]["state"]["reason"],
+                "request_envelope_exceeded"
+            );
+            assert!(result["result"]["effect"].is_null());
+        } else {
+            assert_eq!(result["result"]["effect"]["kind"], "measure_input");
+            let current = &result["result"]["effect"]["request"]["payload"]["content"];
+            assert_eq!(
+                serde_json::to_vec(current).unwrap().len() as u64,
+                old_bytes + 28
+            );
+        }
+    }
+}
+#[test]
 fn pending_effect_dispatch_is_rechecked_by_rust_without_creating_a_new_call() {
     let r = in_flight();
     let request = |now| {
