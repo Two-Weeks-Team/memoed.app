@@ -12,7 +12,7 @@
             <key>Title</key>
             <string>Questions</string>
             <key>FooterText</key>
-            <string>Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Photo or recording analysis requires confirmation on that original. On-device only prevents cloud AI. Sync and sharing remain separate.</string>
+            <string>Cloud AI can send your question. Matching original text needs the separate permission below. Use cloud for text questions selects cloud instead of an available on-device model. Automatic photo and recording analysis has its own permission. A one-off analysis can still be confirmed on an original. On-device only prevents cloud AI. Sync and sharing remain separate.</string>
         </dict>
         <dict>
             <key>Type</key>
@@ -53,6 +53,17 @@
             <string>memoed.onDeviceOnlyQuestions</string>
             <key>DefaultValue</key>
             <false/>
+        </dict>
+        <dict>
+            <key>Type</key><string>PSGroupSpecifier</string>
+            <key>Title</key><string>Automatic media analysis</string>
+            <key>FooterText</key><string>Send this saved item and future new photos and recordings to Google Cloud AI for text extraction. Minimal request-control records are kept on the server. Existing library items are not uploaded. Originals remain on this device. Turn off to stop new transmissions and withdraw an active analysis. Questions, matching original text, sync and sharing stay separate. On-device only holds cloud analysis.</string>
+        </dict>
+        <dict>
+            <key>Type</key><string>PSToggleSwitchSpecifier</string>
+            <key>Title</key><string>Automatically analyse new photos and recordings</string>
+            <key>Key</key><string>memoed.automaticMediaAnalysis</string>
+            <key>DefaultValue</key><false/>
         </dict>
     </array>
 </dict>

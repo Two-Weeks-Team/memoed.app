@@ -2270,6 +2270,226 @@
           }
         }
       }
+    },
+    "Automatically analyse new photos and recordings?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 사진과 녹음을 자동으로 분석할까요?"
+          }
+        }
+      }
+    },
+    "Allow automatic media analysis": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미디어 자동 분석 허용"
+          }
+        }
+      }
+    },
+    "Keep on this device": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에만 보관"
+          }
+        }
+      }
+    },
+    "This saved item and future new photos and recordings will be sent to Google Cloud AI for text extraction, with minimal request-control records on the server. Existing library items will not be uploaded. Originals stay on this device. Turn off or withdraw automatic analysis in Settings. Questions, matching text, sync and sharing are separate permissions.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 저장한 항목과 앞으로 새로 저장할 사진·녹음을 텍스트 추출을 위해 Google Cloud AI로 전송하며 최소 요청 제어 기록을 서버에 보관합니다. 기존 보관함 항목은 업로드하지 않고 원본은 이 기기에 남습니다. 설정에서 자동 분석을 끄거나 철회할 수 있습니다. 질문·일치 원문·동기화·공유는 별도 동의입니다."
+          }
+        }
+      }
+    },
+    "Analysis complete": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석 완료"
+          }
+        }
+      }
+    },
+    "Automatic analysis is unavailable for video": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 자동 분석은 지원하지 않습니다"
+          }
+        }
+      }
+    },
+    "Analysing saved original": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 원본 분석 중"
+          }
+        }
+      }
+    },
+    "Analysis failed. The original is saved; no automatic retry.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석에 실패했습니다. 원본은 보관되며 자동으로 재시도하지 않습니다."
+          }
+        }
+      }
+    },
+    "Analysis stopped. The original is saved; no automatic retry.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석이 중단됐습니다. 원본은 보관되며 자동으로 재시도하지 않습니다."
+          }
+        }
+      }
+    },
+    "Waiting for automatic analysis permission": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 분석 동의 대기"
+          }
+        }
+      }
+    },
+    "Automatic analysis is off": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 분석 꺼짐"
+          }
+        }
+      }
+    },
+    "Waiting for a connection": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 대기"
+          }
+        }
+      }
+    },
+    "Waiting for the app to open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱으로 돌아오면 분석합니다"
+          }
+        }
+      }
+    },
+    "On-device only is holding cloud analysis": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기에서만 설정으로 클라우드 분석 보류"
+          }
+        }
+      }
+    },
+    "Cloud analysis is unavailable on this build": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 빌드에서는 클라우드 분석을 사용할 수 없습니다"
+          }
+        }
+      }
+    },
+    "Waiting to analyse saved original": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 원본 분석 대기"
+          }
+        }
+      }
+    },
+    "Saved on this device. Automatic analysis could not be scheduled.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기에 저장했습니다. 자동 분석을 예약하지 못했습니다."
+          }
+        }
+      }
+    },
+    "Automatic analysis status could not be opened. Your originals are unchanged.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 분석 상태를 확인하지 못했습니다. 원본은 그대로 보관됩니다."
+          }
+        }
+      }
+    },
+    "Automatic analysis could not be confirmed. Your originals are unchanged.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 분석 결과를 확인하지 못했습니다. 원본은 그대로 보관됩니다."
+          }
+        }
+      }
+    },
+    "Analysis saved. Your original is unchanged.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석을 저장했습니다. 원본은 변경되지 않았습니다."
+          }
+        }
+      }
+    },
+    "Analysis has not started. Waiting for Cloud AI availability.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "분석을 아직 시작하지 않았습니다. 클라우드 AI를 사용할 수 있을 때 진행합니다."
+          }
+        }
+      }
+    },
+    "Automatic analysis was not allowed for this original.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 원본은 자동 분석을 허용하지 않았습니다."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

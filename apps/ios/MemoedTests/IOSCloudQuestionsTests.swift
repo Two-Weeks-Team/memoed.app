@@ -14,6 +14,437 @@ import UIKit
 /// Synthetic data only; no Firebase, network or model.
 @Suite("iOS cloud question route (synthetic authority)")
 struct IOSCloudQuestionsTests {
+    @Test @MainActor func observedRevocationDuringNormalSaveCannotBeUndoneByReenabling() async throws {
+        for initialChoice in [true as Bool?, nil] {
+            let harness = try Harness(consent: false)
+            let choice = OSAllocatedUnfairLock(initialState: initialChoice)
+            let model = harness.memoryModel(choice: choice)
+            await model.load()
+            var checkpoints = 0
+            model.mediaSaveCheckpointForTesting = {
+                await Task.yield()
+                if initialChoice == nil {
+                    await model.chooseAutomaticMediaAnalysis(false) // An explicit first refusal.
+                } else {
+                    choice.withLock { $0 = false }
+                    await model.automaticMediaPreferencesChanged() // Real Settings OFF observation.
+                }
+                choice.withLock { $0 = true }
+                await model.automaticMediaPreferencesChanged() // ON cannot erase the refusal.
+                checkpoints += 1
+            }
+            let raw = Self.wave()
+            await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+            model.mediaSaveCheckpointForTesting = nil
+            let record = try #require(model.entries.first)
+            #expect(checkpoints == 1)
+            #expect(choice.withLock { $0 } == true)
+            #expect(model.automaticMediaStates[record.id]?.phase == .declined)
+            #expect(record.extractedBody == nil)
+            #expect(await harness.model.payloads.isEmpty)
+            #expect(await harness.server.count("capture_scope_ready") == 0)
+            #expect(try await model.readLibraryOriginal(record) == raw)
+        }
+    }
+
+    @Test @MainActor func offAtNormalSaveCannotBecomeEligibleAcrossPostSaveAwait() async throws {
+        for ownRecording in [true, false] {
+            let harness = try Harness(consent: false)
+            let choice = OSAllocatedUnfairLock(initialState: false as Bool?)
+            let seed = try harness.services()
+            let staging = try await seed.recordingStaging()
+            let raw: Data
+            if ownRecording {
+                raw = Self.wave()
+                try raw.write(to: staging.directory.appendingPathComponent(UUID().uuidString + ".wav"))
+            } else {
+                raw = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).pngData { context in
+                    UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 4, height: 3))
+                }
+            }
+            try await seed.close()
+            let model = harness.memoryModel(choice: choice)
+            await model.load()
+            var checkpointReached = false
+            model.mediaSaveCheckpointForTesting = {
+                await Task.yield() // Resume at the real normal-save post-commit await.
+                checkpointReached = true
+                choice.withLock { $0 = true } // Settings ON after an OFF-period save.
+            }
+            if ownRecording { await model.savePendingAudio() }
+            else { await model.savePickedMedia(.init(bytes: raw, kind: .photo), generation: staging.generation) }
+            let record = try #require(model.entries.first)
+            #expect(checkpointReached)
+            #expect(model.automaticMediaStates[record.id]?.phase == .declined)
+            #expect(record.extractedBody == nil)
+            #expect(await harness.model.payloads.isEmpty)
+            #expect(await harness.server.count("capture_scope_ready") == 0)
+            #expect(try await model.readLibraryOriginal(record) == raw)
+        }
+    }
+
+    @Test @MainActor func openLibraryOriginalPreparationUsesCurrentAttachmentButSearchDoesNotUpgrade() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: nil as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        await harness.model.setMediaText("Synthetic current original code 4829.")
+        await model.savePickedMedia(.init(bytes: Self.wave(), kind: .audio), generation: try await model.selectedMediaGeneration())
+        let saved = try #require(model.entries.first)
+        await model.open(saved)
+        let opened = try #require(model.opened)
+        await model.chooseAutomaticMediaAnalysis(true)
+        let current = try #require(model.entries.first)
+        #expect(current.mediaVersionKey != saved.mediaVersionKey)
+        // Extraction classifies an imported source; that derived purpose is not original identity.
+        #expect(saved.purpose == .record)
+        #expect(current.purpose == .reference)
+        let refreshed = model.currentOriginal(opened)
+        if case let .media(record) = refreshed.content {
+            #expect(record.mediaVersionKey == current.mediaVersionKey)
+            #expect(record.extractedBody == "Synthetic current original code 4829.")
+            let originalBytes = try? await model.readLibraryOriginal(record)
+            #expect(originalBytes == Self.wave())
+        } else { Issue.record("Expected the same library media original") }
+        #expect(await model.prepareSource(try #require(refreshed.source)))
+        #expect(model.preparation.contains { $0.sourceID == saved.id && $0.excerpt.contains("4829") })
+
+        model.query = "4829"
+        await model.search()
+        let evidence = try #require(model.lookup?.cards.first)
+        await model.open(evidence)
+        let searchOriginal = try #require(model.opened)
+        await model.edit(evidence)
+        await model.save("Synthetic corrected current code 9231.", editor: try #require(model.editor))
+        let stale = model.currentOriginal(searchOriginal)
+        #expect(stale.audioStartAtMs == searchOriginal.audioStartAtMs)
+        if case let .media(record) = stale.content {
+            #expect(record.mediaVersionKey == current.mediaVersionKey)
+        } else { Issue.record("Search original must preserve its verified media version") }
+        #expect(!(await model.prepareSource(try #require(stale.source))))
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+    }
+
+    @Test @MainActor func firstColdActiveReleasesOnlyNeverStartedHeldMediaOnce() async throws {
+        for activeBeforeLoad in [false, true] {
+        let harness = try Harness(consent: false)
+        let seed = try harness.services()
+        let held = try await seed.saveMedia(Self.wave(), kind: .audio)
+        try await seed.enrollAutomaticMedia(held)
+        #expect(try await seed.beginAutomaticMedia(held) != nil)
+        try await seed.finishAutomaticMedia(held, phase: .failed) // No pointer: never started.
+        let failed = try await seed.saveMedia(Self.wave(), kind: .audio)
+        try await seed.enrollAutomaticMedia(failed)
+        let failedRecord = try #require(try await seed.beginAutomaticMedia(failed))
+        await harness.model.failMeasurementOnce()
+        #expect(!(try await seed.analyzeMedia(failedRecord, locale: .en, automatic: true, consent: { true })).attached)
+        try await seed.finishAutomaticMedia(failed, phase: .failed) // A real prior run pointer.
+        try await seed.close()
+
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        if activeBeforeLoad {
+            model.automaticMediaSceneChanged(true)
+            await model.automaticMediaPreferencesChanged() // Event must survive asynchronous Store load.
+        }
+        await model.load()
+        if !activeBeforeLoad {
+            #expect(model.automaticMediaStates[held]?.phase == .held)
+            model.automaticMediaSceneChanged(true) // First verified active, no preceding inactive event.
+            await model.automaticMediaPreferencesChanged()
+        }
+        #expect(model.automaticMediaStates[held]?.phase == .completed)
+        #expect(model.automaticMediaStates[failed]?.phase == .failed)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        #expect(await harness.server.count("capture_scope_ready") == 2)
+        model.automaticMediaSceneChanged(true)
+        await model.automaticMediaPreferencesChanged()
+        await model.automaticMediaPreferencesChanged()
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        #expect(await harness.server.count("capture_scope_ready") == 2)
+        }
+    }
+
+    @Test func validAutomaticMediaDocumentOverOneMiBReopensWithItsMarkers() async throws {
+        let harness = try Harness()
+        let seed = try harness.services()
+        let id = try await seed.saveMedia(Self.wave(), kind: .audio)
+        try await seed.enrollAutomaticMedia(id, eligible: false)
+        let staging = try await seed.recordingStaging()
+        let path = staging.directory.appendingPathComponent("AutomaticMediaAnalysis.json")
+        var document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        var markers = try #require(document["sources"] as? [String: Any])
+        let phases = ["declined", "completed", "failed", "interrupted"]
+        for index in 0..<12_000 {
+            let historicalID = UUID().uuidString
+            markers[historicalID] = ["sourceVersion": historicalID + ":\(staging.generation):1:1:1", "phase": phases[index % phases.count]]
+        }
+        document["sources"] = markers
+        let bytes = try JSONSerialization.data(withJSONObject: document, options: .sortedKeys)
+        #expect(bytes.count > 1_048_576)
+        try bytes.write(to: path, options: .atomic)
+        try await seed.close()
+        let reopened = try harness.services()
+        let restored = try await reopened.automaticMediaStates()
+        #expect(restored.count == 12_001)
+        #expect(restored[id]?.phase == .declined)
+        for phase in phases { #expect(restored.values.contains { $0.phase.rawValue == phase }) }
+        #expect(await harness.model.payloads.isEmpty)
+        try await reopened.close()
+    }
+
+    @Test @MainActor func newlySavedMediaAutomaticallyAttachesAfterItsOwnScopeConsent() async throws {
+        let preference = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let harness = try Harness(consent: false)
+        let seed = try harness.services()
+        let old = try await seed.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        try await seed.close()
+        await harness.model.setMediaText("Synthetic automatic parking code 4829.")
+        let model = MemoryModel(questionRoute: { identity in
+            await harness.server.register(spki: harness.signer.spki, session: Harness.session)
+            return try await IOSCloudQuestions.route(
+                for: identity, registration: harness.registration, signer: harness.signer, sdk: harness.model.port(),
+                credentials: { .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check") },
+                send: harness.server.send, consent: { false }, originalsConsent: { false })
+        }, localQuestionRoute: nil, storeRoot: harness.root,
+           automaticMediaConsent: { preference.withLock { $0 } },
+           setAutomaticMediaConsent: { value in preference.withLock { $0 = value } })
+        await model.load()
+        let raw = Self.wave(payloadSize: 64_000)
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let saved = try #require(model.entries.first { $0.id != old })
+        #expect(saved.extractedBody == "Synthetic automatic parking code 4829.")
+        #expect(try await model.readLibraryOriginal(saved) == raw)
+        #expect(model.entries.first { $0.id == old }?.extractedBody == nil)
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+    }
+
+    @Test @MainActor func automaticMediaFirstChoiceAppliesOnlyToNewEnrolledSources() async throws {
+        let harness = try Harness(consent: true)
+        let choice = OSAllocatedUnfairLock(initialState: nil as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let saved = try #require(model.entries.first)
+        #expect(model.confirmAutomaticMediaAnalysis)
+        #expect(model.automaticMediaStates[saved.id]?.phase == .pending)
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(try await model.readLibraryOriginal(saved) == raw)
+        await harness.model.setMediaText("Synthetic automatic code 4829.")
+        await model.chooseAutomaticMediaAnalysis(true)
+        #expect(model.entries.first?.extractedBody == "Synthetic automatic code 4829.")
+        #expect(model.automaticMediaStates[saved.id]?.phase == .completed)
+        await model.processAutomaticMedia()
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).pngData { context in
+            UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 4, height: 3))
+        }
+        await model.savePickedMedia(.init(bytes: photo, kind: .photo), generation: try await model.selectedMediaGeneration())
+        #expect(!model.confirmAutomaticMediaAnalysis)
+        let attachedPhoto = try #require(model.entries.first { $0.kind == .photo })
+        #expect(attachedPhoto.extractedBody == "Synthetic automatic code 4829.")
+        #expect(try await model.readLibraryOriginal(attachedPhoto) == photo)
+        #expect(await harness.server.count("capture_scope_ready") == 2)
+    }
+
+    @Test func automaticMediaDoesNotRestartAnExistingFailedOrCompletedRun() async throws {
+        for failed in [false, true] {
+            let harness = try Harness()
+            let app = try harness.services()
+            let raw = Self.wave()
+            let captureID = UUID()
+            let id = try await app.saveMedia(raw, kind: .audio, ownRecording: true, captureID: captureID)
+            let record = try #require(try await app.library().entries.first)
+            await harness.model.setMediaText("Synthetic media code 4829.")
+            if failed { await harness.model.failMeasurementOnce() }
+            let existing = try await app.analyzeMedia(record, locale: .en, consent: { true })
+            #expect(existing.attached == !failed)
+            try await app.enrollAutomaticMedia(id)
+            #expect(try await app.beginAutomaticMedia(id) == nil)
+            #expect(try await app.saveMedia(raw, kind: .audio, ownRecording: true, captureID: captureID) == id)
+            try await app.enrollAutomaticMedia(id)
+            #expect(try await app.beginAutomaticMedia(id) == nil)
+            #expect(await harness.server.count("capture_scope_ready") == 1)
+            let current = try #require(try await app.library().entries.first { $0.id == id })
+            #expect(try await app.original(current) == raw)
+            try await app.close()
+            let reopened = try harness.services()
+            #expect(try await reopened.beginAutomaticMedia(id) == nil)
+            #expect(await harness.server.count("capture_scope_ready") == 1)
+            try await reopened.close()
+        }
+    }
+
+    @Test func automaticMediaInterruptedBeforeProcessLossNeverBecomesANewRun() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let raw = Self.wave()
+        let id = try await app.saveMedia(raw, kind: .audio)
+        try await app.enrollAutomaticMedia(id)
+        #expect(try await app.beginAutomaticMedia(id) != nil)
+        try await app.close()
+        let reopened = try harness.services()
+        #expect(try await reopened.automaticMediaStates()[id]?.phase == .interrupted)
+        #expect(try await reopened.beginAutomaticMedia(id) == nil)
+        let record = try #require(try await reopened.library().entries.first)
+        #expect(try await reopened.original(record) == raw)
+        #expect(await harness.model.payloads.isEmpty)
+        try await reopened.close()
+    }
+
+    @Test @MainActor func automaticMediaWithdrawalBetweenMeasurementAndGenerationCannotUploadAgain() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        await harness.model.setWithdrawConsentAfterFirstMeasure { choice.withLock { $0 = false } }
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let record = try #require(model.entries.first)
+        #expect(await harness.model.payloads.filter { $0.kind == "measure" }.count == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.isEmpty)
+        #expect(record.extractedBody == nil)
+        #expect(try await model.readLibraryOriginal(record) == raw)
+        #expect(model.automaticMediaStates[record.id]?.phase == .failed)
+        await model.chooseAutomaticMediaAnalysis(true)
+        #expect(await harness.model.payloads.filter { $0.kind == "measure" }.count == 1)
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+    }
+
+    @Test @MainActor func backgroundSaveWaitsWithoutStartingOrLosingItsOriginal() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        model.automaticMediaSceneChanged(false)
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let record = try #require(model.entries.first)
+        #expect(record.extractedBody == nil)
+        #expect(model.automaticMediaStates[record.id]?.phase == .pending)
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(try await model.readLibraryOriginal(record) == raw)
+        model.automaticMediaSceneChanged(true)
+        await model.processAutomaticMedia()
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+    }
+
+    @Test @MainActor func automaticMediaPreservesAnActualCompletedQuestionAndItsEvidence() async throws {
+        let harness = try Harness(consent: false)
+        let seed = try harness.services()
+        let note = try await seed.saveNote("Synthetic lighthouse beach code 4829.", purpose: .record)
+        try await seed.close()
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let model = harness.memoryModel(choice: choice, localText: true)
+        await model.load()
+        model.query = "4829"
+        await model.submitTextQuestion()
+        let answer = try #require(model.questionAnswer)
+        let evidence = model.questionEvidence.map(\.sourceID)
+        #expect(answer.contains("4829"))
+        #expect(evidence == [note])
+        await harness.model.setMediaText("Synthetic new automatic parking.")
+        await model.savePickedMedia(.init(bytes: Self.wave(), kind: .audio),
+                                   generation: try await model.selectedMediaGeneration())
+        #expect(model.entries.contains { $0.extractedBody == "Synthetic new automatic parking." })
+        #expect(model.questionAnswer == answer)
+        #expect(model.questionEvidence.map(\.sourceID) == evidence)
+    }
+
+    @Test @MainActor func declinedAndOffPeriodMediaNeverUploadWhenSettingsTurnsOn() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: nil as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        #expect(model.confirmAutomaticMediaAnalysis)
+        await model.chooseAutomaticMediaAnalysis(false) // Decline current A.
+        for _ in 0..<2 { // B and C saved while automatic analysis is explicitly OFF.
+            await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        }
+        let denied = Set(model.entries.map(\.id))
+        #expect(denied.count == 3)
+        #expect(await harness.model.payloads.isEmpty)
+        // The actual Settings notification boundary, not the first-use Allow callback.
+        choice.withLock { $0 = true }
+        await model.automaticMediaPreferencesChanged()
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(model.entries.filter { denied.contains($0.id) }.allSatisfy { $0.extractedBody == nil })
+        await harness.model.setMediaText("Synthetic newly permitted D.")
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let fresh = try #require(model.entries.first { !denied.contains($0.id) })
+        #expect(fresh.extractedBody == "Synthetic newly permitted D.")
+        #expect(model.entries.filter { denied.contains($0.id) }.allSatisfy { $0.extractedBody == nil })
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        for record in model.entries { #expect(try await model.readLibraryOriginal(record) == raw) }
+    }
+
+    @Test func automaticCaptureAtomicallyRejectsAPreviousRunBeforeExplicitRetry() async throws {
+        let harness = try Harness()
+        let app = try harness.services()
+        let id = try await app.saveMedia(Self.wave(), kind: .audio, ownRecording: true)
+        let record = try #require(try await app.library().entries.first { $0.id == id })
+        await harness.model.failMeasurementOnce()
+        let first = try await app.analyzeMedia(record, locale: .en, consent: { true })
+        #expect(!first.attached)
+        await #expect(throws: (any Error).self) {
+            try await app.analyzeMedia(record, locale: .en, automatic: true, consent: { true })
+        }
+        #expect(await harness.server.count("capture_scope_ready") == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "measure" }.count == 1)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.isEmpty)
+        try await app.close()
+    }
+
+    @Test @MainActor func unavailableBeforeAnyRunHoldsUntilAConcreteConditionRecovers() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let routeReady = OSAllocatedUnfairLock(initialState: false)
+        let model = harness.memoryModel(choice: choice, routeReady: routeReady)
+        await model.load()
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let id = try #require(model.entries.first?.id)
+        #expect(model.automaticMediaStates[id]?.phase == .held)
+        #expect(await harness.model.payloads.isEmpty)
+        await model.processAutomaticMedia()
+        await model.automaticMediaPreferencesChanged() // An unchanged preference notification cannot loop.
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(await harness.server.count("capture_scope_ready") == 0)
+        routeReady.withLock { $0 = true }
+        model.automaticMediaSceneChanged(false)
+        model.automaticMediaSceneChanged(true)
+        await model.automaticMediaPreferencesChanged()
+        #expect(model.automaticMediaStates[id]?.phase == .completed)
+        #expect(await harness.model.payloads.filter { $0.kind == "generate" }.count == 1)
+        let record = try #require(model.entries.first { $0.id == id })
+        #expect(try await model.readLibraryOriginal(record) == raw)
+    }
+
+    @Test @MainActor func settingsOffConsumesPreviouslyPermittedButUnstartedMedia() async throws {
+        let harness = try Harness(consent: false)
+        let choice = OSAllocatedUnfairLock(initialState: true as Bool?)
+        let model = harness.memoryModel(choice: choice)
+        await model.load()
+        model.connectivityChanged(false)
+        let raw = Self.wave()
+        await model.savePickedMedia(.init(bytes: raw, kind: .audio), generation: try await model.selectedMediaGeneration())
+        let record = try #require(model.entries.first)
+        #expect(model.automaticMediaStates[record.id]?.phase == .pending)
+        choice.withLock { $0 = false }
+        await model.automaticMediaPreferencesChanged()
+        #expect(model.automaticMediaStates[record.id]?.phase == .declined)
+        choice.withLock { $0 = true }
+        await model.automaticMediaPreferencesChanged()
+        #expect(model.automaticMediaStates[record.id]?.phase == .declined)
+        #expect(await harness.model.payloads.isEmpty)
+        #expect(try await model.readLibraryOriginal(record) == raw)
+    }
+
     @Test func matchingOriginalsNeedSeparateCloudPermissionAndCloseTheirBoundRun() async throws {
         for allowed in [false, true] {
             let harness = try Harness()
@@ -944,6 +1375,28 @@ private struct Harness {
             policies: ["ptt_asr": policy("ptt_asr"), "plan": policy("voice-plan"), "explain": policy("voice-explain")],
             textPolicies: ["plan": policy("text-plan"), "explain": policy("text-explain")],
             keyTag: IOSRegistration.keyTag(sessionId: session), keyStorage: signer.storage, attestationStage: "debug")
+    }
+
+    @MainActor func memoryModel(choice: OSAllocatedUnfairLock<Bool?>, localText: Bool = false, routeReady: OSAllocatedUnfairLock<Bool>? = nil) -> MemoryModel {
+        let local: AppServices.QuestionRouteProvider?
+        if localText {
+            local = { identity in
+                await model.bindSources(try WireJSON.encode(identity.sourceRefs))
+                return try IOSLocalQuestions.route(for: identity,
+                    availability: .init(available: true, supportsLocale: true, reason: "synthetic_ready"),
+                    sdk: model.nativePort())
+            }
+        } else { local = nil }
+        return MemoryModel(questionRoute: { identity in
+            guard routeReady?.withLock({ $0 }) != false else { return nil }
+            await server.register(spki: signer.spki, session: Self.session)
+            return try await IOSCloudQuestions.route(
+                for: identity, registration: registration, signer: signer, sdk: model.port(),
+                credentials: { .init(idToken: "synthetic-id-token", appCheck: "synthetic-app-check") },
+                send: server.send, consent: { false }, originalsConsent: { false })
+        }, localQuestionRoute: local, storeRoot: root,
+           automaticMediaConsent: { choice.withLock { $0 } },
+           setAutomaticMediaConsent: { value in choice.withLock { $0 = value } })
     }
 
     func services(mode: AppServices.QuestionMode = .cloudWithConsent,

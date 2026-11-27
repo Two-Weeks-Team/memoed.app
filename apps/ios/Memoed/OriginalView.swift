@@ -25,11 +25,13 @@ struct OriginalView: View {
     @State private var analysisMessage: LocalizedStringKey?
     @State private var analysisAttached = false
 
+    private var displayedItem: MemoryModel.Opened { model.currentOriginal(item) }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if case let .library(record) = item.source {
+                    if case let .library(record) = displayedItem.source {
                         HStack {
                             Label(record.preparationKindDisplayKey, systemImage: record.preparationOriginSymbol)
                             Spacer()
@@ -40,16 +42,16 @@ struct OriginalView: View {
                         Divider()
                     }
                     content
-                    if case let .media(record) = item.content {
+                    if case let .media(record) = displayedItem.content {
                         if let text = record.extractedBody {
                             Text("Extracted text").font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: text).textSelection(.enabled)
+                            Text(verbatim: text).textSelection(.enabled).accessibilityIdentifier("memory.original.extracted")
                             if let correction = record.correctedBody {
                                 Text("Your correction").font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: correction).textSelection(.enabled)
                             }
                         } else if !analysisAttached {
-                            Text("This original has not been analysed.").foregroundStyle(.secondary)
+                            Text(verbatim: model.mediaAnalysisDescription(record)).foregroundStyle(.secondary)
                             if analysisTask != nil {
                                 ProgressView("Analysing selected original")
                                 Button("Cancel analysis") { analysisTask?.cancel() }
@@ -81,7 +83,7 @@ struct OriginalView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() }.accessibilityIdentifier("memory.original.done") }
             .safeAreaInset(edge: .bottom) {
-                if model.tab != .preparation, let source = item.source {
+                if model.tab != .preparation, let source = displayedItem.source {
                     Button("Use in preparation", systemImage: "bookmark") {
                         addingToPreparation = true
                         Task {
@@ -101,7 +103,7 @@ struct OriginalView: View {
                 analysisMessage = nil
                 analysisTask = Task {
                     let attached: Bool
-                    if case let .media(record) = item.content { attached = await model.analyzeOriginal(record) }
+                    if case let .media(record) = displayedItem.content { attached = await model.analyzeOriginal(record) }
                     else { attached = false }
                     if attached {
                         analysisAttached = true
@@ -120,7 +122,7 @@ struct OriginalView: View {
         }
         .onDisappear { stopPlayback(); analysisTask?.cancel() }
         .task(id: scenePhase) {
-            guard scenePhase == .active, case let .media(record) = item.content, record.kind == .photo else { return }
+            guard scenePhase == .active, case let .media(record) = displayedItem.content, record.kind == .photo else { return }
             await openMedia(record)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -135,7 +137,7 @@ struct OriginalView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch item.content {
+        switch displayedItem.content {
         case let .text(text):
             Text(verbatim: text).font(MemoedStyle.passageFont(for: locale)).textSelection(.enabled)
                 .accessibilityIdentifier("memory.original.text")
@@ -154,8 +156,8 @@ struct OriginalView: View {
                 ProgressView()
             }
         case .audio:
-            if item.audioStartAtMs > 0 {
-                Text("Verified recording chunk: \(item.audioStartAtMs / 1_000) seconds")
+            if displayedItem.audioStartAtMs > 0 {
+                Text("Verified recording chunk: \(displayedItem.audioStartAtMs / 1_000) seconds")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if audioPlayback.isPlaying {
@@ -227,7 +229,7 @@ struct OriginalView: View {
     }
 
     private func playAudio(_ data: Data) throws {
-        try audioPlayback.play(data, startAtMs: item.audioStartAtMs)
+        try audioPlayback.play(data, startAtMs: displayedItem.audioStartAtMs)
     }
 
     private func openVideo(_ data: Data) throws {

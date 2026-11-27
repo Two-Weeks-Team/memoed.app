@@ -59,7 +59,8 @@ struct MemoryQuestionStatusView: View {
 
     var body: some View {
         if model.questionBusy {
-            ProgressView("Saving question")
+            if model.automaticAnalysisActive { ProgressView("Analysing saved original") }
+            else { ProgressView("Saving question") }
             Button("Cancel question", action: model.cancelQuestion)
                 .accessibilityIdentifier("memory.question.cancel")
             if model.offersCloudWithdrawal {

@@ -390,7 +390,7 @@ struct MemoryFeedView: View {
                         Text(record.isOwnCapture ? "Voice recording" : "Audio")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(MemoedStyle.ink)
-                        Text("Awaiting analysis")
+                        Text(verbatim: model.mediaAnalysisDescription(record))
                             .font(.caption)
                             .foregroundStyle(MemoedStyle.muted)
                     }
@@ -429,7 +429,7 @@ struct MemoryFeedView: View {
             if !split.body.isEmpty {
                 passageText(split.body, lineLimit: 8)
             } else {
-                Text("Awaiting analysis")
+                Text(verbatim: model.mediaAnalysisDescription(record))
                     .font(.subheadline)
                     .foregroundStyle(MemoedStyle.muted)
             }
@@ -452,7 +452,7 @@ struct MemoryFeedView: View {
             if !parsed.excerpt.isEmpty {
                 passageText(parsed.excerpt, lineLimit: 8)
             } else {
-                Text("Awaiting analysis")
+                Text(verbatim: model.mediaAnalysisDescription(record))
                     .font(.subheadline)
                     .foregroundStyle(MemoedStyle.muted)
             }
@@ -502,7 +502,7 @@ struct MemoryFeedView: View {
             return DiscreetCue(symbol: "calendar", label: "Plan", color: MemoedStyle.muted)
         }
         if (record.kind == .photo || record.kind == .video), record.body == nil {
-            return DiscreetCue(symbol: "clock", label: "Awaiting analysis", color: MemoedStyle.muted)
+            return DiscreetCue(symbol: "clock", label: LocalizedStringKey(model.mediaAnalysisDescription(record)), color: MemoedStyle.muted)
         }
         return nil
     }
@@ -693,7 +693,7 @@ struct MemoryFeedView: View {
         if let body = record.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
             parts.append(body)
         } else {
-            parts.append(String(localized: "Awaiting analysis"))
+            parts.append(model.mediaAnalysisDescription(record))
         }
         parts.append(record.recordedAt.formatted(date: .abbreviated, time: .shortened))
         return parts.joined(separator: ", ")

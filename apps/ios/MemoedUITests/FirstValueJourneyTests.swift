@@ -840,6 +840,9 @@ final class FirstValueJourneyTests: XCTestCase {
         bringOnscreen(libraryButton, in: app)
         libraryButton.tap()
         tapPickerAsset(labeled: "Photo,", in: app)
+        let keepLocal = app.buttons["Keep on this device"]
+        XCTAssertTrue(keepLocal.waitForExistence(timeout: 12), "New raw-media scope must be chosen before any upload.")
+        keepLocal.tap()
         XCTAssertTrue(app.staticTexts["Media saved. Analysis is pending."].waitForExistence(timeout: 15))
 
         app.terminate()

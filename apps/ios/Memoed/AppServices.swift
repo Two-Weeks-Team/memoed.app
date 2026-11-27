@@ -41,9 +41,18 @@ actor AppServices {
         var correctedBody: String? = nil
         fileprivate let version: Version
         fileprivate let generation: Int64
+        fileprivate let originalSHA256: String?
 
         var mediaVersionKey: String {
             "\(id):\(generation):\(version.sourceEpoch):\(version.contentRevision):\(version.rowRevision)"
+        }
+
+        func canRefreshOriginal(_ saved: Record) -> Bool {
+            guard let originalSHA256 else { return false }
+            return id == saved.id && generation == saved.generation && kind == saved.kind &&
+                isOwnCapture == saved.isOwnCapture &&
+                originalSHA256 == saved.originalSHA256 && version.sourceEpoch == saved.version.sourceEpoch &&
+                version.contentRevision >= saved.version.contentRevision && version.rowRevision >= saved.version.rowRevision
         }
     }
 
@@ -183,7 +192,8 @@ actor AppServices {
                       isOwnCapture: source["origin"] as? String == "own_capture",
                       extractedBody: (source["content"] as? Object)?["body"] as? String,
                       correctedBody: (source["correction"] as? Object)?["body"] as? String,
-                      version: try decode(Version.self, source), generation: generation)
+                      version: try decode(Version.self, source), generation: generation,
+                      originalSHA256: (source["original"] as? Object)?["sha256"] as? String)
     }
 
     func saveNote(_ body: String, purpose: Purpose = .record, draftID: UUID = UUID()) async throws -> String {
@@ -271,6 +281,111 @@ actor AppServices {
         }
         #endif
         return id
+    }
+
+    // Only normal newly-saved media is enrolled; never enumerate the old library for upload.
+    enum AutomaticMediaPhase: String, Codable, Sendable { case pending, held, declined, running, completed, failed, interrupted }
+    struct AutomaticMediaState: Codable, Sendable {
+        let sourceVersion: String
+        var phase: AutomaticMediaPhase
+    }
+    private struct AutomaticMediaDocument: Codable {
+        let owner: String
+        let generation: Int64
+        var sources: [String: AutomaticMediaState]
+    }
+    private var automaticMediaGeneration: Int64?
+    private var automaticMediaEntries: [String: AutomaticMediaState] = [:]
+
+    private func loadAutomaticMedia() throws -> URL {
+        let location = try store.recordingStaging()
+        let path = location.directory.appendingPathComponent("AutomaticMediaAnalysis.json")
+        guard automaticMediaGeneration != location.generation else { return path }
+        var entries: [String: AutomaticMediaState] = [:]
+        if FileManager.default.fileExists(atPath: path.path) {
+            let bytes = try Data(contentsOf: path)
+            let saved = try JSONDecoder().decode(AutomaticMediaDocument.self, from: bytes)
+            guard saved.owner == Self.ownerID, saved.generation == location.generation else { throw Error.staleEvidence }
+            entries = saved.sources
+        }
+        // A process loss after starting is an interrupted attempt, never a new request.
+        let interrupted = entries.values.contains { $0.phase == .running }
+        for id in entries.keys where entries[id]?.phase == .running { entries[id]?.phase = .interrupted }
+        automaticMediaGeneration = location.generation
+        automaticMediaEntries = entries
+        if interrupted { try persistAutomaticMedia(at: path) }
+        return path
+    }
+
+    private func persistAutomaticMedia(at path: URL) throws {
+        let document = AutomaticMediaDocument(owner: Self.ownerID, generation: try store.generation(), sources: automaticMediaEntries)
+        try JSONEncoder().encode(document).write(to: path, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
+    func enrollAutomaticMedia(_ id: String, eligible: Bool = true) throws {
+        let path = try loadAutomaticMedia()
+        guard automaticMediaEntries[id] == nil,
+              let bytes = try store.source(id),
+              let record = try Self.libraryRecord(Self.object(bytes), generation: store.generation()),
+              record.kind == .audio || record.kind == .photo else { return }
+        let prior = try store.mediaAnalysisRun(sourceID: id, generation: record.generation)
+        automaticMediaEntries[id] = .init(sourceVersion: record.mediaVersionKey,
+            phase: !eligible ? .declined : record.extractedBody != nil ? .completed : prior == nil ? .pending : .interrupted)
+        try persistAutomaticMedia(at: path)
+    }
+
+    func excludeUnstartedAutomaticMedia() throws {
+        let path = try loadAutomaticMedia()
+        let ids = automaticMediaEntries.keys.filter {
+            automaticMediaEntries[$0]?.phase == .pending || automaticMediaEntries[$0]?.phase == .held
+        }
+        for id in ids { automaticMediaEntries[id]?.phase = .declined }
+        if !ids.isEmpty { try persistAutomaticMedia(at: path) }
+    }
+
+    /// Only a concrete consent/foreground/connectivity change can release a never-started hold.
+    func resumeUnstartedAutomaticMedia() throws {
+        let path = try loadAutomaticMedia()
+        let ids = automaticMediaEntries.keys.filter { automaticMediaEntries[$0]?.phase == .held }
+        let generation = try store.generation()
+        for id in ids {
+            automaticMediaEntries[id]?.phase =
+                try store.mediaAnalysisRun(sourceID: id, generation: generation) == nil ? .pending : .interrupted
+        }
+        if !ids.isEmpty { try persistAutomaticMedia(at: path) }
+    }
+
+    func automaticMediaStates() throws -> [String: AutomaticMediaState] {
+        _ = try loadAutomaticMedia()
+        return automaticMediaEntries
+    }
+
+    func beginAutomaticMedia(_ id: String) throws -> Record? {
+        let path = try loadAutomaticMedia()
+        guard automaticMediaEntries[id]?.phase == .pending, !questionRequestInFlight else { return nil }
+        guard let bytes = try store.source(id),
+              let record = try Self.libraryRecord(Self.object(bytes), generation: store.generation()),
+              record.mediaVersionKey == automaticMediaEntries[id]?.sourceVersion,
+              record.kind == .audio || record.kind == .photo,
+              record.extractedBody == nil, record.correctedBody == nil,
+              try store.mediaAnalysisRun(sourceID: id, generation: record.generation) == nil else {
+            automaticMediaEntries[id]?.phase = .interrupted
+            try persistAutomaticMedia(at: path)
+            return nil
+        }
+        automaticMediaEntries[id]?.phase = .running
+        try persistAutomaticMedia(at: path) // Durable before the existing bounded Capture route can start.
+        return record
+    }
+
+    func finishAutomaticMedia(_ id: String, phase: AutomaticMediaPhase) throws {
+        let path = try loadAutomaticMedia()
+        guard automaticMediaEntries[id]?.phase == .running,
+              phase == .completed || phase == .failed || phase == .interrupted else { return }
+        // No workflow pointer means the SDK never started: hold, rather than inventing an attempted failure.
+        let started = try store.mediaAnalysisRun(sourceID: id, generation: store.generation()) != nil
+        automaticMediaEntries[id]?.phase = phase != .completed && !started ? .held : phase
+        try persistAutomaticMedia(at: path)
     }
 
     func search(_ query: String, scope requestedScope: SearchScope = .all) throws -> Lookup {
@@ -1219,7 +1334,7 @@ extension AppServices {
     }
 
     /// Explicitly analyse one saved original. No LatestQuestion pointer or hidden background retry.
-    func analyzeMedia(_ record: Record, locale: QuestionLocale,
+    func analyzeMedia(_ record: Record, locale: QuestionLocale, automatic: Bool = false,
                       consent: @escaping @Sendable () -> Bool = { IOSCloudQuestions.consentGranted }) async throws -> MediaAnalysisResult {
         guard !questionRequestInFlight, questionMode() != .onDeviceOnly else { throw MemoedRuntimeError.busy }
         questionRequestInFlight = true
@@ -1233,6 +1348,8 @@ extension AppServices {
               source["origin"] as? String != "shared", source["content"] is NSNull,
               source["correction"] is NSNull else { throw Error.staleEvidence }
         let prior = try store.mediaAnalysisRun(sourceID: record.id, generation: record.generation)
+        // Actor single-flight is already held; reject before the first await or explicit retry branch.
+        guard !automatic || prior == nil else { throw IOSAuthorityError.client("automatic_previous_run") }
         if let prior { try await closeExpiredMediaAnalysis(runID: prior, record: record) }
         let priorJournal = try prior.map { try store.workflowJournal(runID: $0, generation: record.generation, analysisSourceID: record.id) }
         let saved = try await priorJournal?.load(runID: prior!)

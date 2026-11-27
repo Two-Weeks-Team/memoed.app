@@ -72,6 +72,8 @@ struct MemoedApp: App {
             .task { await model.load() }
             .task { await monitorConnectivity() }
             .onChange(of: scenePhase) { _, phase in
+                model.automaticMediaSceneChanged(phase == .active)
+                if phase == .active { Task { await model.automaticMediaPreferencesChanged() } }
                 if phase == .background {
                     model.dismissSharePreview()
                     model.hideQuestionAnswer()
@@ -83,6 +85,15 @@ struct MemoedApp: App {
                 if phase != .active && (model.voiceCapture.isRecording || phase == .background) {
                     model.discardInterruptedVoiceQuestion()
                 }
+            }
+            .confirmationDialog("Automatically analyse new photos and recordings?", isPresented: $model.confirmAutomaticMediaAnalysis, titleVisibility: .visible) {
+                Button("Allow automatic media analysis") { Task { await model.chooseAutomaticMediaAnalysis(true) } }
+                Button("Keep on this device", role: .cancel) { Task { await model.chooseAutomaticMediaAnalysis(false) } }
+            } message: {
+                Text("This saved item and future new photos and recordings will be sent to Google Cloud AI for text extraction, with minimal request-control records on the server. Existing library items will not be uploaded. Originals stay on this device. Turn off or withdraw automatic analysis in Settings. Questions, matching text, sync and sharing are separate permissions.")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                Task { await model.automaticMediaPreferencesChanged() }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
                 if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -157,13 +168,36 @@ final class MemoryModel {
     private let questionRoute: AppServices.QuestionRouteProvider?
     private let localQuestionRoute: AppServices.QuestionRouteProvider?
     private let storeRoot: URL?
+    nonisolated static let automaticMediaConsentKey = "memoed.automaticMediaAnalysis"
+    private let readAutomaticMediaConsent: @Sendable () -> Bool?
+    private let writeAutomaticMediaConsent: @MainActor (Bool) -> Void
+    private let automaticMediaRevocations = OSAllocatedUnfairLock(initialState: UInt64(0))
+    #if DEBUG
+    // A deterministic suspension at the existing post-save boundary for consent-race tests.
+    var mediaSaveCheckpointForTesting: (@MainActor () async -> Void)?
+    #endif
 
     init(questionRoute: AppServices.QuestionRouteProvider? = IOSCloudQuestions.defaultRoute,
          localQuestionRoute: AppServices.QuestionRouteProvider? = IOSLocalQuestions.defaultRoute,
-         storeRoot: URL? = nil) {
+         storeRoot: URL? = nil,
+         automaticMediaConsent: @escaping @Sendable () -> Bool? = {
+             UserDefaults.standard.object(forKey: MemoryModel.automaticMediaConsentKey) as? Bool
+         },
+         setAutomaticMediaConsent: @escaping @MainActor (Bool) -> Void = {
+             UserDefaults.standard.set($0, forKey: MemoryModel.automaticMediaConsentKey)
+         }) {
         self.questionRoute = questionRoute
         self.localQuestionRoute = localQuestionRoute
         self.storeRoot = storeRoot
+        let revocations = automaticMediaRevocations
+        self.readAutomaticMediaConsent = {
+            let choice = automaticMediaConsent()
+            // An observed OFF remains a refusal for in-flight saves, even after a later ON.
+            if choice == false { revocations.withLock { $0 &+= 1 } }
+            return choice
+        }
+        self.writeAutomaticMediaConsent = setAutomaticMediaConsent
+        self.automaticMediaObservedConsent = automaticMediaConsent()
     }
 
     struct Editor: Identifiable {
@@ -181,7 +215,7 @@ final class MemoryModel {
         }
 
         let id = UUID()
-        let content: Content
+        var content: Content
         var source: Source? = nil
         var audioStartAtMs = 0
     }
@@ -214,6 +248,16 @@ final class MemoryModel {
     private var cloudConsentWithdrawn = false
     private var questionTask: Task<Void, Never>?
     private var analysisConsent: OSAllocatedUnfairLock<Bool>?
+    private(set) var automaticAnalysisActive = false
+    private var processingAutomaticMedia = false
+    private var automaticMediaForeground = true
+    private var automaticMediaObservedActive = false
+    private var automaticMediaObservedConsent: Bool?
+    private var automaticMediaObservedMode = AppServices.QuestionMode.current
+    private var automaticMediaConditionsRecovered = false
+    private var lastAnalysisPhase = AppServices.AutomaticMediaPhase.failed
+    private(set) var automaticMediaStates: [String: AppServices.AutomaticMediaState] = [:]
+    var confirmAutomaticMediaAnalysis = false
     /// The in-app "Withdraw cloud consent" button (D-18) shows only while a cloud question runs.
     var offersCloudWithdrawal: Bool { questionBusy && cloudQuestionActive && !cloudConsentWithdrawn }
     /// The server scope of the question in flight exists (its `register_scope` response arrived).
@@ -397,6 +441,7 @@ final class MemoryModel {
             }
             ready = true
             if withholdsResults { revalidateAfterReconnect() }
+            await automaticMediaPreferencesChanged()
         } catch {
             message = "Your protected memories could not be opened. Unlock your device and try again."
         }
@@ -419,6 +464,10 @@ final class MemoryModel {
             else { withholdsResults = true }
         } else {
             connection = .available
+        }
+        if available {
+            if wasOffline { automaticMediaConditionsRecovered = true }
+            Task { await self.automaticMediaPreferencesChanged() }
         }
     }
 
@@ -460,6 +509,7 @@ final class MemoryModel {
                     lastStoreCheck = .now
                     withholdsResults = false
                     connection = .available
+                    Task { await self.processAutomaticMedia() }
                     if searchToken == suspendedSearch,
                        completedSearch == query.trimmingCharacters(in: .whitespacesAndNewlines) {
                         await search()
@@ -635,6 +685,20 @@ final class MemoryModel {
         return bytes
     }
 
+    func currentOriginal(_ item: Opened) -> Opened {
+        // Library originals may observe an in-place attachment. Search originals retain
+        // their exact verified evidence version and audio anchor until a new search.
+        guard case let .library(saved) = item.source,
+              case let .media(displayed) = item.content,
+              displayed.mediaVersionKey == saved.mediaVersionKey,
+              displayed.canRefreshOriginal(saved),
+              let record = entries.first(where: { $0.canRefreshOriginal(saved) }) else { return item }
+        var current = item
+        current.content = .media(record)
+        current.source = .library(record)
+        return current
+    }
+
     func openPreparationSource(_ item: AppServices.Preparation) async {
         await open(item.record)
     }
@@ -781,6 +845,36 @@ final class MemoryModel {
         return attached
     }
 
+    private func analyzeAutomaticOriginal(_ record: AppServices.Record) async {
+        lastAnalysisPhase = .interrupted
+        guard let services, ready, automaticMediaForeground, readAutomaticMediaConsent() == true,
+              !saving, !withholdsResults else { questionBusy = false; return }
+        // Reuse the existing cancellation/single-flight slot, preserving the last question and evidence.
+        questionBusy = true
+        beginCloudQuestion()
+        automaticAnalysisActive = true
+        cloudQuestionActive = true
+        let consent = OSAllocatedUnfairLock(initialState: true)
+        let preference = readAutomaticMediaConsent
+        analysisConsent = consent
+        let task = Task {
+            defer { finishQuestionTask() }
+            do {
+                let result = try await services.analyzeMedia(record, locale: .current, automatic: true, consent: {
+                    consent.withLock { $0 } && preference() == true &&
+                        AppServices.QuestionMode.current != .onDeviceOnly
+                })
+                if cloudConsentWithdrawn { throw IOSAuthorityError.client("consent_withdrawn") }
+                lastAnalysisPhase = result.attached ? .completed : .failed
+                try await refresh(services)
+            } catch {
+                lastAnalysisPhase = (Task.isCancelled || cloudConsentWithdrawn) ? .interrupted : .failed
+            }
+        }
+        questionTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
     func hideQuestionAnswer() { clearQuestionAnswer() }
 
     func cancelQuestion() {
@@ -792,10 +886,14 @@ final class MemoryModel {
     /// The question ends as withdrawn; an answer that arrives later is not shown.
     func withdrawCloudConsent() {
         guard offersCloudWithdrawal, let services else { return }
+        if automaticAnalysisActive {
+            automaticMediaRevocations.withLock { $0 &+= 1 }
+            writeAutomaticMediaConsent(false)
+        }
         if let analysisConsent { analysisConsent.withLock { $0 = false } }
         else { IOSCloudQuestions.withdrawConsent() }
         cloudConsentWithdrawn = true
-        clearQuestionAnswer()
+        if !automaticAnalysisActive { clearQuestionAnswer() }
         services.withdrawCloudQuestion()
         questionTask?.cancel()
     }
@@ -812,6 +910,8 @@ final class MemoryModel {
         questionBusy = false
         cloudQuestionActive = false
         analysisConsent = nil
+        automaticAnalysisActive = false
+        Task { await self.processAutomaticMedia() }
     }
 
     func toggleVoiceQuestion() {
@@ -961,8 +1061,11 @@ final class MemoryModel {
 
     func savePendingAudio() async {
         guard let services, let url = capture.pending, let generation = capture.stagingGeneration, !saving else { return }
+        let automaticEligible = readAutomaticMediaConsent() != false
+        let automaticRevocationGeneration = automaticMediaRevocations.withLock { $0 }
         saving = true
         defer { saving = false }
+        var savedID: String?
         do {
             let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
             guard let id else { throw CaptureCoordinator.CaptureError.unsupportedMedia }
@@ -971,7 +1074,7 @@ final class MemoryModel {
             guard let player = try? AVAudioPlayer(data: audio), player.duration > 0 else {
                 throw CaptureCoordinator.CaptureError.unsupportedMedia
             }
-            _ = try await services.saveMedia(audio, kind: .audio, ownRecording: true, captureID: id,
+            savedID = try await services.saveMedia(audio, kind: .audio, ownRecording: true, captureID: id,
                                              recordedAt: recordedAt, stagedGeneration: generation)
         } catch CaptureCoordinator.CaptureError.unsupportedMedia,
                 CaptureCoordinator.CaptureError.tooLarge,
@@ -992,6 +1095,10 @@ final class MemoryModel {
             status = "Recording saved. The temporary copy could not be removed."
         }
         await refreshAfterMediaSave(services, message: status)
+        saving = false
+        if let savedID {
+            await enrollAndAnalyzeMedia(savedID, eligible: automaticEligible, revocationGeneration: automaticRevocationGeneration)
+        }
     }
 
     func discardPendingAudio() {
@@ -1026,10 +1133,13 @@ final class MemoryModel {
             message = "The selected media is ready to save."
             return
         }
+        let automaticEligible = readAutomaticMediaConsent() != false
+        let automaticRevocationGeneration = automaticMediaRevocations.withLock { $0 }
         saving = true
         defer { saving = false }
+        let savedID: String
         do {
-            _ = try await services.saveMedia(selection.media.bytes, kind: selection.media.kind,
+            savedID = try await services.saveMedia(selection.media.bytes, kind: selection.media.kind,
                                              cameraCapture: selection.media.isCameraCapture,
                                              captureID: selection.id, stagedGeneration: selection.generation)
         } catch StoreError.staleGeneration {
@@ -1042,6 +1152,146 @@ final class MemoryModel {
         }
         pendingSelection = nil
         await refreshAfterMediaSave(services, message: "Media saved. Analysis is pending.")
+        saving = false
+        await enrollAndAnalyzeMedia(savedID, eligible: automaticEligible, revocationGeneration: automaticRevocationGeneration)
+    }
+
+    private func enrollAndAnalyzeMedia(_ id: String, eligible: Bool, revocationGeneration: UInt64) async {
+        guard let services else { return }
+        let stillEligible = eligible && automaticMediaRevocations.withLock { $0 == revocationGeneration }
+        do { try await services.enrollAutomaticMedia(id, eligible: stillEligible) }
+        catch {
+            message = "Saved on this device. Automatic analysis could not be scheduled."
+            return
+        }
+        await processAutomaticMedia()
+    }
+
+    func automaticMediaSceneChanged(_ active: Bool) {
+        if active && (!automaticMediaObservedActive || !automaticMediaForeground) {
+            automaticMediaConditionsRecovered = true
+            automaticMediaObservedActive = true
+        }
+        automaticMediaForeground = active
+        if !active && automaticAnalysisActive {
+            analysisConsent?.withLock { $0 = false }
+            cloudConsentWithdrawn = true
+            services?.withdrawCloudQuestion()
+            questionTask?.cancel()
+        }
+    }
+
+    func chooseAutomaticMediaAnalysis(_ allowed: Bool) async {
+        writeAutomaticMediaConsent(allowed)
+        confirmAutomaticMediaAnalysis = false
+        if !allowed, automaticAnalysisActive { withdrawCloudConsent() }
+        await automaticMediaPreferencesChanged()
+    }
+
+    func automaticMediaPreferencesChanged() async {
+        let choice = readAutomaticMediaConsent()
+        let mode = AppServices.QuestionMode.current
+        let changed = choice != automaticMediaObservedConsent || mode != automaticMediaObservedMode ||
+            automaticMediaConditionsRecovered
+        automaticMediaObservedConsent = choice
+        automaticMediaObservedMode = mode
+        // Retain an observed active event that arrives before asynchronous Store load.
+        if services != nil { automaticMediaConditionsRecovered = false }
+        if automaticAnalysisActive && (choice != true || mode == .onDeviceOnly) {
+            analysisConsent?.withLock { $0 = false }
+            cloudConsentWithdrawn = true
+            services?.withdrawCloudQuestion()
+            questionTask?.cancel()
+        }
+        if let services {
+            do {
+                if choice == false { try await services.excludeUnstartedAutomaticMedia() }
+                else if choice == true && changed { try await services.resumeUnstartedAutomaticMedia() }
+            } catch {
+                message = "Automatic analysis status could not be opened. Your originals are unchanged."
+                return
+            }
+        }
+        await processAutomaticMedia()
+    }
+
+    func processAutomaticMedia() async {
+        guard let services, ready else { return }
+        do {
+            if readAutomaticMediaConsent() == false { try await services.excludeUnstartedAutomaticMedia() }
+            automaticMediaStates = try await services.automaticMediaStates()
+        }
+        catch { message = "Automatic analysis status could not be opened. Your originals are unchanged."; return }
+        guard automaticMediaForeground,
+              automaticMediaStates.values.contains(where: { $0.phase == .pending }) else { return }
+        guard let allowed = readAutomaticMediaConsent() else {
+            confirmAutomaticMediaAnalysis = true
+            return
+        }
+        guard allowed, connected != false, !withholdsResults, !questionBusy, !saving,
+              !captureActive, questionRoute != nil, AppServices.QuestionMode.current != .onDeviceOnly,
+              !processingAutomaticMedia else { return }
+        processingAutomaticMedia = true
+        defer {
+            processingAutomaticMedia = false
+            if questionTask == nil { questionBusy = false }
+        }
+        do {
+            // Only IDs enrolled by a successful normal save, never an old-library scan.
+            while let id = automaticMediaStates.keys.sorted().first(where: { automaticMediaStates[$0]?.phase == .pending }) {
+                guard automaticMediaForeground, readAutomaticMediaConsent() == true, connected != false, !withholdsResults,
+                      !captureActive, !saving, !questionBusy,
+                      AppServices.QuestionMode.current != .onDeviceOnly, !Task.isCancelled else { break }
+                // Reserve the existing single-flight UI slot before awaiting the source claim.
+                questionBusy = true
+                guard let record = try await services.beginAutomaticMedia(id) else {
+                    questionBusy = false
+                    automaticMediaStates = try await services.automaticMediaStates()
+                    if automaticMediaStates[id]?.phase == .pending { break }
+                    continue
+                }
+                automaticMediaStates = try await services.automaticMediaStates()
+                lastAnalysisPhase = .interrupted
+                await analyzeAutomaticOriginal(record)
+                try await services.finishAutomaticMedia(id, phase: lastAnalysisPhase)
+                if readAutomaticMediaConsent() == false { try await services.excludeUnstartedAutomaticMedia() }
+                automaticMediaStates = try await services.automaticMediaStates()
+                try await refresh(services)
+                switch automaticMediaStates[id]?.phase {
+                case .held: message = "Analysis has not started. Waiting for Cloud AI availability."
+                case .declined: message = "Automatic analysis was not allowed for this original."
+                case .completed: message = "Analysis saved. Your original is unchanged."
+                case .interrupted: message = "Analysis stopped. The original is saved; no automatic retry."
+                default: message = "Analysis failed. The original is saved; no automatic retry."
+                }
+                if lastAnalysisPhase != .completed { break }
+            }
+        } catch {
+            if questionTask == nil { questionBusy = false }
+            message = "Automatic analysis could not be confirmed. Your originals are unchanged."
+        }
+    }
+
+    func mediaAnalysisDescription(_ record: AppServices.Record) -> String {
+        if record.extractedBody != nil { return String(localized: "Analysis complete") }
+        if record.kind == .video { return String(localized: "Automatic analysis is unavailable for video") }
+        switch automaticMediaStates[record.id]?.phase {
+        case .held: return String(localized: "Analysis has not started. Waiting for Cloud AI availability.")
+        case .declined: return String(localized: "Automatic analysis was not allowed for this original.")
+        case .running: return String(localized: "Analysing saved original")
+        case .failed: return String(localized: "Analysis failed. The original is saved; no automatic retry.")
+        case .interrupted: return String(localized: "Analysis stopped. The original is saved; no automatic retry.")
+        case .completed: return String(localized: "Analysis complete")
+        case .pending:
+            if !automaticMediaForeground { return String(localized: "Waiting for the app to open") }
+            if readAutomaticMediaConsent() == nil { return String(localized: "Waiting for automatic analysis permission") }
+            if readAutomaticMediaConsent() != true { return String(localized: "Automatic analysis is off") }
+            if isOffline { return String(localized: "Waiting for a connection") }
+            if AppServices.QuestionMode.current == .onDeviceOnly { return String(localized: "On-device only is holding cloud analysis") }
+            if questionRoute == nil { return String(localized: "Cloud analysis is unavailable on this build") }
+            return String(localized: "Waiting to analyse saved original")
+        case nil: return String(localized: "Awaiting analysis")
+        }
     }
 
     func discardPendingSelectedMedia() {
@@ -1055,6 +1305,9 @@ final class MemoryModel {
     }
 
     private func refreshAfterMediaSave(_ services: AppServices, message nextMessage: LocalizedStringKey) async {
+        #if DEBUG
+        await mediaSaveCheckpointForTesting?()
+        #endif
         do {
             clearSearch()
             try await refresh(services)
