@@ -72,4 +72,15 @@ class QuestionCandidatesTest {
         assertEquals("host", result.first().sourceId)
         assertEquals(result.size, result.map { it.sourceId }.distinct().size)
     }
+
+    @Test
+    fun aSharedYearDoesNotRecallAnUnrelatedRecording() {
+        for (weakNumber in listOf("2026", "2031", "20271127", "1200000")) {
+            val photo = card("receipt-photo", "Juniper vet receipt $weakNumber. Total 87.")
+            val note = card("personal-note", "Juniper receipt: ask vet about dosage.")
+            val train = card("train-audio", "Train tickets for $weakNumber were expensive.")
+            assertEquals(listOf("receipt-photo", "personal-note"),
+                recall("Juniper receipt?", photo, note, train).map { it.sourceId })
+        }
+    }
 }

@@ -10,24 +10,31 @@ use memoed_core::{
 use serde_json::{Value, json};
 
 fn packet(query: &str, inputs: &[(&str, &str, &str)]) -> ExplainPacket {
-    packet_with_saved(query, inputs, None)
+    packet_with_saved(query, inputs, None, None)
 }
 
 fn packet_with_saved(
     query: &str,
     inputs: &[(&str, &str, &str)],
     saved: Option<ExplainPacket>,
+    original_hashes: Option<&[String]>,
 ) -> ExplainPacket {
     let records: Vec<Record> = inputs.iter().enumerate().map(|(i, (kind, purpose, body))| {
+        // Source-level metadata fixtures: media original bytes have their own identity,
+        // independent of OCR/ASR text. This does not claim media decoding or device execution.
+        let original_hash = original_hashes.map(|hashes| hashes[i].clone()).unwrap_or_else(|| {
+            if matches!(*kind, "photo" | "audio") { sha256(format!("synthetic-{kind}-original-{i}").as_bytes()) }
+            else { sha256(body.as_bytes()) }
+        });
         let (method, anchor) = match *kind {
             "audio" => ("asr", json!({"kind":"audio","startMs":0,"endMs":1000})),
-            "photo" => ("ocr", json!({"kind":"frame","atMs":0,"frameSha256":sha256(body.as_bytes())})),
+            "photo" => ("ocr", json!({"kind":"frame","atMs":0,"frameSha256":original_hash})),
             _ => ("original_text", json!({"kind":"text","startByte":0,"endByte":body.len()})),
         };
         serde_json::from_value(json!({"original":{"id":format!("src-{i}"),"kind":kind,"capturedAt":"2026-11-01"},
             "revision":1,"deleted":false,"interpretation":null,"correction":null,"visit":null,
             "content":{"schemaVersion":1,"purpose":purpose,"body":body,"contentRevision":1,
-                "originalSha256":sha256(body.as_bytes()),"method":method,"methodVersion":"synthetic-v1","anchor":anchor}})).unwrap()
+                "originalSha256":original_hash,"method":method,"methodVersion":"synthetic-v1","anchor":anchor}})).unwrap()
     }).collect();
     let refs: Vec<Value> = records
         .iter()
@@ -132,13 +139,19 @@ fn an_explicit_identifier_does_not_select_a_different_code() {
 
 #[test]
 fn duplicate_document_bytes_are_not_a_second_linked_original() {
-    let p = packet(
+    let p = packet_with_saved(
         "Entry code?",
         &[
             ("photo", "reference", "Entry code 9176."),
             ("photo", "reference", "Entry code 6384."),
             ("photo", "reference", "Entry code 6384."),
         ],
+        None,
+        Some(&[
+            sha256(b"first photo original"),
+            sha256(b"repeated photo original"),
+            sha256(b"repeated photo original"),
+        ]),
     );
     assert_eq!(focused(&p), ["src-0", "src-1"]);
     assert!(p.cards[0].allowed_body.contains("Matching records differ"));
@@ -162,7 +175,7 @@ fn protected_literal_6_packets_keep_their_original_selection_and_hashes() {
     value.as_object_mut().unwrap().remove("packetSha256");
     saved.packet_sha256 = sha256(&serde_json::to_vec(&value).unwrap());
     assert_eq!(
-        packet_with_saved("Juniper vet receipt?", &inputs, Some(saved.clone())),
+        packet_with_saved("Juniper vet receipt?", &inputs, Some(saved.clone()), None),
         saved
     );
 }
@@ -189,4 +202,107 @@ fn a_personal_question_keeps_personal_evidence_separate_from_references_and_plan
             .contains("Plan (completion unconfirmed)")
     );
     assert!(p.cards.iter().all(|c| !c.confirmed_visit));
+}
+
+#[test]
+fn korean_particle_equivalence_keeps_both_personal_and_reference_originals() {
+    let p = packet(
+        "해변은?",
+        &[
+            ("note", "own_record", "해변이 좋았다"),
+            ("note", "reference", "해변은 여행 가이드"),
+        ],
+    );
+    assert_eq!(focused(&p), ["src-0", "src-1"]);
+    assert!(
+        p.cards[0]
+            .allowed_body
+            .contains("Own record (visit unconfirmed)")
+    );
+    assert!(
+        p.cards[1]
+            .allowed_body
+            .contains("Reference with no confirmed visit")
+    );
+}
+
+#[test]
+fn equal_ocr_and_asr_text_retains_distinct_photo_and_wav_originals() {
+    let body = "Gate code 6384.";
+    let originals = [
+        sha256(b"synthetic photo original bytes"),
+        sha256(b"synthetic WAV original bytes"),
+    ];
+    assert_ne!(originals[0], originals[1]);
+    assert!(
+        originals
+            .iter()
+            .all(|hash| hash != &sha256(body.as_bytes()))
+    );
+    let p = packet_with_saved(
+        "Gate code?",
+        &[("photo", "reference", body), ("audio", "own_record", body)],
+        None,
+        Some(&originals),
+    );
+    assert_eq!(
+        p.cards[0].evidence.as_ref().unwrap().payload_sha256,
+        p.cards[1].evidence.as_ref().unwrap().payload_sha256
+    );
+    assert_eq!(focused(&p), ["src-0", "src-1"]);
+}
+
+#[test]
+fn a_shared_year_does_not_replace_an_actually_matching_personal_note() {
+    for weak_number in ["2026", "2031", "20271127", "1200000"] {
+        let receipt = format!("Juniper vet receipt {weak_number}. Total 87.");
+        let train = format!("Train tickets for {weak_number} were expensive.");
+        let p = packet(
+            "Juniper receipt?",
+            &[
+                ("photo", "reference", &receipt),
+                (
+                    "note",
+                    "own_record",
+                    "Juniper receipt: ask vet about dosage.",
+                ),
+                ("audio", "own_record", &train),
+            ],
+        );
+        assert_eq!(focused(&p), ["src-0", "src-1"], "{weak_number}");
+    }
+}
+
+#[test]
+fn identifiers_beyond_the_display_excerpt_still_select_the_actual_read_body() {
+    let body = "Parking notes for the north pier trip. Bring the blue umbrella and snacks. The gate code is 4829.";
+    let p = packet("Which note has 4829?", &[("note", "own_record", body)]);
+    assert!(!p.cards[0].evidence.as_ref().unwrap().text.contains("4829"));
+    assert_eq!(focused(&p), ["src-0"]);
+}
+
+#[test]
+fn requested_identifiers_split_across_read_originals_keep_both_sources() {
+    let p = packet(
+        "Compare code 6384 with B12",
+        &[
+            ("photo", "reference", "Entry code 6384."),
+            ("note", "own_record", "Locker B12."),
+            ("note", "reference", "Unrelated timetable."),
+        ],
+    );
+    assert_eq!(focused(&p), ["src-0", "src-1"]);
+}
+
+#[test]
+fn a_missing_requested_identifier_does_not_create_a_matching_original() {
+    let p = packet(
+        "Compare code 6384 with B12",
+        &[
+            ("photo", "reference", "Entry code 6384."),
+            ("note", "own_record", "Other code 9176."),
+        ],
+    );
+    assert_eq!(focused(&p), ["src-0"]);
+    assert!(p.cards.iter().all(|c| !c.allowed_body.contains("B12")));
 }
