@@ -2600,14 +2600,20 @@ pub fn advance_run(
                 )?;
                 if let Some(packet) = &s.artifact.explain_packet {
                     s.artifact.explanations = super::template_lines(packet);
-                    // Only actually read focus cards conclude these source-grounded text answers.
+                    // Keep conflicting actual-read originals visible in the answer as well as
+                    // the packet. The model focus limit must not hide a tied code by read order.
                     if grounded_text_question
                         && answer.status == crate::AnswerStatus::InsufficientEvidence
                     {
                         let focused = packet
                             .cards
                             .iter()
-                            .filter(|card| card.focus)
+                            .filter(|card| {
+                                card.focus
+                                    || (card.evidence.is_some()
+                                        && card.hold_reason.as_deref()
+                                            == Some("matching_records_differ"))
+                            })
                             .collect::<Vec<_>>();
                         if !focused.is_empty() {
                             answer.status = crate::AnswerStatus::GroundedEvidence;
