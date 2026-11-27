@@ -2824,6 +2824,19 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
     fun testTypedDevicePlanReadSavedSource() =
         typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source")
 
+    fun testTypedDevicePlanFindsAndRestoresNaturalLanguageSources() {
+        val cases = listOf(
+            "Airbnb gate code?" to "Gate code #4829*. The keypad is on the left post.",
+            "Which beach did I actually visit, and what should I prepare for Carmel this weekend?" to
+                "I went to Carmel River State Beach on August 17. Next time I need real parking.",
+            "What does Milo's October vet receipt say?" to "Veterinary receipt. Patient Milo. Prescribed Oct 14.",
+        )
+        for ((question, original) in cases) {
+            typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
+                question = question, originalBody = original, locale = "en")
+        }
+    }
+
     fun testTypedDevicePlanRestoresCitationAndWithholdsCorrectedAnswer() =
         typedDevicePlan(null, 0, 1, "completed", expectVerdict = "none/none", tool = "read_saved_source",
             publishedMutation = "correct")
@@ -3318,13 +3331,12 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
 
     private fun typedDevicePlan(body: String?, finish: Int?, candidateCount: Int, status: String, overLimit: Boolean = false,
         expectVerdict: String? = null, noSource: Boolean = false, tool: String? = null, mutation: String? = null,
-        publishedMutation: String? = null, correctAtFinalSave: Boolean = false) = runBlocking {
+        publishedMutation: String? = null, correctAtFinalSave: Boolean = false,
+        question: String = "합성 질문 기록이 있나요?", originalBody: String = question, locale: String = "ko") = runBlocking {
         withStoreFixture { context ->
             val app = Instrumentation.newApplication(SyntheticQuestionsApplication::class.java, context)
                 as SyntheticQuestionsApplication
-            val question = "합성 질문 기록이 있나요?"
             val originalId = UUID.randomUUID()
-            val originalBody = question
             val typedObject = if (tool != null) {
                 JSONObject("""{"type":"plan","steps":[{"tool":"$tool","sources":[{"originalId":"$originalId","revision":1}]}]}""")
             } else body?.let(::JSONObject)
@@ -3422,7 +3434,15 @@ class FirstValueJourneyTest : InstrumentationTestCase() {
             }
             val saved = try {
                 if (!noSource) assertEquals(originalId.toString(), app.useStore { saveNote(originalBody, id = originalId) })
-                val saved = app.askText(question, "ko")
+                if (question != originalBody) assertTrue(app.useStore { search(question).cards.isEmpty() })
+                val saved = app.askText(question, locale)
+                assertEquals(question, saved.inputText)
+                if (question != originalBody) {
+                    val restored = checkNotNull(app.useStore { questions.restore() })
+                    assertEquals(saved.id, restored.id)
+                    assertEquals(question, restored.inputText)
+                    reopenGroundedCitation(app, restored, originalId, originalBody)
+                }
                 assertEquals(status, saved.status)
                 assertEquals(status == "completed", saved.artifact != null)
                 if (!noSource) assertNotNull(measurementPayload)
