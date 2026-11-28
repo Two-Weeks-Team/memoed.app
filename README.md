@@ -1,151 +1,85 @@
-<p align="center">
-  <img src="docs/assets/readme/memoed-cover.png" alt="Photos, recordings and notes connected to a preparation bookmark" width="100%">
-</p>
-
 # Memoed
 
 **Find the memory. Check the original. Prepare for what comes next.**
 
-Memoed is a personal memory agent for photos, voice recordings, notes and saved reading. It keeps your experiences distinct from reference material, links answers to original evidence, and marks affected preparation for review when you correct a memory.
+Memoed is a personal memory agent for photos, recordings, notes and saved reading. Ask what you remember, check whether it came from your own record or from something you read, and bring the original into your next preparation.
 
-[![Core CI](https://github.com/Two-Weeks-Team/memoed.app)](https://github.com/Two-Weeks-Team/memoed.app)
-[![License: MIT](https://img.shields.io/badge/License-MIT-58735d.svg)](LICENSE)
+[Visit memoed.app](https://memoed.app/) · [Walk through the Carmel example](docs/demo/README.md) · [Get started](docs/user/getting-started.md) · [Build from source](docs/build/README.md)
+
+[![MIT license](https://img.shields.io/badge/License-MIT-58735d.svg)](LICENSE)
 [![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-dd8614?logo=firebase&logoColor=white)](adapters/)
-[![Status: development preview](https://img.shields.io/badge/Status-development%20preview-64748b)](docs/execution/v5.5/roadmap-v2.md)
 
-[Web preview](https://memoed-app-20261125.web.app/) · [Product](docs/product/README.md) · [Android](apps/android/README.md) · [iOS](apps/ios/README.md) · [Chrome](apps/chrome/README.md) · [Architecture](docs/architecture/README.md) · [Evidence](docs/execution/v5.5/reports/2026-11-28-video-physical-closeout.md) · [Judge access](docs/submission/README.md)
+![The Memoed Chrome side panel shows a Carmel Beach passage as reading with no confirmed visit, alongside a link to the original.](docs/assets/product/chrome-reading.webp)
 
-> **Development preview for #BuildHybridAI 2026.** Android, iOS, Chrome Companion and the Chrome extension are the hackathon surfaces. Builds, actual inference and full product acceptance are reported separately below. The CI badge tracks `main`; pending PRs have their own checks.
+## Inspiration
 
-## From a saved moment to useful preparation
+On a second trip to Carmel, you want to know which beach you meant to revisit and what you said about parking at the inn. Your voice note, photos and saved beach guides are scattered. A guide can sound like a memory after a few weeks. Memoed keeps the record you made and the passage you saved identifiable when you look them up together.
 
-1. **Capture an original.** Record a thought, take or import a photo, write a note, or save a reading excerpt. The original is saved before analysis.
-2. **Make supported media searchable.** After the first explicit automatic-media scope choice, allowed new recordings and photos use the existing bounded extraction workflow. The original, transcript or OCR, and your correction remain distinct.
-3. **Ask and verify.** Retrieve relevant memories, distinguish personal records from references, and open the original. Audio positions come from verified recording chunks.
-4. **Prepare, then correct.** Collect selected evidence into preparation. A correction preserves the original and marks dependent selections for review.
+## What Memoed does
 
-Automatic analysis can be turned off. A later enablement does not retroactively upload originals saved while it was off. Question text, matching original text, raw-media analysis, Sync and Share have distinct consent boundaries.
+1. **Save the record.** Capture a photo, recording or note on mobile. In Chrome, select a passage and save it as reading. Memoed saves the original first. On a configured mobile build, the automatic-media permission can make later eligible photos and recordings searchable. You can turn it off, and originals saved while it was off are excluded from later automatic uploads.
+2. **Ask and check.** Find the Carmel note about the busy north end and the one about parking, then open their originals. The beach guide remains a saved reference even if it sounds like your trip.
+3. **Prepare and correct.** Put the two notes into **Carmel this weekend**. If you refine the dawn note with “past the tide pools,” the affected selection is marked for review. The parking selection can still be used as before.
 
-## Actual product screens
+<p>
+  <img src="docs/assets/product/ios-preparation.webp" width="280" alt="The iOS Create preparation sheet for Carmel this weekend shows two selected personal notes and an unselected saved reading item.">
+  <img src="docs/assets/product/ios-correction.webp" width="280" alt="The iOS Correct memory sheet displays the original Carmel excerpt above a separate correction field.">
+</p>
 
-Unedited Fold8 captures using synthetic test material show one recording's transcript and one photo's OCR after automatic analysis and reopening the original.
+The [Carmel walkthrough](docs/demo/README.md) uses synthetic inputs and includes checkpoints for the original and the preparation. [The gallery](docs/evidence/README.md#product-screens) shows a recording with extracted text on Android and a photo beside its extracted text on iOS.
 
-<table>
-  <tr>
-    <td align="center"><strong>Recording → original + transcript</strong></td>
-    <td align="center"><strong>Photo → original + extracted text</strong></td>
-  </tr>
-  <tr>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/automatic-drive-reopened-original.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/automatic-drive-reopened-original.png" width="340" alt="Actual Fold8 recording original with automatically extracted transcript"></a></td>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/automatic-host-reopened-original.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/automatic-host-reopened-original.png" width="340" alt="Actual Fold8 synthetic host-message photo and extracted text"></a></td>
-  </tr>
-</table>
+## How we built it
 
-[Consent screens, source/APK hashes and actual SDK records](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-fold8/README.md) accompany these captures. The cover is a [generated brand illustration](docs/assets/readme/README.md), with its prompt recorded separately.
+The shared Rust Core holds the rules for source revisions, answer validation and permitted execution. Swift, Kotlin and TypeScript hosts own the interface, OS permissions, storage integration and model calls. Chrome uses the Core through WebAssembly.
 
-The iPhone also completed one new photo and one new microphone recording automatically. These are unedited normal-app captures; the original extraction, including speech-recognition errors, is preserved.
+Original media, derived text and user corrections have separate records. A preparation selection refers to a source revision. Correcting a memory preserves its original bytes and tells the app which selections need review. The same source check gives an answer a stable place to return to.
 
-<table>
-  <tr>
-    <td align="center"><strong>iPhone photo + OCR</strong></td>
-    <td align="center"><strong>iPhone recording + extraction</strong></td>
-  </tr>
-  <tr>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/host-original-and-ocr.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/host-original-and-ocr.png" width="300" alt="Actual iPhone synthetic host photo with its automatically extracted text"></a></td>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/new-audio-original-and-extraction.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/new-audio-original-and-extraction.png" width="300" alt="Actual iPhone microphone original and extracted text, with recognition errors preserved"></a></td>
-  </tr>
-</table>
+[Core source](crates/memoed-core/) · [Chrome extension](apps/chrome/) · [Companion](apps/companion/)
 
-[iPhone run, package and independent server evidence](docs/execution/v5.5/reports/assets/physical-2026-11-27/automatic-media-iphone/README.md) and [Chrome's three production questions, answers and reopened originals](tools/chrome/reports/v4-production-recovery-20261127.md) provide the corresponding records.
+## Firebase AI Logic and hybrid inference
 
-The latest shared-Core check retains conflicting read originals in the answer. The iPhone's separate Firebase cloud batch completed three questions and three original reopens, with three independently reconciled server runs. UI interruptions and the helper source-binding correction remain recorded in the [dated physical report](docs/execution/v5.5/reports/2026-11-28-video-physical-closeout.md).
+The extension's **Find evidence** action searches a page or a saved passage in Core WASM. **Ask about passage** can carry that same evidence into the Companion, where a compatible Chrome installation and a ready on-device model can generate an answer. The local Companion is built separately from the cloud page.
 
-<table>
-  <tr><td align="center"><strong>Fold8: four linked originals</strong></td><td align="center"><strong>iPhone: actual cloud receipt retrieval</strong></td></tr>
-  <tr>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/q2-answer.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/q2-answer.png" width="300" alt="Actual Fold8 answer retaining all four conflicting read originals"></a></td>
-    <td><a href="docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/05-q3-answer.png"><img src="docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/05-q3-answer.png" width="300" alt="Actual iPhone Firebase cloud answer retrieving historical synthetic receipt facts"></a></td>
-  </tr>
-</table>
+Cloud questions require a configured route and explicit consent. The Companion displays the question and passage before sending them. App Check and the Memoed authority participate in the request. Withdrawing consent stops the flow. Automatic media analysis and questions that send matching original text have separate consent.
 
-## What is verified today
+Android's tested local route used Gemini Nano through Firebase AI Logic. The iOS host uses Apple Foundation Models on supported iOS 27 or later devices. Its Firebase cloud question route requires a configured Debug build and an enrolled device. Chrome's tested cloud batch used the Companion with production App Check, while on-device generation requires a supported browser, device, language and a ready local model.
 
-Recorded on **2026-11-28**, including shared Core `8df36c4`. [PR #212](https://github.com/Two-Weeks-Team/memoed.app) and [follow-up #214](https://github.com/Two-Weeks-Team/memoed.app) track integration separately from these observations.
+[Companion local model code](apps/companion/src/device-model.ts) · [Android Firebase adapter](adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [iOS build modes](apps/ios/README.md#cloud-question-route-debug-only)
 
-| Surface | Current evidence | Remaining boundary |
-| --- | --- | --- |
-| **Android / Fold8** | Automatic recording/photo **2/2**, manual Analyse taps **0**. `02ff793`: **3/3 actual Nano local questions**, originals and one affected-preparation refresh. Automatic-analysis correction: **93/93 JVM tests** and SDK0 consent check. `8df36c4`: one actual STABLE Nano Q2 impact check, local1/cloud0 and Host original. | [Latest actual build and three captures](docs/execution/v5.5/reports/assets/physical-2026-11-28/android-core-conflict/README.md). Integration/final CI remain separate. Earlier failures are retained. Preparation organized evidence; generated parking advice was not provided. |
-| **Android recovery** | **3/3 physical interrupted-question trials**, duplicate SDK starts and late answers 0; uncertain consumption stays UNKNOWN. | Client recovery evidence does not establish provider billing. |
-| **iOS / iPhone16** | Automatic photo/recording **2/2**, manual Analyse taps **0**, with three cloud extraction generations. Prior Q1/preparation/correction retained; `8df36c4` remaining Q2/Q3 local checks completed. Separate Firebase cloud batch: **3 questions / 3 originals**, cloud3/local0, all three server runs reconciled. | [Cloud batch and six unedited captures](docs/execution/v5.5/reports/assets/physical-2026-11-28/iphone-cloud-v3/README.md). UI interruptions and helper source-binding correction are retained; this is not an uninterrupted UI stability run. All used consents OFF. Integration/final CI and transcription quality remain separate. |
-| **Chrome Companion + extension** | New production batch **3/3**: grounded answer, original reopening, actual cloud call and matching server receipt each time. Production App Check, debug **false**. | Local availability was `downloadable`; these three runs used cloud. Initial original-tab failure is preserved separately. The earlier 403's internal reason remains unverified. |
+## Challenges
 
-The official roadmap remains **20/27 accepted**, including **20/23 through M4**. Implementation commits and these observations do not close M4 automatically. See the [roadmap](docs/execution/v5.5/roadmap-v2.md) and [task contracts](docs/execution/v5.5/task-contracts.json).
+**Preserving what a correction changes.** Editing a transcription can make a previous preparation selection stale even though the source recording remains valid. The app stores the correction separately and tracks the revision each selection used. A user can review the affected selection while keeping access to the source.
 
-## How it works
+**Keeping conflicting evidence visible.** A question about records that disagree can have useful sources outside the answer's primary focus. The Core was updated to retain sources it actually read when they form part of that disagreement. The app can show why the records differ and let the user inspect them.
 
-```mermaid
-flowchart LR
-  A[Photos · audio · notes · reading] --> B[Protected local originals]
-  B --> C[Rust workflow core]
-  P[Purpose consent · source revision · budget] --> C
-  C --> D[Official model SDK ports]
-  D --> E[Checked extracted text and evidence]
-  E --> F[Questions · original access · preparation]
-  G[Your correction] --> H[Review affected preparation]
-  B --> F
-  H --> F
-```
+**Keeping search useful when a model is unavailable.** Model access depends on the host and the model's readiness. The Chrome extension can still return a scoped extract and open its source when the Companion cannot generate. The interface keeps evidence retrieval separate from an AI answer.
 
-The Rust core owns bounded workflow decisions, provenance and consumption state. Native and web hosts supply UI, OS permissions, protected storage and SDK ports. Model availability varies by device, OS, language and provider configuration; unsupported or unrun paths are reported explicitly.
+## What we built
 
-| Area | Source |
+An earlier Android run used real on-device inference and checked the original, a correction and the affected preparation selection. A follow-up question on a newer Core kept four conflicting sources in the answer. An iPhone Debug run produced three cloud answers and reopened three originals through local search. A separate Chrome batch returned three cloud answers and reopened three passages using an enrolled profile. The [run summaries](docs/evidence/README.md) give each result its build, setup and limits.
+
+[Demo walkthrough](docs/demo/README.md) · [Release evidence](docs/evidence/README.md) · [Development history](docs/development-history.md)
+
+## What we learned
+
+An answer only helps with preparation if the source is easy to reopen and the user can tell what they saved from what they experienced. A correction also needs a visible place to act. Keeping it beside the original gave us a way to surface that change in the preparation.
+
+## What's next
+
+Two questions remain for this experience. Can someone find the affected selection after correcting a note without guidance? Can a new installation explain why the on-device model is unavailable and still get the person to the source? Both can be checked by repeating the same travel task with a fresh profile.
+
+## Built with
+
+| Technology | Role |
 | --- | --- |
-| Workflow core and contracts | [crates](crates/) · [core guide](docs/rust-core/README.md) |
-| Native apps | [Android](apps/android/) · [iOS](apps/ios/) |
-| Browser product | [extension](apps/chrome/) · [Companion](apps/companion/) |
-| Model and host adapters | [adapters](adapters/) |
-| Original storage, indexing and Sync | [packages](packages/) |
-| Authority service | [server](server/) · [deployment contract](deploy/server/README.md) |
+| Rust and WebAssembly | Shared source, policy and output validation across hosts |
+| Swift and Kotlin | Native capture, library, preparation and platform integration |
+| TypeScript and Manifest V3 | Chrome extension and document Companion |
+| Firebase AI Logic and App Check | Supported Gemini inference paths and cloud request verification |
+| Node.js and Docker | Packaging and running the Memoed authority |
 
-macOS and Windows source is retained for post-hackathon work, outside the current submission scope.
+## Try it out
 
-## Build and check
+Start with the [installation and first-run guide](docs/user/getting-started.md) for platform and model requirements. Visit [memoed.app](https://memoed.app/) for the product introduction, use the [Carmel inputs](docs/demo/README.md) to try capture and original access, or use the [build guide](docs/build/README.md) to compile the source.
 
-Start with the platform guide. The local note path needs no cloud account. Real inference requires documented device support, local configuration, purpose consent and authority setup.
-
-| Target | Guide |
-| --- | --- |
-| Android | [Toolchain, strict Gradle build and device checks](apps/android/README.md) |
-| iOS | [Xcode, Rust archive, simulator and signing](apps/ios/README.md) |
-| Chrome extension + Companion | [WASM, extension build and Companion setup](apps/chrome/README.md) |
-| Shared Rust core | [API, fixtures and platform consumers](docs/rust-core/README.md) |
-
-Documentation and repository checks require no credentials or model calls:
-
-```bash
-python3 -m unittest discover -s scripts/tests -v
-python3 scripts/check_repository.py
-```
-
-Use checked-in toolchains and lockfiles. On this project's macOS build host, run new Cargo/Xcode jobs through `external-build` after checking `external-build path`; keep artifacts on its configured external volume. Platform CI and physical-device results remain separate checks.
-
-## Project map
-
-| Read next | Purpose |
-| --- | --- |
-| [Product](docs/product/README.md) | Current experience and canonical behavior |
-| [Architecture](docs/architecture/README.md) | Sources, contexts, permissions and corrections |
-| [Research](docs/research/README.md) | User problem, official sources and platform choices |
-| [Decisions](docs/decisions/README.md) | Selected contracts and tradeoffs |
-| [Implementation](docs/implementation/README.md) | Schemas, modules and reproducible integration |
-| [Validation](docs/validation/README.md) | Protocols, counterexamples and evidence limits |
-| [Open-issue triage](docs/execution/v5.5/reports/github-open-issue-triage-2026-11-27.md) | Hackathon blocker, follow-up priorities and verified closure |
-| [Chrome production recovery](tools/chrome/reports/v4-production-recovery-20261127.md) | Three actual questions, originals and reconciled server receipts; earlier failures retained |
-| [Submission](docs/submission/README.md) | English materials, access and submission requirements |
-| [Historical experiments](ios-lab/README.md) | Earlier studies with original SDK, device and failure records |
-
-## License, privacy and contribution
-
-Project-authored code and documentation are [MIT licensed](LICENSE). Dependencies and media retain their own terms; see [third-party notices](THIRD_PARTY_NOTICES.md).
-
-Use synthetic data for contributions and tests. Keep Firebase settings, tokens, signing material, personal records and raw private device logs out of commits. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

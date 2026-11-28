@@ -1,0 +1,64 @@
+{
+  "source": "Memoed project demonstration video",
+  "sourceSha256": "04766de0875e5c307f9cefc920dea186ad432bed1c5ce9fddd3a52d89dcb8a95",
+  "transform": "Unaltered product-region crop [x, y, width, height] of the decoded video frame, encoded as WebP with metadata stripped.",
+  "deviceCaptures": [
+    {
+      "file": "android-recording-original.png",
+      "capturedOn": "2026-11-27",
+      "device": "Galaxy Z Fold8",
+      "sha256": "01d65e43d627f763ffe9e0c94e45c7b1b40357c0424910dc4d9c35cc4b94e754",
+      "caption": "Original recording playback with extracted text from synthetic travel material.",
+      "transform": "None. Original product capture bytes."
+    },
+    {
+      "file": "ios-photo-original.png",
+      "capturedOn": "2026-11-27",
+      "device": "iPhone 16",
+      "sha256": "90453e4464bfe607025956e003e324fb285b007bb13ca3e4f3c04b10210be555",
+      "caption": "Original synthetic host-message photo with extracted text.",
+      "transform": "None. Original product capture bytes."
+    }
+  ],
+  "images": [
+    {
+      "file": "chrome-reading.webp",
+      "seconds": 129,
+      "sourceFrameSha256": "1495499a55fbc1c4eb6ad522d2aa9014837f3d6947eb348e1b18308f037157c2",
+      "crop": [
+        601,
+        142,
+        1275,
+        795
+      ],
+      "sha256": "ed43ad48384a3cdb6a191959eec65b6a93b8e9187c9c6b91c341e9cf0006f34b",
+      "caption": "Chrome reading evidence with a passage and an Open original action."
+    },
+    {
+      "file": "ios-preparation.webp",
+      "seconds": 47,
+      "sourceFrameSha256": "026c9398f39016b80fdedecdf8f889cb21685b0f2c296993668e37b867b82ee0",
+      "crop": [
+        1434,
+        228,
+        411,
+        780
+      ],
+      "sha256": "c29d4d2901ce5f60f22a080edca3cdbc23d90ab810030de98dd01c2325279dfc",
+      "caption": "iOS preparation with two selected personal notes and unselected reading."
+    },
+    {
+      "file": "ios-correction.webp",
+      "seconds": 90,
+      "sourceFrameSha256": "176a5f11b12cca54442776773ae100f2d33775d537fb9d48e1ed3817b48dc6ab",
+      "crop": [
+        1414,
+        159,
+        421,
+        510
+      ],
+      "sha256": "79af8eb74806aa26062d5be174a9fc63da1cc089eb905a818fb52c4c89e97318",
+      "caption": "iOS correction showing the current excerpt and a separate correction field."
+    }
+  ]
+}

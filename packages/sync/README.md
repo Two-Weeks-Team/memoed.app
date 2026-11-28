@@ -1,6 +1,6 @@
 # 선택 동기화 수신 계약
 
-[제품 명세 §11](../../docs/product/plan.md)과 [M1-04 구현 계획](../../docs/execution/v5.5/pr-plan.md#m1-04--선택-동기화충돌tombstone)을 따른다. Sync는 같은 계정의 지정한 다른 기기로 사용자가 검토한 컬렉션 C·발췌 q·별도 선택한 원본 S를 전달한다. CloudAI, Share와 임시 relay 결과는 각각의 권한을 사용한다.
+Sync는 같은 계정의 지정한 다른 기기로 사용자가 검토한 컬렉션 C·발췌 q·별도 선택한 원본 S를 전달한다. CloudAI, Share와 임시 relay 결과는 각각의 권한을 사용한다.
 
 ## 송신 및 수신
 

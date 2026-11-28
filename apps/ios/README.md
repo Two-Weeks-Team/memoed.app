@@ -19,7 +19,7 @@ xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
 
 For a physical-device build, use the same Rust command with `aarch64-apple-ios` and an iOS device destination. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app.
 
-[Acceptance matrix](Acceptance.md) · [Product plan](../../docs/product/plan.md)
+[Acceptance matrix](Acceptance.md) · [Product walkthrough](../../docs/demo/README.md)
 
 ## Optional local Firebase configuration (Debug only)
 
@@ -37,7 +37,7 @@ The route follows [the iOS question authority contract](../../docs/execution/v5.
 
 The App Check exchange and anonymous sign-in that fill `memoed-route-status.json` are an operator gate for the iPhone run (G1), not a product path. They run only when the launch environment sets `MEMOED_ROUTE_PROBE=1`; any other launch makes no Firebase request, and App Check token auto-refresh is off. A launch with `MEMOED_IOS_RETURN_CLEANUP=1` deletes the question keys and the Firebase anonymous user from the Keychain and removes the registration file (rental return).
 
-Debug builds also keep a per-question ledger (hashes and metadata only) under `Application Support/MemoedRouteEvidence/` for the [iPhone route run](../../tools/device/iphone16/README.md). Google sign-in is deferred (Sync is Android scope).
+Debug builds also keep a per-question ledger (hashes and metadata only) under `Application Support/MemoedRouteEvidence/` for the question route described in the [product verification records](../../docs/evidence/README.md). Google sign-in is deferred (Sync is Android scope).
 
 When hosted by XCTest, startup skips Firebase configuration even if a local plist is bundled. Unit tests use explicit temporary file paths and injected inputs, never a developer's Firebase app state or config.
 

@@ -1,0 +1,37 @@
+# Build Memoed from source
+
+Use the release's exact source commit and tracked dependency locks. Build on a clean checkout and keep local Firebase options, signing material and devices outside Git.
+
+| Component | Build requirements | Output and next step |
+| --- | --- | --- |
+| [iOS](../../apps/ios/README.md) | macOS with Xcode, iOS 26+ deployment target and Rust 1.100.0. Use an SDK and device that support the Apple Foundation Models path if testing it. | Build the Rust archive for the same simulator or device destination. The result is `Memoed.app`. The physical test used development-signed Debug. Release has no cloud route. |
+| [Android](../../apps/android/README.md) | JDK 17, SDK 37, Build Tools 36.0.0, NDK 30.0.16248370, Gradle 9.9.1 wrapper and Rust 1.100.0 | Build the ARM64 JNI library first. Gradle writes APKs under `apps/android/app/build/outputs/apk/`. The CI Release output is unsigned. Keep local Firebase configuration out of any distribution package. |
+| [Chrome](../../apps/chrome/README.md) | Rust 1.100.0, wasm-bindgen CLI 0.2.130, Node 26.13.1, npm 11.20.0 | Build Core WASM and bundle the extension under `apps/chrome/dist`. Load it unpacked in Google Chrome. |
+| [Companion](deployment.md#companion) | Chrome build requirements and an authorized HTTPS origin for browser integration | Build output in `apps/companion/dist`. The optional cloud page requires separate build-time options. |
+| [Authority](deployment.md#authority) | Docker Buildx and Compose, Linux/amd64 image target | Build the container and run the synthetic transport smoke before configuring staging. |
+| [Landing and sample workspace](../../apps/web/README.md) | Node 26.13.1 and the tracked npm lock | `apps/web/dist` serves the landing and browser-local sample workspace. |
+
+## Core checks
+
+From the repository root:
+
+```sh
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+The component guides contain the platform tests and model or OS prerequisites. For install and first use, see [Get started](../user/getting-started.md). For deployed components, see [Package and deploy](deployment.md).
+
+## Chrome ZIP
+
+Build the extension first. From the repository root, package the built folder using Python 3:
+
+```sh
+python3 scripts/package_chrome.py target/release-package/memoed-chrome.zip
+shasum -a 256 target/release-package/memoed-chrome.zip
+```
+
+Use a fresh output path for each build. To install, extract the ZIP and select the directory containing `manifest.json` in Chrome's **Load unpacked** dialog. The build configuration determines whether a Companion route is available.
+
+The [verification records](../evidence/README.md) identify prior device and browser builds. They do not establish installation results for packages made from this checkout.

@@ -19,9 +19,9 @@ These implementation and test results do not establish completed formal particip
 
 ## Pre-existing work and third-party components
 
-Memoed incorporates earlier Memoed and iOS Lab code and product exploration. This prior work includes the experimental apps, benchmark programs, tools and measurement records in the root `ios-lab/` directory, including `Bench/`, `Spikes/`, `tools/` and `evidence/`. Some measurements were recorded on November 10–11, before the submission period opened. The initial November 12 import also brought in research, product specifications, architecture and validation documents; we disclose that imported foundation as prior work instead of attributing its creation to the import date.
+Memoed builds on earlier iOS Lab code and product exploration, including experimental apps, benchmark programs, source tools and measurement records. Some measurements date to November 10–11, before the submission period opened. The November 12 import also brought in earlier research, product specifications, architecture and validation documents. The date of an import does not establish when that material was created.
 
-The separate reference archive under `references/ios-lab/` preserves selected earlier research, specifications, document-generation scripts and experimental material with provenance. These prior materials informed the current product. Their benchmark and device observations retain their original dates and limitations and do not establish validation of the current submission build.
+The earlier experiments informed the product. Their benchmark observations describe the hardware, software and input used at that time. The [development history](../development-history.md) traces the changes made during the submission period, and the [product verification records](../evidence/README.md) describe later device and browser runs.
 
 The current application also uses third-party tools and libraries, including Firebase AI Logic, platform SDKs, Rust and its dependencies, and the Android and web build toolchains. Their versions and license observations are recorded in the dependency receipt; applicable licenses and notices must accompany the public submission package. AI coding assistants were used during development and review.
 

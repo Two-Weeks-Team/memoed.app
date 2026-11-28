@@ -23,4 +23,4 @@ bash apps/macos/smoke.sh
 bash apps/macos/test.sh --vision-probe
 ```
 
-The lifecycle suite uses the native Rust library, a temporary encrypted Store, synthetic sensors and a deterministic screen-text recognizer. The Debug smoke opens the app window, menu bar and pin panel with synthetic data, then closes the app. The Vision probe separately reports language support and runs recognition on a fixed synthetic PNG. [Acceptance matrix](Acceptance.md) · [M2-04 execution report](../../docs/execution/v5.5/reports/M2-04.md)
+The lifecycle suite uses the native Rust library, a temporary encrypted Store, synthetic sensors and a deterministic screen-text recognizer. The Debug smoke opens the app window, menu bar and pin panel with synthetic data, then closes the app. The Vision probe separately reports language support and runs recognition on a fixed synthetic PNG. [Acceptance matrix](Acceptance.md)

@@ -83,7 +83,7 @@
 
 ### 시연 뒤 debug 항목 폐기
 
-[ai-boundary.md §8](../../docs/architecture/ai-boundary.md)은 시연 기기 debug 토큰을 심사 종료(2026-12-17) 뒤 폐기한다고 정한다. 서버는 App Check 토큰이 debug provider에서 나왔는지 구분하지 못하므로 아래를 모두 한다.
+시연 기기의 허용 기간이 끝나면 debug 토큰과 등록을 폐기한다. 서버는 App Check 토큰이 debug provider에서 나왔는지 구분하지 못하므로 아래를 모두 한다.
 
 1. 호스트 `.env`에서 `MEMOED_ALLOW_DEBUG_ANDROID_APP=0`으로 바꾸고 `MEMOED_ANDROID_APPS`에서 `.debug` 항목을 지운다. debug 앱 ID를 `MEMOED_APP_CHECK_APP_IDS`에서도 지운 뒤 `docker compose up -d --wait`를 실행한다. 다시 시작하면 `authority_listening`의 `warnings`가 빈 배열이어야 한다.
 2. Firebase 콘솔 → App Check → 각 앱 → Manage debug tokens에서 시연 기기 debug 토큰을 모두 삭제한다.
@@ -572,7 +572,7 @@ nginx 1.18.0 (컨테이너의 mawk·dash): 다른 443 vhost와 함께 api.memoed
 
 ## 미결 사항과 위험
 
-- **결제 경계**: [계획 §10.1](../../docs/product/plan.md#101-실제-결제-경계)은 결제 gate가 닫힌 동안 "서버 제어/relay가 필요한 통합"을 NOT_RUN으로 둔다. 자체 호스트와 Spark 요금제 Auth·Firestore 조합은 결제 계정 연결 없이 가능하다. 다만 이 해석은 제품 결정으로 기록해야 한다.
+- **결제 경계**: 서버 제어와 relay를 사용하는 환경에는 별도 자격과 관측 근거가 필요하다. 배포 전에 Firebase 프로젝트의 실제 요금제·할당량·비용 보호와 실행 범위를 확인한다.
 - **Spark 한도**: Firestore 일일 무료 한도를 넘으면 그날 요청이 실패한다. 서버는 Firestore 읽기·쓰기 수를 직접 세지 않는다. 주기 작업은 10분마다 dirty 목록 1회와 보존 스윕 32회의 조회(빈 결과도 조회당 읽기 1회라 하루 약 4,600회, 지운 문서마다 조회·트랜잭션 읽기 2회와 삭제 1회 추가)를 하고, 하루 한 번 전체 `selectedSync`를 읽는다. 동기화 요청은 계정별 속도 상한 안에서 요청당 3–10회를 읽는다.
 - **원본 저장**: 백업이 없다. 상한·속도 제한·업로드 슬롯은 프로세스 안에 있으므로 재시작하면 속도 창이 초기화된다. 인스턴스를 여러 개 띄우면 계정별 직렬화가 깨진다(지금은 1개).
 - **scope 기록**: 끝난 scope는 30일짜리 최소 철회 기록만 남고 발신 영수증 이력은 남지 않는다. 철회 기록은 scope 수 상한에 세지 않으므로, 쓰기 속도 상한 안에서 30일 동안 쌓일 수 있다. 소스는 tombstone 뒤에도 누계 상한에 남으므로, 계정이 상한(기본 200)에 닿으면 더 기록할 수 없다.

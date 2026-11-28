@@ -12,4 +12,4 @@
 | Korean question | With a Korean question, verify the submission build answers only through the consented cloud page and records locale `ko`; the on-device Translator path is off in the submission build (D-24). |
 | Stop and remove | Stop the Goal and verify no late answer appears. Remove a saved passage, reload, and verify it remains removed. |
 
-The automated browser commands and the host, synthetic model and production status are recorded in the [M2-03 report](../../docs/execution/v5.5/reports/M2-03.md).
+Run the automated browser checks from the [Chrome guide](README.md#tests). The [product verification records](../../docs/evidence/README.md) describe the separate real cloud runs.

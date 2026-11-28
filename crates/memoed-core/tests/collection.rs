@@ -1193,7 +1193,8 @@ fn a_member_byte_limit_above_the_revision_bound_is_rejected_and_warns_at_ninety_
 // Core, and every observed result is bound to packages/capture/contract.schema.json.
 const CUTOFF_CASES: &str = include_str!("../../../packages/capture/tests/cutoff-cases.json");
 const CAPTURE_SCHEMA: &str = include_str!("../../../packages/capture/contract.schema.json");
-const REQUIREMENTS: &str = include_str!("../../../docs/execution/v5.5/requirements-map.json");
+const CAPTURE_REQUIREMENT_IDS: &str =
+    include_str!("../../../fixtures/core/capture-requirement-ids.json");
 
 fn schema_enum(schema: &Value, def: &str) -> Vec<String> {
     schema["$defs"][def]["enum"]
@@ -1597,14 +1598,7 @@ fn capture_contract_denominator_and_owned_requirements_are_fully_mapped() {
             );
         }
     }
-    let map: Value = serde_json::from_str(REQUIREMENTS).unwrap();
-    let mut owned: Vec<String> = map["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["ownerTask"] == "M3-01")
-        .map(|r| r["id"].as_str().unwrap().to_owned())
-        .collect();
+    let mut owned: Vec<String> = serde_json::from_str(CAPTURE_REQUIREMENT_IDS).unwrap();
     owned.sort();
     let mut referenced: Vec<String> = cases
         .iter()

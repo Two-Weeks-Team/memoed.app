@@ -16,7 +16,7 @@ class PublicArtifactTests(unittest.TestCase):
             ('memoed_wasm_bg.wasm',b'/home/synthetic-private/source.rs',1),
             ('index.html',b'C:\\Users\\synthetic-private\\source.rs',1),
             ('index.html',b'"udid":"synthetic-private-device"',1),
-            ('source-sdk-proof.json',b'\n{"path":"C:\\\\Users\\\\synthetic-private\\\\source.rs"}',1),
+            ('example.json',b'\n{"path":"C:\\\\Users\\\\synthetic-private\\\\source.rs"}',1),
             ('index.html',b'/uSeRs/synthetic-private/source.rs',1),
             ('index.html',b'\\/Users\\/synthetic-private/source.rs',1),
             ('index.html',b'/var/folders/synthetic-private/source.rs',1),
