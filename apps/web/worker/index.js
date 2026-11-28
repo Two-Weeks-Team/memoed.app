@@ -1,0 +1,119 @@
+import { DurableObject } from 'cloudflare:workers';
+import { seedRevision } from '../assets/demo/corpus.json';
+import { createDemoRoomPolicy } from './demo-room.js';
+
+const routePrefix = '/api/demo/';
+const cookieName = 'memoed_demo_lease';
+const routes = new Map([['status', 'GET'], ['claim', 'POST'], ['activity', 'POST'], ['release', 'POST']]);
+const tabHeader = 'X-Memoed-Demo-Tab';
+
+function json(value, status = 200, extra = {}) {
+  return Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...extra } });
+}
+
+function leaseToken(request) {
+  const cookie = request.headers.get('Cookie') ?? '';
+  return cookie.split(';').map((value) => value.trim())
+    .find((value) => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+}
+
+function cookieFor(url, token) {
+  return `${cookieName}=${token}; Path=${routePrefix}; Max-Age=600; HttpOnly; SameSite=Strict${url.protocol === 'https:' ? '; Secure' : ''}`;
+}
+
+async function readJson(request) {
+  if (!request.headers.get('Content-Type')?.startsWith('application/json') || !request.body) return null;
+  const stream = request.body.getReader();
+  try {
+    let size = 0;
+    let text = '';
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (;;) {
+      const { value, done } = await stream.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      size += value.length;
+      if (size > 512) return null;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return null;
+  } finally {
+    await stream.cancel().catch(() => {});
+  }
+}
+
+export class DemoRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS room (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)');
+    this.policy = createDemoRoomPolicy({
+      randomToken: () => crypto.randomUUID(),
+      seedRevision,
+      store: {
+        read() {
+          const row = sql.exec('SELECT snapshot FROM room WHERE id = 1').toArray()[0];
+          return row ? JSON.parse(row.snapshot) : undefined;
+        },
+        write(snapshot) {
+          sql.exec('INSERT OR REPLACE INTO room VALUES (1, ?)', JSON.stringify(snapshot));
+        },
+      },
+    });
+  }
+
+  async scheduleAlarm() {
+    const scheduled = await this.ctx.storage.getAlarm();
+    const next = this.policy.nextAlarm();
+    if (scheduled === next) return;
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+  }
+
+  async alarm() {
+    this.policy.status();
+    await this.scheduleAlarm();
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const operation = url.pathname.slice(routePrefix.length);
+    if (!routes.has(operation)) return json({ error: 'not_found' }, 404);
+    if (routes.get(operation) !== request.method) return json({ error: 'method_not_allowed' }, 405);
+    const tabId = request.headers.get(tabHeader);
+    const token = leaseToken(request);
+    const validTab = /^[a-f0-9-]{36}$/.test(tabId ?? '');
+    const identity = { tabId: validTab ? tabId : undefined, token };
+    if (operation === 'status') {
+      const state = this.policy.status(identity);
+      await this.scheduleAlarm();
+      return json(state);
+    }
+    if (!validTab || request.headers.get('Origin') !== url.origin) {
+      return json({ error: 'invalid_origin_or_tab' }, 403);
+    }
+
+    const input = await readJson(request);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return json({ error: 'invalid_input' }, 400);
+    if (operation === 'claim') {
+      const result = this.policy.claim(identity);
+      await this.scheduleAlarm();
+      const headers = result.token ? { 'Set-Cookie': cookieFor(url, result.token) } : {};
+      return json(result.snapshot, result.token || result.snapshot.mine ? 200 : 409, headers);
+    }
+    identity.generation = input.generation;
+    const result = operation === 'activity'
+      ? this.policy.activity(identity, input)
+      : this.policy.release(identity);
+    await this.scheduleAlarm();
+    // A delayed release must not clear a newer tab's cookie.
+    return json(result, result.accepted ? 200 : 409);
+  }
+}
+
+export default {
+  fetch(request, env) {
+    if (!new URL(request.url).pathname.startsWith(routePrefix)) return env.ASSETS.fetch(request);
+    return env.DEMO_ROOM.getByName('public-demo-v1').fetch(request);
+  },
+};
