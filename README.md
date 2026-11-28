@@ -10,9 +10,15 @@ Keep trip photos, recordings, notes, and saved reading tied to their originals. 
 
 ## Inspiration
 
-You’re returning to Carmel and planning a dawn walk. Your note says the north end was crowded, your recording mentions the inn’s parking, and a saved guide describes a beach you haven’t confirmed visiting. Treating the guide as a memory could put the wrong stop in your plan.
+You’re returning to Carmel and choosing where to walk at dawn and where to stay. A guide, a dawn note, and a parking note can all sound like trip memories when they turn up together. Here’s how checking the sources changes your preparation.
 
-Reopen the note before choosing where to go. If you correct the south-end directions, the dawn selection needs another look. The parking note keeps its place in the plan. [Try this with the supplied Carmel records](docs/demo/README.md#check-what-a-correction-changes).
+| Decision | Before → after checking |
+| --- | --- |
+| Beach stop | A guide sounds like a visit → Open the guide and keep the beach as a reading suggestion. |
+| Dawn route | “Try the south end” → Adding “past the tide pools” flags the selection for review. Reopen the original for the earlier wording. |
+| Where to stay | Avoid the inn’s parking → The parking selection stays in the plan while you review dawn. |
+
+[Carmel guide question](docs/demo/README.md#judge-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 ## What Memoed does
 
@@ -31,7 +37,13 @@ Reopen the note before choosing where to go. If you correct the south-end direct
 
 *00:37 · Presentation illustration. A roadside photo, your words, and saved reading carry different evidence. 00:43 · The iOS Original sheet offers Open video for the imported clip.* [iOS original access observations](docs/evidence/README.md#ios)
 
-In the separate Carmel release trial, the actual Chrome reply began **“Reference with no confirmed visit.”** **Open original** returned to the highlighted guide paragraph. [Release observation and code](docs/evidence/README.md#chrome)
+### A Carmel question you can verify
+
+In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does the saved Carmel Beach guide say about morning walks?” The on-device model returned this answer.
+
+> Reference with no confirmed visit: Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.
+
+**Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](docs/demo/carmel-guide.html) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
 <p>
   <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
@@ -56,9 +68,9 @@ Swift and Kotlin own the device UI and model calls. The Chrome extension uses Co
 
 ## Firebase AI Logic and hybrid inference
 
-Use local generation when the device and language support it. **Find evidence** and **Open original** work in Chrome without a model, so the saved guide remains useful during model setup. The release Companion uses [Firebase AI Logic in on-device mode](apps/companion/src/main.ts) with Chrome’s ready English model. A configured Android Debug build uses [Firebase AI Logic and Gemini Nano](adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt). iOS uses [Apple Foundation Models](adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift) on supported devices.
-
-Where a configured cloud route is available, the [Core policy](crates/memoed-core/src/runtime/policy.rs) evaluates consent and capabilities before a request, and the [execution ledger](crates/memoed-core/src/runtime/ledger.rs) tracks attempts. Chrome’s [cloud page](apps/companion/src/cloud-main.ts) shows the question and passage before sending them, with account, App Check and authority checks. The configured [iOS Debug route](apps/ios/README.md#cloud-question-route-debug-only) asks separately for permission to send matching original text. Automatic photo and recording analysis has its own consent.
+- **When the device and model are ready, answer locally.** The Chrome release ZIP uses Firebase AI Logic with Chrome’s English on-device model, so the saved passage stays on the device during generation. Configured Android Debug runs used Gemini Nano to plan questions about personal notes. Supported iPhones can use Apple Foundation Models. [Chrome local Companion](apps/companion/src/main.ts) · [Android SDK port](adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [Apple model port](adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift)
+- **When a configured host has permission for the task, use cloud where needed.** A configured build can extract text from a photo or transcribe a recording after separate media consent, making the original searchable. Cloud questions require consent and App Check. The enrolled Chrome page shows the question and passage before you choose to send them. iOS Debug requires a separate opt-in for matching original text. [Media and question runs](docs/evidence/README.md#what-ran) · [Chrome cloud Companion](apps/companion/src/cloud-main.ts) · [iOS Debug setup](apps/ios/README.md#cloud-question-route-debug-only)
+- **When the local model is unavailable and cloud consent is off, go straight to the source.** In Chrome, **Find evidence** and **Open original** still find the saved passage and let you verify it without generating an answer. The Core checks capability and consent before a cloud request can start, then tracks attempts for permitted runs. The public Chrome ZIP is on-device only. [Core route policy](crates/memoed-core/src/runtime/policy.rs) · [Attempt ledger](crates/memoed-core/src/runtime/ledger.rs) · [Chrome source lookup](apps/chrome/src/sidepanel.ts)
 
 ## Challenges
 
