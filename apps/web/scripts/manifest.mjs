@@ -1,13 +1,16 @@
 // Explicit allowlist manifest for the Memoed static web build (apps/web/dist).
 // Every deployed file must be listed here intentionally; bulk directory copies are disallowed.
 
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assetRoot, demoOriginalName } from './collect-demo-corpus.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(__dirname, '..');
 export const REPO_ROOT = path.resolve(APP_ROOT, '..', '..');
 export const DIST_DIR = path.join(APP_ROOT, 'dist');
+export const DEMO_CORPUS = JSON.parse(readFileSync(path.join(assetRoot, 'corpus.json'), 'utf8'));
 
 export const DEPLOY_MANIFEST = [
   // Core web app shell, landing (/), workspace (/workspace/), and compatibility redirect (/workspace.html)
@@ -92,4 +95,11 @@ export const DEPLOY_MANIFEST = [
     out: 'media/unclear-beach.jpg',
     group: 'sample-media',
   },
+  { src: path.join(assetRoot, 'corpus.json'), out: 'demo/corpus.json', group: 'demo' },
+  { src: path.join(assetRoot, 'CC0.md'), out: 'demo/CC0.md', group: 'demo' },
+  ...DEMO_CORPUS.sources.map((source) => ({
+    src: path.join(assetRoot, 'originals', demoOriginalName(source)),
+    out: source.originalPath.slice(1),
+    group: 'demo-original',
+  })),
 ];

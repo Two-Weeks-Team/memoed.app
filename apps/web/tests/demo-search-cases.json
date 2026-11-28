@@ -1,0 +1,22 @@
+[
+  {"query":"dawn at Carmel","scope":"mine","expected":["sample-carmel-dawn"],"forbidden":["sample-carmel-guide"]},
+  {"query":"dawn","scope":"reading","expected":["sample-carmel-guide"],"forbidden":["sample-carmel-dawn"]},
+  {"query":"Carmel dawn","scope":"all","expected":["sample-carmel-guide","sample-carmel-dawn"],"forbidden":[]},
+  {"query":"inn's parking","scope":"mine","expected":["sample-carmel-parking"],"forbidden":["sample-carmel-guide"]},
+  {"query":"Saturday Sunday dates","scope":"mine","expected":["sample-monterey-memory"],"forbidden":[]},
+  {"query":"evening shoreline","scope":"mine","expected":["sample-carmel-sunset"],"forbidden":[]},
+  {"query":"north stairs recording","scope":"mine","expected":["sample-carmel-audio"],"forbidden":["sample-carmel-guide"]},
+  {"query":"south end return","scope":"mine","expected":["sample-carmel-returns"],"forbidden":[]},
+  {"query":"lens cloth","scope":"mine","expected":["sample-carmel-camera"],"forbidden":[]},
+  {"query":"lower path tide pool","scope":"mine","expected":["sample-carmel-tide"],"forbidden":[]},
+  {"query":"checkouts","scope":"all","expected":[],"forbidden":["sample-carmel-returns"]},
+  {"query":"harbor rigging","scope":"mine","expected":["sample-monterey-harbor"],"forbidden":["cma-159639"]},
+  {"query":"Cleveland Museum","scope":"reading","expected":["cma-159639","cma-92936"],"forbidden":["sample-pacific-print-study"]},
+  {"query":"Swansea Wales photograph","scope":"reading","expected":["cma-159639"],"forbidden":["sample-monterey-harbor"]},
+  {"query":"Dieppe boats","scope":"reading","expected":["cma-74601"],"forbidden":["sample-monterey-harbor"]},
+  {"query":"Chichester Harbor","scope":"reading","expected":["cma-168901"],"forbidden":["sample-monterey-harbor"]},
+  {"query":"Maine Coast","scope":"reading","expected":["cma-92936"],"forbidden":["sample-carmel-dawn"]},
+  {"query":"Eddystone Lighthouse","scope":"reading","expected":["cma-114496"],"forbidden":[]},
+  {"query":"point lobos refill","scope":"mine","expected":["sample-point-lobos-water"],"forbidden":["sample-carmel-guide"]},
+  {"query":"cetacean sonar frequency","scope":"all","expected":[],"forbidden":["sample-carmel-tide","cma-92936"]}
+]

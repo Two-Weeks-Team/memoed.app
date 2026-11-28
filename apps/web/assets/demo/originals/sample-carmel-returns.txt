@@ -1,0 +1,1 @@
+I made the outbound walk slowly with the camera. Keep a time buffer for the return before the lodging checkout.

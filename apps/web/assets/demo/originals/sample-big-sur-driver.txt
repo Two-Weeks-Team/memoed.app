@@ -1,0 +1,1 @@
+Swap drivers only at an agreed parking turnout. The passenger can check the next waypoint while the car is stopped.

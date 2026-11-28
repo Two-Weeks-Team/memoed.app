@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DEPLOY_MANIFEST, DIST_DIR } from './manifest.mjs';
+import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR } from './manifest.mjs';
+import { assetRoot, validateCorpus } from './collect-demo-corpus.mjs';
 
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg']);
 
@@ -249,6 +250,7 @@ export function validateDist(distDir = DIST_DIR) {
 }
 
 export function buildWeb({ quiet = false } = {}) {
+  validateCorpus(DEMO_CORPUS, path.join(assetRoot, 'originals'));
   const missingInputs = DEPLOY_MANIFEST.filter((item) => !fs.existsSync(item.src));
   if (missingInputs.length > 0) {
     throw new Error(

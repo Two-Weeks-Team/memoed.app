@@ -1,0 +1,1 @@
+Keep dawn route, parking, and wet-weather fallback as separate checkboxes so that correcting one detail doesn't silently change the others.
