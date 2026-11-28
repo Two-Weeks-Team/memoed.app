@@ -11,7 +11,12 @@ These two captures show the original-media views from separate mobile runs on No
   <img src="../assets/product/ios-photo-original.png" width="260" alt="iPhone Original screen displays a synthetic host-message photo and the extracted text below it.">
 </p>
 
-The Android capture is cropped to omit the device status bar. The [image manifest](../assets/product/manifest.json) records the crop, the unedited iOS capture and the separate demonstration frames.
+The Android capture omits the device status bar. The [image manifest](../assets/product/manifest.json) records the crops, original frame hashes, and device captures.
+
+- **Android.** [Android search at 01:14](../assets/product/android-carmel-search.webp), [Fold8 recording detail](../assets/product/android-reopened-recording.webp), and [preparation selection after correction](../assets/product/android-preparation-needs-review.webp). These show separate examples.
+- **Chrome.** [Save coastal reading at 00:24](../assets/product/chrome-save-coastal-reading.webp) and [ask about the synthetic Carmel guide](../assets/product/chrome-reading.webp). The captures use different passages.
+- **iOS.** [Select trip notes at 00:47](../assets/product/ios-add-to-preparation.webp) and [edit a correction at 01:30](../assets/product/ios-edit-carmel-note.webp). The [walkthrough](../demo/README.md#check-what-a-correction-changes) explains how to verify which selection needs review.
+- [Shared Rust Core and local and cloud routes at 01:55](../assets/product/shared-core-video-diagram.webp) is an explanatory slide from the video.
 
 ## What ran
 

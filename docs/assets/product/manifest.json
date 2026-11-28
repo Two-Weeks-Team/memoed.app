@@ -60,5 +60,171 @@
       "sha256": "79af8eb74806aa26062d5be174a9fc63da1cc089eb905a818fb52c4c89e97318",
       "caption": "iOS correction showing the current excerpt and a separate correction field."
     }
-  ]
+  ],
+  "readmeVisuals": {
+    "cropFormat": "[x, y, width, height] in original pixels",
+    "transform": "Full decoded frames or rectangular crops, encoded as lossless WebP without changing retained pixels. README changes rendered widths and places captions outside the images.",
+    "assets": [
+      {
+        "file": "android-demo-scene.webp",
+        "platform": "Android",
+        "origin": "Android demo, 01:14",
+        "sourceSha256": "e56e4b82cca5a81a5478aaee67d094f8e678387ad93d687c7562f88230e08ebd",
+        "crop": [
+          0,
+          0,
+          1920,
+          1080
+        ],
+        "outputPixels": [
+          1920,
+          1080
+        ],
+        "sha256": "78be0cf4b16690ec24054a10445146aa928951218dae3f98e39a0193fb4027fd",
+        "caption": "Full video scene showing the presenter and the Android app\u2019s saved Carmel search result. The video\u2019s overlays remain in the frame.",
+        "sourceType": "full presentation frame with product screen",
+        "seconds": 74
+      },
+      {
+        "file": "android-carmel-search.webp",
+        "platform": "Android",
+        "origin": "Android demo, 01:14",
+        "sourceSha256": "e56e4b82cca5a81a5478aaee67d094f8e678387ad93d687c7562f88230e08ebd",
+        "crop": [
+          1319,
+          59,
+          498,
+          617
+        ],
+        "outputPixels": [
+          498,
+          617
+        ],
+        "sha256": "45ea99b17f7f46bf2317829ee7da7769aadc88b0675eba642177234e828c989b",
+        "caption": "Search a saved Carmel note and find the View original and Add to preparation actions.",
+        "sourceType": "product region of demonstration frame",
+        "seconds": 74
+      },
+      {
+        "file": "chrome-save-coastal-reading.webp",
+        "platform": "Chrome",
+        "origin": "Chrome extension demo, 00:24",
+        "sourceSha256": "1673a4657e0ef121fdefb1c1fd89609717d1c7fef9bb35876cc24457219c162d",
+        "crop": [
+          731,
+          190,
+          1137,
+          650
+        ],
+        "outputPixels": [
+          1137,
+          650
+        ],
+        "sha256": "4ae308e05534e41c2f19d4272e0b826727c5ce87af6576964c8bafe6cbfbbfc7",
+        "caption": "A highlighted coastal passage sits beside its saved-reading entry.",
+        "sourceType": "product region of demonstration frame",
+        "seconds": 24
+      },
+      {
+        "file": "android-reopened-recording.webp",
+        "platform": "Android",
+        "origin": "Galaxy Z Fold8 physical-device capture, 2026-11-27",
+        "sourceSha256": "01d65e43d627f763ffe9e0c94e45c7b1b40357c0424910dc4d9c35cc4b94e754",
+        "crop": [
+          28,
+          92,
+          1792,
+          970
+        ],
+        "outputPixels": [
+          1792,
+          970
+        ],
+        "sha256": "7112d04dcc8daad64108596465eba8b8f88ce619d7aaf18cde85107d68388774",
+        "caption": "The reopened original has a playback control and a separate extracted transcript.",
+        "sourceType": "physical device capture",
+        "captureSourceCommit": "ec1c91f493ce8b5d600fbc2ce6da792d55ff1a33"
+      },
+      {
+        "file": "ios-add-to-preparation.webp",
+        "platform": "iOS",
+        "origin": "iOS demo, 00:47",
+        "sourceSha256": "026c9398f39016b80fdedecdf8f889cb21685b0f2c296993668e37b867b82ee0",
+        "crop": [
+          1434,
+          228,
+          411,
+          575
+        ],
+        "outputPixels": [
+          411,
+          575
+        ],
+        "sha256": "5f7b21cfb55c1c3258b9d2b082e960a0027d32fbaf24a6f98d1c9e3a19901a8c",
+        "caption": "Select the trip notes to keep in Carmel this weekend.",
+        "sourceType": "product region of demonstration frame",
+        "seconds": 47
+      },
+      {
+        "file": "ios-edit-carmel-note.webp",
+        "platform": "iOS",
+        "origin": "iOS demo, 01:30",
+        "sourceSha256": "176a5f11b12cca54442776773ae100f2d33775d537fb9d48e1ed3817b48dc6ab",
+        "crop": [
+          1414,
+          159,
+          421,
+          510
+        ],
+        "outputPixels": [
+          421,
+          510
+        ],
+        "sha256": "4702c42a99e0842ce880eeab44e9b94086ab582e23b4c2dba2035db31467fee0",
+        "caption": "Edit the correction beside the current text and leave the original intact.",
+        "sourceType": "product region of demonstration frame",
+        "seconds": 90
+      },
+      {
+        "file": "shared-core-video-diagram.webp",
+        "platform": "Three client surfaces",
+        "origin": "Presentation diagram, 01:55",
+        "sourceSha256": "3ac0ba326457f61b6ca9f57f2032d0b394b025603eda43d9ef93c8b4c2dd8bf6",
+        "crop": [
+          544,
+          56,
+          1336,
+          797
+        ],
+        "outputPixels": [
+          1336,
+          797
+        ],
+        "sha256": "c1d54a9fe4abe266afaa8167cd4b2fe57d35be84058e208a49d8a21b39dcb0ad",
+        "caption": "Presentation diagram showing the client surfaces, shared Rust Core, and on-device and opt-in cloud routes. Execution controls and budget terms refer to the app, and do not guarantee provider charges.",
+        "sourceType": "presentation diagram",
+        "seconds": 115
+      },
+      {
+        "file": "android-preparation-needs-review.webp",
+        "platform": "Android",
+        "origin": "Galaxy Z Fold8 physical-device capture, 2026-11-27",
+        "sourceSha256": "114987f6cd084401d460ee2d67cc17f88f9d381e7382b53fd29a57bc60532805",
+        "crop": [
+          35,
+          1378,
+          1770,
+          840
+        ],
+        "outputPixels": [
+          1770,
+          840
+        ],
+        "sha256": "7b3ffacfed038890eec70a2eca923381ccefc898d356a0d3cdbbd1c1615dc487",
+        "caption": "The preparation marks the corrected recording for review and offers an action to update it after verification.",
+        "sourceType": "physical device capture",
+        "captureSourceCommit": "02ff79363a04ae10c6018ef5a7cf4d291646a643"
+      }
+    ]
+  }
 }

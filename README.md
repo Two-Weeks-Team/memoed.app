@@ -1,15 +1,12 @@
 # Memoed
 
-**Find the memory. Check the original. Prepare for what comes next.**
+Keep trip photos, recordings, notes, and saved reading tied to their originals. Capture on Android and iOS, save passages in Chrome, and bring the sources into your next preparation.
 
-Memoed is a personal memory agent for photos, recordings, notes and saved reading. Ask what you remember, check whether it came from your own record or from something you read, and bring the original into your next preparation.
+[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough) · [Setup](docs/user/getting-started.md) · [memoed.app](https://memoed.app/)
 
-[Try Memoed in Chrome](docs/demo/README.md#judge-walkthrough) · [Download v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [Get started](docs/user/getting-started.md) · [Visit memoed.app](https://memoed.app/)
+<img src="docs/assets/product/android-demo-scene.webp" alt="The presenter sits next to the Android demo, where Memoed finds a saved Carmel note about parking and shows the original and preparation actions.">
 
-[![MIT license](https://img.shields.io/badge/License-MIT-58735d.svg)](LICENSE)
-[![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-dd8614?logo=firebase&logoColor=white)](adapters/)
-
-![The Memoed Chrome side panel shows a Carmel Beach passage as reading with no confirmed visit, alongside a link to the original.](docs/assets/product/chrome-reading.webp)
+*01:14 · Android demo. A search for sunrise finds the saved Carmel note and shows how to reopen its source.* [Android run notes](docs/evidence/README.md#what-ran)
 
 ## Inspiration
 
@@ -21,20 +18,34 @@ On a second trip to Carmel, you want to know which beach you meant to revisit an
 2. **Ask and check.** Find the Carmel note about the busy north end and the one about parking, then open their originals. The beach guide remains a saved reference even if it sounds like your trip.
 3. **Prepare and correct.** Put the two notes into **Carmel this weekend**. If you refine the dawn note with “past the tide pools,” the affected selection is marked for review. The parking selection can still be used as before.
 
+<img src="docs/assets/product/chrome-save-coastal-reading.webp" width="720" alt="The Chrome demo shows a coastal article with a sunset photo, a highlighted passage, and its saved-reading entry in the Memoed panel.">
+
+*00:24 · Chrome demo. Save a coastal passage as reading and see its highlight beside the original.* [Chrome walkthrough](docs/demo/README.md#judge-walkthrough)
+
+The Carmel walkthrough shows a question that treats the saved beach guide as reading and reopens its highlighted original. [Try the Chrome question](docs/demo/README.md#judge-walkthrough)
+
 <p>
-  <img src="docs/assets/product/ios-preparation.webp" width="280" alt="The iOS Create preparation sheet for Carmel this weekend shows two selected personal notes and an unselected saved reading item.">
-  <img src="docs/assets/product/ios-correction.webp" width="280" alt="The iOS Correct memory sheet displays the original Carmel excerpt above a separate correction field.">
+  <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
+  <img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="320" alt="The iOS Create preparation sheet shows selected travel notes for Carmel this weekend.">
 </p>
 
-The [Carmel walkthrough](docs/demo/README.md) uses synthetic inputs and includes checkpoints for the original and the preparation. [The gallery](docs/evidence/README.md#product-screens) shows a recording with extracted text on Android and a photo beside its extracted text on iOS.
+*01:14 · Android search offers View original and Add to preparation. 00:47 · The iOS demo selects trip notes to bring along.* [Reopened Fold8 recording](docs/evidence/README.md#product-screens) · [Preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+
+<img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On Android, a corrected recording is marked for review in its preparation, with actions to confirm the update and view the original.">
+
+*In a separate Fold8 run, the correction flags the affected preparation item for review. View original is still available.* [Correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 ## How we built it
 
-The shared Rust Core holds the rules for source revisions, answer validation and permitted execution. Swift, Kotlin and TypeScript hosts own the interface, OS permissions, storage integration and model calls. Chrome uses the Core through WebAssembly.
+The shared Rust Core validates source revisions and answers, checks consent, and limits inference attempts. Swift, Kotlin and TypeScript hosts own the interface, OS permissions, storage integration and model calls. Chrome uses the Core through WebAssembly.
 
 Original media, derived text and user corrections have separate records. A preparation selection refers to a source revision. Correcting a memory preserves its original bytes and tells the app which selections need review. The same source check gives an answer a stable place to return to.
 
 [Core source](crates/memoed-core/) · [Chrome extension](apps/chrome/) · [Companion](apps/companion/)
+
+<a href="docs/assets/product/shared-core-video-diagram.webp"><img src="docs/assets/product/shared-core-video-diagram.webp" alt="Presentation diagram connecting Android, iOS and Chrome to the shared Rust Core, with on-device and opt-in cloud routes below it."></a>
+
+*01:55 · Presentation diagram of the shared Core and its local and cloud routes.* The budgets and crash recovery rules govern app execution. Provider charges follow the provider’s terms. [Full-size diagram](docs/assets/product/shared-core-video-diagram.webp)
 
 ## Firebase AI Logic and hybrid inference
 
@@ -56,9 +67,9 @@ Android's tested local route used Gemini Nano through Firebase AI Logic. The iOS
 
 ## What we built
 
-The release Chrome package answered the synthetic Carmel Beach question with Chrome's built-in English model and reopened the highlighted original. The trial used a fresh desktop Chrome profile on macOS without Google sign-in.
-
 An earlier Android run used real on-device inference and checked the original, a correction and the affected preparation selection. A follow-up question on a newer Core kept four conflicting sources in the answer. An iPhone Debug run produced three cloud answers and reopened three originals through local search. A separate Chrome batch returned three cloud answers and reopened three passages using an enrolled profile. The [run summaries](docs/evidence/README.md) give each result its build, setup and limits.
+
+The release Chrome package answered the synthetic Carmel Beach question with Chrome's built-in English model and reopened the highlighted original. The trial used a fresh desktop Chrome profile on macOS without Google sign-in.
 
 [Demo walkthrough](docs/demo/README.md) · [Release evidence](docs/evidence/README.md) · [Development history](docs/development-history.md)
 
@@ -82,6 +93,6 @@ Two questions remain for this experience. Can someone find the affected selectio
 
 ## Try it out
 
-Start with the [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) and the on-device Chrome ZIP in [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The [installation guide](docs/user/getting-started.md) also covers Android and iOS. Use the [build guide](docs/build/README.md) to compile the source.
+Start with the [Android APK in v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) on a fresh ARM64 installation to capture and revisit a note. To try an on-device answer with a ready Chrome English model, use the [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) and the on-device Chrome ZIP from the same release. The [installation guide](docs/user/getting-started.md) covers Android, Chrome, and iOS. Use the [build guide](docs/build/README.md) to compile the source.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Working with the source](CONTRIBUTING.md) · [Security](SECURITY.md)
