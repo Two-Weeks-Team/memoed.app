@@ -34,4 +34,4 @@ shasum -a 256 target/release-package/memoed-chrome.zip
 
 Use a fresh output path for each build. To install, extract the ZIP and select the directory containing `manifest.json` in Chrome's **Load unpacked** dialog. The build configuration determines whether a Companion route is available.
 
-The [verification records](../evidence/README.md) identify prior device and browser builds. They do not establish installation results for packages made from this checkout.
+The [verification records](../evidence/README.md#match-the-build-you-install) identify the earlier configured device builds and the local verification of the source preview. The Chrome preview ZIP leaves Companion URLs unset. The Android preview includes a local Debug signing result and unsigned Release output.

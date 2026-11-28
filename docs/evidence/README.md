@@ -26,6 +26,10 @@ The two automatic-media sessions each completed extraction for a new photo and r
 
 ## Match the build you install
 
-Use the source tag and release checksums to identify your package. A public build needs its own installation evidence, runtime and model record, and access conditions. The prior device and browser runs establish the results above. New-profile registration, direct mobile citation taps and ongoing judge access still need separate verification.
+The [source import point](https://github.com/Two-Weeks-Team/memoed.app/commit/680ec718e8324bddd3a005431f78fe43bbe22ab6) contains the retained product tree from the November 28 source freeze. The final source merge updated a private CI workflow and its internal dependency record, which were excluded from the import. The originating integration run passed nine required jobs. A macOS job timed out before the iOS unit tests started, leaving later UI checks unrun. A separate diagnostic run passed 101 iOS unit tests. The integration run closed with the macOS job failed.
+
+Source-preview verification loaded the unpacked Chrome ZIP in an isolated Chromium profile with no AI call. The ARM64 Android Debug and unsigned Release APKs passed archive checks, and 93 Android JVM tests passed. The preview APKs' physical-device installation remains unverified. The earlier AI runs above used configured device or browser builds.
+
+Use the source tag and release checksums to identify a published package. [Fresh-profile AI access and support through the review period](https://github.com/Two-Weeks-Team/memoed.app/issues/1) still require verification. Direct mobile citation taps were outside the recorded device runs.
 
 [Carmel walkthrough](../demo/README.md) · [Access and setup](../user/getting-started.md) · [Build instructions](../build/README.md)
