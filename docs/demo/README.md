@@ -8,7 +8,7 @@ The two walkthroughs use supplied fictional inputs and separate records. The ear
 
 Open [Coastal journeys](https://memoed.app/demo/). One visitor can enter at a time for up to 10 minutes. Search the 170 records, open an original, then prepare a choice and check what a correction changes. The room closes after 60 seconds without an action plus a 10-second warning. Your temporary notes, answers and corrections are cleared when the room resets.
 
-In supported desktop Chrome 157 or later, choose **Prepare English on-device model** before **Start demo**. Open the **Dawn at Carmel** original and ask “Where did my note suggest going after finding photographers at the north end?” Choose **View answer’s original** to check the source. Search and original access remain available if your browser cannot generate an answer.
+In supported desktop Chrome 157 or later, choose **Prepare English on-device model** before **Start demo**. Open the **Dawn at Carmel** original and ask “Where did my note suggest going after finding photographers at the north end?” Choose **View answer’s original** to check the source. After correcting a record, review the correction and the saved original directly. Search and original access remain available if your browser cannot generate an answer.
 
 If the shared room is busy, follow [the local web setup](../../apps/web/README.md) for an independent room or open the [browser-local sample workspace](https://memoed.app/workspace/). The installed Chrome walkthrough below also runs independently. [Sample sources and rights](../../apps/web/assets/demo/CC0.md) · [Demo verification](../evidence/demo.md).
 

@@ -8,6 +8,7 @@
     "build": "node scripts/build.mjs",
     "verify": "node scripts/verify.mjs",
     "test": "node scripts/verify.mjs",
+    "test:demo": "node --test tests/demo-corpus.test.mjs tests/demo-session.test.mjs tests/demo-ai-lease.test.mjs",
     "serve": "node scripts/serve.mjs"
   },
   "devDependencies": {

@@ -53,6 +53,7 @@ export function createDemoWorkspace({ seed, storageNamespace, canMutate }) {
   return {
     source,
     excerpt,
+    correction: (id) => state.corrections?.[id],
     get query() { return state.searchQuery; },
     get scope() { return state.searchScope; },
     get preparation() { return state.preparation; },
@@ -230,8 +231,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
     form.append(question.wrapper, ask, status, answer);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (!lease.canMutate() || !question.control.value.trim() || asking) return;
-      const excerpt = workspace.excerpt(source);
+      if (!lease.canMutate() || workspace.correction(source.id) || !question.control.value.trim() || asking) return;
       asking = true;
       ask.disabled = true;
       answer.replaceChildren();
@@ -241,7 +241,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         const result = await runDemoQuestion({
           lease, source: { id: source.id, text, role: source.sourceRole }, question: question.control.value.trim(),
           signal: ai.signal, run: ai.run,
-          isCurrent: () => target === request && workspace.excerpt(source) === excerpt,
+          isCurrent: () => target === request && !workspace.correction(source.id),
         });
         if (!status.isConnected || !lease.canMutate() || ai.signal.aborted || !result) return;
         if (result.status === 'source_changed') {
@@ -296,8 +296,9 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         original.append(node('p', undefined, 'muted'));
         original.lastElementChild.append(anchor('Open saved file', source.originalPath));
       }
-      if (workspace.excerpt(source) !== source.excerpt) {
-        original.append(node('p', 'Your correction', 'review-label'), node('p', workspace.excerpt(source)));
+      const correction = workspace.correction(source.id);
+      if (correction) {
+        original.append(node('p', 'Your correction', 'review-label'), node('p', correction.text));
       }
       const correct = field('textarea', 'Correction', 1500);
       correct.control.value = workspace.excerpt(source);
@@ -326,7 +327,11 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         if (!edit.hidden) correct.control.focus();
       }));
       original.append(actions, edit);
-      if (!isImage && ai?.run && text?.length <= 2_000) original.append(questionForm(source, text, target));
+      if (correction) {
+        original.append(node('p', 'This record has a correction. Compare your correction with the saved original.', 'muted'));
+      } else if (!isImage && ai?.run && text?.length <= 2_000) {
+        original.append(questionForm(source, text, target));
+      }
       original.scrollIntoView({ block: 'nearest' });
     } catch {
       if (target === request && lease.canMutate()) original.replaceChildren(node('h2', 'Original'), node('p', 'The saved original is unavailable.'));

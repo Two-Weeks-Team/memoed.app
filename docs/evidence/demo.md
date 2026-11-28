@@ -33,9 +33,11 @@ The dawn correction marked only the linked preparation item for review. Reopenin
 
 ## On-device answer in the demo
 
-On November 28, 2026, a signed-out Chrome 158.0.8127.38 profile on macOS prepared its cached English model before entering a local room. The [demo adapter](../../apps/companion/src/demo-device.ts) called Firebase Web 13.3.0 / AI Logic 3.1.0 in `ONLY_ON_DEVICE` mode. We observed one native prompt and no external HTTP origins. Core returned “Own record (visit unconfirmed)” and the dawn note's recommendation to try the south end. **View answer’s original** reopened the same note. The saved file matched SHA-256 `82447763fbc0bca6bd723353dd9aa224b3aa535609a0927193a8fa526a835e33`.
+The tested build at [`ce072d5`](https://github.com/Two-Weeks-Team/memoed.app/commit/ce072d518e05f3420ebf3a215b0fb5477921f3e6) declares Firebase Web 13.3.0 and AI Logic 3.1.0 in its [dependency lock](../../apps/companion/package-lock.json) and selects `ONLY_ON_DEVICE` in [the Companion route](../../apps/companion/src/chrome-goal-run.ts). The SDK bundle SHA-256 is `2ec90c701cc96104a2e3d8b987c5682ae4f5c22c8dd76d595e096c961b6adecf`.
 
-The same browser run kept its hard deadline and deleted the temporary question journal after exit. Targeted tests cover rejecting a late answer after exit and after a correction. With the model API disabled, desktop and 390px browsers still searched and opened the original. This is one generated answer from a selected text. The 20 keyword retrieval tasks above exercised a separate path. [Browser verification](../../apps/web/tests/demo-ai-browser.mjs) · [Installed Chrome walkthrough](../demo/README.md#judge-walkthrough).
+On November 28, 2026, a signed-out macOS Chrome 158.0.8127.38 profile prepared its English model before entering the public room. We observed one native prompt and no external HTTP origins in the page requests. Core returned “Own record (visit unconfirmed)” and the dawn note's recommendation to try the south end. **View answer’s original** reopened the same note with SHA-256 `82447763fbc0bca6bd723353dd9aa224b3aa535609a0927193a8fa526a835e33`. The hard deadline stayed fixed and the temporary question journal was gone after exit.
+
+The correction interface asks visitors to compare the correction with the saved original. Its browser check covers the hidden question form, original text, and unchanged parking choice after reopening a corrected record. Unit tests cover the AI question boundary when an answer settles after lease expiry or its source changes. The separate [two-browser run](#session-behavior-on-localhost) covers visitor isolation. With the model API disabled, desktop and 390px browsers still searched and opened the original. The 20 keyword retrieval tasks above exercised a separate path. [Browser verification](../../apps/web/tests/demo-ai-browser.mjs) · [Installed Chrome walkthrough](../demo/README.md#judge-walkthrough).
 
 ## Session behavior on localhost
 
@@ -54,4 +56,6 @@ The existing Playwright site regression passed, including two-tab notes and reop
 
 ## Reproduce
 
-Use the [local web setup](../../apps/web/README.md). From `apps/web`, run the corpus and policy tests with `node --test tests/demo-corpus.test.mjs tests/demo-session.test.mjs`. When the local Worker is running, run `node tests/demo-http.mjs http://127.0.0.1:8789` and `node tests/demo-browser.mjs http://127.0.0.1:8789`, substituting the printed port. Run `tests/demo-timing.mjs` with the local URL and `idle` or `hard` in a room unoccupied by other tests.
+Use the [local web setup](../../apps/web/README.md). From `apps/web`, run `npm run test:demo` for the corpus, room policy, and AI question boundary tests. When the local Worker is running, run `node tests/demo-http.mjs http://127.0.0.1:8789` and `node tests/demo-browser.mjs http://127.0.0.1:8789`, substituting the printed port. Run `tests/demo-timing.mjs` with the local URL and `idle` or `hard` in a room unoccupied by other tests.
+
+Run `node tests/demo-ai-browser.mjs http://127.0.0.1:8789 --correction-only` for the corrected-record interface with zero prompts. To verify actual inference, replace `--correction-only` with the path to a disposable Chrome profile with a model cache. The receipt separates the local lock and policy declarations from the served SDK bundle hash, served source revision when available, and browser observations.

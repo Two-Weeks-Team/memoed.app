@@ -40,22 +40,18 @@ test('the checked answer points to the exact selected original while its lease i
   assert.deepEqual(active.screen, [{ ...answered, sourceId: source.id }]);
 });
 
-test('an answer that settles after the lease ends cannot appear in a later visitor view', async () => {
-  const old = trial();
-  old.expire();
-  const next = trial();
-  old.finish();
-  next.finish();
-  await Promise.all([old.result, next.result]);
-  assert.deepEqual(old.screen, []);
-  assert.equal(next.screen.length, 1);
+test('the question boundary drops an answer that settles after its lease expires', async () => {
+  const expired = trial();
+  expired.expire();
+  expired.finish();
+  await expired.result;
+  assert.deepEqual(expired.screen, []);
 });
 
-test('a correction invalidates an in-flight answer without replacing the original', async () => {
+test('the question boundary rejects an answer if its source changes in flight', async () => {
   const active = trial();
   active.correct();
   active.finish();
   await active.result;
   assert.deepEqual(active.screen, [{ status: 'source_changed' }]);
-  assert.equal(source.text, 'The north end was packed. Try the south end.');
 });
