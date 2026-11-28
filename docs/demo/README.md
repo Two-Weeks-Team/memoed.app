@@ -8,18 +8,18 @@ The two walkthroughs use supplied fictional inputs and separate records. The ear
 
 Open [Coastal journeys](https://memoed.app/demo/). One visitor can enter at a time for up to 10 minutes. Search the 170 records, open an original, then prepare a choice and check what a correction changes. The room closes after 60 seconds without an action plus a 10-second warning. Your temporary notes, answers and corrections are cleared when the room resets.
 
-In supported desktop Chrome 157 or later, choose **Prepare English on-device model** before **Start demo**. Open the **Dawn at Carmel** original and ask “Where did my note suggest going after finding photographers at the north end?” Choose **View answer’s original** to check the source. After correcting a record, review the correction and the saved original directly. Search and original access remain available if your browser cannot generate an answer.
+In supported desktop Chrome 157 or later, open **On-device model setup** and choose **Prepare English on-device model** before **Start demo**. Open the **Dawn at Carmel** original and ask “Where did my note suggest going after finding photographers at the north end?” Choose **View answer’s original** to check the source. After correcting a record, review the correction and the saved original directly. Search and original access remain available if your browser cannot generate an answer.
 
 If the shared room is busy, follow [the local web setup](../../apps/web/README.md) for an independent room or open the [browser-local sample workspace](https://memoed.app/workspace/). The installed Chrome walkthrough below also runs independently. [Sample sources and rights](../../apps/web/assets/demo/CC0.md) · [Demo verification](../evidence/demo.md).
 
 ## Judge walkthrough
 
-1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. On a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` if needed and relaunch Chrome when prompted. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs).
+1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. For Gemini Nano 4, follow the [model setup and active identity check](../user/getting-started.md#chrome-extension-and-companion).
 2. [Serve the synthetic Carmel page](#open-the-source-for-a-reading-question) and save its guide paragraph. Choose **Ask about passage** and enter “What does the saved Carmel Beach guide say about morning walks?” Choose **Find evidence**, then open the on-device Companion.
 3. If prompted, choose **Prepare English on-device model**. Once ready, choose **Continue on this device**. The verified reply identified the white-sand cove and the guide's mention of morning walks, classified as reading with no confirmed visit.
 4. Return to Memoed and choose **Open original** to see the highlighted guide paragraph.
 
-This path was verified on macOS with Chrome 158.0.8127.38 and its English model, without Google sign-in. Model availability is device-dependent. The extension can still find the saved passage and reopen the original when the model is unavailable. [Verification and support](https://github.com/Two-Weeks-Team/memoed.app/issues/1).
+The English answer and original were verified on macOS with Chrome 158.0.8127.38 without Google sign-in. The active model generation is unknown. A later isolated Gemma 4 setup did not finish model preparation. If preparation is unavailable, use **Find evidence** and **Open original** to check the same reading. [Chrome verification](../evidence/README.md#chrome) · [Setup and support](https://github.com/Two-Weeks-Team/memoed.app/issues/1).
 
 | Input | Synthetic content |
 | --- | --- |
@@ -42,4 +42,4 @@ From the repository root, serve the sample with `python3 -m http.server 8000 --b
 
 Before the correction, the plan says to try the south end. Afterwards, **Needs review** marks the dawn selection, and **View original** lets you check the earlier wording before you update the plan. The parking selection stays in place. [Android v0.1.0 emulator review screen](../assets/product/android-preparation-needs-review.webp).
 
-The Chrome steps cover reading, question and original. The mobile steps cover personal notes, preparation and correction. The dated [verification records](../evidence/README.md) describe separate sessions using related synthetic inputs.
+For the Android model check, follow the [configured Nano 4 setup](../user/getting-started.md#android). For iOS, follow the [signed source and Apple Foundation Models setup](../user/getting-started.md#ios). On either mobile platform, search the saved note in Memories and reopen the original to verify the cited words. The [cloud setup](../user/getting-started.md#cloud-questions) is a separate, consented path. The dated [verification records](../evidence/README.md) describe separate sessions using related synthetic inputs.

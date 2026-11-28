@@ -1,35 +1,47 @@
 # Get started with Memoed
 
-Use a clean Chrome profile or a device you own. Start with the synthetic inputs in the [Carmel walkthrough](../demo/README.md). The evidence-only steps exercise reading or capture and original access. Model generation depends on the build and setup described below.
+Use a clean Chrome profile or a device you own. The [Carmel walkthrough](../demo/README.md) supplies synthetic notes and a reading. Search and original access work without a model. Questions depend on the build and setup below.
 
-Download the Chrome packages, signed Android APK and checksums from [Memoed v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The recommended on-device Chrome package was verified with an actual English answer in a fresh profile without Google sign-in.
-
-| Surface | Start here | What the current package or source supports |
+| Surface | Start here | What you can verify |
 | --- | --- | --- |
-| [Coastal journeys](../demo/README.md#run-coastal-journeys-in-your-browser) | Run your own local room. Search and open originals in a regular browser. | A supported desktop Chrome profile can use its ready English model to answer about an opened text original. The sample workspace at `/workspace/` has independent access. |
-| [Chrome extension and Companion](#chrome-extension-and-companion) | Load the on-device ZIP in desktop Google Chrome 157 or later. | Search and reopen a saved passage. An English model generated a verified reply in a signed-out profile. The earlier cloud evidence used a separate, enrolled build. [Chrome evidence](../evidence/README.md#chrome) |
-| [Android](#android) | Install the signed preview on ARM64 Android 8.0 (API 26) or later. | Capture, search and review corrections offline. Actual Nano generation was verified on a separately configured Fold8. Build Debug with approved Firebase options and a ready model to try it. [Android evidence](../evidence/README.md#android) |
-| [iOS](#ios) | Build the public source for iOS 26 or later. Use your own development provisioning for a device. | The local library and preparation ran on the simulator. Apple Foundation Models requires iOS 27 and a ready system model. Firebase cloud is Debug-only. The earlier temporary Debug enrollment has ended. [iOS evidence](../evidence/README.md#ios) |
+| [Coastal journeys](../demo/README.md#run-coastal-journeys-in-your-browser) | Open the public demo or run a separate local room. | Search, open an original and review a preparation. A ready English model in supported desktop Chrome can answer about an opened text original. |
+| [Chrome extension and Companion](#chrome-extension-and-companion) | Load the on-device ZIP in desktop Google Chrome 157 or later. | Search and reopen a saved passage. An English model generated a verified answer in a signed-out profile. The active model generation is unknown. |
+| [Android](#android) | Install the signed preview on ARM64 Android 8.0 (API 26) or later. | Capture, search and review corrections offline. A separately configured Fold8 Debug build ran Gemini Nano 4 through Firebase AI Logic. |
+| [iOS](#ios) | Build from source and sign for your own device. | Build for iOS 26 or later. Apple Foundation Models needs iOS 27 or later in Memoed and a ready system model. Firebase cloud is Debug-only. |
 
 ## Chrome extension and Companion
 
-The extension saves a passage, finds evidence in it and reopens the original page. A configured Companion and a ready model can answer a question about a passage. The mobile app covers named preparations and correction review.
+1. Extract `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The `memoed-chrome-source-preview.zip` provides the reading and original workflow.
+2. In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
+3. Save the guide paragraph and follow the [Carmel walkthrough](../demo/README.md#judge-walkthrough). For Gemini Nano 4 on a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` and relaunch. Open the Companion and choose **Prepare English on-device model**. Initial model delivery requires a compatible desktop and network access. To verify the model generation, check the active model identity under **Broker State** in `chrome://on-device-internals`. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs) · [Chrome model setup and requirements](https://developer.chrome.com/docs/ai/get-started).
+4. Ask the English question when the model is ready. Choose **Open original** in Memoed to return to the same passage. If Chrome opens a new tab, click Memoed there and choose **Locate passage**. **Find evidence** and **Open original** are available with an unready model.
 
-1. Extract `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). For the local reading trial, use `memoed-chrome-source-preview.zip`.
-2. Open `chrome://extensions` in desktop Google Chrome, enable **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-3. Follow the [Carmel walkthrough](../demo/README.md#judge-walkthrough) to save and ask about the sample passage. On a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` if needed and relaunch Chrome when prompted. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs). When Chrome asks to prepare the model, let the one-time download finish. The current walkthrough uses English.
-4. Use **Open original** in Memoed to return to the passage. If Chrome opens a new tab, click Memoed there and choose **Locate passage**.
-
-The on-device package opens the existing static HTTPS Companion. Chrome runs the model on your device. The optional cloud route in a separately configured build requires an eligible sign-in, registration, App Check and consent. To build from source, use the [Chrome build guide](../../apps/chrome/README.md#build).
+The on-device package opens the existing HTTPS Companion and keeps the passage on the device during generation. The earlier English answer and original are verified. The active model generation in that run is unknown. Later preparation in a separate profile with the Gemma 4 flag enabled did not finish. [Chrome evidence](../evidence/README.md#chrome) · [Cloud setup](#cloud-questions).
 
 ## Android
 
-Download `memoed-android-arm64.apk` and verify its SHA-256 against `SHA256SUMS` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Android may ask you to allow APK installation from the app opening the file. ADB users can run `adb install memoed-android-arm64.apk`. The signed package uses `co.twoweeks.memoedagent`. Start on a device without an existing Memoed installation. Installation and first launch were verified on a fresh ARM64 Android 16 emulator. Compatibility with updates over earlier installations is unverified.
+Download `memoed-android-arm64.apk` and verify its SHA-256 against `SHA256SUMS` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). On an owned device without an existing Memoed installation, open the installer or run `adb install memoed-android-arm64.apk`. The package ID is `co.twoweeks.memoedagent`. Update compatibility with earlier installations is unverified.
 
-Open **Capture**, write a note, find it in your library and open its original. To try on-device AI, build Debug with an approved `apps/android/app/google-services.json` for `co.twoweeks.memoedagent.debug`. Keep this file local. The question path needs an initialized Firebase app, a compatible device and a ready model. Consult the [Android guide](../../apps/android/README.md) for authority and Sync setup.
+Open **Capture**, write a note, find it in **Memories** and open its original. For Gemini Nano 4 via Firebase AI Logic, use the [configured Debug build](../build/README.md#android-configured-debug) and a [supported phone with a ready AICore model](https://developers.google.com/ml-kit/genai/#custom-generation-and-agent-device-support). Keep Cloud AI off for the local route. Save the [Carmel notes](../demo/README.md#check-what-a-correction-changes), enter the dawn and parking question in Capture and choose **Question**. Use Memories search to compare the answer against the original. If the model is unavailable, search and reopen the source directly.
+
+The public APK ships without Firebase options. App settings do not activate AI in that APK. The emulator verifies library and UI behavior. The configured Fold8 supplies the Nano 4 evidence. [Android evidence](../evidence/README.md#android).
 
 ## iOS
 
-Build with Xcode and sign for your own device using the [iOS instructions](../../apps/ios/README.md). This release offers source for iOS. The release-source Debug build passed Apple Development signature verification with an existing provisioning profile, and the simulator build ran the local path. There is no downloadable IPA or TestFlight build. An earlier provisioned iPhone trial used temporary Firebase Debug access that has closed. Firebase Debug cloud requires authorized local configuration, App Check debug registration, device registration and separate consent for Cloud AI and matching original text. Release has no cloud route.
+Follow the [iOS source and signing steps](../build/README.md#ios-source-and-signing). For local AI, use a supported iPhone with iOS 27 or later and a ready Apple Intelligence model for the current language. In **Settings > Memoed**, use **On-device only**. Save the [Carmel notes](../demo/README.md#check-what-a-correction-changes), ask from Capture, then search in **Memories** and reopen the source.
+
+The release provides source and build instructions. There is no downloadable IPA or TestFlight build. The simulator evidence covers save, preparation and relaunch. The two Apple Foundation Models questions ran on a separate provisioned iPhone. [Apple model availability](https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel) · [iOS evidence](../evidence/README.md#ios).
+
+## Cloud questions
+
+For an independent trial, use your own Firebase app and build with a matching authorized authority. Memoed checks registration and per-question permits in addition to Firebase App Check. A self-configured Firebase app does not grant access to the team’s authority. Use the same synthetic note or reading in an authorized environment, verify the SDK route and server receipt, then reopen the original.
+
+| Platform | Build and operator setup | User actions after setup |
+| --- | --- | --- |
+| Android | Configure the Debug app’s Firebase options, App Check, Google sign-in and authority registration for the registered app and signer. The documented production enrollment tool points to the team authority. Loopback emulator enrollment uses a separate synthetic registration. [Android build and enrollment](../build/README.md#android-configured-debug) | Save the synthetic note, open **Settings > Data permissions > Cloud AI** in Memoed, review the scope and ask from Capture after consenting. Policy and model readiness govern the text route. Reopen the matching original in Memories. |
+| iOS | Configure Debug with an approved plist, register its App Check debug token and provision the device through an authorized debug-stage authority. Earlier temporary team enrollment has ended. Release omits the cloud route. [iOS build](../build/README.md#ios-source-and-signing) | In **Settings > Memoed**, turn **On-device only** off and enable **Cloud AI questions** and **Use matching original text with Cloud AI** separately. Ask about a saved note and reopen the source through Memories. |
+| Chrome | Build a cloud-enabled extension and HTTPS Companion for the matching extension ID. The operator configures Firebase Auth, reCAPTCHA Enterprise App Check and the matching authority and policies. The public on-device ZIP omits the cloud route. [Chrome cloud build](../build/README.md#chrome-cloud-build) | From the saved passage, choose the cloud option and review what will be sent. Confirm consent in the Companion before **Sign in and send to Gemini**. The consented hybrid route can send the question and passage for token counting even when Chrome answers on-device. Return to the extension and choose **Open original**. |
+
+Earlier configured cloud runs are recorded separately. A new user’s sign-in, App Check, enrollment and answer on the current team service remain unverified. [Cloud evidence by platform](../evidence/README.md#what-ran).
 
 [Build from source](../build/README.md) · [Carmel walkthrough](../demo/README.md) · [Release evidence](../evidence/README.md)
