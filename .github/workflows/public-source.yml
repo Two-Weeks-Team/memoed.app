@@ -76,3 +76,11 @@ jobs:
           node-version: '26.13.1'
       - run: npm --prefix server ci --ignore-scripts
       - run: npm --prefix server test
+      - name: Build and test the authority image
+        run: docker buildx build --platform linux/amd64 --progress plain -f deploy/server/Dockerfile --target test .
+      - name: Check transport in the authority runtime image
+        run: |
+          docker buildx build --platform linux/amd64 --progress plain -f deploy/server/Dockerfile \
+            --target runtime --load --tag memoed-authority:ci .
+          docker image inspect --format '{{.Id}}' memoed-authority:ci
+          docker run --rm --network none memoed-authority:ci node deploy/transport-smoke.mjs --self
