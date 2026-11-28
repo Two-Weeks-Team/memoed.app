@@ -30,6 +30,15 @@ The [source import point](https://github.com/Two-Weeks-Team/memoed.app/commit/68
 
 Source-preview verification loaded the unpacked Chrome ZIP in an isolated Chromium profile with no AI call. The ARM64 Android Debug and unsigned Release APKs passed archive checks, and 93 Android JVM tests passed. The preview APKs' physical-device installation remains unverified. The earlier AI runs above used configured device or browser builds.
 
-Use the source tag and release checksums to identify a published package. [Fresh-profile AI access and support through the review period](https://github.com/Two-Weeks-Team/memoed.app/issues/1) still require verification. Direct mobile citation taps were outside the recorded device runs.
+The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) packages the following verified paths:
+
+| Package or check | Observed result |
+| --- | --- |
+| Chrome on-device ZIP, SHA-256 prefix `7045eac9` | A fresh Chrome 158.0.8127.38 profile on macOS prepared the English model, answered the Carmel Beach question and reopened the highlighted original. Generation used Chrome's local model without Google sign-in. The existing static Companion delivered the page. |
+| Android ARM64 release APK | The signed APK installed and displayed Capture on a fresh Android 16 ARM64 emulator. Four selected instrumentation tests used a separate Debug package. |
+| iOS source | The simulator passed 101 unit tests and one selected save, preparation, correction and relaunch scenario. The iPhoneOS Release build was unsigned. The iPhoneOS Debug build passed verification with a development signature and existing provisioning profile. Device installation requires your own provisioning. This release offers iOS source and build instructions. |
+| Public-source checks run before publication | The [previously verified main run](https://github.com/Two-Weeks-Team/memoed.app/actions/runs/46107918725) passed Rust Core, Extension and Companion, and Authority contracts on the project's Windows WSL runner. The release manifest links the final tagged source, final check run and exact package inputs. |
+
+Use the source tag and release checksums to identify each download. The [reviewer support issue](https://github.com/Two-Weeks-Team/memoed.app/issues/1) tracks the verified on-device path. The Hosting maintainer and recovery contact for the review period are pending assignment. Direct mobile citation taps were outside the recorded device runs.
 
 [Carmel walkthrough](../demo/README.md) · [Access and setup](../user/getting-started.md) · [Build instructions](../build/README.md)
