@@ -1,0 +1,96 @@
+name: Public source checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Private checks use the project runner. Public checks use standard GitHub-hosted Linux.
+  core:
+    name: Rust Core
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.100.0 fmt --all --check
+      - run: cargo +1.100.0 test --workspace --locked
+      - run: cargo +1.100.0 clippy --workspace --all-targets --locked -- -D warnings
+
+  browser:
+    name: Extension and Companion
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+      - name: Install pinned Rust and wasm-bindgen
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+          archive=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$archive.tar.gz"
+          printf '%s  %s\n' 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f \
+            "$RUNNER_TEMP/$archive.tar.gz" | sha256sum --check
+          tar -xf "$RUNNER_TEMP/$archive.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Build shared WASM
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/memoed --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          cargo +1.100.0 build --locked -p memoed-wasm --target wasm32-unknown-unknown --release
+          cargo +1.100.0 build --locked -p memoed-cli
+          wasm-bindgen --target web --out-dir target/web-pkg target/wasm32-unknown-unknown/release/memoed_wasm.wasm
+      - name: Build and test extension and Companion
+        run: |
+          npm --prefix apps/chrome ci
+          npm --prefix apps/companion ci
+          npm --prefix apps/chrome run build
+          npm --prefix apps/companion run build
+          npm --prefix apps/chrome test
+          npm --prefix apps/companion test
+      - name: Test an installed extension with synthetic data
+        working-directory: apps/chrome
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/memoed-playwright
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+          npm run test:browser
+
+  authority:
+    name: Authority contracts
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+      - run: npm --prefix server ci --ignore-scripts
+      - run: npm --prefix server test
+      - name: Build and test the authority image
+        run: docker buildx build --platform linux/amd64 --progress plain -f deploy/server/Dockerfile --target test .
+      - name: Check transport in the authority runtime image
+        run: |
+          docker buildx build --platform linux/amd64 --progress plain -f deploy/server/Dockerfile \
+            --target runtime --load --tag memoed-authority:ci .
+          docker image inspect --format '{{.Id}}' memoed-authority:ci
+          docker run --rm --network none memoed-authority:ci node deploy/transport-smoke.mjs --self

@@ -23,4 +23,4 @@
 | 동의와 SDK | Sync·CloudAI·Share 8개 조합 / off·fail·revoked·reconnect / 실제 supported SDK 및 언어 | 독립 동의, 새 권한 검증, CloudAI=false 모델 입력 0 | 합성 권위로 8조합·철회, 앱 재연결 중 결과 보류를 확인했다. 제품 질문과 Core·Apple SDK 어댑터를 연결한 시험에서 합성 텍스트·WAV의 모델 인계와 예산·권한·revision·취소 경계를 확인했다. 실제 서버 권위·App Check·전사·추론은 M4-01에 남아 있다. |
 | 공유 | 발췌·원본 첨부 기본값·취소 / iPhone·iPad | 검토한 발췌 하나와 원본 첨부 0개 | 시뮬레이터의 시스템 시트·팝오버와 iPhone 13의 시트 표시·취소를 확인했다. 수신 앱 전달은 미검증이다. |
 
-물리 기기에는 설치 전에 소유권과 현재 사용 상태를 확인한다. 원격 서비스·App Check·모델 실행은 실제 승인된 환경과 별도 증거를 사용한다. [M2-01 계획](../../docs/execution/v5.5/pr-plan.md#m2-01--ios-첫-가치-제품-앱)
+물리 기기에는 설치 전에 소유권과 현재 사용 상태를 확인한다. 원격 서비스·App Check·모델 실행은 실제 승인된 환경과 별도 증거를 사용한다. [제품 검증 기록](../../docs/evidence/README.md)

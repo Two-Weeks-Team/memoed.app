@@ -21,9 +21,6 @@ files.update({name: ROOT / 'target/web-pkg' / name for name in ('memoed_wasm.js'
 files['local-sdk.mjs'] = ROOT / 'target/docs-sdk/local-sdk.mjs'
 files['firebase-sdk-LICENSE.txt'] = HERE / 'vendor/firebase-LICENSE.txt'
 files['example.json'] = ROOT / 'fixtures/core/runtime-content.json'
-files['native-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-native-sdk-proof.json'
-files['source-sdk-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-source-sdk-proof.json'
-files['final-source-proof.json'] = ROOT / 'docs/rust-core/evidence/2026-11-15-final-source-proof.json'
 for name in ('memoed_wasm.js', 'memoed_wasm_bg.wasm'):
     if hashlib.sha256(files[name].read_bytes()).hexdigest() != identity['assets'][name]:
         raise SystemExit('Generated asset hash changed: ' + name)

@@ -1,6 +1,6 @@
 # M1-03 서버 권한 계약 v0
 
-[제품 명세 §11.2·§11.4·§11.5·§12.1](../../docs/product/plan.md)와 [추론 계약](../../docs/execution/v5.5/inference-contract.md)을 연결한다. [JSON Schema](contract.schema.json)는 서버가 내보내는 Core `Authority` snapshot, 예약 요청, 발급된 permit, CaptureGrant의 제어 필드를 정의한다. 두 단계 이상의 상태 검사는 트랜잭션에서 수행한다.
+[JSON Schema](contract.schema.json)는 서버가 내보내는 Core `Authority` snapshot, 예약 요청, 발급된 permit, CaptureGrant의 제어 필드를 정의한다. 두 단계 이상의 상태 검사는 트랜잭션에서 수행한다.
 
 ## 인증과 저장 단위
 

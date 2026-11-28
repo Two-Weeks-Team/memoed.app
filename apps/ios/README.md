@@ -6,10 +6,12 @@ Preparation collects selected originals and groups them into named plans. Each s
 
 ## Build for an iOS simulator
 
-The Memoed Xcode project targets iOS 26 or later. The project consumes the local Swift Store and Firebase SDK packages and resolves their pinned SwiftPM graph. Build the Rust archive for the destination first.
+Build with [Xcode 27](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes), including Swift 6.4 and the iOS 27 SDK, on Apple silicon. The project targets iOS 26 or later and resolves the pinned SwiftPM graph for the local Swift Store and SDK packages. Build the Rust archive for the destination first.
 
 ```sh
-CARGO_TARGET_DIR="$PWD/target/m2-01/rust" rustup run 1.100.0 cargo build --locked \
+rustup target add --toolchain 1.100.0 aarch64-apple-ios-sim
+SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  CARGO_TARGET_DIR="$PWD/target/m2-01/rust" rustup run 1.100.0 cargo build --locked \
   -p memoed-native --target aarch64-apple-ios-sim
 xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
   -destination 'generic/platform=iOS Simulator' -configuration Debug \
@@ -17,9 +19,9 @@ xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- ARCHS=arm64 build
 ```
 
-For a physical-device build, use the same Rust command with `aarch64-apple-ios` and an iOS device destination. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app.
+For a physical-device build, install `aarch64-apple-ios` with `rustup target add --toolchain 1.100.0 aarch64-apple-ios`. Use that target, set `SDKROOT` with `xcrun --sdk iphoneos --show-sdk-path`, and select an iOS device destination in Xcode. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app. Apple Foundation Models requires iOS 27 or later with a supported, ready system model.
 
-[Acceptance matrix](Acceptance.md) · [Product plan](../../docs/product/plan.md)
+[Acceptance matrix](Acceptance.md) · [Product walkthrough](../../docs/demo/README.md)
 
 ## Optional local Firebase configuration (Debug only)
 
@@ -37,7 +39,7 @@ The route follows [the iOS question authority contract](../../docs/execution/v5.
 
 The App Check exchange and anonymous sign-in that fill `memoed-route-status.json` are an operator gate for the iPhone run (G1), not a product path. They run only when the launch environment sets `MEMOED_ROUTE_PROBE=1`; any other launch makes no Firebase request, and App Check token auto-refresh is off. A launch with `MEMOED_IOS_RETURN_CLEANUP=1` deletes the question keys and the Firebase anonymous user from the Keychain and removes the registration file (rental return).
 
-Debug builds also keep a per-question ledger (hashes and metadata only) under `Application Support/MemoedRouteEvidence/` for the [iPhone route run](../../tools/device/iphone16/README.md). Google sign-in is deferred (Sync is Android scope).
+Debug builds also keep a per-question ledger (hashes and metadata only) under `Application Support/MemoedRouteEvidence/` for the question route described in the [product verification records](../../docs/evidence/README.md). Google sign-in is deferred (Sync is Android scope).
 
 When hosted by XCTest, startup skips Firebase configuration even if a local plist is bundled. Unit tests use explicit temporary file paths and injected inputs, never a developer's Firebase app state or config.
 

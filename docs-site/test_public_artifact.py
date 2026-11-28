@@ -16,7 +16,7 @@ class PublicArtifactTests(unittest.TestCase):
             ('memoed_wasm_bg.wasm',b'/home/synthetic-private/source.rs',1),
             ('index.html',b'C:\\Users\\synthetic-private\\source.rs',1),
             ('index.html',b'"udid":"synthetic-private-device"',1),
-            ('source-sdk-proof.json',b'\n{"path":"C:\\\\Users\\\\synthetic-private\\\\source.rs"}',1),
+            ('example.json',b'\n{"path":"C:\\\\Users\\\\synthetic-private\\\\source.rs"}',1),
             ('index.html',b'/uSeRs/synthetic-private/source.rs',1),
             ('index.html',b'\\/Users\\/synthetic-private/source.rs',1),
             ('index.html',b'/var/folders/synthetic-private/source.rs',1),
@@ -41,4 +41,21 @@ class PublicArtifactTests(unittest.TestCase):
                 r=subprocess.run([sys.executable,str(root/'verify.py')],capture_output=True,text=True)
                 self.assertEqual(r.returncode,expected,r.stdout+r.stderr)
                 if expected:self.assertRegex(r.stdout+r.stderr,r'Private source marker|Credential-shaped content|Private device identity')
+
+    def test_guide_requires_source_identity_mount(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copy(HERE / 'verify.py', root / 'verify.py')
+            shutil.copytree(HERE / 'dist', root / 'dist')
+            index = root / 'dist/index.html'
+            html = index.read_text()
+            self.assertIn('id="source-status"', html)
+            index.write_text(html.replace('id="source-status"', 'id="missing-source-status"'))
+            manifest_path = root / 'dist/manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            manifest['assets']['index.html'] = hashlib.sha256(index.read_bytes()).hexdigest()
+            manifest_path.write_text(json.dumps(manifest))
+            result = subprocess.run([sys.executable, str(root / 'verify.py')], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Required guide section or platform missing', result.stderr)
 if __name__=='__main__':unittest.main()

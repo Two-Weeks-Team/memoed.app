@@ -1,0 +1,39 @@
+# Package and deploy the supporting services
+
+Build from a pinned source commit. Run the commands below against your own authorized staging services. The published website at [memoed.app](https://memoed.app/) provides the Memoed introduction.
+
+## Companion
+
+Build the Core WASM as described in the [Chrome guide](../../apps/chrome/README.md#build). Use an authorized Firebase Web app and an HTTPS origin you control. The origin must retain the opener and deliver the document directly. The Hosting configuration includes `frame-ancestors 'none'` for the Companion.
+
+```sh
+npm --prefix apps/companion ci
+npm --prefix apps/companion run build
+npm --prefix apps/companion test
+```
+
+For extension integration, export `MEMOED_CHROME_EXTENSION_ID` and point `MEMOED_LOCAL_FIREBASE_CONFIG` at a local JSON file containing Web app options `apiKey`, `appId` and `projectId`. To include the cloud page, supply `MEMOED_CLOUD_OPTIONS` from an authorized environment and configure the separate Cloud URL when building the extension. Confirm the generated `dist/build-identity.json` and inspect the response's CSP and opener behavior before installing the extension on a fresh Chrome profile.
+
+Use the tracked [Hosting configuration](../../apps/companion/firebase.json) and an authorized Firebase CLI session. After building with the intended config, deploy from `apps/companion` with `firebase deploy --only hosting --project "$MEMOED_STAGING_FIREBASE_PROJECT"`. Keep the previous tested artifact and Hosting release so an authorized operator can restore it if the new version breaks the handoff or original return. Verify the source and the actual on-device or consented cloud result after the change.
+
+The recorded Chrome cloud batch used an earlier Companion Hosting build. Verify the hosted revision and extension package together for any new release. The private article used in that experiment is unavailable to visitors.
+
+## Authority
+
+From the repository root:
+
+```sh
+docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target test .
+docker buildx build --platform linux/amd64 -f deploy/server/Dockerfile --target runtime --load -t memoed-authority:local .
+docker run --rm memoed-authority:local node deploy/transport-smoke.mjs --self
+```
+
+Use the [configuration example](../../deploy/server/.env.example) and the [policy example](../../deploy/server/config/policies.example.json) as templates. Inject authorized service credentials at deployment, persist the original-media volume, and use the deployment guide for Compose, HTTPS and HTTP smoke checks. A transport health response verifies service reachability. A registered client and a model result are required to verify inference.
+
+Record the image digest, public policy identifiers and hashes, and the exact client package used. Keep the previous compatible image and configuration, and recheck both transport and one real agreed use case after any rollback. Verify persistent volume and schema compatibility before switching an image.
+
+## Landing and sample workspace
+
+Build with the [web app instructions](../../apps/web/README.md). The output serves a landing page and a browser-local sample workspace. For a separately authorized staging Worker, use its own route configuration and deployment credentials outside the repository. Check the built revision and open both `/` and `/workspace/` in a fresh browser profile.
+
+The workspace includes [synthetic sample images and their provenance](../assets/web-samples.md).

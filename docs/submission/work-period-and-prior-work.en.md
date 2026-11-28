@@ -1,32 +1,21 @@
 # Work completed during the hackathon and prior work
 
-Draft as of November 26, 2026. This text must be matched to the final submission build and its evidence before submission.
+This disclosure covers the Memoed product source frozen on November 28, 2026, Korea Standard Time. The implementation repository began on November 12 KST, after the submission period opened on November 11 at 1:30 p.m. Pacific Time. [Official rules](https://firebasehybridaihackathon.devpost.com/rules)
 
 ## What we built during the submission period
 
-During the #BuildHybridAI 2026 submission period, we built Memoed's current shared execution core and its iOS, Android, Chrome web companion and Chrome extension integrations. The current implementation repository began on November 12, 2026, after the submission period opened on November 11 at 1:30 p.m. Pacific Time. Its initial commits also imported earlier code, research and specifications, disclosed below; those commit dates do not establish when the imported material was created.
-
-The work includes:
-
-- A Rust core that chooses permitted inference routes, limits attempts and validates model output against source revisions and the current consent scope.
-- Protected local records and original-media anchors, with separate representations for original evidence, generated interpretations and user corrections.
-- Mobile and Chrome journeys for capturing a record, asking a question, opening the cited original, preparing a next step and applying a correction.
-- Firebase AI Logic integrations, App Check integration, and server-authorized cloud requests with device-bound receipts and cancellation and revocation controls.
-- Preparation, briefing, source correction, optional synchronization and export flows, supported by synthetic fixtures and reproducible component and application tests.
-- Work to replace Android's direct ML Kit generation with Firebase AI Logic and to add a consented Firebase web PREFER_ON_DEVICE route. Final device and browser results, model versions and any remaining limits belong in the submission manifest.
-
-These implementation and test results do not establish completed formal participant studies or unrestricted production readiness. We will identify unrun device cases, formal human tasks, independent answer evaluation and formal performance or accessibility acceptance in the final evidence and limitations list. The final video and description will use only behavior demonstrated by the submitted build.
+- We built the shared Rust Core to validate answers against source revisions, enforce consent and bound inference attempts. Mobile records keep original media, extracted interpretations and user corrections separate. A correction flags the affected preparation selections for review.
+- We implemented capture, retrieval and preparation in the iOS and Android apps. The Chrome extension saves and searches reading passages, reopens their originals and can hand a question to a configured Companion.
+- We integrated Firebase AI Logic for supported Android and Chrome model paths, and for cloud questions on configured iOS Debug builds. The iOS on-device path uses Apple Foundation Models. Configured cloud paths use App Check, server authorization and explicit purpose consent.
 
 ## Pre-existing work and third-party components
 
-Memoed incorporates earlier Memoed and iOS Lab code and product exploration. This prior work includes the experimental apps, benchmark programs, tools and measurement records in the root `ios-lab/` directory, including `Bench/`, `Spikes/`, `tools/` and `evidence/`. Some measurements were recorded on November 10–11, before the submission period opened. The initial November 12 import also brought in research, product specifications, architecture and validation documents; we disclose that imported foundation as prior work instead of attributing its creation to the import date.
+The November 12 import into the original development repository included earlier iOS Lab experimental apps, benchmark programs, source tools, research, specifications and measurement records. The measurements include runs dated November 10–11, before the submission period opened. The import date records when the material entered the repository. The earlier experiments informed the current product, and their measurements apply to the hardware, software and inputs used at the time. The [development history](../development-history.md) covers the work retained in this source repository.
 
-The separate reference archive under `references/ios-lab/` preserves selected earlier research, specifications, document-generation scripts and experimental material with provenance. These prior materials informed the current product. Their benchmark and device observations retain their original dates and limitations and do not establish validation of the current submission build.
+The project uses third-party libraries and tools, including Firebase AI Logic, platform SDKs, Rust crates and the Android and web build toolchains. The tracked lockfiles record dependency versions. External components retain their applicable license terms. We used AI coding assistants during development and review. [Third-party notices](../../THIRD_PARTY_NOTICES.md) · [Project license](../../LICENSE)
 
-The current application also uses third-party tools and libraries, including Firebase AI Logic, platform SDKs, Rust and its dependencies, and the Android and web build toolchains. Their versions and license observations are recorded in the dependency receipt; applicable licenses and notices must accompany the public submission package. AI coding assistants were used during development and review.
+## Source, verification and limits
 
-## Finalization
+The original integration run passed nine jobs and timed out in the macOS job before iOS unit tests started. Later iOS UI checks did not run. A separate iOS diagnostic run passed 101 unit tests. The Chrome source preview loaded and reopened a saved passage in an isolated Chromium profile. The recorded AI results came from separately configured device and browser runs. AI access from a new reviewer profile and physical installation of the source-preview APKs remain unverified. [Product verification records](../evidence/README.md#match-the-build-you-install) · [Platform and installation requirements](../user/getting-started.md)
 
-Before submission, replace this draft notice with the final build identifier and the work summary's cutoff date, reconcile the summary with the public source package and tested surfaces, and attach the explicit NOT_RUN and known-limitations list. Preparing this document does not create a public repository, upload a video or submit the project.
-
-Requirement reference: [Official rules, submission requirements](https://firebasehybridaihackathon.devpost.com/rules).
+The release manifest and checksums identify the source commit, package files and verification scope for each prepared archive. Build requirements and commands are documented by platform. [Release manifests and checksums](https://github.com/Two-Weeks-Team/memoed.app/releases) · [Build from source](../build/README.md)

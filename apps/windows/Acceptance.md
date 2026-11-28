@@ -12,4 +12,4 @@ Use an authorized local Windows 11 x64 device on build 26100 or later. Record th
 | Same-machine Chrome | Pair the CNG requester key and Chrome WebCrypto key. Approve a question with one selected verified source. Execute its ready stages in Chrome and open the returned answer and cited anchor in Windows. | NOT_RUN → M4-01 |
 | Cancellation and recovery | Race cancel against result publication, close the page or app, verify late-result suppression and leave the original accessible. Record the actual provider attempt and budget state. | NOT_RUN → M4-01 |
 
-The local reports distinguish macOS cross-publish, synthetic question and journal checks, and demo authority tests. [Question follow-up](QuestionAcceptance.md) · [M2-05 mailbox report](../../docs/execution/v5.5/reports/M2-05.md)
+The local reports distinguish macOS cross-publish, synthetic question and journal checks, and demo authority tests. [Question follow-up](QuestionAcceptance.md)

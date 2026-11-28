@@ -17,6 +17,7 @@ Use JDK 17, Android SDK 37 and Build Tools 36.0.0. The wrapper pins Gradle 9.9.1
 From the repository root, build the API 26 ARM64 JNI library with Rust 1.100.0, then package the Android app.
 
 ```sh
+rustup target add --toolchain 1.100.0 aarch64-linux-android
 export MEMOED_NDK_HOME="/path/to/android-sdk/ndk/30.0.16248370"
 bash scripts/core/build_android.sh
 bash apps/android/gradlew -p apps/android --no-daemon --dependency-verification strict \

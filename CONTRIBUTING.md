@@ -1,6 +1,6 @@
 # Contributing
 
-Start with the [document index](docs/README.md). Keep changes focused on a product capability, research question or verification result.
+Start with the [build guide](docs/build/README.md) and [development history](docs/development-history.md). Keep changes focused on one product capability or verification result.
 
 ## Change workflow
 
