@@ -97,3 +97,5 @@ MEMOED_CHROME_EXTENSION_ID="$MEMOED_EXTENSION_ID" \
 ```
 
 Set the two Companion URLs to your local-model and cloud entry pages on HTTPS and use the extension ID shown in Chrome. Deploy to an authorized origin with the tracked Hosting headers and confirm that it retains the opener. Choose the [consented Cloud walkthrough](../user/getting-started.md#cloud-questions) only after App Check and authority enrollment are ready. This source option uses your configuration. The downloadable on-device ZIP points to the team’s existing local Companion and omits Cloud.
+
+The separate [Chrome Cloud preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.1-cloud-preview) was packaged from source `6eaf92247b9db67fcdf2834ae880605a6460a8a8` with Node 26.13.1, npm 11.20.0 and the existing Core WASM. Its release manifest records the exact ZIP, lockfile and WASM hashes, public HTTPS destinations, and Hosting identity. Use the [Cloud preview installation and access conditions](../user/getting-started.md#chrome-cloud-preview) before opening a question.

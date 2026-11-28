@@ -61,6 +61,24 @@
       "caption": "iOS correction showing the current excerpt and a separate correction field."
     }
   ],
+  "browserCaptures": [
+    {
+      "file": "chrome-cloud-preview-consent.png",
+      "capturedOn": "2026-11-29",
+      "browser": "Google Chrome 158.0.8127.38",
+      "source": "Live Memoed HTTPS Cloud Companion using the checked-in synthetic Carmel guide. Captured before sending.",
+      "sha256": "9d9b83de22ebf5efc740dd956529bfd82d0162a83e1d18368325942b1ad28219",
+      "transform": "None. Original product capture bytes."
+    },
+    {
+      "file": "chrome-gemma4-demo-answer.png",
+      "capturedOn": "2026-11-29",
+      "browser": "Google Chrome 158.0.8127.38",
+      "source": "Public Coastal journeys demo. On-device answer about the synthetic Dawn at Carmel note.",
+      "sha256": "45bae3ee6518c5e1c63f7a70eda7acc58da1e99a8a88133f235f8e453658a386",
+      "transform": "None. Original product capture bytes."
+    }
+  ],
   "readmeVisuals": {
     "cropFormat": "[x, y, width, height] in original pixels",
     "transform": "Full decoded frames or rectangular crops, encoded as lossless WebP without changing retained pixels. README changes rendered widths and places captions outside the images.",
