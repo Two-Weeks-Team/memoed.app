@@ -4,6 +4,10 @@ You are returning to Carmel and choosing a place for a dawn walk and somewhere t
 
 The two walkthroughs use supplied fictional inputs and separate records. The earlier Chrome video scene saves a Gyeongpo article. The public Chrome walkthrough below saves the supplied Carmel page.
 
+## Run Coastal journeys in your browser
+
+Use [the local web setup](../../apps/web/README.md) and open `/demo/` at the URL printed by Wrangler. The local room is independent of the shared room. It includes 170 records for keyword search, original access, preparation and correction. An existing personal workspace is available at `/workspace/`. Use the installed Chrome path below for the verified on-device answer. [Sample sources and rights](../../apps/web/assets/demo/CC0.md) · [Demo verification](../evidence/demo.md).
+
 ## Judge walkthrough
 
 1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. On a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` if needed and relaunch Chrome when prompted. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs).
