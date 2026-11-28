@@ -84,4 +84,4 @@ Two questions remain for this experience. Can someone find the affected selectio
 
 Start with the [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) and the on-device Chrome ZIP in [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The [installation guide](docs/user/getting-started.md) also covers Android and iOS. Use the [build guide](docs/build/README.md) to compile the source.
 
-[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Working with the source](CONTRIBUTING.md) · [Security](SECURITY.md)
