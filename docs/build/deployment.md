@@ -2,6 +2,8 @@
 
 Build from a pinned source commit. Run the commands below against your own authorized staging services. The published website at [memoed.app](https://memoed.app/) provides the Memoed introduction.
 
+For the current public deployments, compatible recovery targets and service checks, see the [operations handoff](operations-handoff.md).
+
 ## Companion
 
 Build the Core WASM as described in the [Chrome guide](../../apps/chrome/README.md#build). Use an authorized Firebase Web app and an HTTPS origin you control. The origin must retain the opener and deliver the document directly. The Hosting configuration includes `frame-ancestors 'none'` for the Companion.
