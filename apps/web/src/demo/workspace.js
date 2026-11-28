@@ -227,7 +227,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
     const form = node('form', undefined, 'question-form');
     const question = field('input', 'Ask about this original (English)', 240);
     question.control.required = true;
-    const ask = node('button', 'Ask on this device', 'primary');
+    const ask = node('button', 'Ask on this device');
     ask.type = 'submit';
     const status = node('p', undefined, 'muted');
     status.setAttribute('role', 'status');
@@ -286,8 +286,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         text = await response.text();
       }
       if (target !== request || !await lease.confirm() || target !== request || !lease.canMutate()) return;
-      original.replaceChildren(sourceLabel(source), node('h2', 'Original'),
-        node('h3', source.title));
+      original.replaceChildren(node('h2', source.title), sourceLabel(source));
       original.dataset.sourceId = source.id;
       if (isImage) {
         const image = node('img');
@@ -322,16 +321,23 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         void open(source.id);
       });
       const actions = node('div', undefined, 'actions');
-      actions.append(button('Add to preparation', () => {
+      const prepared = workspace.preparation.some((entry) => entry.sourceId === source.id);
+      const add = button(prepared ? 'In preparation' : 'Add to preparation', () => {
         if (workspace.prepare(source.id)) {
+          add.textContent = 'In preparation';
+          add.disabled = true;
+          if (!correction) correctButton.classList.add('primary');
           feedback.textContent = 'Added to preparation.';
           renderPreparation();
         }
-      }), button('Correct', () => {
+      }, prepared ? undefined : 'primary');
+      add.disabled = prepared;
+      const correctButton = button('Correct', () => {
         if (!lease.canMutate()) return;
         edit.hidden = !edit.hidden;
         if (!edit.hidden) correct.control.focus();
-      }));
+      }, prepared && !correction ? 'primary' : undefined);
+      actions.append(add, correctButton);
       original.append(actions, edit);
       if (correction) {
         original.append(node('p', 'This record has a correction. Compare your correction with the saved original.', 'muted'));

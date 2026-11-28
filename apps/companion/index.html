@@ -18,14 +18,17 @@
   </div>
 </header>
 <main class="page-width">
-<h1>On-device question</h1>
+<p class="companion-path">Memoed for Chrome <span aria-hidden="true">›</span> On-device question</p>
+<h1>Answer on this device</h1>
 <p id="session" class="status" role="status">Checking this browser.</p>
 <section id="goal" class="card" aria-label="Review the question and reading" hidden>
-  <h2>Question</h2>
-  <p id="question" class="question"></p>
-  <h2>Saved reading</h2>
-  <blockquote id="reference" class="reading"></blockquote>
-  <p>The question and reading above are available to the on-device model in this browser.</p>
+  <div class="question-context">
+    <h2>Question</h2>
+    <p id="question" class="question"></p>
+    <h2>Saved reading</h2>
+    <blockquote id="reference" class="reading"></blockquote>
+  </div>
+  <p class="return-note">Your answer appears in the Memoed side panel. Choose <strong>Open original</strong> there to return to the saved page.</p>
   <div class="actions">
     <button id="continue" class="primary" type="button">Continue on this device</button>
     <button id="cancel" type="button">Stop question</button>

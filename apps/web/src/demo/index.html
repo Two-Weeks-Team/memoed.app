@@ -13,31 +13,42 @@
   <header class="site-bar"><a class="wordmark" href="/">Memoed</a><a href="/demo/CC0.md">Sample sources</a></header>
   <main id="demo">
     <section class="entry" id="entry">
-      <div>
+      <div class="entry-lead">
         <h1>Coastal journeys</h1>
-        <p class="intro">Search a coastal collection, check a source, and prepare a weekend from what you find.</p>
-        <p>Explore 170 records from a fictional trip notebook and The Cleveland Museum of Art’s CC0 collection.</p>
+        <p class="intro">Check what a coastal record says before you use it to plan a weekend.</p>
+        <ol class="entry-steps" aria-label="What you can try">
+          <li>Search</li>
+          <li>Check the original</li>
+          <li>Prepare &amp; correct</li>
+        </ol>
         <div class="room">
-          <p id="availability" role="status">Checking the demo room…</p>
-          <button type="button" class="primary" id="start-demo" disabled>Start demo</button>
+          <p class="muted room-rules">One visitor at a time, up to 10 minutes. The demo resets after you leave.</p>
+          <div class="room-action">
+            <button type="button" class="primary" id="start-demo" disabled>Start demo</button>
+            <p id="availability" role="status">Checking the demo room…</p>
+          </div>
         </div>
-        <p class="muted">One visitor at a time, for up to 10 minutes. The demo resets after you leave.</p>
-        <div class="model-preparation">
-          <p>Search and originals work without a model. To ask about a saved text, prepare the English on-device model in supported desktop Chrome before starting. The first download can take several minutes.</p>
-          <button type="button" id="prepare-device" disabled>Prepare on-device model</button>
-          <p id="device-model-state" role="status"></p>
-        </div>
-        <p><a href="/workspace/">Open the browser-local sample workspace</a> or follow the <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/demo/README.md#judge-walkthrough">Chrome on-device AI walkthrough</a>. Both are available independently of the demo room.</p>
+        <p class="muted entry-model-note">Search and originals work without a model.</p>
       </div>
       <figure class="entry-image">
         <img src="/demo/originals/cma-108180.jpg" width="720" height="550" alt="A painted coastal village with white houses above a blue harbor">
         <figcaption>Down to the Harbor · The Cleveland Museum of Art, CC0</figcaption>
       </figure>
+      <div class="entry-support muted">
+        <p>170 records from a fictional trip notebook and The Cleveland Museum of Art’s CC0 collection.</p>
+        <details class="model-preparation">
+          <summary>On-device model setup</summary>
+          <p>To ask about a saved text, prepare the English model in supported desktop Chrome before starting. The first download can take several minutes.</p>
+          <button type="button" id="prepare-device" disabled>Prepare on-device model</button>
+          <p id="device-model-state" role="status"></p>
+        </details>
+        <p class="independent">Explore independently with the <a href="/workspace/">browser-local sample workspace</a> or the <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/demo/README.md#judge-walkthrough">Chrome on-device AI walkthrough</a>.</p>
+      </div>
     </section>
 
     <section id="active" hidden>
       <header class="session-bar">
-        <div><strong>Coastal journeys</strong> <span id="remaining" class="clock" aria-label="Time remaining"></span></div>
+        <div><strong>Demo session</strong> <span id="remaining" class="clock" aria-label="Time remaining"></span></div>
         <button type="button" id="end-demo">End demo</button>
       </header>
       <div id="idle-warning" class="warning" role="status" hidden></div>

@@ -71,6 +71,7 @@ try {
   if (contextModel) {
     assert.ok(Number(contextModel.chrome) >= 157);
     assert.ok(['available', 'downloadable', 'downloading', 'pending'].includes(contextModel.availability));
+    await page.locator('.model-preparation > summary').click();
     await page.locator('#prepare-device').click();
     await page.waitForFunction(() => ['available', 'failed', 'unavailable'].includes(
       document.querySelector('#device-model-state').dataset.state),

@@ -36,9 +36,9 @@ const heading = (page) => page.locator('#workspace').getByRole('heading',{name:'
 const sourceCard = (page,id) => page.locator(`[data-source-id="${id}"].source-card`);
 const prepared = (page,id) => page.locator(`[data-preparation-source="${id}"]`);
 const original = (page,id) => page.locator(`.original[data-source-id="${id}"]`);
-const open = async (page,card,id,label) => {
+const open = async (page,card,id,label,title) => {
   await card.getByRole('button',{name:label,exact:true}).click();
-  await original(page,id).getByRole('heading',{name:'Original',exact:true}).waitFor();
+  await original(page,id).getByRole('heading',{name:title,exact:true}).waitFor();
   return original(page,id);
 };
 const find = async (page, query, scope = 'all') => {
@@ -89,7 +89,7 @@ try {
     for (const excluded of task.forbidden) assert.ok(!ids.includes(excluded),`${task.query}: ${excluded}`);
     for (const id of task.expected) {
       assert.ok(ids.includes(id),`${task.query} missing ${id}`);
-      const panel = await open(a,sourceCard(a,id),id,'Open original');
+      const panel = await open(a,sourceCard(a,id),id,'Open original',sources.get(id).title);
       const href = await panel.getByRole('link',{name:'Open saved file',exact:true}).getAttribute('href');
       assert.equal(href,sources.get(id).originalPath);
       const media = await contextA.request.get(new URL(href,base).href);
@@ -108,13 +108,13 @@ try {
   const parking = 'sample-carmel-parking';
   const correction = 'Try the south end after the point, past the tide pools.';
   const uniqueBefore = await prepared(a,parking).innerText();
-  const dawnView = await open(a,prepared(a,dawn),dawn,'View original');
+  const dawnView = await open(a,prepared(a,dawn),dawn,'View original',sources.get(dawn).title);
   await dawnView.getByRole('button',{name:'Correct',exact:true}).click();
   await dawnView.getByLabel('Correction').fill(correction);
   await dawnView.getByRole('button',{name:'Save correction',exact:true}).click();
   await prepared(a,dawn).getByText('Needs review',{exact:true}).waitFor();
   assert.equal(await prepared(a,parking).innerText(),uniqueBefore);
-  const reopened = await open(a,prepared(a,dawn),dawn,'View original');
+  const reopened = await open(a,prepared(a,dawn),dawn,'View original',sources.get(dawn).title);
   assert.equal((await reopened.locator('.original-text').innerText()).trim(),sources.get(dawn).excerpt);
   await prepared(a,dawn).getByRole('button',{name:'Review & update',exact:true}).click();
   assert.equal(await prepared(a,dawn).getByText('Needs review',{exact:true}).count(),0);

@@ -28,10 +28,20 @@
   <blockquote id="reference" class="reading"></blockquote>
   <div class="consent">
     <h2 id="consent-heading" data-i18n="cloudHeading">Ask Gemini in the cloud</h2>
-    <p id="consent-text" data-i18n="cloudConsentText">With your consent, Firebase AI Logic may send this question and reading to the cloud once to count tokens, even when the answer is generated on this device. It may also send them to Gemini in the cloud to generate the answer. Memoed's server records the permit, not the text. Only use readings you are allowed to share.</p>
-    <label class="option"><input id="consent" type="checkbox" aria-describedby="consent-text"> <span data-i18n="cloudConsentLabel">I agree to send this question and reading to the cloud.</span></label>
+    <p id="consent-summary">
+      <span class="consent-copy" lang="en">With your consent, your question and saved reading may be sent to Gemini through Google Firebase. Firebase may receive them for token counting even if the answer is generated on this device.</span>
+      <span class="consent-copy" lang="ko">동의하면 질문과 저장한 읽기 자료가 Google Firebase를 통해 Gemini로 전송될 수 있습니다. 기기에서 답변을 생성해도 Firebase로 자료를 보내 토큰 수를 셀 수 있습니다.</span>
+    </p>
+    <label class="option"><input id="consent" type="checkbox" aria-describedby="consent-summary"> <span data-i18n="cloudConsentLabel">I agree to send this question and reading to the cloud.</span></label>
     <label class="option"><input id="prefer-device" type="checkbox" checked aria-describedby="hybrid-text"> <span data-i18n="hybridLabel">Answer on this device first (Gemini Nano), and use the cloud only if it is not ready</span></label>
-    <p id="hybrid-text" class="detail" data-i18n="hybridText">With this on, Firebase AI Logic answers with Chrome's on-device model when it is available and with Gemini in the cloud when it is not. The question and reading are still sent to Firebase once to count tokens, so this also needs the consent above.</p>
+    <details class="consent-details">
+      <summary>
+        <span class="consent-copy" lang="en">What is sent and recorded</span>
+        <span class="consent-copy" lang="ko">전송 및 기록 세부 정보</span>
+      </summary>
+      <p id="consent-text" data-i18n="cloudConsentText">With your consent, Firebase AI Logic may send this question and reading to the cloud once to count tokens, even when the answer is generated on this device. It may also send them to Gemini in the cloud to generate the answer. Memoed's server records the permit, not the text. Only use readings you are allowed to share.</p>
+      <p id="hybrid-text" data-i18n="hybridText">With this on, Firebase AI Logic answers with Chrome's on-device model when it is available and with Gemini in the cloud when it is not. The question and reading are still sent to Firebase once to count tokens, so this also needs the consent above.</p>
+    </details>
   </div>
   <div class="actions">
     <button id="send" class="primary" type="button" disabled data-i18n="cloudSend">Sign in and send to Gemini</button>
