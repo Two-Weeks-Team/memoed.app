@@ -4,12 +4,12 @@
   "transform": "Unaltered product-region crop [x, y, width, height] of the decoded video frame, encoded as WebP with metadata stripped.",
   "deviceCaptures": [
     {
-      "file": "android-recording-original.png",
+      "file": "android-recording.png",
       "capturedOn": "2026-11-27",
       "device": "Galaxy Z Fold8",
-      "sha256": "01d65e43d627f763ffe9e0c94e45c7b1b40357c0424910dc4d9c35cc4b94e754",
+      "sha256": "93a6f543f7bcd6b9e4d0e9ec610bb82a3f04335bc1161cc0ffbd5ee4d91dda29",
       "caption": "Original recording playback with extracted text from synthetic travel material.",
-      "transform": "None. Original product capture bytes."
+      "transform": "Lossless PNG crop [0, 88, 1848, 2360] to remove the device status bar. Retained product pixels are unchanged."
     },
     {
       "file": "ios-photo-original.png",

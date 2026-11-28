@@ -2,11 +2,14 @@ import {build, version as esbuildVersion} from 'esbuild';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFile, cp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
+import {resolve, sep} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
 import {wasmBuild} from '../companion/wasm-build.mjs';
 
 const dir = fileURLToPath(new URL('./', import.meta.url));
-const out = new URL('./dist/', import.meta.url);
+const {values: {outdir}} = parseArgs({options: {outdir: {type: 'string'}}});
+const out = outdir === undefined ? new URL('./dist/', import.meta.url) : pathToFileURL(resolve(outdir) + sep);
 const preview = new URL('../../preview/chrome-review/extension/', import.meta.url);
 const tsPath = new URL('node_modules/typescript/', import.meta.url);
 const versions = {esbuild: esbuildVersion, typescript: JSON.parse(await readFile(new URL('package.json', tsPath), 'utf8')).version};
@@ -33,8 +36,8 @@ if (process.env.MEMOED_COMPANION_CLOUD_URL) {
 }
 execFileSync(process.execPath, [fileURLToPath(new URL('bin/tsc', tsPath)), '-p', dir], {stdio: 'inherit'});
 
-await rm(out, {recursive: true, force: true});
-await mkdir(out, {recursive: true});
+if (outdir === undefined) await rm(out, {recursive: true, force: true});
+await mkdir(out);
 const plugins = [await wasmBuild()];
 const shared = {absWorkingDir: dir, outdir: fileURLToPath(out), bundle: true, platform: 'browser',
   target: 'chrome157', legalComments: 'eof', define: {MEMOED_COMPANION_URL: JSON.stringify(companionUrl), MEMOED_COMPANION_CLOUD_URL: JSON.stringify(companionCloudUrl)},

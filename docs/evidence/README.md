@@ -7,11 +7,11 @@ These runs used synthetic travel records. They identify the build and setup that
 These two captures show the original-media views from separate mobile runs on November 27, 2026. On Android, the view includes the playback control and the extracted text. On iOS, the view shows the synthetic photo above its extracted text.
 
 <p>
-  <img src="../assets/product/android-recording-original.png" width="320" alt="Fold8 Original screen displays a recording playback control and its extracted text about parking in Carmel.">
+  <img src="../assets/product/android-recording.png" width="320" alt="Fold8 Original screen displays a recording playback control and its extracted text about parking in Carmel.">
   <img src="../assets/product/ios-photo-original.png" width="260" alt="iPhone Original screen displays a synthetic host-message photo and the extracted text below it.">
 </p>
 
-The [image manifest](../assets/product/manifest.json) identifies these unedited captures and the separate demonstration frames.
+The Android capture is cropped to omit the device status bar. The [image manifest](../assets/product/manifest.json) records the crop, the unedited iOS capture and the separate demonstration frames.
 
 ## What ran
 

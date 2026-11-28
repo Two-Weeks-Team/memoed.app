@@ -6,9 +6,10 @@ Preparation collects selected originals and groups them into named plans. Each s
 
 ## Build for an iOS simulator
 
-The Memoed Xcode project targets iOS 26 or later. The project consumes the local Swift Store and Firebase SDK packages and resolves their pinned SwiftPM graph. Build the Rust archive for the destination first.
+Build with [Xcode 27](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes), including Swift 6.4 and the iOS 27 SDK, on Apple silicon. The project targets iOS 26 or later and resolves the pinned SwiftPM graph for the local Swift Store and SDK packages. Build the Rust archive for the destination first.
 
 ```sh
+rustup target add --toolchain 1.100.0 aarch64-apple-ios-sim
 CARGO_TARGET_DIR="$PWD/target/m2-01/rust" rustup run 1.100.0 cargo build --locked \
   -p memoed-native --target aarch64-apple-ios-sim
 xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
@@ -17,7 +18,7 @@ xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- ARCHS=arm64 build
 ```
 
-For a physical-device build, use the same Rust command with `aarch64-apple-ios` and an iOS device destination. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app.
+For a physical-device build, install `aarch64-apple-ios` with `rustup target add --toolchain 1.100.0 aarch64-apple-ios`, use that target in the Rust command and select an iOS device destination. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app. Apple Foundation Models requires iOS 27 or later with a supported, ready system model.
 
 [Acceptance matrix](Acceptance.md) · [Product walkthrough](../../docs/demo/README.md)
 

@@ -74,7 +74,7 @@ try{
  }
  $('#release').textContent='Source '+manifest.sourceHead.slice(0,12)+' · Rust '+manifest.toolchains.rust+' · ABI/schema '+manifest.schemaVersion;
  const p=document.createElement('p');p.textContent='Source: '+manifest.sourceHead+' · Rust tree: '+manifest.rustTreeSha256+' · Built: '+manifest.builtAt;
- const a=document.createElement('a');a.href='https://github.com/Two-Weeks-Team/memoed.app'+manifest.sourceHead;a.textContent='Inspect exact source ↗';
+ const a=document.createElement('a');a.href='https://github.com/Two-Weeks-Team/memoed.app/tree/'+manifest.sourceHead;a.textContent='Inspect exact source ↗';
  $('#source-status').replaceChildren(p,a);
  await init();core=createMemoedCore({process_bytes});reset();
 }catch(e){$('#flow-status').textContent='Load failed: '+e.message;$('#release').textContent='Source manifest failed to load';$('#run-json').disabled=true;$('#copy-json').disabled=true;}
