@@ -9,9 +9,11 @@ permissions:
   contents: read
 
 jobs:
+  # Self-hosted execution is scoped to branches of the private preparation repository.
   core:
     name: Rust Core
-    runs-on: ubuntu-24.04
+    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -24,7 +26,8 @@ jobs:
 
   browser:
     name: Extension and Companion
-    runs-on: ubuntu-24.04
+    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,12 +64,13 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/memoed-playwright
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
           npm run test:browser
 
   authority:
     name: Authority contracts
-    runs-on: ubuntu-24.04
+    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
