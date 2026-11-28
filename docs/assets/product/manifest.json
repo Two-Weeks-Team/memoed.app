@@ -208,22 +208,33 @@
       {
         "file": "android-preparation-needs-review.webp",
         "platform": "Android",
-        "origin": "Galaxy Z Fold8 physical-device capture, 2026-11-27",
-        "sourceSha256": "114987f6cd084401d460ee2d67cc17f88f9d381e7382b53fd29a57bc60532805",
+        "origin": "Pixel 8 Android 16 (API 36) ARM64 emulator, English (US), airplane mode",
+        "capturedAt": "2026-11-28T13:10:24Z",
+        "sourceSha256": "ab003bcae48c1155cb6bb0ed6a3fc8f4f1b6b6c14841b4a0edac948b1834bb88",
+        "sourcePixels": [
+          1080,
+          2400
+        ],
         "crop": [
-          35,
-          1378,
-          1770,
-          840
+          26,
+          1498,
+          1028,
+          760
         ],
         "outputPixels": [
-          1770,
-          840
+          1028,
+          760
         ],
-        "sha256": "7b3ffacfed038890eec70a2eca923381ccefc898d356a0d3cdbbd1c1615dc487",
-        "caption": "The preparation marks the corrected recording for review and offers an action to update it after verification.",
-        "sourceType": "physical device capture",
-        "captureSourceCommit": "02ff79363a04ae10c6018ef5a7cf4d291646a643"
+        "sha256": "4d63c31ff4aa36fc325a1ea5f686fc38bfd0fe205f381524c0e47d3b413de403",
+        "caption": "The dawn selection needs review after a separate correction. The original wording and View original remain available.",
+        "sourceType": "emulator capture",
+        "imageEncoding": "lossless WebP",
+        "releaseTag": "v0.1.0",
+        "releaseSourceCommit": "c1ce1910ccb27fbe8866fc1232c446177e541dc0",
+        "apkFile": "memoed-android-arm64.apk",
+        "apkVersion": "0.1.0",
+        "apkSha256": "809954a9dd8431feaaee1b4e2cb816180c32ac091b95ef4e26bc290fa891f9f9",
+        "apkBuildSourceCommit": "5100fcaf7e93c6329fa6817b0b7338a9fbd405b6"
       },
       {
         "file": "video-question-source-choices.webp",

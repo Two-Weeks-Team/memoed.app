@@ -4,16 +4,19 @@ These runs used synthetic travel records. They identify the build and setup that
 
 ## Product screens
 
-These two captures show the original-media views from separate mobile runs on November 27, 2026. On Android, the view includes the playback control and the extracted text. On iOS, the view shows the synthetic photo above its extracted text.
+These two captures show the original-media views from separate mobile runs on November 27, 2026. Both use Korean app controls. The synthetic recording transcript and the text in the synthetic photo are in English.
 
 <p>
   <img src="../assets/product/android-recording.png" width="320" alt="Fold8 Original screen displays a recording playback control and its extracted text about parking in Carmel.">
   <img src="../assets/product/ios-photo-original.png" width="260" alt="iPhone Original screen displays a synthetic host-message photo and the extracted text below it.">
 </p>
 
+- **Android labels.** Original (원본), Saved text (저장한 글), Stored on this device (이 기기에 보관), Local audio original (로컬 음성 원본), Add to preparation (준비에 담기), and Correct (정정).
+- **iOS labels.** Original (원본), Done (완료), and Use in preparation (준비에 쓰기).
+
 The Android capture omits the device status bar. The [image manifest](../assets/product/manifest.json) records the crops, original frame hashes, and device captures.
 
-- **Android.** [Android search at 01:14](../assets/product/android-carmel-search.webp), [Fold8 recording detail](../assets/product/android-reopened-recording.webp), and [preparation selection after correction](../assets/product/android-preparation-needs-review.webp). These show separate examples.
+- **Android.** [Android search at 01:14](../assets/product/android-carmel-search.webp) and [Fold8 recording detail with Korean controls](../assets/product/android-reopened-recording.webp) are separate examples. The [English preparation review screen](../assets/product/android-preparation-needs-review.webp) comes from an offline Android 16 emulator running the public v0.1.0 APK.
 - **Chrome.** [Save coastal reading at 00:24](../assets/product/chrome-save-coastal-reading.webp) and [ask about the synthetic Carmel guide](../assets/product/chrome-reading.webp). The captures use different passages.
 - **Video question and original.** [Source-choice illustration at 00:37](../assets/product/video-question-source-choices.webp) and [iOS imported-video Original sheet at 00:43](../assets/product/ios-video-original-sheet.webp). The cut illustrates the source distinction and shows an original action.
 - **iOS.** [Select trip notes at 00:47](../assets/product/ios-add-to-preparation.webp) and [edit a correction at 01:30](../assets/product/ios-edit-carmel-note.webp). The [walkthrough](../demo/README.md#check-what-a-correction-changes) explains how to verify which selection needs review.
@@ -23,7 +26,7 @@ The Android capture omits the device status bar. The [image manifest](../assets/
 
 ### Android
 
-- **Public APK.** The signed, fresh-install ARM64 preview installed and opened Capture on an Android 16 emulator. Local capture and original lookup are the starting path. The preview ships without Firebase configuration. [APK setup](../user/getting-started.md#android) · [Build and configure Debug](../../apps/android/README.md#build).
+- **Public APK.** The signed, fresh-install ARM64 preview installed and opened Capture on an Android 16 emulator. In a separate offline run of that APK, correcting the dawn note flagged one of two preparation selections. The parking note stayed in the plan, and **View original** reopened the earlier dawn wording. The preview ships without Firebase configuration. [APK setup](../user/getting-started.md#android) · [Build and configure Debug](../../apps/android/README.md#build).
 - **Configured physical runs.** On a Fold8, Firebase AI Logic for Android 18.2.0 with on-device SDK 16.0.0-beta08 used `nano-v4-fast` to produce a typed plan for three questions. The app assembled the displayed answer from the checked source material. The run also opened originals and reviewed the changed preparation selection. A later build included all four conflicting originals it read and excluded the unread source. The later question made zero cloud generations. [Local and cloud SDK port](../../adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [Preparation review UI](../../apps/android/app/src/main/kotlin/co/twoweeks/memoed/PreparationView.kt).
 
 ### iOS

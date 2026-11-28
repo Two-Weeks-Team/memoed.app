@@ -52,9 +52,9 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 
 *01:14 · Android search offers View original and Add to preparation. 00:47 · The iOS demo selects trip notes to bring along.* [Reopened Fold8 recording](docs/evidence/README.md#product-screens) · [Preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
-<img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On Android, a corrected recording is marked for review in its preparation, with actions to confirm the update and view the original.">
+<img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On an Android emulator running the English v0.1.0 preview, the corrected dawn note shows Needs review, Review &amp; update, and View original.">
 
-*In a separate Fold8 run, the correction flags the affected preparation item for review. View original is still available.* [Correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+*Android v0.1.0 on an emulator. Correcting the dawn note marks only that selection **Needs review**. **View original** reopens the earlier wording, and the parking selection stays in the plan.* [Correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 ## How we built it
 

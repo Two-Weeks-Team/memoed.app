@@ -32,6 +32,6 @@ From the repository root, serve the sample with `python3 -m http.server 8000 --b
 4. Correct the dawn note using the text in the table. Reopen the original and confirm its wording remains available.
 5. Reopen **Carmel this weekend**. Review the dawn selection against the correction and open the original to check the earlier wording. The parking selection stays available as before.
 
-Before the correction, the plan says to try the south end. Afterwards, you can verify the more specific tide-pool directions and update that selection. You can keep the parking constraint while deciding which inn to book. [Fold8 review screen](../assets/product/android-preparation-needs-review.webp).
+Before the correction, the plan says to try the south end. Afterwards, **Needs review** marks the dawn selection, and **View original** lets you check the earlier wording before you update the plan. The parking selection stays in place. [Android v0.1.0 emulator review screen](../assets/product/android-preparation-needs-review.webp).
 
 The Chrome steps cover reading, question and original. The mobile steps cover personal notes, preparation and correction. The dated [verification records](../evidence/README.md) describe separate sessions using related synthetic inputs.
