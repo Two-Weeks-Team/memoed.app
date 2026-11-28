@@ -224,6 +224,46 @@
         "caption": "The preparation marks the corrected recording for review and offers an action to update it after verification.",
         "sourceType": "physical device capture",
         "captureSourceCommit": "02ff79363a04ae10c6018ef5a7cf4d291646a643"
+      },
+      {
+        "file": "video-question-source-choices.webp",
+        "platform": "Presentation",
+        "origin": "Demonstration video at 36.75s",
+        "sourceSha256": "82ec11edccb1e4796cad1793db1619b5e26e88090b6953097acf2a2e84a65412",
+        "crop": [
+          940,
+          176,
+          910,
+          443
+        ],
+        "outputPixels": [
+          910,
+          443
+        ],
+        "sha256": "e67632907c54f66d83442c6fa40f342a7176bec4d71b5e70bca91e132d44413a",
+        "caption": "Video illustration distinguishes a roadside photo, a personal Carmel recollection, and a saved article.",
+        "sourceType": "presentation illustration",
+        "seconds": 36.75
+      },
+      {
+        "file": "ios-video-original-sheet.webp",
+        "platform": "iOS",
+        "origin": "Demonstration video at 42.75s",
+        "sourceSha256": "8be30f0c3234c3547cddc95fbab43e4c06dd307dc981cc0f9a0bbe4228f22c12",
+        "crop": [
+          1007,
+          389,
+          327,
+          151
+        ],
+        "outputPixels": [
+          327,
+          151
+        ],
+        "sha256": "aa0856c86ed970947daa6203e59743e1c3fc37631a630cadb387f29c1ba7e41b",
+        "caption": "The iOS Original sheet for an imported video offers Open video. The presentation\u2019s external timing overlay is outside the crop.",
+        "sourceType": "product region of demonstration frame",
+        "seconds": 42.75
       }
     ]
   }

@@ -1,6 +1,8 @@
 # A second trip to Carmel
 
-You are returning to Carmel and want to check where you meant to go and what you wrote about parking. These inputs are fictional and are provided for the walkthrough.
+You are returning to Carmel and choosing a place for a dawn walk and somewhere to stay. A guide can suggest a walk. Your own notes record which end was crowded and what you said about the inn’s parking.
+
+The two walkthroughs use supplied fictional inputs and separate records. The earlier Chrome video scene saves a Gyeongpo article. The public Chrome walkthrough below saves the supplied Carmel page.
 
 ## Judge walkthrough
 
@@ -20,14 +22,16 @@ This path was verified on macOS with Chrome 158.0.8127.38 and its English model,
 
 ## Open the source for a reading question
 
-Serve the sample guide over HTTP from this directory with `python3 -m http.server 8000 --bind 127.0.0.1`, then open `http://127.0.0.1:8000/carmel-guide.html` in Chrome. Save the passage using the [Chrome guide](../user/getting-started.md#chrome-extension-and-companion). Enter `morning walks` and choose **Find evidence**, then open the original. On a build with a working Companion route, ask “What does the saved Carmel Beach guide say about morning walks?” and check which passage supports its answer. Wording can vary. The source remains a saved reference even if it describes a plausible outing.
+From the repository root, serve the sample with `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo`, then open `http://127.0.0.1:8000/carmel-guide.html` in Chrome. Save the passage using the [Chrome guide](../user/getting-started.md#chrome-extension-and-companion). Enter `morning walks` and choose **Find evidence**, then open the original. On a build with a working Companion route, ask “What does the saved Carmel Beach guide say about morning walks?” and check which passage supports its answer. Wording can vary. The source remains a saved reference even if it describes a plausible outing.
 
 ## Check what a correction changes
 
-1. In the mobile app, create the two synthetic personal notes and save the guide as reading using an available reading input.
+1. On [Android or iOS](../user/getting-started.md), create and save the two synthetic personal notes. Keep the guide labelled as reading if you save it on mobile.
 2. Search for `dawn` and `parking` separately. Open the two notes to confirm the wording. Keep the guide classified as reading. On a build with a working model, you can ask “What did I write about where to go at dawn and parking at the inn?”
 3. Create a preparation called **Carmel this weekend** and select both personal notes. This collects the notes you want to bring along for the trip.
 4. Correct the dawn note using the text in the table. Reopen the original and confirm its wording remains available.
-5. Reopen **Carmel this weekend** and check that the dawn selection needs review. The parking selection is the comparison for an unaffected source.
+5. Reopen **Carmel this weekend**. Review the dawn selection against the correction and open the original to check the earlier wording. The parking selection stays available as before.
+
+Before the correction, the plan says to try the south end. Afterwards, you can verify the more specific tide-pool directions and update that selection. You can keep the parking constraint while deciding which inn to book. [Fold8 review screen](../assets/product/android-preparation-needs-review.webp).
 
 The Chrome steps cover reading, question and original. The mobile steps cover personal notes, preparation and correction. The dated [verification records](../evidence/README.md) describe separate sessions using related synthetic inputs.

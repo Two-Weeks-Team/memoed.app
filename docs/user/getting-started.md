@@ -23,7 +23,7 @@ The on-device package opens the existing static HTTPS Companion. Chrome runs the
 
 ## Android
 
-Download `memoed-android-arm64.apk` and verify its SHA-256 against `SHA256SUMS` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Android may ask you to allow APK installation from the app opening the file. ADB users can run `adb install memoed-android-arm64.apk`. The signed package uses `co.twoweeks.memoedagent`. Installation and first launch were verified on a fresh ARM64 Android 16 emulator. Android requires matching signing certificates for an in-place update.
+Download `memoed-android-arm64.apk` and verify its SHA-256 against `SHA256SUMS` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Android may ask you to allow APK installation from the app opening the file. ADB users can run `adb install memoed-android-arm64.apk`. The signed package uses `co.twoweeks.memoedagent`. Start on a device without an existing Memoed installation. Installation and first launch were verified on a fresh ARM64 Android 16 emulator. Compatibility with updates over earlier installations is unverified.
 
 Open **Capture**, write a note, find it in your library and open its original. To try on-device AI, build Debug with an approved `apps/android/app/google-services.json` for `co.twoweeks.memoedagent.debug`. Keep this file local. The question path needs an initialized Firebase app, a compatible device and a ready model. Consult the [Android guide](../../apps/android/README.md) for authority and Sync setup.
 
