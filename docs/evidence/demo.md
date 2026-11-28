@@ -4,7 +4,7 @@ The local candidate `2e58dce` uses seed `coastal-91caaf1506824233`. The collecti
 
 ## Search and original access
 
-A fresh Chrome 158.0.8127.38 browser profile ran against the same local Wrangler 4.166.0 room and Node 26.13.1 build. All 20 tasks returned their expected sources and excluded the listed wrong sources. We opened the expected originals from the rendered UI and matched 20 file downloads to their SHA-256 entries. Two searches returned no results. Results were produced by the workspace’s keyword retrieval. The separate [Chrome walkthrough](../demo/README.md#judge-walkthrough) uses the installed v0.1.0 extension for a verified on-device answer.
+A fresh Chrome 158.0.8127.38 browser profile ran against the same local Wrangler 4.166.0 room and Node 26.13.1 build. All 20 tasks returned their expected sources and excluded the listed wrong sources. We opened the expected originals from the rendered UI and matched 20 file downloads to their SHA-256 entries. Two searches returned no results. Results were produced by the workspace’s keyword retrieval.
 
 | Search | Scope | Matches | Originals reopened |
 | --- | --- | ---: | --- |
@@ -30,6 +30,12 @@ A fresh Chrome 158.0.8127.38 browser profile ran against the same local Wrangler
 | cetacean sonar frequency | All | 0 | None |
 
 The dawn correction marked only the linked preparation item for review. Reopening the original displayed the earlier wording. Reviewing the correction changed the dawn choice and left the parking choice in place.
+
+## On-device answer in the demo
+
+On November 28, 2026, a signed-out Chrome 158.0.8127.38 profile on macOS prepared its cached English model before entering a local room. The [demo adapter](../../apps/companion/src/demo-device.ts) called Firebase Web 13.3.0 / AI Logic 3.1.0 in `ONLY_ON_DEVICE` mode. We observed one native prompt and no external HTTP origins. Core returned “Own record (visit unconfirmed)” and the dawn note's recommendation to try the south end. **View answer’s original** reopened the same note. The saved file matched SHA-256 `82447763fbc0bca6bd723353dd9aa224b3aa535609a0927193a8fa526a835e33`.
+
+The same browser run kept its hard deadline and deleted the temporary question journal after exit. Targeted tests cover rejecting a late answer after exit and after a correction. With the model API disabled, desktop and 390px browsers still searched and opened the original. This is one generated answer from a selected text. The 20 keyword retrieval tasks above exercised a separate path. [Browser verification](../../apps/web/tests/demo-ai-browser.mjs) · [Installed Chrome walkthrough](../demo/README.md#judge-walkthrough).
 
 ## Session behavior on localhost
 

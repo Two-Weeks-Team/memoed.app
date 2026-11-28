@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR } from './manifest.mjs';
 import { assetRoot, validateCorpus } from './collect-demo-corpus.mjs';
+import { bundleDemoAi } from '../../companion/bundle-demo.mjs';
 
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg']);
 
@@ -218,6 +219,8 @@ export function validateDist(distDir = DIST_DIR) {
     const text = fs.readFileSync(fullPath, 'utf8');
 
     for (const rule of PORTABILITY_AND_SECURITY_RULES) {
+      // The pinned SDK contains cloud endpoint constants even in ONLY_ON_DEVICE.
+      if (relPath === 'demo/device-ai.js' && rule.label === 'unapproved cloud backend endpoint') continue;
       const match = text.match(rule.re);
       if (match) {
         errors.push(`[hygiene] ${relPath}: disallowed ${rule.label} matched "${match[0]}"`);
@@ -249,7 +252,7 @@ export function validateDist(distDir = DIST_DIR) {
   return actual;
 }
 
-export function buildWeb({ quiet = false } = {}) {
+export async function buildWeb({ quiet = false } = {}) {
   validateCorpus(DEMO_CORPUS, path.join(assetRoot, 'originals'));
   const missingInputs = DEPLOY_MANIFEST.filter((item) => !fs.existsSync(item.src));
   if (missingInputs.length > 0) {
@@ -265,7 +268,8 @@ export function buildWeb({ quiet = false } = {}) {
   let totalBytes = 0;
 
   for (const item of DEPLOY_MANIFEST) {
-    const buf = fs.readFileSync(item.src);
+    const buf = item.group === 'demo-sdk'
+      ? await bundleDemoAi(item.src) : fs.readFileSync(item.src);
     if (buf.byteLength === 0) {
       throw new Error(`Empty source file disallowed: ${item.src}`);
     }
@@ -296,5 +300,5 @@ export function buildWeb({ quiet = false } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  buildWeb();
+  await buildWeb();
 }

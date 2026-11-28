@@ -97,8 +97,12 @@ export const DEPLOY_MANIFEST = [
   },
   { src: path.join(assetRoot, 'corpus.json'), out: 'demo/corpus.json', group: 'demo' },
   { src: path.join(assetRoot, 'CC0.md'), out: 'demo/CC0.md', group: 'demo' },
-  ...['index.html', 'demo.css', 'main.js', 'session.js', 'workspace.js'].map((name) => ({
+  ...['index.html', 'demo.css', 'main.js', 'session.js', 'workspace.js', 'ai-question.js'].map((name) => ({
     src: path.join(APP_ROOT, 'src', 'demo', name), out: 'demo/' + name, group: 'demo',
+  })),
+  { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'demo-device.ts'), out: 'demo/device-ai.js', group: 'demo-sdk' },
+  ...['firebase-LICENSE.txt', 'idb-LICENSE.txt'].map((name) => ({
+    src: path.join(REPO_ROOT, 'docs-site', 'vendor', name), out: 'demo/' + name, group: 'demo-license',
   })),
   ...DEMO_CORPUS.sources.map((source) => ({
     src: path.join(assetRoot, 'originals', demoOriginalName(source)),

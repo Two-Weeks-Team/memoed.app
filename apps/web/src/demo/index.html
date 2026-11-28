@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Coastal journeys | Memoed demo</title>
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/demo/demo.css">
@@ -20,7 +21,12 @@
           <p id="availability" role="status">Checking the demo room…</p>
           <button type="button" class="primary" id="start-demo" disabled>Start demo</button>
         </div>
-        <p class="muted">One visitor at a time, for up to 10 minutes. The demo resets after you leave. This demo uses keyword search without generative AI.</p>
+        <p class="muted">One visitor at a time, for up to 10 minutes. The demo resets after you leave.</p>
+        <div class="model-preparation">
+          <p>Search and originals work without a model. To ask about a saved text, prepare the English on-device model in supported desktop Chrome before starting. The first download can take several minutes.</p>
+          <button type="button" id="prepare-device" disabled>Prepare on-device model</button>
+          <p id="device-model-state" role="status"></p>
+        </div>
         <p><a href="/workspace/">Open the browser-local sample workspace</a> or follow the <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/demo/README.md#judge-walkthrough">Chrome on-device AI walkthrough</a>. Both are available independently of the demo room.</p>
       </div>
       <figure class="entry-image">
@@ -38,6 +44,7 @@
       <div id="workspace"></div>
     </section>
   </main>
+  <footer class="site-bar"><p class="muted"><a href="/demo/firebase-LICENSE.txt">Firebase SDK license</a> · <a href="/demo/idb-LICENSE.txt">idb license</a></p></footer>
   <script type="module" src="/demo/main.js"></script>
 </body>
 </html>

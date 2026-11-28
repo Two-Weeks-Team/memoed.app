@@ -2,11 +2,13 @@
 
 The landing page at `/` introduces capture, memory and preparation. `/workspace/` opens a browser-local workspace with sample records. Personal recordings, photos and notes persist in the browser that captured them.
 
-`/demo/` opens Coastal journeys, a collection of 140 CC0 references and 30 authored fictional records. The room admits one visitor at a time. You can search the collection, check a saved original and update a preparation. Demo changes live in temporary storage for that session.
+`/demo/` opens Coastal journeys, a collection of 140 CC0 references and 30 authored fictional records. The room admits one visitor at a time. Search, original access and preparation work in a regular browser. Supported desktop Chrome can also answer an English question about an opened text original on the device. Demo notes, corrections and answers live only in the temporary session.
 
-From `apps/web`, use the repository's CI Node version (26.13.1).
+Generate the browser-target Core WASM with the first two commands in the [Chrome build guide](../chrome/README.md#build). Then, from the repository root, use Node 26.13.1 and npm 11.20.0.
 
 ```sh
+npm --prefix apps/companion ci
+cd apps/web
 npm ci
 npm run build
 npx wrangler dev --local
@@ -14,7 +16,7 @@ npx wrangler dev --local
 
 Open the URL printed by Wrangler. Edit the pages in `src/` and their media in `assets/`. The build includes the shared product fixtures listed in `scripts/manifest.mjs`.
 
-Open `/demo/` on the local URL to try the full coastal collection in your own local room. The local process provides its own SQLite Durable Object. For the installed Chrome extension and on-device AI walkthrough, see the [Carmel guide](../../docs/demo/README.md#judge-walkthrough). [Corpus sources and rights](assets/demo/CC0.md).
+Open `/demo/` at the local URL to try the coastal collection in your own SQLite-backed room. In a supported desktop Chrome profile, use **Prepare English on-device model** before **Start demo**. Choose **Dawn at Carmel**, open its original, ask an English question, then select **View answer’s original**. The demo uses the Companion’s Firebase AI Logic local route with Core WASM. It uses no Firebase project credentials and makes no cloud inference requests. For the separate installed extension path, see the [Carmel guide](../../docs/demo/README.md#judge-walkthrough). [Corpus sources and rights](assets/demo/CC0.md).
 
 ### Deployment
 

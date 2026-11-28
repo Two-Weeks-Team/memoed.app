@@ -10,9 +10,12 @@ type HostPort = Pick<LocalRunOptions, 'process_bytes' | 'firebaseAi' | 'sdkVersi
   & {translator?: TranslatorFactory;
     /** D-24: the on-device Translator route for Korean Goals. Off unless set (the submission build answers
      * Korean questions only through the consented cloud page); a Korean Goal then defers as 'language'. */
-    koreanOnDevice?: boolean};
+    koreanOnDevice?: boolean;
+    demo?: {generation: number; role: DemoTextRole}};
 const OWNER = 'chrome-profile-local';
 const DATABASE = 'memoed-chrome-goals-v1';
+export const DEMO_JOURNAL_PREFIX = 'memoed-demo-ai-v1:';
+export type DemoTextRole = 'syntheticNote' | 'syntheticReading' | 'sessionNote';
 
 export type GoalRef = {originalId: string; revision: number};
 export type GoalRecord = {original: {id: string}; revision: number};
@@ -21,17 +24,20 @@ export type GoalSnapshot = {records: GoalRecord[]; sources: GoalRef[]; sourceVer
 /** The one explicitly offered reading as a Core source (`reading:<goal id>`)
  * and its inference snapshot. Shared by the local and the cloud route. */
 export function goalSnapshot(core: (request: Record<string, unknown>) => {ok: boolean; result?: unknown}, goal: ChromeGoal,
-  ownerId: string, now: number, sourcePrefix = 'reading:'): GoalSnapshot {
+  ownerId: string, now: number, sourcePrefix = 'reading:', demoRole?: DemoTextRole): GoalSnapshot {
   function compute<T>(operation: string, fields: Record<string, unknown>): T {
     const response = core({schemaVersion: 1, operation, ...fields});
     if (!response.ok) throw new Error('CORE_REJECTED');
     return response.result as T;
   }
+  const isNote = demoRole === 'syntheticNote' || demoRole === 'sessionNote';
+  const kind = isNote ? 'note' : 'web';
   const text = compute<{content: {originalSha256: string}; originalBytes: number}>('text_content',
-    {sourceKind: 'web', contentRevision: 1, purpose: 'reference', text: goal.excerpt});
+    {sourceKind: kind, contentRevision: 1, purpose: isNote ? 'own_record' : 'reference', text: goal.excerpt});
   const sourceId = sourcePrefix + goal.id;
   return compute<GoalSnapshot>('source_inference_snapshot', {ownerId, sources: [{
-    schemaVersion: 1, id: sourceId, ownerId, kind: 'web', origin: 'unknown_import', isSample: false, status: 'active',
+    schemaVersion: 1, id: sourceId, ownerId, kind, origin: isNote ? 'own_capture' : 'unknown_import',
+    isSample: demoRole === 'syntheticNote' || demoRole === 'syntheticReading', status: 'active',
     uploadStatus: 'pending', rowRevision: 1, contentRevision: 1, sourceEpoch: 1,
     original: {sha256: text.content.originalSha256, bytes: text.originalBytes, availability: 'local', handle: sourceId},
     content: text.content, correction: null, sourceDeclaredAt: null, firstObservedAtMs: now, recordedAtMs: now,
@@ -71,15 +77,16 @@ async function runGoal(goal: ChromeGoal, korean: ReadyKoreanGoal | null, signal:
   type Ref = GoalRef;
   const now = Date.now();
   // A translated reading is a derived analysis text, never the original: its own source ID says so.
-  const snapshot = goalSnapshot(core, goal, OWNER, now, korean ? 'translation-en:' : 'reading:');
+  const snapshot = goalSnapshot(core, goal, OWNER, now, korean ? 'translation-en:' : 'reading:', host.demo?.role);
   const digest = await sha256Hex(JSON.stringify([goal.id, goal.deadline, goal.locale, goal.question, snapshot.sourceVersions]));
   const scope = {digest, epoch: 1, sourceRevision: 1, cloudAi: false, sync: false, share: false, serverSequence: 1,
     sources: snapshot.sources, sourceVersions: snapshot.sourceVersions};
   const options = {ownerId: OWNER, ...host, signal};
   // This lock also prevents simultaneous admission when the same Goal is replayed.
-  return navigator.locks.request(DATABASE + ':' + goal.id, async () => {
+  const database = host.demo ? DEMO_JOURNAL_PREFIX + host.demo.generation + ':' + goal.id : DATABASE;
+  return navigator.locks.request(database + ':' + goal.id, async () => {
     if (signal.aborted || Date.now() >= goal.deadline) return {status: 'cancelled', reason: 'cancelled'};
-    const store = await openCompanionStore({database: DATABASE, ownerId: OWNER});
+    const store = await openCompanionStore({database, ownerId: OWNER});
     try {
       if (await store.loadRun(goal.id)) return {status: 'deferred', reason: 'goal_already_used'};
       const result = await startCompanionLocalRun({
@@ -141,6 +148,7 @@ async function runGoal(goal: ChromeGoal, korean: ReadyKoreanGoal | null, signal:
       return {status: 'answered', lines: lines.slice(0, 8)};
     } finally {
       store.close();
+      if (host.demo) indexedDB.deleteDatabase(database);
     }
   });
 }

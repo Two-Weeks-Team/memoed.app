@@ -1,4 +1,5 @@
 import { getDisplayExcerpt, searchSources } from '/workspace/data.js';
+import { runDemoQuestion } from './ai-question.js';
 
 const STORAGE_PREFIX = 'memoed.demo.state.v1:';
 const LABELS = {
@@ -116,7 +117,7 @@ function anchor(text, url) {
   return link;
 }
 
-export function renderDemoWorkspace(root, workspace, lease) {
+export function renderDemoWorkspace(root, workspace, lease, ai) {
   const heading = node('h1', 'Coastal journeys');
   const intro = node('p', 'Find evidence for a weekend trip. Open the original before you add a choice to your preparation.', 'intro');
   const layout = node('div', undefined, 'workspace-grid');
@@ -161,6 +162,7 @@ export function renderDemoWorkspace(root, workspace, lease) {
   });
   let request = 0;
   let visible = 18;
+  let asking = false;
 
   function updateSearch(query = search.control.value) {
     if (!lease.canMutate()) return;
@@ -212,6 +214,55 @@ export function renderDemoWorkspace(root, workspace, lease) {
       card.append(button('View original', () => void open(item.id)));
       preparation.append(card);
     }
+  }
+
+  function questionForm(source, text, target) {
+    const form = node('form', undefined, 'question-form');
+    const question = field('input', 'Ask about this original (English)', 240);
+    question.control.required = true;
+    const ask = node('button', 'Ask on this device');
+    ask.type = 'submit';
+    const status = node('p', undefined, 'muted');
+    status.setAttribute('role', 'status');
+    const answer = node('section', undefined, 'device-answer');
+    answer.hidden = true;
+    answer.setAttribute('aria-live', 'polite');
+    form.append(question.wrapper, ask, status, answer);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!lease.canMutate() || !question.control.value.trim() || asking) return;
+      const excerpt = workspace.excerpt(source);
+      asking = true;
+      ask.disabled = true;
+      answer.replaceChildren();
+      answer.hidden = true;
+      status.textContent = 'Asking the on-device model…';
+      try {
+        const result = await runDemoQuestion({
+          lease, source: { id: source.id, text, role: source.sourceRole }, question: question.control.value.trim(),
+          signal: ai.signal, run: ai.run,
+          isCurrent: () => target === request && workspace.excerpt(source) === excerpt,
+        });
+        if (!status.isConnected || !lease.canMutate() || ai.signal.aborted || !result) return;
+        if (result.status === 'source_changed') {
+          status.textContent = 'The source changed. Reopen it before asking again.';
+        } else if (result.status === 'answered') {
+          status.textContent = '';
+          answer.replaceChildren(node('h3', 'On-device answer'),
+            ...result.lines.map((line) => node('p', line)),
+            button('View answer’s original', () => void open(result.sourceId)));
+          answer.hidden = false;
+        } else {
+          status.textContent = result.reason === 'readiness'
+            ? 'The model is not ready. Search and originals still work. Prepare the model before your next session.'
+            : 'No on-device answer is available. Use the saved original to check this source.';
+        }
+      } finally {
+        asking = false;
+        ask.disabled = false;
+      }
+    });
+    return form;
   }
 
   async function open(id) {
@@ -275,6 +326,7 @@ export function renderDemoWorkspace(root, workspace, lease) {
         if (!edit.hidden) correct.control.focus();
       }));
       original.append(actions, edit);
+      if (!isImage && ai?.run && text?.length <= 2_000) original.append(questionForm(source, text, target));
       original.scrollIntoView({ block: 'nearest' });
     } catch {
       if (target === request && lease.canMutate()) original.replaceChildren(node('h2', 'Original'), node('p', 'The saved original is unavailable.'));

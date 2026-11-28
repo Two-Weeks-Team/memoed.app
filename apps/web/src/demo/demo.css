@@ -96,8 +96,11 @@ textarea { min-height: 110px; resize: vertical; }
 .correction-text { background: var(--review-bg); color: var(--review); border-radius: 6px; padding: .55rem; }
 .original img { width: 100%; height: auto; margin-bottom: .5rem; border-radius: 6px; }
 .original-text { white-space: pre-wrap; }
-.note-form, .correct-form { display: grid; gap: .6rem; margin-top: .75rem; }
-.note-form button, .correct-form button { justify-self: start; }
+.note-form, .correct-form, .question-form { display: grid; gap: .6rem; margin-top: .75rem; }
+.note-form button, .correct-form button, .question-form button { justify-self: start; }
+.model-preparation, .question-form { border-top: 1px solid var(--line); padding-top: .85rem; margin-block: .85rem; }
+.model-preparation p:last-child, .question-form p:empty { margin: 0; }
+.device-answer { border-inline-start: 3px solid var(--accent); padding-inline-start: .8rem; }
 
 @media (max-width: 710px) {
   .site-bar, main { width: min(100% - 28px, 1180px); }

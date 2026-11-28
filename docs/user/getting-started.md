@@ -4,11 +4,12 @@ Use a clean Chrome profile or a device you own. Start with the synthetic inputs 
 
 Download the Chrome packages, signed Android APK and checksums from [Memoed v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The recommended on-device Chrome package was verified with an actual English answer in a fresh profile without Google sign-in.
 
-| Surface | Device or browser | Model and access |
+| Surface | Start here | What the current package or source supports |
 | --- | --- | --- |
-| Chrome extension and Companion | Desktop Google Chrome 157 or later for the extension | Core WASM can find a passage without a model. On-device generation needs a supported Chrome device and profile, a ready model and an eligible language. The recorded cloud path used an existing signed-in and enrolled profile with App Check and purpose consent. |
-| Android | ARM64 Android 8.0 (API 26) or later. Use Android 13 or later for the app-language setting. | The signed Release APK supports local capture and notes. Gemini Nano requires a Debug build with approved Firebase configuration, a compatible device and a ready model. Cloud and enrollment have separate requirements. |
-| iOS | Xcode project targets iOS 26 or later. Physical installation requires a compatible Apple provisioning profile and device. | Apple Foundation Models requires iOS 27 or later and an available system model. The Firebase cloud route is Debug-only and requires configured App Check, device enrollment and consent. |
+| [Coastal journeys](../demo/README.md#run-coastal-journeys-in-your-browser) | Run your own local room. Search and open originals in a regular browser. | A supported desktop Chrome profile can use its ready English model to answer about an opened text original. The sample workspace at `/workspace/` has independent access. |
+| [Chrome extension and Companion](#chrome-extension-and-companion) | Load the on-device ZIP in desktop Google Chrome 157 or later. | Search and reopen a saved passage. An English model generated a verified reply in a signed-out profile. The earlier cloud evidence used a separate, enrolled build. [Chrome evidence](../evidence/README.md#chrome) |
+| [Android](#android) | Install the signed preview on ARM64 Android 8.0 (API 26) or later. | Capture, search and review corrections offline. Actual Nano generation was verified on a separately configured Fold8. Build Debug with approved Firebase options and a ready model to try it. [Android evidence](../evidence/README.md#android) |
+| [iOS](#ios) | Build the public source for iOS 26 or later. Use your own development provisioning for a device. | The local library and preparation ran on the simulator. Apple Foundation Models requires iOS 27 and a ready system model. Firebase cloud is Debug-only. The earlier temporary Debug enrollment has ended. [iOS evidence](../evidence/README.md#ios) |
 
 ## Chrome extension and Companion
 

@@ -110,7 +110,7 @@ Two questions remain for this experience. Can someone find the affected selectio
 
 ## Try it out
 
-To explore a larger coastal collection, [run the demo in your own local room](docs/demo/README.md#run-coastal-journeys-in-your-browser). Search the 170 records, reopen originals, and check which preparation choice a correction changes. [Demo verification](docs/evidence/demo.md).
+Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. In supported desktop Chrome, prepare the on-device model before entering to ask about an opened text original. If the shared room is occupied, [run a separate local room](docs/demo/README.md#run-coastal-journeys-in-your-browser). [Demo verification](docs/evidence/demo.md).
 
 For a hands-on AI run, start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough). For the preparation and correction flow, use the [mobile walkthrough](docs/demo/README.md#check-what-a-correction-changes) and the [Android and iOS setup](docs/user/getting-started.md). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
 

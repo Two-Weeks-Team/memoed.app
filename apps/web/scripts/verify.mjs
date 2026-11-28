@@ -47,9 +47,9 @@ function sleep(ms) {
 // ---------------------------------------------------------------------------
 // Stage 1: Deterministic Build, Structural Audio/Cue Check & Explicit Dist Gate
 // ---------------------------------------------------------------------------
-function runBuildChecks() {
-  const first = buildWeb({ quiet: true });
-  const second = buildWeb({ quiet: true });
+async function runBuildChecks() {
+  const first = await buildWeb({ quiet: true });
+  const second = await buildWeb({ quiet: true });
   assert.equal(first.combinedHash, second.combinedHash, 'Build output must be deterministic across repeated runs');
   assert.equal(first.files.length, DEPLOY_MANIFEST.length, 'Built file count must match explicit manifest');
   const validated = validateDist(DIST_DIR);
@@ -949,7 +949,7 @@ async function runBrowserChecks(baseUrl) {
 }
 
 async function main() {
-  runBuildChecks();
+  await runBuildChecks();
   await runUnitChecks();
 
   const srv = createStaticServer({ distDir: DIST_DIR, host: '127.0.0.1', port: 0 });
