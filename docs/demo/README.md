@@ -6,7 +6,7 @@ The two walkthroughs use supplied fictional inputs and separate records. The ear
 
 ## Judge walkthrough
 
-1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later.
+1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. On a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` if needed and relaunch Chrome when prompted. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs).
 2. [Serve the synthetic Carmel page](#open-the-source-for-a-reading-question) and save its guide paragraph. Choose **Ask about passage** and enter “What does the saved Carmel Beach guide say about morning walks?” Choose **Find evidence**, then open the on-device Companion.
 3. If prompted, choose **Prepare English on-device model**. Once ready, choose **Continue on this device**. The verified reply identified the white-sand cove and the guide's mention of morning walks, classified as reading with no confirmed visit.
 4. Return to Memoed and choose **Open original** to see the highlighted guide paragraph.

@@ -16,7 +16,7 @@ The extension saves a passage, finds evidence in it and reopens the original pag
 
 1. Extract `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). For the local reading trial, use `memoed-chrome-source-preview.zip`.
 2. Open `chrome://extensions` in desktop Google Chrome, enable **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-3. Follow the [Carmel walkthrough](../demo/README.md#judge-walkthrough) to save and ask about the sample passage. When Chrome asks to prepare the model, let the one-time download finish. The current walkthrough uses English.
+3. Follow the [Carmel walkthrough](../demo/README.md#judge-walkthrough) to save and ask about the sample passage. On a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` if needed and relaunch Chrome when prompted. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs). When Chrome asks to prepare the model, let the one-time download finish. The current walkthrough uses English.
 4. Use **Open original** in Memoed to return to the passage. If Chrome opens a new tab, click Memoed there and choose **Locate passage**.
 
 The on-device package opens the existing static HTTPS Companion. Chrome runs the model on your device. The optional cloud route in a separately configured build requires an eligible sign-in, registration, App Check and consent. To build from source, use the [Chrome build guide](../../apps/chrome/README.md#build).
