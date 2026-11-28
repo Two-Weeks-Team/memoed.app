@@ -4,16 +4,17 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  # Self-hosted execution is scoped to branches of the private preparation repository.
+  # Private checks use the project runner. Public checks use standard GitHub-hosted Linux.
   core:
     name: Rust Core
-    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,8 +27,8 @@ jobs:
 
   browser:
     name: Extension and Companion
-    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -63,14 +64,19 @@ jobs:
         working-directory: apps/chrome
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/memoed-playwright
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          npx playwright install chromium
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
           npm run test:browser
 
   authority:
     name: Authority contracts
-    if: ${{ github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, memoed-app-linux]
+    if: ${{ !github.event.repository.private || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(github.event.repository.private && '["self-hosted","Linux","X64","memoed-app-linux"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

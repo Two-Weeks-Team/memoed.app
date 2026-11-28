@@ -10,7 +10,8 @@ Build with [Xcode 27](https://developer.apple.com/documentation/xcode-release-no
 
 ```sh
 rustup target add --toolchain 1.100.0 aarch64-apple-ios-sim
-CARGO_TARGET_DIR="$PWD/target/m2-01/rust" rustup run 1.100.0 cargo build --locked \
+SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  CARGO_TARGET_DIR="$PWD/target/m2-01/rust" rustup run 1.100.0 cargo build --locked \
   -p memoed-native --target aarch64-apple-ios-sim
 xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
   -destination 'generic/platform=iOS Simulator' -configuration Debug \
@@ -18,7 +19,7 @@ xcodebuild -project apps/ios/Memoed.xcodeproj -scheme Memoed \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- ARCHS=arm64 build
 ```
 
-For a physical-device build, install `aarch64-apple-ios` with `rustup target add --toolchain 1.100.0 aarch64-apple-ios`, use that target in the Rust command and select an iOS device destination. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app. Apple Foundation Models requires iOS 27 or later with a supported, ready system model.
+For a physical-device build, install `aarch64-apple-ios` with `rustup target add --toolchain 1.100.0 aarch64-apple-ios`. Use that target, set `SDKROOT` with `xcrun --sdk iphoneos --show-sdk-path`, and select an iOS device destination in Xcode. Use an applicable signing profile for installation. The app includes a Swift Firebase package dependency. This local path opens the device-local library without an initialized Firebase app. Apple Foundation Models requires iOS 27 or later with a supported, ready system model.
 
 [Acceptance matrix](Acceptance.md) · [Product walkthrough](../../docs/demo/README.md)
 
