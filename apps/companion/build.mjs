@@ -1,5 +1,5 @@
 /** Typecheck and bundle the Chrome document companion from its own lock.
- * Output: dist/{index.html,main.js,build-identity.json}, and with
+ * Output: dist/{index.html,main.js,companion.css,build-identity.json}, and with
  * MEMOED_CLOUD_OPTIONS the separate cloud page dist/cloud/{index.html,main.js}.
  * Only public Web app options enter the build; no credentials, tokens, keys,
  * network or runtime evidence do. */
@@ -54,12 +54,13 @@ await build({absWorkingDir:here,entryPoints:['src/main.ts'],outfile:'dist/main.j
   plugins:[await wasmBuild({enabled:!!extensionOrigin})],
   define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),MEMOED_KOREAN_ON_DEVICE:JSON.stringify(koreanOnDevice)}});
 await copyFile(new URL('./index.html',import.meta.url),new URL('index.html',dist));
+await copyFile(new URL('./companion.css',import.meta.url),new URL('companion.css',dist));
 const bundle=await readFile(new URL('main.js',dist),'utf8');
 // The pinned SDK is inside the bundle; no remote script is loaded.
 if(!bundle.includes('"13.3.0"')||/\bimport\s*\(\s*["']https?:/.test(bundle)||/<script[^>]+src=["']https?:/i.test(await readFile(new URL('index.html',dist),'utf8')))throw new Error('COMPANION_BUNDLE_UNEXPECTED');
 // The on-device page carries no cloud route: no App Check, Auth, enrollment or cloud channel.
 if(/initializeAppCheck|register_web_device|memoed-chrome-cloud-goal-v1|signInWithPopup/.test(bundle))throw new Error('COMPANION_LOCAL_BUNDLE_HAS_CLOUD');
-const files=['index.html','main.js'];
+const files=['index.html','main.js','companion.css'];
 if(cloud){
   await mkdir(new URL('cloud/',dist),{recursive:true});
   await build({absWorkingDir:here,entryPoints:['src/cloud-main.ts'],outfile:'dist/cloud/main.js',bundle:true,format:'esm',platform:'browser',

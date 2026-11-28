@@ -97,6 +97,12 @@ function node(tag, text, className) {
   return element;
 }
 
+function sourceLabel(source) {
+  const label = node('p', LABELS[source.sourceRole], 'source-label');
+  label.dataset.sourceRole = source.sourceRole;
+  return label;
+}
+
 function button(label, action, className) {
   const control = node('button', label, className);
   control.type = 'button';
@@ -181,7 +187,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
     for (const source of found.slice(0, visible)) {
       const card = node('li', undefined, 'source-card');
       card.dataset.sourceId = source.id;
-      const meta = node('p', LABELS[source.sourceRole], 'source-label');
+      const meta = sourceLabel(source);
       const actions = node('div', undefined, 'actions');
       actions.append(button('Open original', () => void open(source.id)));
       card.append(meta, node('h3', source.title), node('p', workspace.excerpt(source)), actions);
@@ -221,7 +227,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
     const form = node('form', undefined, 'question-form');
     const question = field('input', 'Ask about this original (English)', 240);
     question.control.required = true;
-    const ask = node('button', 'Ask on this device');
+    const ask = node('button', 'Ask on this device', 'primary');
     ask.type = 'submit';
     const status = node('p', undefined, 'muted');
     status.setAttribute('role', 'status');
@@ -280,7 +286,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         text = await response.text();
       }
       if (target !== request || !await lease.confirm() || target !== request || !lease.canMutate()) return;
-      original.replaceChildren(node('p', LABELS[source.sourceRole], 'source-label'), node('h2', 'Original'),
+      original.replaceChildren(sourceLabel(source), node('h2', 'Original'),
         node('h3', source.title));
       original.dataset.sourceId = source.id;
       if (isImage) {

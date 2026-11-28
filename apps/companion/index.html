@@ -3,25 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Memoed companion</title>
+<link rel="stylesheet" href="/companion.css">
 <script type="module" src="./main.js"></script>
 </head>
 <body>
-<main>
-<h1>Memoed companion</h1>
-<p id="session" aria-live="polite">Checking this browser.</p>
-<button id="prepare-device" type="button">Prepare English on-device model</button>
-<p id="device-model-state" role="status"></p>
-<section id="goal" hidden>
-  <h2>On-device question</h2>
-  <p id="question"></p>
-  <blockquote id="reference"></blockquote>
+<header class="masthead">
+  <div class="page-width masthead-inner">
+    <a class="wordmark" href="https://memoed.app/">Memoed</a>
+    <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/user/getting-started.md#chrome-extension-and-companion">Chrome guide</a>
+  </div>
+</header>
+<main class="page-width">
+<h1>On-device question</h1>
+<p id="session" class="status" role="status">Checking this browser.</p>
+<section id="goal" class="card" aria-label="Review the question and reading" hidden>
+  <h2>Question</h2>
+  <p id="question" class="question"></p>
+  <h2>Saved reading</h2>
+  <blockquote id="reference" class="reading"></blockquote>
   <p>The question and reading above are available to the on-device model in this browser.</p>
-  <button id="continue" type="button">Continue on this device</button>
-  <button id="cancel" type="button">Stop question</button>
+  <div class="actions">
+    <button id="continue" class="primary" type="button">Continue on this device</button>
+    <button id="cancel" type="button">Stop question</button>
+  </div>
 </section>
+<div class="model-preparation">
+  <button id="prepare-device" type="button">Prepare English on-device model</button>
+  <p id="device-model-state" class="status" role="status"></p>
+</div>
 </main>
 </body>
 </html>

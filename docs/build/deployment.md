@@ -16,6 +16,8 @@ For extension integration, export `MEMOED_CHROME_EXTENSION_ID` and point `MEMOED
 
 Use the tracked [Hosting configuration](../../apps/companion/firebase.json) and an authorized Firebase CLI session. After building with the intended config, deploy from `apps/companion` with `firebase deploy --only hosting --project "$MEMOED_STAGING_FIREBASE_PROJECT"`. Keep the previous tested artifact and Hosting release so an authorized operator can restore it if the new version breaks the handoff or original return. Verify the source and the actual on-device or consented cloud result after the change.
 
+The [live Companion build identity](https://memoed-app-20261125.web.app/build-identity.json) includes its HTML, scripts, and same-origin stylesheet. The v0.1.0 release manifest records the files and observed results from the original verification. Use the live identity to inspect the currently served files.
+
 The recorded Chrome cloud batch used an earlier Companion Hosting build. Verify the hosted revision and extension package together for any new release. The private article used in that experiment is unavailable to visitors.
 
 The [v0.1.0 on-device ZIP](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) uses the existing static Companion at `https://memoed-app-20261125.web.app/`. The asset manifest records the verified Hosting hashes. A compatible browser downloads and runs its own model. Keep the known Hosting release available for rollback and check those hashes plus the [Carmel walkthrough](../demo/README.md#judge-walkthrough) after a change.

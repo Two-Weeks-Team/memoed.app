@@ -3,35 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="__MEMOED_CLOUD_CSP__">
 <meta name="referrer" content="no-referrer">
 <title data-i18n="cloudTitle">Memoed cloud question</title>
+<link rel="stylesheet" href="/companion.css">
 <script type="module" src="./main.js"></script>
 </head>
 <body>
-<main>
+<header class="masthead">
+  <div class="page-width masthead-inner">
+    <a class="wordmark" href="https://memoed.app/">Memoed</a>
+    <a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/user/getting-started.md#chrome-extension-and-companion" data-i18n="companionChromeGuide">Chrome guide</a>
+  </div>
+</header>
+<main class="page-width">
 <h1 data-i18n="cloudTitle">Memoed cloud question</h1>
-<p id="session" aria-live="polite" data-i18n="checkingBrowser">Checking this browser.</p>
-<p id="route" hidden></p>
-<button id="prepare-device" type="button" data-i18n="deviceModelPrepare">Prepare English on-device model</button>
-<p id="device-model-state" role="status"></p>
-<section id="goal" hidden>
-  <h2 data-i18n="cloudHeading">Ask Gemini in the cloud</h2>
-  <p id="question"></p>
-  <blockquote id="reference"></blockquote>
-  <p id="consent-text" data-i18n="cloudConsentText">With your consent, Firebase AI Logic may send this question and reading to the cloud once to count tokens, even when the answer is generated on this device. It may also send them to Gemini in the cloud to generate the answer. Memoed's server records the permit, not the text. Only use readings you are allowed to share.</p>
-  <p><label><input id="consent" type="checkbox"> <span data-i18n="cloudConsentLabel">I agree to send this question and reading to the cloud.</span></label></p>
-  <p><label><input id="prefer-device" type="checkbox" checked> <span data-i18n="hybridLabel">Answer on this device first (Gemini Nano), and use the cloud only if it is not ready</span></label></p>
-  <p id="hybrid-text" data-i18n="hybridText">With this on, Firebase AI Logic answers with Chrome's on-device model when it is available and with Gemini in the cloud when it is not. The question and reading are still sent to Firebase once to count tokens, so this also needs the consent above.</p>
-  <button id="send" type="button" disabled data-i18n="cloudSend">Sign in and send to Gemini</button>
-  <button id="withdraw" type="button" hidden data-i18n="cloudWithdraw">Withdraw consent</button>
-  <button id="cancel" type="button" data-i18n="stopQuestion">Stop question</button>
+<p id="session" class="status" role="status" data-i18n="checkingBrowser">Checking this browser.</p>
+<p id="route" class="status verified" hidden></p>
+<section id="goal" class="card" aria-labelledby="consent-heading" hidden>
+  <h2 data-i18n="companionQuestion">Question</h2>
+  <p id="question" class="question"></p>
+  <h2 data-i18n="companionSavedReading">Saved reading</h2>
+  <blockquote id="reference" class="reading"></blockquote>
+  <div class="consent">
+    <h2 id="consent-heading" data-i18n="cloudHeading">Ask Gemini in the cloud</h2>
+    <p id="consent-text" data-i18n="cloudConsentText">With your consent, Firebase AI Logic may send this question and reading to the cloud once to count tokens, even when the answer is generated on this device. It may also send them to Gemini in the cloud to generate the answer. Memoed's server records the permit, not the text. Only use readings you are allowed to share.</p>
+    <label class="option"><input id="consent" type="checkbox" aria-describedby="consent-text"> <span data-i18n="cloudConsentLabel">I agree to send this question and reading to the cloud.</span></label>
+    <label class="option"><input id="prefer-device" type="checkbox" checked aria-describedby="hybrid-text"> <span data-i18n="hybridLabel">Answer on this device first (Gemini Nano), and use the cloud only if it is not ready</span></label>
+    <p id="hybrid-text" class="detail" data-i18n="hybridText">With this on, Firebase AI Logic answers with Chrome's on-device model when it is available and with Gemini in the cloud when it is not. The question and reading are still sent to Firebase once to count tokens, so this also needs the consent above.</p>
+  </div>
+  <div class="actions">
+    <button id="send" class="primary" type="button" disabled data-i18n="cloudSend">Sign in and send to Gemini</button>
+    <button id="withdraw" type="button" hidden data-i18n="cloudWithdraw">Withdraw consent</button>
+    <button id="cancel" type="button" data-i18n="stopQuestion">Stop question</button>
+  </div>
 </section>
-<section id="account" hidden>
+<section id="account" class="card" aria-labelledby="account-heading" hidden>
+  <h2 id="account-heading" data-i18n="companionAccount">Google account</h2>
   <p id="account-text" data-i18n="accountIntro"></p>
-  <button id="sign-in" type="button" data-i18n="accountSignIn">Sign in with Google</button>
+  <button id="sign-in" type="button" class="primary" data-i18n="accountSignIn">Sign in with Google</button>
   <button id="sign-out" type="button" hidden data-i18n="accountSignOut">Sign out</button>
 </section>
+<div class="model-preparation">
+  <button id="prepare-device" type="button" data-i18n="deviceModelPrepare">Prepare English on-device model</button>
+  <p id="device-model-state" class="status" role="status"></p>
+</div>
 </main>
 </body>
 </html>

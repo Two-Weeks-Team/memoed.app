@@ -41,7 +41,7 @@ export async function prepareDeviceModel(options: Options): Promise<Preparation>
 /** Both product documents use the same explicit preparation button. Firebase Auth/App Check are not started here. */
 export function connectDeviceModelPreparation(button: HTMLButtonElement, status: HTMLElement,
   host: Pick<Options, 'firebaseAi' | 'createAi'>): () => void {
-  const language = uiLanguage(navigator.language);
+  const language = uiLanguage(button.ownerDocument.documentElement.lang || navigator.language);
   let controller: AbortController | null = null;
   const cancel = () => { controller?.abort(); };
   button.textContent = text('deviceModelPrepare', language);
