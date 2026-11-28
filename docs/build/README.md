@@ -40,4 +40,12 @@ shasum -a 256 target/release-package/memoed-chrome.zip
 
 Use a fresh output path for each build. The packager builds in a temporary directory and writes the ZIP once all entries are ready. To install, extract the ZIP and select the directory containing `manifest.json` in Chrome's **Load unpacked** dialog. To build for a trusted, existing [Companion](../../apps/chrome/README.md#build), set its full HTTPS URLs during packaging.
 
-The [verification records](../evidence/README.md#match-the-build-you-install) identify the earlier configured device builds and the local verification of the source preview. The Chrome preview ZIP leaves Companion URLs unset. The Android preview includes a local Debug signing result and unsigned Release output.
+For the verified on-device package, use the same toolchain and set only the existing local Companion URL. Keep the output paths separate:
+
+```sh
+env -u MEMOED_COMPANION_CLOUD_URL MEMOED_COMPANION_URL="https://memoed-app-20261125.web.app/" \
+  MEMOED_WASM_DIR="$PWD/target/web-pkg" \
+  python3 scripts/package_chrome.py target/release-package/memoed-chrome-on-device.zip
+```
+
+The [v0.1.0 assets](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) include both Chrome ZIPs, a signed ARM64 Android APK, a source and environment manifest, and SHA-256 checksums. Use your own signing identity for Android builds you distribute and your own development provisioning profile for iOS device builds. The [verification records](../evidence/README.md#match-the-build-you-install) distinguish the earlier configured device builds from the release packages.

@@ -4,7 +4,7 @@
 
 Memoed is a personal memory agent for photos, recordings, notes and saved reading. Ask what you remember, check whether it came from your own record or from something you read, and bring the original into your next preparation.
 
-[Visit memoed.app](https://memoed.app/) · [Walk through the Carmel example](docs/demo/README.md) · [Get started](docs/user/getting-started.md) · [Build from source](docs/build/README.md)
+[Try Memoed in Chrome](docs/demo/README.md#judge-walkthrough) · [Download v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [Get started](docs/user/getting-started.md) · [Visit memoed.app](https://memoed.app/)
 
 [![MIT license](https://img.shields.io/badge/License-MIT-58735d.svg)](LICENSE)
 [![Firebase AI Logic](https://img.shields.io/badge/Firebase-AI%20Logic-dd8614?logo=firebase&logoColor=white)](adapters/)
@@ -56,6 +56,8 @@ Android's tested local route used Gemini Nano through Firebase AI Logic. The iOS
 
 ## What we built
 
+The release Chrome package answered the synthetic Carmel Beach question with Chrome's built-in English model and reopened the highlighted original. The trial used a fresh desktop Chrome profile on macOS without Google sign-in.
+
 An earlier Android run used real on-device inference and checked the original, a correction and the affected preparation selection. A follow-up question on a newer Core kept four conflicting sources in the answer. An iPhone Debug run produced three cloud answers and reopened three originals through local search. A separate Chrome batch returned three cloud answers and reopened three passages using an enrolled profile. The [run summaries](docs/evidence/README.md) give each result its build, setup and limits.
 
 [Demo walkthrough](docs/demo/README.md) · [Release evidence](docs/evidence/README.md) · [Development history](docs/development-history.md)
@@ -80,6 +82,6 @@ Two questions remain for this experience. Can someone find the affected selectio
 
 ## Try it out
 
-Start with the [installation and first-run guide](docs/user/getting-started.md) for platform and model requirements. Visit [memoed.app](https://memoed.app/) for the product introduction, use the [Carmel inputs](docs/demo/README.md) to try capture and original access, or use the [build guide](docs/build/README.md) to compile the source.
+Start with the [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) and the on-device Chrome ZIP in [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The [installation guide](docs/user/getting-started.md) also covers Android and iOS. Use the [build guide](docs/build/README.md) to compile the source.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

@@ -4,11 +4,12 @@ You are returning to Carmel and want to check where you meant to go and what you
 
 ## Judge walkthrough
 
-Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load the extension in a fresh desktop Chrome profile. Desktop Chrome must meet the extension's minimum version of 157. The source-preview ZIP supports the reading and original-access steps below. A verified AI trial also needs an extension build configured for the Companion.
+1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later.
+2. [Serve the synthetic Carmel page](#open-the-source-for-a-reading-question) and save its guide paragraph. Choose **Ask about passage** and enter “What does the saved Carmel Beach guide say about morning walks?” Choose **Find evidence**, then open the on-device Companion.
+3. If prompted, choose **Prepare English on-device model**. Once ready, choose **Continue on this device**. The verified reply identified the white-sand cove and the guide's mention of morning walks, classified as reading with no confirmed visit.
+4. Return to Memoed and choose **Open original** to see the highlighted guide paragraph.
 
-Serve the synthetic Carmel page as described below and save its passage. For an on-device answer, use a compatible device with a ready Chrome model and a supported language. For a cloud answer, open the Companion from the extension, review the question and passage, consent and sign in. The cloud route requires browser enrollment and a production App Check token. After the answer appears, use **Open original** in the extension and locate the saved paragraph.
-
-[The judge-access issue](https://github.com/Two-Weeks-Team/memoed.app/issues/1) tracks the separate new-profile AI check and available setup and recovery conditions.
+This path was verified on macOS with Chrome 158.0.8127.38 and its English model, without Google sign-in. Model availability is device-dependent. The extension can still find the saved passage and reopen the original when the model is unavailable. [Verification and support](https://github.com/Two-Weeks-Team/memoed.app/issues/1).
 
 | Input | Synthetic content |
 | --- | --- |
