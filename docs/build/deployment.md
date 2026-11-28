@@ -18,6 +18,8 @@ Use the tracked [Hosting configuration](../../apps/companion/firebase.json) and 
 
 The recorded Chrome cloud batch used an earlier Companion Hosting build. Verify the hosted revision and extension package together for any new release. The private article used in that experiment is unavailable to visitors.
 
+The [v0.1.0 on-device ZIP](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) uses the existing static Companion at `https://memoed-app-20261125.web.app/`. The asset manifest records the verified Hosting hashes. A compatible browser downloads and runs its own model. Keep the known Hosting release available for rollback and check those hashes plus the [Carmel walkthrough](../demo/README.md#judge-walkthrough) after a change.
+
 ## Authority
 
 From the repository root:
