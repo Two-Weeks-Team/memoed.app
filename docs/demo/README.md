@@ -26,12 +26,12 @@ Open **Dawn at Carmel** and use **Ask on this device** with “Where did my note
 
 ## Judge walkthrough
 
-Use this separate installed Chrome path to exercise an actual English model with the supplied Carmel page. The earlier Chrome video scene saves a Gyeongpo article.
+Use this separate installed Chrome path to save and check the supplied Carmel page. The earlier Chrome video scene saves a Gyeongpo article.
 
 1. Download `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). Use the [Chrome setup guide](../user/getting-started.md#chrome-extension-and-companion) to load it in desktop Google Chrome 157 or later. For Gemini Nano 4, follow the [model setup and active identity check](../user/getting-started.md#chrome-extension-and-companion).
-2. [Serve the synthetic Carmel page](#open-the-source-for-a-reading-question) and save its guide paragraph. Choose **Ask about passage** and enter “What does the saved Carmel Beach guide say about morning walks?” Choose **Find evidence**, then open the on-device Companion.
-3. If prompted, choose **Prepare English on-device model**. Once ready, choose **Continue on this device**. The verified reply identified the white-sand cove and the guide's mention of morning walks, classified as reading with no confirmed visit.
-4. Return to Memoed and choose **Open original** to see the highlighted guide paragraph.
+2. Open the [hosted Carmel Beach Guide](https://memoed.app/samples/carmel-guide) in Chrome. Select its first paragraph, open Memoed, and choose **Save selection**.
+3. Choose **Ask about passage**, enter `morning walks`, and select **Find evidence**. Choose **Open original** to highlight the same paragraph. If Chrome opens a new tab, open Memoed there and choose **Locate passage**. This source check uses keyword search and requires no model.
+4. To try an on-device answer, enter “What does the saved Carmel Beach guide say about morning walks?” and choose **Find evidence**. Open the on-device Companion. If prompted, choose **Prepare English on-device model**. Once ready, choose **Continue on this device**. The verified reply identified the white-sand cove and the guide's mention of morning walks, classified as reading with no confirmed visit. Return to Memoed and choose **Open original** again.
 
 The English answer and original were verified on macOS with Chrome 158.0.8127.38 without Google sign-in. The active model generation is unknown. A later isolated Gemma 4 setup did not finish model preparation. If preparation is unavailable, use **Find evidence** and **Open original** to check the same reading. [Chrome verification](../evidence/README.md#chrome) · [Setup and support](https://github.com/Two-Weeks-Team/memoed.app/issues/1).
 
@@ -39,12 +39,12 @@ The English answer and original were verified on macOS with Chrome 158.0.8127.38
 | --- | --- |
 | Personal note | “Dawn at Carmel: the north end by the stairs was packed with photographers. Try the south end.” |
 | Another personal note | “The inn's parking was a nightmare. Next time, somewhere with real parking.” |
-| Saved reading | The [Carmel Beach Guide](carmel-guide.html) paragraph about morning walks. |
+| Saved reading | The [Carmel Beach Guide](https://memoed.app/samples/carmel-guide) paragraph about morning walks. |
 | Correction | “Try the south end after the point, past the tide pools.” |
 
 ## Open the source for a reading question
 
-From the repository root, serve the sample with `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo`, then open `http://127.0.0.1:8000/carmel-guide.html` in Chrome. Save the passage using the [Chrome guide](../user/getting-started.md#chrome-extension-and-companion). Enter `morning walks` and choose **Find evidence**, then open the original. On a build with a working Companion route, ask “What does the saved Carmel Beach guide say about morning walks?” and check which passage supports its answer. Wording can vary. The source remains a saved reference even if it describes a plausible outing.
+The [hosted guide](https://memoed.app/samples/carmel-guide) serves the same [synthetic HTML](carmel-guide.html) as the repository. If the hosted page is unavailable, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs/demo` from the repository root, then open `http://127.0.0.1:8000/carmel-guide.html` in Chrome and follow the same save and source-check steps. The guide remains a saved reference. Wording can vary on the optional Companion answer.
 
 ## Check what a correction changes
 
