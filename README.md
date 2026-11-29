@@ -2,6 +2,8 @@
 
 Plan your next trip with photos, recordings, and saved reading you can trace back to their originals.
 
+[![MIT license](docs/assets/badges/mit-license.svg)](LICENSE) [![v0.1.0 preview](docs/assets/badges/v0.1.0-preview.svg)](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0)
+
 [**Try the demo**](https://memoed.app/demo/) · **Search → Open original → Prepare & correct** · [Browser walkthrough](docs/demo/README.md#browser-walkthrough)
 
 The room admits one visitor at a time. Search and originals work without AI. Answers require a ready on-device model in supported desktop Chrome.
@@ -61,7 +63,7 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 
 > Reference with no confirmed visit: Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.
 
-**Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](docs/demo/carmel-guide.html) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
+**Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
 <p>
   <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
