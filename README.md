@@ -10,9 +10,27 @@ Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rul
 
 The room admits one visitor at a time. Search and originals work without AI. Answers require a ready on-device model in supported desktop Chrome.
 
-The shared Rust Core checks answer citations and visit claims against saved sources. [How we built it](#how-we-built-it)
+[Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Why a shared Rust Core](#why-a-shared-rust-core) · [Install and build](#try-it-now)
 
-## Hybrid inference at a glance
+<p>
+  <a href="docs/assets/product/android-carmel-search.webp"><img src="docs/assets/product/android-carmel-search.webp" align="top" width="31%" alt="Android search results with View original and Add to preparation."></a>
+  <a href="docs/assets/product/ios-add-to-preparation.webp"><img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="31%" alt="iOS preparation with selected Carmel trip notes."></a>
+  <a href="docs/assets/product/chrome-save-coastal-reading.webp"><img src="docs/assets/product/chrome-save-coastal-reading.webp" align="top" width="31%" alt="Chrome saves a highlighted Gyeongpo passage as reading."></a>
+</p>
+
+[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough)
+
+## How it works in 30 seconds
+
+1. **Save.** Capture a photo, recording, or note on mobile, or save a selected passage as reading in Chrome. Memoed stores the original first.
+2. **Check the source.** Check whether a result comes from a personal note or saved reading, then open the source that supports it.
+3. **Prepare and correct.** Select the notes for **Carmel this weekend**. Refining “try the south end” to “past the tide pools” flags the dawn selection for review. The original and the parking selection stay available.
+
+<img src="docs/assets/product/android-demo-scene.webp" width="560" alt="The presenter sits next to the Android demo, where Memoed finds a saved Carmel note about parking and shows the original and preparation actions.">
+
+*01:14 · Android demo. A search for sunrise finds the saved Carmel note and shows how to reopen its source.* [Android run notes](docs/evidence/README.md#what-ran)
+
+## Firebase AI Logic hybrid at a glance
 
 | Platform | Device / cloud | SDK and route |
 | --- | --- | --- |
@@ -24,19 +42,44 @@ The Android and Chrome counts come from recorded `PREFER_ON_DEVICE` runs. The co
 
 The public Android APK ships without Firebase. iOS is source with your own signing, with no IPA. The Chrome on-device ZIP needs a ready English model. New Chrome Cloud-user sign-in and generation remain unverified. [Setup and support](docs/user/getting-started.md).
 
-<p>
-  <a href="docs/assets/product/android-carmel-search.webp"><img src="docs/assets/product/android-carmel-search.webp" align="top" width="31%" alt="Android search results with View original and Add to preparation."></a>
-  <a href="docs/assets/product/ios-add-to-preparation.webp"><img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="31%" alt="iOS preparation with selected Carmel trip notes."></a>
-  <a href="docs/assets/product/chrome-save-coastal-reading.webp"><img src="docs/assets/product/chrome-save-coastal-reading.webp" align="top" width="31%" alt="Chrome saves a highlighted Gyeongpo passage as reading."></a>
-</p>
+[Chrome routing diagram and SDK excerpt](#firebase-ai-logic-and-hybrid-inference).
 
-[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough)
+## Why a shared Rust Core
 
-<img src="docs/assets/product/android-demo-scene.webp" width="560" alt="The presenter sits next to the Android demo, where Memoed finds a saved Carmel note about parking and shows the original and preparation actions.">
+- **One engine, platform bindings.** Android calls Rust through JNI, iOS through the Swift native binding, and Chrome through WebAssembly. Each host owns its interface and SDK calls. [Android JNI](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/android/app/build.gradle.kts#L39-L65) · [Swift native binding](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/swift/MemoedNative.swift#L1-L13) · [Chrome Core binding](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L74-L96)
+- **Validate citations and visit claims.** Core checks the source revisions and citations that a question actually read. The current source record determines whether a visit is confirmed. When read records conflict, Core keeps the relevant originals available to check. [Answer validation](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/answers.rs#L31-L122) · [Conflicting sources](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/workflow.rs#L2591-L2624)
+- **Return checked explanations.** Core checks explanation text and evidence IDs against the allowed source-backed lines. The Chrome Companion returns only checked explanations to the extension. In the recorded Android hybrid run, Nano 4 produced a typed plan and Memoed assembled the displayed answer. [Explanation validation](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/explain.rs#L1518-L1538) · [Chrome return](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L133-L148) · [Android run](docs/evidence/README.md#android-chose-its-on-device-model)
+- **Share task contracts and route policy.** Rust defines task instructions, schemas, and validation. SDK adapters bind them for the platform, including a distinct prompt version for Android typed plans. Consent, readiness, and input eligibility govern the modes each host can use. [Task contracts](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/request.rs#L1-L45) · [Route policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L435-L488)
+- **Bound attempts and recover from interruptions.** Core accounts for reserved attempts. The web runtime applies stored outcomes. If an SDK claim has no recorded outcome and its owner’s lock is free, Companion records an unknown outcome and avoids reissuing that effect. [Attempt ledger](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/ledger.rs#L30-L96) · [Journal recovery](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/local-run.ts#L123-L167)
+- **Track the choices a correction affects.** Preparation selections hold their source revisions. The Android review UI exposes affected choices, and the Carmel walkthrough shows one marked dawn choice with the original wording and parking choice preserved. [Preparation dependency](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/prepare.rs#L85-L102) · [Android review](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/android/app/src/main/kotlin/co/twoweeks/memoed/PreparationView.kt#L735-L751) · [Observed correction](docs/evidence/demo.md#search-and-original-access)
 
-*01:14 · Android demo. A search for sunrise finds the saved Carmel note and shows how to reopen its source.* [Android run notes](docs/evidence/README.md#what-ran)
+The [tracked Rust files under `crates/`](https://github.com/Two-Weeks-Team/memoed.app/tree/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates) comprise about 42,000 physical lines, including comments, blank lines, and tests, with 514 `#[test]` declarations.
 
-## Inspiration
+<a href="docs/assets/product/shared-core-video-diagram.webp"><img src="docs/assets/product/shared-core-video-diagram.webp" alt="Presentation diagram connecting Android, iOS and Chrome to the shared Rust Core, with on-device and opt-in cloud routes below it."></a>
+
+*01:55 · Presentation diagram of the shared Core and its local and cloud routes.* The budgets and crash recovery rules govern app execution. Provider charges follow the provider’s terms. [Full-size diagram](docs/assets/product/shared-core-video-diagram.webp)
+
+## Try it now
+
+| Start here | What you can try |
+| --- | --- |
+| **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in the ARM64 preview APK. The APK ships without Firebase. AI requires a separately configured Debug build. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
+| **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow from source. Sign with your own development provisioning for an iPhone. There is no downloadable IPA. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
+| **Chrome on-device** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
+| **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
+
+Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. If the shared room is occupied, [open the independent workspace or run a separate Carmel room](docs/demo/README.md#run-coastal-journeys-in-your-browser). Supported desktop Chrome can also [answer a question on-device](docs/demo/README.md#optional-on-device-answer-in-the-browser-demo) once its model is ready. [Demo verification](docs/evidence/demo.md).
+
+Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
+
+## What we learned
+
+- **Check readiness for the question’s language.** A supported browser can still need a model download or lack support for that input and output language. The local Chrome port rechecks availability with the same language options immediately before generation. [Local availability guard](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L193-L208)
+- **Ask consent for token counting as well as generation.** In the configured Chrome hybrid route, Core keeps `PREFER_ON_DEVICE` for a ready, eligible local path or an eligible missing API. It can narrow other cloud-eligible requests to `ONLY_IN_CLOUD`. Firebase can count tokens in the cloud even when the answer is generated on-device. [Core policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L475-L488) · [Token measurement](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L180-L188) · [Consent copy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/cloud.html#L29-L43)
+- **Share a session interface while keeping provider paths explicit.** iOS uses the same session interface for the Apple model and Firebase’s Gemini adapter. Separate device runs distinguish local availability from cloud authorization. [Apple model port](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift#L59-L94) · [iPhone evidence](docs/evidence/README.md#ios)
+- **Keep corrections traceable to their source.** Separating the original, its interpretation, and the correction keeps the source available. Binding choices to source revisions lets a dawn correction flag only the affected choice and leaves the parking choice in place. [Preparation dependency](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/prepare.rs#L85-L102) · [Observed correction](docs/evidence/demo.md#search-and-original-access)
+
+## Why we built it
 
 Memoed is for people who travel often and draw on their own records and saved reading when planning a return.
 
@@ -56,56 +99,32 @@ You’re returning to Carmel and choosing where to walk at dawn and where to sta
 
 [Carmel guide question](docs/demo/README.md#judge-walkthrough) · [Mobile correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
-## What Memoed does
+## Challenges
 
-1. **Save.** Capture a photo, recording, or note on mobile, or save a selected passage as reading in Chrome. Memoed stores the original first.
-2. **Ask and check.** Check whether a result comes from a personal note or saved reading, then open the source that supports it.
-3. **Prepare and correct.** Select the notes for **Carmel this weekend**. Refining “try the south end” to “past the tide pools” flags the dawn selection for review. The original and the parking selection stay available.
+**Preserving what a correction changes.** Editing a transcription can make a previous preparation selection stale even though the source recording remains valid. The app stores the correction separately and tracks the revision each selection used. A user can review the affected selection while keeping access to the source.
 
-<img src="docs/assets/product/chrome-save-coastal-reading.webp" width="720" alt="The Chrome demo shows a coastal article with a sunset photo, a highlighted passage, and its saved-reading entry in the Memoed panel.">
+**Keeping conflicting evidence visible.** A question about records that disagree can have useful sources outside the answer's primary focus. The Core was updated to retain sources it actually read when they form part of that disagreement. The app can show why the records differ and let the user inspect them.
 
-*00:24 · Chrome demo. The Gyeongpo article is saved as reading with a link to its highlighted source.* [Save and reopen the supplied Carmel sample](docs/demo/README.md#judge-walkthrough)
+**Keeping search useful when a model is unavailable.** Model access depends on the host and the model's readiness. The Chrome extension can still return a scoped extract and open its source when the Companion cannot generate. The interface keeps evidence retrieval separate from an AI answer.
 
-<p>
-  <img src="docs/assets/product/video-question-source-choices.webp" align="top" width="370" alt="Presentation illustration alongside the question: a roadside photo, your own Carmel words, and a saved article are shown as three distinct kinds of evidence.">
-  <img src="docs/assets/product/ios-video-original-sheet.webp" align="top" width="370" alt="The iOS Original sheet for an imported video offers Open video.">
-</p>
+## What's next
 
-*00:37 · Presentation illustration. A roadside photo, your words, and saved reading carry different evidence. 00:43 · The iOS Original sheet offers Open video for the imported clip.* [iOS original access observations](docs/evidence/README.md#ios)
+- Verify the Cloud path for a new visitor, including Google sign-in, production App Check, enrollment, and generation. [Cloud preview conditions](docs/user/getting-started.md#chrome-cloud-preview)
+- In future model runs, record the response model version when exposed by the SDK and independently refresh the post-answer Broker view. [Current Chrome evidence limits](docs/evidence/README.md#chrome)
+- Evaluate an iOS distribution path. The current preview uses source and your own development signing. [iOS setup](docs/user/getting-started.md#ios)
+- Observe new visitors doing the same Carmel task. Check whether they can reopen the source when a model is unavailable and find the affected choice after a correction. [Carmel browser walkthrough](docs/demo/README.md#browser-walkthrough)
 
-### A Carmel question you can verify
+## Built with
 
-In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does the saved Carmel Beach guide say about morning walks?” The on-device model returned this answer.
+| Technology | Role |
+| --- | --- |
+| Rust and WebAssembly | Shared source, policy and output validation across hosts |
+| Swift and Kotlin | Native capture, library, preparation and platform integration |
+| TypeScript and Manifest V3 | Chrome extension and document Companion |
+| Firebase AI Logic and App Check | Supported Gemini inference paths and cloud request verification |
+| Node.js and Docker | Packaging and running the Memoed authority |
 
-> Reference with no confirmed visit: Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.
-
-**Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
-
-<p>
-  <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
-  <img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="320" alt="The iOS Create preparation sheet shows selected travel notes for Carmel this weekend.">
-</p>
-
-*01:14 · Android search offers View original and Add to preparation. 00:47 · The iOS demo selects trip notes to bring along.* [Reopened Fold8 recording](docs/evidence/README.md#product-screens) · [Preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)
-
-<img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On an Android emulator running the English v0.1.0 preview, the corrected dawn note shows Needs review, Review &amp; update, and View original.">
-
-*Android v0.1.0 on an emulator. Correcting the dawn note marks only that selection **Needs review**. **View original** reopens the earlier wording, and the parking selection stays in the plan.* [Correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
-
-## How we built it
-
-### Why a shared Rust Core
-
-- **Check what the user sees.** The question flow checks source revisions, citations, and visit confirmations against the records it read. The Chrome Companion sends only checked explanations back to the extension. In the recorded Android hybrid run, the model supplied the typed plan and Memoed assembled the displayed answer. [Answer validation](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/answers.rs#L31-L122) · [Explanation validation](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/explain.rs#L1518-L1538) · [Chrome return](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L133-L148)
-- **Share the task contract.** Rust defines task instructions, schemas, and validation. The Android typed plan transport binds its own prompt version, Swift and Kotlin own native UI and model calls, and the Chrome Companion calls Core through WebAssembly. [Task contract and version binding](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/request.rs#L1-L45) · [Chrome Core binding](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L74-L96)
-- **Make consent and capability part of routing.** One policy evaluates each host’s SDK mode, readiness and eligible input. The same source checks let Core withhold stale evidence and retain originals it actually read when records conflict. [Route policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L435-L488) · [Conflicting sources](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/workflow.rs#L2591-L2624)
-- **Recover using the attempt journal.** The web runtime applies stored outcomes. When a pending SDK claim has no recorded outcome and its claimant’s lock is free, Companion records an unknown outcome and avoids reissuing that effect. [Attempt ledger](crates/memoed-core/src/runtime/ledger.rs) · [Journal recovery](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/local-run.ts#L123-L167)
-
-<a href="docs/assets/product/shared-core-video-diagram.webp"><img src="docs/assets/product/shared-core-video-diagram.webp" alt="Presentation diagram connecting Android, iOS and Chrome to the shared Rust Core, with on-device and opt-in cloud routes below it."></a>
-
-*01:55 · Presentation diagram of the shared Core and its local and cloud routes.* The budgets and crash recovery rules govern app execution. Provider charges follow the provider’s terms. [Full-size diagram](docs/assets/product/shared-core-video-diagram.webp)
-
-## Firebase AI Logic and hybrid inference
+### Firebase AI Logic and hybrid inference
 
 The configured Chrome Cloud Companion shows the question and passage before sending. A hybrid question requires consent and the on-device preference. Sign-in, App Check, enrollment and Authority permission still apply. The separate on-device Companion for the public ZIP runs `ONLY_ON_DEVICE` with a [no-cloud document policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/firebase.json#L15-L19). **Find evidence** and **Open original** work independently of model access. [Consent control](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud-main.ts#L239-L257) · [Chrome local route](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L97-L107).
 
@@ -147,55 +166,42 @@ The prepared-Gemma-4 ZIP run made one local prompt and reopened the same passage
 
 In the Chrome `ONLY_ON_DEVICE` path, the saved passage stays on-device during generation. Consented media extraction is separate from answering a question about reading, and iOS Debug requires a separate opt-in for matching original text. [Media and question runs](docs/evidence/README.md#what-ran) · [iOS Debug setup](apps/ios/README.md#cloud-question-route-debug-only).
 
-## Challenges
-
-**Preserving what a correction changes.** Editing a transcription can make a previous preparation selection stale even though the source recording remains valid. The app stores the correction separately and tracks the revision each selection used. A user can review the affected selection while keeping access to the source.
-
-**Keeping conflicting evidence visible.** A question about records that disagree can have useful sources outside the answer's primary focus. The Core was updated to retain sources it actually read when they form part of that disagreement. The app can show why the records differ and let the user inspect them.
-
-**Keeping search useful when a model is unavailable.** Model access depends on the host and the model's readiness. The Chrome extension can still return a scoped extract and open its source when the Companion cannot generate. The interface keeps evidence retrieval separate from an AI answer.
-
-## What we built
-
-| Start here | What you can try |
-| --- | --- |
-| **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in the ARM64 preview APK. The APK ships without Firebase. AI requires a separately configured Debug build. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
-| **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow from source. Sign with your own development provisioning for an iPhone. There is no downloadable IPA. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
-| **Chrome on-device** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
-| **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
+## Evidence and limits
 
 All 20 keyword retrieval tasks in local Wrangler candidate `2e58dce` with Chrome 158 returned the expected originals, omitted the listed wrong sources and matched saved file hashes. The dawn correction flagged only the linked preparation choice. [Local search, original access and correction checks](docs/evidence/demo.md#search-and-original-access).
 
 [Demo walkthrough](docs/demo/README.md) · [Release evidence](docs/evidence/README.md) · [Development history](docs/development-history.md)
 
-## What we learned
+### A Carmel question you can verify
 
-- **Check readiness for the question’s language.** A supported browser can still need a model download or lack support for that input and output language. The local Chrome port rechecks availability with the same language options immediately before generation. [Local availability guard](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L193-L208)
-- **Ask consent for token counting as well as generation.** In the configured Chrome hybrid route, Core keeps `PREFER_ON_DEVICE` for a ready, eligible local path or an eligible missing API. It can narrow other cloud-eligible requests to `ONLY_IN_CLOUD`. Firebase can count tokens in the cloud even when the answer is generated on-device. [Core policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L475-L488) · [Token measurement](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L180-L188) · [Consent copy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/cloud.html#L29-L43)
-- **Share a session interface while keeping provider paths explicit.** iOS uses the same session interface for the Apple model and Firebase’s Gemini adapter. Separate device runs distinguish local availability from cloud authorization. [Apple model port](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift#L59-L94) · [iPhone evidence](docs/evidence/README.md#ios)
-- **Keep corrections traceable to their source.** Separating the original, its interpretation, and the correction keeps the source available. Binding choices to source revisions lets a dawn correction flag only the affected choice and leaves the parking choice in place. [Preparation dependency](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/prepare.rs#L85-L102) · [Observed correction](docs/evidence/demo.md#search-and-original-access)
+In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does the saved Carmel Beach guide say about morning walks?” The on-device model returned this answer.
 
-## What's next
+> Reference with no confirmed visit: Carmel Beach is a scenic white-sand cove along Scenic Road, known for morning walks.
 
-- Verify the Cloud path for a new visitor, including Google sign-in, production App Check, enrollment, and generation. [Cloud preview conditions](docs/user/getting-started.md#chrome-cloud-preview)
-- In future model runs, record the response model version when exposed by the SDK and independently refresh the post-answer Broker view. [Current Chrome evidence limits](docs/evidence/README.md#chrome)
-- Evaluate an iOS distribution path. The current preview uses source and your own development signing. [iOS setup](docs/user/getting-started.md#ios)
-- Observe new visitors doing the same Carmel task. Check whether they can reopen the source when a model is unavailable and find the affected choice after a correction. [Carmel browser walkthrough](docs/demo/README.md#browser-walkthrough)
+**Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
-## Built with
+<img src="docs/assets/product/chrome-save-coastal-reading.webp" width="720" alt="The Chrome demo shows a coastal article with a sunset photo, a highlighted passage, and its saved-reading entry in the Memoed panel.">
 
-| Technology | Role |
-| --- | --- |
-| Rust and WebAssembly | Shared source, policy and output validation across hosts |
-| Swift and Kotlin | Native capture, library, preparation and platform integration |
-| TypeScript and Manifest V3 | Chrome extension and document Companion |
-| Firebase AI Logic and App Check | Supported Gemini inference paths and cloud request verification |
-| Node.js and Docker | Packaging and running the Memoed authority |
+*00:24 · Chrome demo. The Gyeongpo article is saved as reading with a link to its highlighted source.* [Save and reopen the supplied Carmel sample](docs/demo/README.md#judge-walkthrough)
 
-## Try it out
+<p>
+  <img src="docs/assets/product/video-question-source-choices.webp" align="top" width="370" alt="Presentation illustration alongside the question: a roadside photo, your own Carmel words, and a saved article are shown as three distinct kinds of evidence.">
+  <img src="docs/assets/product/ios-video-original-sheet.webp" align="top" width="370" alt="The iOS Original sheet for an imported video offers Open video.">
+</p>
 
-Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. If the shared room is occupied, [open the independent workspace or run a separate Carmel room](docs/demo/README.md#run-coastal-journeys-in-your-browser). Supported desktop Chrome can also [answer a question on-device](docs/demo/README.md#optional-on-device-answer-in-the-browser-demo) once its model is ready. [Demo verification](docs/evidence/demo.md).
+*00:37 · Presentation illustration. A roadside photo, your words, and saved reading carry different evidence. 00:43 · The iOS Original sheet offers Open video for the imported clip.* [iOS original access observations](docs/evidence/README.md#ios)
 
-Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
+<p>
+  <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
+  <img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="320" alt="The iOS Create preparation sheet shows selected travel notes for Carmel this weekend.">
+</p>
+
+*01:14 · Android search offers View original and Add to preparation. 00:47 · The iOS demo selects trip notes to bring along.* [Reopened Fold8 recording](docs/evidence/README.md#product-screens) · [Preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+
+<img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On an Android emulator running the English v0.1.0 preview, the corrected dawn note shows Needs review, Review &amp; update, and View original.">
+
+*Android v0.1.0 on an emulator. Correcting the dawn note marks only that selection **Needs review**. **View original** reopens the earlier wording, and the parking selection stays in the plan.* [Correction walkthrough](docs/demo/README.md#check-what-a-correction-changes)
+
+## License
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Working with the source](CONTRIBUTING.md) · [Security](SECURITY.md)
