@@ -2,6 +2,8 @@
 
 대상은 운영 서버의 Docker와 Cloudflare `memoed.app` 영역이다. 이 디렉터리는 이미지, compose, 호스트 nginx 설정, 정책 파일 예시와 배포 순서를 담는다. 2026-11-25에 작성했다. 2026-11-25~26에 실제로 배포했다: `https://api.memoed.app`(`/healthz` 200), 이미지 `memoed-authority:<git sha 12자>`(2026-11-26 기준 `b824e2b03ec9`, main의 `server/`와 같음), Firebase 프로젝트 `memoed-app-20261125`(Spark, 결제 미연결), Hosting `memoed-app-20261125.web.app`. iOS debug 등록은 대여 기간에만 열고 닫는다(`MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT=0`).
 
+`b824e2b03ec9`는 2026-11-26의 과거 배포 태그다. 현재 실행 이미지 ID, 적용 정책, 원본 볼륨과 복구 기준은 [운영 인수 문서](../../docs/build/operations-handoff.md#current-authority-baseline)에 기록했다.
+
 ## 현재 판정: 해커톤 경로 구현, 운영 검증은 NOT_RUN
 
 [서버 권위](../../server/authority/README.md)의 운영 진입점 `server/src/serve.mjs`는 운영 Firebase 프로젝트로 기동한다. 2026-11-25에 정한 결정을 반영했다: Android 등록은 Key Attestation, Android 클라우드 질문은 기기 서명 영수증, relay는 닫음, 동기화는 계정 기반, 정책 내용은 저장소 provisioning 값. 시험은 합성 체인·합성 자격·emulator로 했다. 실제 기기 체인과 운영 Firebase 호출은 하지 않았다.
