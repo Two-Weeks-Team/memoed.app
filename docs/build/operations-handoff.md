@@ -1,6 +1,6 @@
 # Public preview operations handoff
 
-These are the latest recorded deployment identities. The web and Companion runtime source is [`eef85bc`](https://github.com/Two-Weeks-Team/memoed.app/commit/eef85bc1ef1254cce236b88126c0b246436487c4). **Operations owner acceptance is pending.** Live rollback rehearsal and new visitor Cloud sign-in, App Check, enrollment and generation were untested. Current access requirements are in the [getting-started guide](../user/getting-started.md) and [Cloud preview release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.1-cloud-preview).
+These are the latest recorded deployment identities. The web and Companion runtime source is [`eef85bc`](https://github.com/Two-Weeks-Team/memoed.app/commit/eef85bc1ef1254cce236b88126c0b246436487c4). The project owner accepted responsibility on November 29, 2026, for availability checks and recovery of these services through December 17, 2026, 07:00 KST. Live rollback rehearsal and new visitor Cloud sign-in, App Check, enrollment and generation were untested. Current access requirements are in the [getting-started guide](../user/getting-started.md) and [Cloud preview release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.1-cloud-preview).
 
 | Service | Last verified and previous recovery target | Status and failure diagnosis | Recovery and compatibility |
 | --- | --- | --- | --- |
