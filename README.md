@@ -2,7 +2,7 @@
 
 Plan your next trip with photos, recordings, and saved reading you can trace back to their originals.
 
-[**Try the demo**](https://memoed.app/demo/) · **Search → Open original → Prepare & correct**
+[**Try the demo**](https://memoed.app/demo/) · **Search → Open original → Prepare & correct** · [Browser walkthrough](docs/demo/README.md#browser-walkthrough)
 
 The room admits one visitor at a time. Search and originals work without AI. Answers require a ready on-device model in supported desktop Chrome.
 
@@ -129,7 +129,7 @@ Two questions remain for this experience. Can someone find the affected selectio
 
 ## Try it out
 
-Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. In supported desktop Chrome, prepare the on-device model before entering to ask about an opened text original. If the shared room is occupied, [run a separate local room](docs/demo/README.md#run-coastal-journeys-in-your-browser). [Demo verification](docs/evidence/demo.md).
+Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. If the shared room is occupied, [open the independent workspace or run a separate Carmel room](docs/demo/README.md#run-coastal-journeys-in-your-browser). Supported desktop Chrome can also [answer a question on-device](docs/demo/README.md#optional-on-device-answer-in-the-browser-demo) once its model is ready. [Demo verification](docs/evidence/demo.md).
 
 Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
 

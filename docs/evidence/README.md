@@ -24,6 +24,8 @@ The Android capture omits the device status bar. The [image manifest](../assets/
 
 ## What ran
 
+**Browser walkthrough.** On November 29, 2026, an isolated Chrome 158 browser exercised the public `eef85bc` demo through its controls without preparing a model or asking it a question. The guide remained **Fictional saved reading** after adding it to preparation, and its result excerpt matched the opened original and saved file. Correcting the dawn note flagged only **Choose the dawn route**. The parking choice, guide choice and saved dawn original were unchanged, and **Review & update** accepted the corrected wording for the dawn choice. This automated check exercised the product interface. [Reproduce the browser walkthrough](../demo/README.md#browser-walkthrough).
+
 ### Android
 
 - **Public APK.** The signed, fresh-install ARM64 preview installed and opened Capture on an Android 16 emulator. In a separate offline run of that APK, correcting the dawn note flagged one of two preparation selections. The parking note stayed in the plan, and **View original** reopened the earlier dawn wording. The preview ships without Firebase configuration. [APK setup](../user/getting-started.md#android) · [Build and configure Debug](../../apps/android/README.md#build).
