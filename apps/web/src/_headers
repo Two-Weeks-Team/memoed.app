@@ -1,0 +1,3 @@
+# Preserve the canonical sample bytes when Cloudflare serves the saved original.
+/samples/carmel-guide
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
