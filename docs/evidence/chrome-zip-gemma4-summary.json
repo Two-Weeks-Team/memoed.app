@@ -1,0 +1,64 @@
+{
+  "recordType": "Public summary of a single continuation run with synthetic input",
+  "observedAtUtc": "2026-11-29T07:13:13.642Z",
+  "chromeVersion": "158.0.8127.38",
+  "release": {
+    "tag": "v0.1.0",
+    "archiveSha256": "7045eac90e4509ec3bb11217814163132a799a35fc0e05db4faf35061d72ef7e",
+    "archiveFileCount": 13,
+    "sourceTagCommit": "c1ce1910ccb27fbe8866fc1232c446177e541dc0"
+  },
+  "companion": {
+    "origin": "https://memoed-app-20261125.web.app",
+    "hostingVersion": "2c230cb4be24cfa5",
+    "bundleSha256": "0aec4ed973c8899c9edc51aac6f66417c45a92cea7a9ed3d9f3d6fee4677127a",
+    "firebaseWeb": "13.3.0",
+    "firebaseAiLogic": "3.1.0",
+    "inferenceMode": "ONLY_ON_DEVICE",
+    "cspConnectSrc": "none"
+  },
+  "readyBeforeAndAfter": {
+    "asset": "gemma4_component",
+    "assetVersion": "2026.11.3.1140",
+    "state": "Ready",
+    "progress": "100%",
+    "model": "gemma4_gpu_high_tier_model",
+    "useCase": "prompt_api_gemma4",
+    "availability": "Available"
+  },
+  "evidence": {
+    "priorSaves": 1,
+    "newSaves": 0,
+    "findEvidenceSubmissionsIncludingFirstRun": 2,
+    "exactKeywordMatchesInContinuation": 0,
+    "fullSavedExcerptMatched": true,
+    "hostedOriginalUrl": "https://memoed.app/samples/carmel-guide",
+    "htmlSha256": "09924ce870e322c914d6faa4d44c5d55a59152826644d693af7010b6a8fa0cfd",
+    "savedExcerptSha256": "6b1f6726d76311d5fc2ded632635a84c0d36866bc347d72fb7c271085273effa",
+    "answerToOriginalHighlightSha256": "6b1f6726d76311d5fc2ded632635a84c0d36866bc347d72fb7c271085273effa",
+    "reopenedOriginalCaptureSha256": "cd949941d3ae165c827bdc3ba2b2881b93a1ca3bf2757458a7fcc3f60023b03f"
+  },
+  "answer": {
+    "userQuestions": 1,
+    "route": "local",
+    "outcome": "answered",
+    "appGateObservedLocalAtLeast": 1,
+    "appGateObservedCloud": 0,
+    "sdkResponseProvenance": "on_device (inferred from accepted app result and SDK adapter gate)",
+    "nativeCreates": 3,
+    "nativePrompts": 1,
+    "nativeStreamingPrompts": 0,
+    "returnedModelVersion": "NOT_RECORDED"
+  },
+  "limits": {
+    "prepareClicks": 0,
+    "explicitDownloadActions": 0,
+    "pageLevelScope": "Observed against the owned context with an HTTP allowlist. The scope covers page requests, not browser-wide networking.",
+    "pageLevelHttpRequests": 5,
+    "pageLevelBlockedHttpRequests": 0,
+    "providerAccountAndCloud": "NOT_RUN",
+    "postAnswerBrokerEventLogDump": "NOT_RUN",
+    "earlierZipRunModelGeneration": "unknown",
+    "initialFindEvidenceAttempt": "Stopped before AI on an incorrect keyword-match assertion"
+  }
+}

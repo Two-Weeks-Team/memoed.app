@@ -77,6 +77,14 @@
       "source": "Public Coastal journeys demo. On-device answer about the synthetic Dawn at Carmel note.",
       "sha256": "45bae3ee6518c5e1c63f7a70eda7acc58da1e99a8a88133f235f8e453658a386",
       "transform": "None. Original product capture bytes."
+    },
+    {
+      "file": "chrome-zip-gemma4-reopened-original.png",
+      "capturedOn": "2026-11-29",
+      "browser": "Google Chrome 158.0.8127.38",
+      "source": "Memoed v0.1.0 on-device ZIP and public HTTPS Companion. Open original reopened the synthetic Carmel Beach Guide after the local answer.",
+      "sha256": "cd949941d3ae165c827bdc3ba2b2881b93a1ca3bf2757458a7fcc3f60023b03f",
+      "transform": "None. Original browser capture of the article main region."
     }
   ],
   "readmeVisuals": {
