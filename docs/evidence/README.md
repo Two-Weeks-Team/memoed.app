@@ -50,6 +50,24 @@ The Android capture omits the device status bar. The [image manifest](../assets/
 
 Separately configured Android and iOS media runs each extracted text from one new photo and one new recording after automatic-media consent. These are media results. The Android Nano 4 question receipt above is on-device. The iOS and Chrome cloud-question receipts cover their separately enrolled runs. [Cloud build and enrollment conditions](../user/getting-started.md#cloud-questions). The [original-media screens](#product-screens) show what the user could reopen. Those extraction runs, the iOS originals opened through search, and Chrome’s highlighted-original trial exercise different paths.
 
+## Recorded Firebase hybrid runs
+
+These November 27, 2026 runs used Firebase AI Logic's `PREFER_ON_DEVICE` mode under different conditions. The [allowlisted summary](firebase-hybrid-summary.json) is a new extract from four historical records and includes their SHA-256 hashes. Its private source revisions identify provenance. The public code links below show where to inspect the implementation in this repository. [Firebase Android modes](https://firebase.google.com/docs/ai-logic/hybrid/android/configuration-options) · [Firebase Web modes](https://firebase.google.com/docs/ai-logic/hybrid/web/configuration-options).
+
+### Android chose its on-device model
+
+A configured Android APK (SHA-256 prefix `33470185`, source `16323a5`, integrated main `99c890f`) ran one normal product question. The selection was `prefer_on_device` on the `official_hybrid` route with cloud consent enabled. The SDK trace recorded Firebase AI Logic 18.2.0 with on-device 16.0.0-beta08 and model ID `nano-v4-fast`. The ledger recorded one logical call, one local result, zero cloud results, one committed call and zero unknowns.
+
+Nano 4 produced the typed plan. Memoed assembled the words shown to the user from verified originals (`deterministic_template`). This result applies to the earlier configured build. The public preview APK ships without Firebase. Natural Android cloud fallback and the full Android route matrix were untested in this record. [Public Android SDK port](../../adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [Public APK and setup](../user/getting-started.md#android).
+
+### Chrome fell back under forced API absence
+
+An enrolled Chrome 158.0.8127.38 rehearsal used a private official App Check debug provider and forced Prompt API absence with `--disable-features=AIPromptAPI`. The web source was `740bb5e`. Its lockfile pins Firebase Web 13.3.0, AI Logic 3.1.0 and App Check 0.13.1. Requested and selected modes were `prefer_on_device`. The SDK recorded `api_missing`, `fallbackObserved: true`, settled `in_cloud` provenance and `grounded_evidence`. The synthetic English reference reopened in the extension. The recorded model field was null.
+
+The WebCrypto-signed requester receipt and server ledger recorded completion, one charged attempt, one charged cloud attempt, zero local and one cloud result. These counters are Memoed’s attempt accounting. Provider billing was unmeasured. Chrome NetLog recorded **four AI-related requests**, including **one generation request**. The raw capture was kept private.
+
+The rehearsal recorded three successful debug exchanges and HTTP 200 on registration revocation. Production attestation, natural model unavailability in default Chrome, returned model SKU verification, the full route matrix and sealed submission acceptance were untested. The public Cloud preview's new-user sign-in, App Check, enrollment and generation remain unverified. The earlier enrolled Cloud run and the public on-device Web Demo above are separate observations. [Public Web SDK port](../../adapters/web/firebase-port.mjs) · [Public Cloud flow](../../apps/companion/src/cloud-main.ts) · [Cloud preview conditions](../user/getting-started.md#chrome-cloud-preview).
+
 ## Match the build you install
 
 The [source import point](https://github.com/Two-Weeks-Team/memoed.app/commit/680ec718e8324bddd3a005431f78fe43bbe22ab6) contains the retained product tree from the November 28 source freeze. The final source merge updated a private CI workflow and its internal dependency record, which were excluded from the import. The originating integration run passed nine required jobs. A macOS job timed out before the iOS unit tests started, leaving later UI checks unrun. A separate diagnostic run passed 101 iOS unit tests. The integration run closed with the macOS job failed.

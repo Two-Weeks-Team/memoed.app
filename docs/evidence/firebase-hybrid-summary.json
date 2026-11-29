@@ -1,0 +1,103 @@
+{
+  "kind": "allowlisted_summary_of_historical_hybrid_evidence",
+  "sourceEvidenceSha256": {
+    "androidMetadata": "a0769d291d4dd489a0c8c47136116f1ab53829220c17973199cd0fabfcec02b1",
+    "chromeRun": "c7a57ea61e77e9f6e5e160db664c7f65dd901f2c5253417e65b04371e8f533ca",
+    "chromeServerLedger": "a562c728c1a2d1ff36ed27a837bcc9abf11b5fdb54c9243d5fc8b6f59d65d3b5",
+    "chromeNetwork": "f13d989db60ddfa9c5446277aa236db184165fe7e919ab30b642bf6a63c48d81"
+  },
+  "android": {
+    "runType": "configured_android_apk_normal_product_submission",
+    "source": "16323a533953ecfbf953ed09fb688f333577d021",
+    "integratedMain": "99c890fa6ff6049afdf5f49c32a26d4796b36f73",
+    "apkSha256": "33470185162ce5bdc72cd251dcca81d9ac0222060ea0f57324124d5f61fd64dd",
+    "startedAt": "2026-11-27T03:24:05.316622+00:00",
+    "finishedAt": "2026-11-27T03:24:06.192909+00:00",
+    "normalProductSubmissions": 1,
+    "newInferenceDuringMetadataRead": 0,
+    "previewOptIn": false,
+    "cloudAiConsent": true,
+    "status": "completed",
+    "selection": {
+      "mode": "prefer_on_device",
+      "route": "official_hybrid",
+      "status": "ready",
+      "reason": "eligible",
+      "requiresDispatchPermit": true
+    },
+    "ledger": {
+      "logicalCalls": 1,
+      "observedLocal": 1,
+      "observedCloud": 0,
+      "committed": 1,
+      "unknown": 0
+    },
+    "typedPlan": {
+      "task": "plan",
+      "provenance": "on_device",
+      "modelId": "nano-v4-fast",
+      "returnedModelId": "ondevice",
+      "sdkVersion": "18.2.0+ondevice16.0.0-beta08"
+    },
+    "answerOrigin": "deterministic_template",
+    "answerStatus": "grounded_evidence"
+  },
+  "chrome": {
+    "runType": "enrolled_chrome_rehearsal_synthetic_english_reference",
+    "appCheckProvider": "private_official_debug",
+    "forcedChromeSwitches": [
+      "--disable-features=AIPromptAPI"
+    ],
+    "browser": "Chrome/158.0.8127.38",
+    "startedAt": "2026-11-27T04:51:18.549000Z",
+    "finishedAt": "2026-11-27T04:52:01.622000Z",
+    "source": "740bb5e3ff9f9ac09d7ac4681570de2a8ee5c781",
+    "integratedSource": "16323a533953ecfbf953ed09fb688f333577d021",
+    "integratedMain": "99c890fa6ff6049afdf5f49c32a26d4796b36f73",
+    "sdkVersionsDeclaredBySourceLock": {
+      "firebaseWeb": "13.3.0",
+      "firebaseAiLogic": "3.1.0",
+      "appCheck": "0.13.1"
+    },
+    "sdk": {
+      "requestedMode": "prefer_on_device",
+      "selectedMode": "prefer_on_device",
+      "localAvailability": "api_missing",
+      "fallbackObserved": true,
+      "settled": true,
+      "provenance": "in_cloud",
+      "answerStatus": "grounded_evidence",
+      "model": null,
+      "error": null
+    },
+    "originalReopened": true,
+    "server": {
+      "verification": "webcrypto_signed_web_requester_receipt",
+      "provenance": "in_cloud",
+      "complete": true,
+      "policy": "web-text-plan-policy",
+      "charged": 1,
+      "cloudCharged": 1,
+      "observedLocal": 0,
+      "observedCloud": 1
+    },
+    "network": {
+      "method": "chrome_netlog",
+      "captureMode": "Default",
+      "aiRequests": 4,
+      "aiGenerationRequests": 1,
+      "rawCaptureUploaded": false
+    },
+    "appCheck": {
+      "successfulDebugExchanges": 3,
+      "registrationRevocationHttp": 200,
+      "productionAttestation": "NOT_RUN"
+    },
+    "notRun": [
+      "natural_default_chrome_model_unavailability",
+      "returned_model_sku_verification",
+      "full_route_matrix",
+      "sealed_submission_acceptance_packet"
+    ]
+  }
+}
