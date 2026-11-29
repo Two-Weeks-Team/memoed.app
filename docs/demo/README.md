@@ -20,7 +20,9 @@ If the room is busy, open the [browser-local sample workspace with the Gyeongpo 
 
 ### Optional on-device answer in the browser demo
 
-This separate Firebase AI Logic path needs a ready English model in supported desktop Chrome 157 or later. Before **Start demo**, open **On-device model setup**. **Prepare on-device model** is the initial disabled label. When the supported browser loads the SDK, choose **Prepare English on-device model**. The first download can take several minutes. If the control is unavailable, the browser walkthrough still works.
+This separate Firebase AI Logic path needs a ready English model in supported desktop Chrome 157 or later. For Gemini Nano 4 on a supported device, enable **Gemma 4 for Built-in AI** in `chrome://flags` and relaunch. [Official hackathon FAQ](https://firebasehybridaihackathon.devpost.com/details/faqs).
+
+Before **Start demo**, open **On-device model setup**. **Prepare on-device model** is the initial disabled label. When the supported browser loads the SDK, choose **Prepare English on-device model**. The first download can take several minutes. Follow the [Chrome setup guide to check the active model identity](../user/getting-started.md#chrome-extension-and-companion). If the control is unavailable, the browser walkthrough still works.
 
 Open **Dawn at Carmel** and use **Ask on this device** with “Where did my note suggest going after finding photographers at the north end?” Choose **View answer’s original** to check the source. If you have corrected the note, compare **Your correction** with the saved original directly. [Observed on-device run](../evidence/demo.md#on-device-answer-in-the-demo).
 
