@@ -14,13 +14,13 @@ The shared Rust Core checks answer citations and visit claims against saved sour
 
 ## Hybrid inference at a glance
 
-| Platform | Device / configured cloud | SDK and route |
+| Platform | Device / cloud | SDK and route |
 | --- | --- | --- |
-| **Android** | Gemini Nano 4 / configured Gemini cloud | AI Logic 18.2.0 + on-device 16.0.0-beta08. Recorded **PREFER_ON_DEVICE**, **local 1 / cloud 0**. |
-| **iOS** | Apple Foundation Models (iOS 27+) / Gemini 3.5 Flash-Lite | Firebase Apple SDK 13.2.0 for cloud. Separate local **ONLY_ON_DEVICE** and cloud Debug **ONLY_IN_CLOUD** runs. |
-| **Chrome** | Chrome-managed Gemini Nano / Gemini 3.5 Flash-Lite | Firebase Web 13.3.0 + AI Logic 3.1.0. Recorded **PREFER_ON_DEVICE**, **local 0 / cloud 1**. |
+| **Android** | Gemini Nano 4 / configured Gemini cloud | AI Logic 18.2.0 + on-device 16.0.0-beta08. **Prefer on-device**, **local 1 / cloud 0**. |
+| **iOS** | Apple Foundation Models (iOS 27+) / Gemini 3.5 Flash-Lite | Firebase Apple SDK 13.2.0 for cloud. Separate **local-only** device and **cloud-only** Debug runs. |
+| **Chrome** | Chrome-managed Gemini Nano / Gemini 3.5 Flash-Lite | Firebase Web 13.3.0 + AI Logic 3.1.0. **Prefer on-device**, **local 0 / cloud 1**. |
 
-The Android record used a configured APK. Nano 4 produced a typed plan, and Memoed assembled the answer from the verified originals. The Chrome record used an enrolled rehearsal with a private App Check debug provider and forced Prompt API absence (`--disable-features=AIPromptAPI`). Its returned cloud model SKU was not verified. [Recorded hybrid runs](docs/evidence/README.md#recorded-firebase-hybrid-runs) · [Separate iPhone runs](docs/evidence/README.md#ios).
+The Android and Chrome counts come from recorded `PREFER_ON_DEVICE` runs. The configured Android APK used a Nano 4 typed plan, and Memoed assembled the answer from verified originals. The enrolled Chrome rehearsal used a private App Check debug provider and forced Prompt API absence (`--disable-features=AIPromptAPI`). Its returned cloud model SKU was not verified. The iPhone runs used `ONLY_ON_DEVICE` and `ONLY_IN_CLOUD` separately. [Recorded hybrid runs](docs/evidence/README.md#recorded-firebase-hybrid-runs) · [Separate iPhone runs](docs/evidence/README.md#ios).
 
 The public Android APK ships without Firebase. iOS is source with your own signing, with no IPA. The Chrome on-device ZIP needs a ready English model. New Chrome Cloud-user sign-in and generation remain unverified. [Setup and support](docs/user/getting-started.md).
 
