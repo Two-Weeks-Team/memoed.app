@@ -17,7 +17,7 @@
     "inferenceMode": "ONLY_ON_DEVICE",
     "cspConnectSrc": "none"
   },
-  "readyBeforeAndAfter": {
+  "readyBeforeQuestion": {
     "asset": "gemma4_component",
     "assetVersion": "2026.11.3.1140",
     "state": "Ready",
@@ -25,6 +25,12 @@
     "model": "gemma4_gpu_high_tier_model",
     "useCase": "prompt_api_gemma4",
     "availability": "Available"
+  },
+  "postAnswerBrokerRead": {
+    "samePage": true,
+    "reloaded": false,
+    "pageValuesUnchanged": true,
+    "freshnessIndependentlyVerified": false
   },
   "evidence": {
     "priorSaves": 1,
