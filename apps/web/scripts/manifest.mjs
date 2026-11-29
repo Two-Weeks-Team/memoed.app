@@ -26,6 +26,7 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(APP_ROOT, 'src', 'workspace', 'data.js'), out: 'workspace/data.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'shared.js'), out: 'workspace/shared.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'storage.js'), out: 'workspace/storage.js', group: 'app' },
+  { src: path.join(REPO_ROOT, 'docs', 'demo', 'carmel-guide.html'), out: 'samples/carmel-guide.html', group: 'sample-example' },
 
   // Approved new public-safe product assets (owned inside apps/web/assets)
   {
