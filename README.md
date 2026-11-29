@@ -1,6 +1,6 @@
 # Memoed
 
-Plan your next trip with photos, recordings, and saved reading you can trace back to their originals. Supported, configured routes use **Firebase AI Logic hybrid inference**.
+Plan your next trip with photos, recordings, and saved reading you can trace back to their originals. Memoed keeps answers on the device by default with **Firebase AI Logic hybrid inference**, uses the cloud only with your consent, and links each answer back to the original it came from.
 
 [![Firebase AI Logic](docs/assets/badges/firebase-ai-logic.svg)](#firebase-ai-logic-and-hybrid-inference) [![MIT license](docs/assets/badges/mit-license.svg)](LICENSE) [![v0.1.0 preview](docs/assets/badges/v0.1.0-preview.svg)](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0)
 
@@ -42,7 +42,47 @@ The Android and Chrome counts come from recorded `PREFER_ON_DEVICE` runs. The co
 
 The public Android APK ships without Firebase. iOS is source with your own signing, with no IPA. The Chrome on-device ZIP needs a ready English model. New Chrome Cloud-user sign-in and generation remain unverified. [Setup and support](docs/user/getting-started.md).
 
-[Chrome routing diagram and SDK excerpt](#firebase-ai-logic-and-hybrid-inference).
+## Firebase AI Logic and hybrid inference
+
+The configured Chrome Cloud Companion shows the question and passage before sending. A hybrid question requires consent and the on-device preference. Sign-in, App Check, enrollment and Authority permission still apply. The separate on-device Companion for the public ZIP runs `ONLY_ON_DEVICE` with a [no-cloud document policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/firebase.json#L15-L19). **Find evidence** and **Open original** work independently of model access. [Consent control](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud-main.ts#L239-L257) · [Chrome local route](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L97-L107).
+
+```mermaid
+flowchart TD
+    A["Consented Chrome hybrid question"] --> B["Sign-in, App Check, enrollment"]
+    B --> C["Authority scope and lease"]
+    C --> D{"Core selects mode"}
+    D -->|"Ready or API absent, if eligible"| E["PREFER_ON_DEVICE"]
+    D -->|"Other cloud-eligible requests"| F["ONLY_IN_CLOUD"]
+    E --> G["Valid reservation and SDK claim"]
+    F --> G
+    G --> H["Firebase AI Logic generation"]
+    H --> I["Verify provenance and return a checked answer"]
+```
+
+If the local API is absent and the request meets the fallback rules, Core keeps `PREFER_ON_DEVICE` and the pinned Web SDK can take its cloud branch. When the API exists but the model is unready or the input is ineligible for the device, Core can select `ONLY_IN_CLOUD` if cloud checks pass. The chart shows admitted requests. [Core mode selection](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L435-L488) · [SDK fallback eligibility](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L340-L352) · [Scope and lease](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L181-L204) · [Reservation and claim](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L223-L260) · [Result verification](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L262-L275).
+
+Production excerpt from the Web SDK port. Core supplies the mode. The port passes the on-device and cloud parameters to Firebase AI Logic. [Source](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L165-L168).
+
+```js
+    return model=firebaseAi.getGenerativeModel(ai,{
+     mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
+     onDeviceParams:{createOptions,promptOptions:{responseConstraint:content.schema,signal:bounded}}
+    });
+```
+
+The Android port uses the SDK’s typed plan path. iOS uses Apple Foundation Models on-device and Firebase’s Gemini adapter for the cloud path. [Apple model port](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift#L50-L81). The iPhone tests exercised those paths separately. [Android typed plan code](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/android/app/src/main/kotlin/co/twoweeks/memoed/QuestionTextSdk.kt#L179-L220) · [iPhone run scope](docs/evidence/README.md#ios).
+
+| Firebase product | Role in Memoed | Code |
+| --- | --- | --- |
+| AI Logic | Runs the configured Gemini request and reports its inference source. | [Web SDK call and receipt](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L211-L235) |
+| App Check | Attests the app. Authority verifies the token before admitting a cloud request. | [Authority token check](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/server/src/auth.mjs#L69-L86) |
+| Authentication | Signs users into the Cloud Companion with Google. | [Cloud sign-in](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud-main.ts#L150-L169) |
+| Firestore | Persists Authority state, including scope and attempt records, in transactions. | [Authority store](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/server/src/firestore-store.mjs#L52-L75) |
+| Hosting | Serves the separate local and cloud Companion documents with their response policies. | [Hosting configuration](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/firebase.json#L2-L28) |
+
+The prepared-Gemma-4 ZIP run made one local prompt and reopened the same passage. The returned model version and raw SDK response were not recorded. The post-answer Broker read reused the original page without a reload, so freshness was not independently verified. The separate public web demo also returned a local answer and reopened its own original. [Chrome run evidence and limits](docs/evidence/README.md#chrome).
+
+In the Chrome `ONLY_ON_DEVICE` path, the saved passage stays on-device during generation. Consented media extraction is separate from answering a question about reading, and iOS Debug requires a separate opt-in for matching original text. [Media and question runs](docs/evidence/README.md#what-ran) · [iOS Debug setup](apps/ios/README.md#cloud-question-route-debug-only).
 
 ## Why a shared Rust Core
 
@@ -124,48 +164,6 @@ You’re returning to Carmel and choosing where to walk at dawn and where to sta
 | Firebase AI Logic and App Check | Supported Gemini inference paths and cloud request verification |
 | Node.js and Docker | Packaging and running the Memoed authority |
 
-### Firebase AI Logic and hybrid inference
-
-The configured Chrome Cloud Companion shows the question and passage before sending. A hybrid question requires consent and the on-device preference. Sign-in, App Check, enrollment and Authority permission still apply. The separate on-device Companion for the public ZIP runs `ONLY_ON_DEVICE` with a [no-cloud document policy](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/firebase.json#L15-L19). **Find evidence** and **Open original** work independently of model access. [Consent control](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud-main.ts#L239-L257) · [Chrome local route](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/chrome-goal-run.ts#L97-L107).
-
-```mermaid
-flowchart TD
-    A["Consented Chrome hybrid question"] --> B["Sign-in, App Check, enrollment"]
-    B --> C["Authority scope and lease"]
-    C --> D{"Core selects mode"}
-    D -->|"Ready or API absent, if eligible"| E["PREFER_ON_DEVICE"]
-    D -->|"Other cloud-eligible requests"| F["ONLY_IN_CLOUD"]
-    E --> G["Valid reservation and SDK claim"]
-    F --> G
-    G --> H["Firebase AI Logic generation"]
-    H --> I["Verify provenance and return a checked answer"]
-```
-
-If the local API is absent and the request meets the fallback rules, Core keeps `PREFER_ON_DEVICE` and the pinned Web SDK can take its cloud branch. When the API exists but the model is unready or the input is ineligible for the device, Core can select `ONLY_IN_CLOUD` if cloud checks pass. The chart shows admitted requests. [Core mode selection](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L435-L488) · [SDK fallback eligibility](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/crates/memoed-core/src/runtime/policy.rs#L340-L352) · [Scope and lease](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L181-L204) · [Reservation and claim](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L223-L260) · [Result verification](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud/cloud-goal-run.ts#L262-L275).
-
-Production excerpt from the Web SDK port. Core supplies the mode. The port passes the on-device and cloud parameters to Firebase AI Logic. [Source](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L165-L168).
-
-```js
-    return model=firebaseAi.getGenerativeModel(ai,{
-     mode,inCloudParams:{model:r.modelProfile.cloudModel??(r.mode==='only_on_device'?'memoed-unused-local-only':null),generationConfig:config},
-     onDeviceParams:{createOptions,promptOptions:{responseConstraint:content.schema,signal:bounded}}
-    });
-```
-
-The Android port uses the SDK’s typed plan path. iOS uses Apple Foundation Models on-device and Firebase’s Gemini adapter for the cloud path. [Apple model port](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift#L50-L81). The iPhone tests exercised those paths separately. [Android typed plan code](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/android/app/src/main/kotlin/co/twoweeks/memoed/QuestionTextSdk.kt#L179-L220) · [iPhone run scope](docs/evidence/README.md#ios).
-
-| Firebase product | Role in Memoed | Code |
-| --- | --- | --- |
-| AI Logic | Runs the configured Gemini request and reports its inference source. | [Web SDK call and receipt](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/adapters/web/firebase-port.mjs#L211-L235) |
-| App Check | Attests the app. Authority verifies the token before admitting a cloud request. | [Authority token check](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/server/src/auth.mjs#L69-L86) |
-| Authentication | Signs users into the Cloud Companion with Google. | [Cloud sign-in](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/src/cloud-main.ts#L150-L169) |
-| Firestore | Persists Authority state, including scope and attempt records, in transactions. | [Authority store](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/server/src/firestore-store.mjs#L52-L75) |
-| Hosting | Serves the separate local and cloud Companion documents with their response policies. | [Hosting configuration](https://github.com/Two-Weeks-Team/memoed.app/blob/7e59fc55d83ffe0fe81db4ee4f9b9353c57e5ea1/apps/companion/firebase.json#L2-L28) |
-
-The prepared-Gemma-4 ZIP run made one local prompt and reopened the same passage. The returned model version and raw SDK response were not recorded. The post-answer Broker read reused the original page without a reload, so freshness was not independently verified. The separate public web demo also returned a local answer and reopened its own original. [Chrome run evidence and limits](docs/evidence/README.md#chrome).
-
-In the Chrome `ONLY_ON_DEVICE` path, the saved passage stays on-device during generation. Consented media extraction is separate from answering a question about reading, and iOS Debug requires a separate opt-in for matching original text. [Media and question runs](docs/evidence/README.md#what-ran) · [iOS Debug setup](apps/ios/README.md#cloud-question-route-debug-only).
-
 ## Evidence and limits
 
 All 20 keyword retrieval tasks in local Wrangler candidate `2e58dce` with Chrome 158 returned the expected originals, omitted the listed wrong sources and matched saved file hashes. The dawn correction flagged only the linked preparation choice. [Local search, original access and correction checks](docs/evidence/demo.md#search-and-original-access).
@@ -180,9 +178,7 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 
 **Open original** reopened the saved guide and highlighted the same paragraph. You can check the wording yourself and see where the recommendation came from. [Original guide](https://memoed.app/samples/carmel-guide) · [Release receipt](https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/source-preview-manifest.json) · [Observation and source code](docs/evidence/README.md#chrome)
 
-<img src="docs/assets/product/chrome-save-coastal-reading.webp" width="720" alt="The Chrome demo shows a coastal article with a sunset photo, a highlighted passage, and its saved-reading entry in the Memoed panel.">
-
-*00:24 · Chrome demo. The Gyeongpo article is saved as reading with a link to its highlighted source.* [Save and reopen the supplied Carmel sample](docs/demo/README.md#judge-walkthrough)
+**Video scenes in the screenshots above.** *00:24* Chrome saves the Gyeongpo article as reading with a link to its highlighted source ([save and reopen the Carmel sample](docs/demo/README.md#judge-walkthrough)). *01:14* Android search offers View original and Add to preparation ([reopened Fold8 recording](docs/evidence/README.md#product-screens)). *00:47* iOS selects trip notes to bring along ([preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)).
 
 <p>
   <img src="docs/assets/product/video-question-source-choices.webp" align="top" width="370" alt="Presentation illustration alongside the question: a roadside photo, your own Carmel words, and a saved article are shown as three distinct kinds of evidence.">
@@ -190,13 +186,6 @@ In a separate v0.1.0 Chrome trial without Google sign-in, we asked “What does 
 </p>
 
 *00:37 · Presentation illustration. A roadside photo, your words, and saved reading carry different evidence. 00:43 · The iOS Original sheet offers Open video for the imported clip.* [iOS original access observations](docs/evidence/README.md#ios)
-
-<p>
-  <img src="docs/assets/product/android-carmel-search.webp" align="top" width="360" alt="Close view of the Android demo search, with View original and Add to preparation beside the saved Carmel note.">
-  <img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="320" alt="The iOS Create preparation sheet shows selected travel notes for Carmel this weekend.">
-</p>
-
-*01:14 · Android search offers View original and Add to preparation. 00:47 · The iOS demo selects trip notes to bring along.* [Reopened Fold8 recording](docs/evidence/README.md#product-screens) · [Preparation walkthrough](docs/demo/README.md#check-what-a-correction-changes)
 
 <img src="docs/assets/product/android-preparation-needs-review.webp" width="710" alt="On an Android emulator running the English v0.1.0 preview, the corrected dawn note shows Needs review, Review &amp; update, and View original.">
 
