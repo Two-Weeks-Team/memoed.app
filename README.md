@@ -1,14 +1,32 @@
 # Memoed
 
-Keep trip photos, recordings, notes, and saved reading tied to their originals. Capture on Android and iOS, save passages in Chrome, and bring the sources into your next preparation.
+Plan your next trip with photos, recordings, and saved reading you can trace back to their originals.
 
-[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough) · [Setup](docs/user/getting-started.md) · [memoed.app](https://memoed.app/)
+[**Try the demo**](https://memoed.app/demo/) · **Search → Open original → Prepare & correct**
 
-<img src="docs/assets/product/android-demo-scene.webp" alt="The presenter sits next to the Android demo, where Memoed finds a saved Carmel note about parking and shows the original and preparation actions.">
+The room admits one visitor at a time. Search and originals work without AI. Answers require a ready on-device model in supported desktop Chrome.
+
+<p>
+  <a href="docs/assets/product/android-carmel-search.webp"><img src="docs/assets/product/android-carmel-search.webp" align="top" width="31%" alt="Android search results with View original and Add to preparation."></a>
+  <a href="docs/assets/product/ios-add-to-preparation.webp"><img src="docs/assets/product/ios-add-to-preparation.webp" align="top" width="31%" alt="iOS preparation with selected Carmel trip notes."></a>
+  <a href="docs/assets/product/chrome-save-coastal-reading.webp"><img src="docs/assets/product/chrome-save-coastal-reading.webp" align="top" width="31%" alt="Chrome saves a highlighted Gyeongpo passage as reading."></a>
+</p>
+
+[Android preview](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) · [iOS source and build](apps/ios/README.md) · [Chrome walkthrough](docs/demo/README.md#judge-walkthrough)
+
+<img src="docs/assets/product/android-demo-scene.webp" width="560" alt="The presenter sits next to the Android demo, where Memoed finds a saved Carmel note about parking and shows the original and preparation actions.">
 
 *01:14 · Android demo. A search for sunrise finds the saved Carmel note and shows how to reopen its source.* [Android run notes](docs/evidence/README.md#what-ran)
 
 ## Inspiration
+
+Memoed is for people who travel often and draw on their own records and saved reading when planning a return.
+
+In a 2001 observational study of how people saved web information, participants used several tools, and many participants' browser bookmarks gave them little context or reminder of why a page mattered. [Jones, Bruce and Dumais, CIKM 2001](https://www.microsoft.com/en-us/research/publication/keeping-found-things-found-web/)
+
+A 2003 study brought previously seen personal information into one search index and found that time and people helped users retrieve it. [Dumais et al., SIGIR 2003](https://www.microsoft.com/en-us/research/publication/stuff-ive-seen-a-system-for-personal-information-retrieval-and-re-use/)
+
+For the next trip, Memoed distinguishes personal notes from saved reading and takes you back to the source. A correction flags the affected preparation choice. Supported, configured builds can answer eligible questions on-device.
 
 You’re returning to Carmel and choosing where to walk at dawn and where to stay. A guide, a dawn note, and a parking note can all sound like trip memories when they turn up together. Here’s how checking the sources changes your preparation.
 
@@ -68,7 +86,7 @@ Swift and Kotlin own the device UI and model calls. The Chrome extension uses Co
 
 ## Firebase AI Logic and hybrid inference
 
-- **When the device and model are ready, answer locally.** Configured Android Debug runs used Gemini Nano 4 through Firebase AI Logic to plan questions about personal notes. On iOS, Apple Foundation Models runs locally and Firebase provides the Gemini adapter for the same session API. Chrome’s release ZIP generated an English answer through Firebase AI Logic on-device. Gemini Nano 4 is the target for Chrome, and the active model generation in that verified run is unknown. With Gemma 4 ready in Chrome, the public web demo returned one on-device answer and reopened the same synthetic Carmel note. [Web demo evidence](docs/evidence/README.md#chrome) · [Chrome local Companion](apps/companion/src/main.ts) · [Android SDK port](adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [Apple model port](adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift)
+- **When the device and model are ready, answer locally.** A configured Android Debug build used Gemini Nano 4 through Firebase AI Logic to plan questions about personal notes. On iOS, Apple Foundation Models runs locally and Firebase provides the Gemini adapter for the same session API. Chrome’s release ZIP generated an English on-device answer through Firebase AI Logic. In a separate run with Gemma 4 ready in Chrome, the public web demo answered one question and reopened the same synthetic Carmel note. [Chrome run evidence and model limits](docs/evidence/README.md#chrome) · [Chrome local Companion](apps/companion/src/main.ts) · [Android SDK port](adapters/android/sdk/src/main/kotlin/dev/memoed/core/FirebaseSdkPort.kt) · [Apple model port](adapters/swift/sdk/Sources/MemoedFirebase/NativeAppleModels.swift)
 - **When a configured host has permission for the task, use cloud where needed.** A configured build can extract text from a photo or transcribe a recording after separate media consent, making the original searchable. Cloud questions require consent and App Check. The enrolled Chrome page shows the question and passage before you choose to send them. iOS Debug requires a separate opt-in for matching original text. [Media and question runs](docs/evidence/README.md#what-ran) · [Chrome cloud Companion](apps/companion/src/cloud-main.ts) · [iOS Debug setup](apps/ios/README.md#cloud-question-route-debug-only)
 - **When the local model is unavailable and cloud consent is off, go straight to the source.** In Chrome, **Find evidence** and **Open original** still find the saved passage and let you verify it without generating an answer. The Core checks capability and consent before a cloud request can start, then tracks attempts for permitted runs. The public Chrome ZIP is on-device only. [Core route policy](crates/memoed-core/src/runtime/policy.rs) · [Attempt ledger](crates/memoed-core/src/runtime/ledger.rs) · [Chrome source lookup](apps/chrome/src/sidepanel.ts)
 
@@ -82,11 +100,12 @@ Swift and Kotlin own the device UI and model calls. The Chrome extension uses Co
 
 ## What we built
 
-| Start here | What you can try with v0.1.0 |
+| Start here | What you can try |
 | --- | --- |
-| **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in a fresh ARM64 install. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
-| **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow. Use your own development provisioning for a device. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
-| **Chrome** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading, generate with a ready English model, and reopen the highlighted original. Checked on Chrome 158 in a fresh profile without Google sign-in. [Model and cloud evidence](docs/evidence/README.md#chrome) |
+| **Android** [APK setup](docs/user/getting-started.md#android) | Local capture and original lookup in the ARM64 preview APK. The APK ships without Firebase. AI requires a separately configured Debug build. Installation and first launch were checked on an Android 16 emulator. [Device runs and SDK code](docs/evidence/README.md#android) |
+| **iOS** [Source and simulator build](apps/ios/README.md#build-for-an-ios-simulator) | Build the local library and preparation flow from source. Sign with your own development provisioning for an iPhone. There is no downloadable IPA. [Simulator and configured iPhone runs](docs/evidence/README.md#ios) |
+| **Chrome on-device** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
+| **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
 
 [Demo walkthrough](docs/demo/README.md) · [Release evidence](docs/evidence/README.md) · [Development history](docs/development-history.md)
 
