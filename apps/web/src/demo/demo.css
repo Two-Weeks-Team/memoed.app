@@ -52,7 +52,8 @@ button {
 }
 button:disabled { background: var(--page); color: var(--muted); border-color: var(--line); cursor: default; }
 a { color: var(--accent); text-underline-offset: .2em; }
-a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+summary:focus-visible, .original h2:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }

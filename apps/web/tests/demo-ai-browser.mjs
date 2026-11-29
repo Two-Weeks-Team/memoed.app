@@ -88,10 +88,31 @@ try {
   const hardEndsAt = await timer.getAttribute('data-hard-ends-at');
   assert.match(hardEndsAt, /^\d+$/);
   const card = page.locator('.source-card[data-source-id="' + sourceId + '"]');
-  await card.getByRole('button', { name: 'Open original', exact: true }).click();
+  const openOriginal = card.getByRole('button', { name: 'Open original', exact: true });
+  const search = active.getByLabel('Search the collection');
+  const queryBeforeOpen = correctionOnly ? await search.inputValue() : null;
+  if (correctionOnly) {
+    await openOriginal.press('Enter');
+  } else {
+    await openOriginal.click();
+  }
   const original = page.locator('.original[data-source-id="' + sourceId + '"]');
   const originalBefore = await original.locator('.original-text').innerText();
-  const link = await original.getByRole('link', { name: 'Open saved file' }).getAttribute('href');
+  const savedFile = original.getByRole('link', { name: 'Open saved file' });
+  const link = await savedFile.getAttribute('href');
+  if (correctionOnly) {
+    const isFocused = (locator) => locator.evaluate((element) => document.activeElement === element);
+    assert.ok(await isFocused(original.getByRole('heading', { name: 'Dawn at Carmel', exact: true })),
+      'Opening an original from the keyboard should focus its heading');
+    await page.keyboard.press('Tab');
+    assert.ok(await isFocused(savedFile), 'The next Tab should stay in the original');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    assert.ok(await isFocused(original.getByRole('button', { name: 'Back to search' })));
+    await page.keyboard.press('Enter');
+    assert.ok(await isFocused(search));
+    assert.equal(await search.inputValue(), queryBeforeOpen);
+  }
   const question = 'Where did my note suggest going after finding photographers at the north end?';
   const questionField = original.getByLabel('Ask about this original (English)');
   await questionField.waitFor();

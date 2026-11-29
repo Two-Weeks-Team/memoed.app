@@ -277,6 +277,7 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
     const source = workspace.source(id);
     original.hidden = false;
     original.replaceChildren(node('h2', 'Original'), node('p', 'Opening the saved source…'));
+    const focusWhileOpening = document.activeElement;
     try {
       const isImage = source.sourceRole === 'publicReference';
       let text = source.originalText;
@@ -286,7 +287,9 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         text = await response.text();
       }
       if (target !== request || !await lease.confirm() || target !== request || !lease.canMutate()) return;
-      original.replaceChildren(node('h2', source.title), sourceLabel(source));
+      const title = node('h2', source.title);
+      title.tabIndex = -1;
+      original.replaceChildren(title, sourceLabel(source));
       original.dataset.sourceId = source.id;
       if (isImage) {
         const image = node('img');
@@ -337,14 +340,17 @@ export function renderDemoWorkspace(root, workspace, lease, ai) {
         edit.hidden = !edit.hidden;
         if (!edit.hidden) correct.control.focus();
       }, prepared && !correction ? 'primary' : undefined);
-      actions.append(add, correctButton);
+      actions.append(add, correctButton, button('Back to search', () => search.control.focus()));
       original.append(actions, edit);
       if (correction) {
         original.append(node('p', 'This record has a correction. Compare your correction with the saved original.', 'muted'));
       } else if (!isImage && ai?.run && text?.length <= 2_000) {
         original.append(questionForm(source, text, target));
       }
-      original.scrollIntoView({ block: 'nearest' });
+      if (document.activeElement === focusWhileOpening) {
+        title.focus({ preventScroll: true });
+        title.scrollIntoView({ block: 'center' });
+      }
     } catch {
       if (target === request && lease.canMutate()) original.replaceChildren(node('h2', 'Original'), node('p', 'The saved original is unavailable.'));
     }
