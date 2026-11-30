@@ -18,14 +18,14 @@ function opened() {
     setInterval,clearInterval,setTimeout,clearTimeout,
     open(target,name) {assert.equal(target,url); assert.equal(name,'_blank'); return popup;},
   });
-  Object.assign(globalThis,{MEMOED_COMPANION_URL:url,window:win});
+  Object.assign(globalThis,{MEMOED_COMPANION_URL:url,MEMOED_JUDGE_WORKSPACE_ORIGIN:null,window:win});
   const session = openCompanion(draft,result => results.push(result));
   const ready = {channel,type:'ready',challenge};
   function send(data,delta={}) {
     win.dispatchEvent(Object.assign(new Event('message'),{data,origin,source:popup,ports:[],...delta}));
   }
   return {id,challenge,messages,results,ready,session,send,
-    cleanup() {session.cancel();delete globalThis.window;delete globalThis.MEMOED_COMPANION_URL;}};
+    cleanup() {session.cancel();delete globalThis.window;delete globalThis.MEMOED_COMPANION_URL;delete globalThis.MEMOED_JUDGE_WORKSPACE_ORIGIN;}};
 }
 
 test('posted Goal and return are bound to exact origin, window, nonce and challenge', () => {

@@ -12,6 +12,8 @@ export const REPO_ROOT = path.resolve(APP_ROOT, '..', '..');
 export const DIST_DIR = path.join(APP_ROOT, 'dist');
 export const DEMO_CORPUS = JSON.parse(readFileSync(path.join(assetRoot, 'corpus.json'), 'utf8'));
 
+export const JUDGE_PACKAGE = process.env.MEMOED_JUDGE_PACKAGE;
+export const JUDGE_PACKAGE_OUT = 'workspace/downloads/memoed-chrome-judge.zip';
 export const JUDGE_CLOUD_ENABLED = Boolean(process.env.MEMOED_CLOUD_OPTIONS);
 
 export const DEPLOY_MANIFEST = [
@@ -29,6 +31,7 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(APP_ROOT, 'src', 'workspace', 'data.js'), out: 'workspace/data.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'shared.js'), out: 'workspace/shared.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'storage.js'), out: 'workspace/storage.js', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'workspace', 'chrome-setup.js'), out: 'workspace/chrome-setup.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'source-question.js'), out: 'workspace/source-question.js', group: 'app' },
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'open-chrome-goal.ts'), out: 'workspace/open-goal.js', group: 'goal-sender' },
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'index.html'), out: 'workspace/companion/local/index.html', group: 'judge-local-html' },
@@ -41,6 +44,8 @@ export const DEPLOY_MANIFEST = [
   })) : []),
   { src: path.join(REPO_ROOT, 'docs', 'demo', 'carmel-guide.html'), out: 'samples/carmel-guide.html', group: 'sample-example' },
   { src: path.join(APP_ROOT, 'src', '_headers'), out: '_headers', group: 'sample-example' },
+
+  ...(JUDGE_PACKAGE ? [{ src: path.resolve(JUDGE_PACKAGE), out: JUDGE_PACKAGE_OUT, group: 'judge-package' }] : []),
 
   // Approved new public-safe product assets (owned inside apps/web/assets)
   {

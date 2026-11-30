@@ -13,7 +13,7 @@ function open(route, urls = {local, cloud}) {
   const opened = [];
   Object.assign(win, {setInterval, clearInterval, setTimeout, clearTimeout,
     open(target, name) {opened.push(target); assert.equal(name, '_blank'); return popup;}});
-  Object.assign(globalThis, {MEMOED_COMPANION_URL: urls.local, MEMOED_COMPANION_CLOUD_URL: urls.cloud, window: win});
+  Object.assign(globalThis, {MEMOED_JUDGE_WORKSPACE_ORIGIN:null,MEMOED_COMPANION_URL: urls.local, MEMOED_COMPANION_CLOUD_URL: urls.cloud, window: win});
   const goal = {id: crypto.randomUUID(), deadline: Date.now() + 40_000, question: 'parking', excerpt: 'Parking sign', locale: 'en'};
   const session = openCompanion(goal, result => results.push(result), route);
   const send = data => win.dispatchEvent(Object.assign(new Event('message'), {data, origin: 'https://companion.test', source: popup, ports: []}));

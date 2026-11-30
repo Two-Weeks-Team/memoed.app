@@ -1,3 +1,4 @@
+import { hasJudgeInstallation } from '../../web/src/workspace/chrome-setup.js';
 import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION, initializeApp } from 'firebase/app';
 import loadWasm from '#memoed-wasm';
@@ -36,6 +37,7 @@ const prepare = document.querySelector<HTMLButtonElement>('#prepare-device');
 const preparation = document.getElementById('device-model-state');
 const cancelPreparation = prepare && preparation ? connectDeviceModelPreparation(prepare, preparation, {
   firebaseAi,
+  isAllowed: MEMOED_JUDGE_WORKSPACE_ORIGIN ? hasJudgeInstallation : undefined,
   createAi: () => {
     if (!MEMOED_LOCAL_FIREBASE_CONFIG) throw new Error('not_configured');
     return firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG, 'memoed-chrome-local'));
@@ -61,9 +63,14 @@ if (MEMOED_CHROME_EXTENSION_ORIGIN && output && goalSection && question && refer
       output.textContent = result?.status === 'answered' ? 'Answer returned to Memoed.'
         : result?.status === 'cancelled' ? 'Question stopped.'
         : result?.reason === 'offer_timeout' ? 'No question arrived from Memoed.'
+        : result?.reason === 'extension_required' ? 'Install Memoed in this Chrome profile to continue.'
         : result ? 'On-device answer unavailable.' : 'This question ended.';
     },
     async run(goal, signal) {
+      if (MEMOED_JUDGE_WORKSPACE_ORIGIN && !await hasJudgeInstallation()) {
+        return {status: 'deferred', reason: 'extension_required'};
+      }
+      if (signal.aborted) return {status: 'cancelled', reason: 'cancelled'};
       const config = MEMOED_LOCAL_FIREBASE_CONFIG;
       if (!config) {
         return {status: 'deferred', reason: 'not_configured'};

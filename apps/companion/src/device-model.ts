@@ -40,7 +40,7 @@ export async function prepareDeviceModel(options: Options): Promise<Preparation>
 
 /** Both product documents use the same explicit preparation button. Firebase Auth/App Check are not started here. */
 export function connectDeviceModelPreparation(button: HTMLButtonElement, status: HTMLElement,
-  host: Pick<Options, 'firebaseAi' | 'createAi'>): () => void {
+  host: Pick<Options, 'firebaseAi' | 'createAi'> & { isAllowed?: () => Promise<boolean> }): () => void {
   const language = uiLanguage(button.ownerDocument.documentElement.lang || navigator.language);
   let controller: AbortController | null = null;
   const cancel = () => { controller?.abort(); };
@@ -54,10 +54,16 @@ export function connectDeviceModelPreparation(button: HTMLButtonElement, status:
     status.dataset.state = 'preparing';
     delete status.dataset.before;
     delete status.dataset.after;
-    void prepareDeviceModel({...host, activated: true, locale: 'en', signal: current.signal,
+    const allowed = host.isAllowed?.() ?? Promise.resolve(true);
+    void allowed.then(ok => ok ? prepareDeviceModel({...host, activated: true, locale: 'en', signal: current.signal,
       provider: (globalThis as {LanguageModel?: Provider}).LanguageModel,
       onProgress: value => {status.textContent = `${text('deviceModelPreparing', language)} ${Math.floor(value * 100)}%`;},
-    }).then(result => {
+    }) : null).then(result => {
+      if (!result) {
+        status.dataset.state = 'extension_required';
+        status.textContent = text('extensionRequired', language);
+        return;
+      }
       status.dataset.state = result.status;
       if (result.before) status.dataset.before = result.before;
       if (result.after) status.dataset.after = result.after;

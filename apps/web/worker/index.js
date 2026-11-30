@@ -143,6 +143,10 @@ export default {
     if (!admitted) return navigation ? judgeRedirect('/for-judge/') : judgeDenied();
     if (path.startsWith('/api/judge/authority/')) return forwardJudgeAuthority(request, env, url, path);
     if (legacy || api) return judgeDenied(404);
-    return privateJudgeResponse(await env.ASSETS.fetch(request));
+    const asset = await env.ASSETS.fetch(request);
+    const response = navigation && asset.headers.get('Content-Type')?.includes('text/html')
+      ? new HTMLRewriter().on('html', { element: element => element.setAttribute('data-judge-locked', '') }).transform(asset)
+      : asset;
+    return privateJudgeResponse(response);
   },
 };

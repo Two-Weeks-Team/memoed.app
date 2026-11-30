@@ -1,8 +1,9 @@
 import { openChromeGoal } from './open-goal.js';
 
 export const sampleQuestion = 'What does the saved Carmel Beach guide say about morning walks?';
-const englishText = () => ({ expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] });
+import { readChromeSetup } from './chrome-setup.js';
 const reasonMessages = {
+  extension_required: 'Install the Memoed judge release in this profile to continue.',
   readiness: 'Prepare the English on-device model and try again.',
   no_grounded_answer: 'There is not enough evidence in this saved passage.',
   sign_in_required: 'Google sign-in is needed for this cloud question.',
@@ -12,7 +13,7 @@ const reasonMessages = {
   authority_denied: 'The cloud request was not authorized.',
 };
 
-export function createSourceQuestion() {
+export function createSourceQuestion(confirmInstallation = async () => true) {
   let current;
   let output;
   let mountEvents;
@@ -98,19 +99,23 @@ export function createSourceQuestion() {
     };
     let available = false;
     async function check() {
-      try { available = await globalThis.LanguageModel?.availability(englishText()) === 'available'; }
-      catch { available = false; }
+      const { model } = await readChromeSetup();
+      available = model === 'available';
       if (current !== active || !container.isConnected) return;
       local.disabled = !available;
-      prepare.hidden = available;
-      readiness.textContent = available ? 'English on-device model ready.' : 'Prepare the English on-device model to run this question.';
+      readiness.textContent = available ? 'English on-device model ready.'
+        : model === 'downloading' ? 'Chrome is downloading the English on-device model.'
+        : model === 'downloadable' ? 'Prepare the English on-device model to run this question.'
+        : 'Chrome reports that the English model is unavailable. Check the Chrome setup guide.';
+      prepare.hidden = available || model === 'downloading';
     }
     local.disabled = true;
     void check();
     window.addEventListener('focus', check, { signal: mountEvents.signal });
-    function start(path, channel) {
+    async function start(path, channel) {
       const question = input.value.trim().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, ' ');
       if (!question) { input.focus(); return; }
+      if (!await confirmInstallation() || current !== active || !container.isConnected) return;
       active.run?.cancel();
       active.result = null;
       output.textContent = 'Follow the prompts in the Memoed question tab.';
@@ -132,8 +137,9 @@ export function createSourceQuestion() {
     }
     local.onclick = () => { if (available) start('/workspace/companion/local/', 'memoed-judge-local-v1'); };
     const cloud = container.querySelector('[data-cloud]');
-    cloud.hidden = !document.documentElement.hasAttribute('data-judge-cloud');
-    cloud.onclick = () => start('/workspace/companion/cloud/', 'memoed-judge-cloud-v1');
+    const cloudPath = document.documentElement.dataset.judgeCloud;
+    cloud.hidden = !cloudPath;
+    if (cloudPath) cloud.onclick = () => start(cloudPath, 'memoed-judge-cloud-v1');
     container.querySelector('[data-stop]').onclick = () => active.run?.cancel();
     show(active.result);
   }

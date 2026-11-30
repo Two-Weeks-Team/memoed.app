@@ -9,6 +9,15 @@ Use a clean Chrome profile or a device you own. The [Carmel walkthrough](../demo
 | [Android](#android) | Install the signed preview on ARM64 Android 8.0 (API 26) or later. | Capture, search and review corrections offline. A separately configured Fold8 Debug build ran Gemini Nano 4 through Firebase AI Logic. |
 | [iOS](#ios) | Build from source and sign for your own device. | Build for iOS 26 or later. Apple Foundation Models needs iOS 27 or later in Memoed and a ready system model. Firebase cloud is Debug-only. |
 
+## Judge access
+
+Open the private link in the Devpost submission details in desktop Google Chrome 157 or later. The workspace checks the installed Memoed build in that Chrome profile.
+
+1. From **Install in Chrome**, download and extract the judge ZIP. If Memoed is already installed, note its folder before replacing it. The judge release uses the same extension ID.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder. Return to the workspace and choose **Check installation**.
+3. Open **Carmel Beach Guide**, select the passage about morning walks, and open Memoed from the Chrome toolbar to save it.
+4. Prepare the English on-device model when prompted. If Chrome requires it, enable **Gemma 4 for Built-in AI** in `chrome://flags` and restart Chrome. Follow the [Chrome Prompt API setup guide](https://developer.chrome.com/docs/ai/prompt-api).
+
 ## Chrome extension and Companion
 
 1. Extract `memoed-chrome-on-device.zip` from [v0.1.0](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0). The `memoed-chrome-source-preview.zip` provides the reading and original workflow.

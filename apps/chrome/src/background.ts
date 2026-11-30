@@ -1,3 +1,4 @@
+import {JUDGE_EXTENSION_RELEASE, JUDGE_STATUS} from '../../web/src/workspace/chrome-setup.js';
 import {pageUrl} from './anchor.ts';
 import {findEvidence, getReading, listReadings, removeReading, saveReading} from './library.ts';
 import type {QuoteAnchor} from './anchor.ts';
@@ -131,4 +132,18 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('sidepanel.html')) return;
   void handle(message).then(reply, () => reply({status: 'failed'}));
   return true;
+});
+
+const judgePages = new Set(['/workspace/', '/workspace/companion/local/', '/workspace/companion/cloud/']);
+const judgeNonce = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function judgeSender(sender: chrome.runtime.MessageSender) {
+  if (!MEMOED_JUDGE_WORKSPACE_ORIGIN || sender.frameId !== 0 || sender.tab?.id === undefined || !sender.url
+    || sender.origin !== MEMOED_JUDGE_WORKSPACE_ORIGIN) return null;
+  const url = new URL(sender.url);
+  return url.origin === MEMOED_JUDGE_WORKSPACE_ORIGIN && judgePages.has(url.pathname) ? url : null;
+}
+
+if (MEMOED_JUDGE_WORKSPACE_ORIGIN) chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
+  if (!judgeSender(sender) || message?.type !== JUDGE_STATUS || typeof message.nonce !== 'string' || !judgeNonce.test(message.nonce)) return;
+  reply({ nonce: message.nonce, version: chrome.runtime.getManifest().version, release: JUDGE_EXTENSION_RELEASE });
 });

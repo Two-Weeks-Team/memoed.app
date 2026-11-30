@@ -22,8 +22,10 @@ import {
 import { BRAND_MARK_SVG, esc, highlightText, icon, originMeta, renderBadge } from './shared.js';
 import { STORAGE_KEY, createInitialSyncMeta, createUniqueId, createWorkspaceStorage } from './storage.js';
 import { createSourceQuestion, sampleQuestion } from './source-question.js';
+import { judgeBrowser, checkJudgeExtension } from './chrome-setup.js';
 
-const sourceQuestion = createSourceQuestion();
+const judgeWorkspace = document.documentElement.hasAttribute('data-judge-locked');
+const sourceQuestion = createSourceQuestion(() => judgeWorkspace ? refreshJudgeInstallation() : Promise.resolve(true));
 
 const MAX_PHOTO_BYTES = 16 * 1024 * 1024;
 const MAX_INLINE_PHOTO_DATA_URL_LEN = 2 * 1024 * 1024;
@@ -2708,4 +2710,42 @@ function boot() {
     });
 }
 
-boot();
+
+let booted = false;
+let checkingInstallation;
+function refreshJudgeInstallation() {
+  if (checkingInstallation) return checkingInstallation;
+  checkingInstallation = (async () => {
+    const html = document.documentElement;
+    const status = document.getElementById('judge-setup-status');
+    const download = document.getElementById('judge-download');
+    const browser = judgeBrowser();
+    const wasLocked = html.hasAttribute('data-judge-locked');
+    const installed = browser === 'ready' && await checkJudgeExtension();
+    html.toggleAttribute('data-judge-locked', !installed);
+    if (!installed) {
+      sourceQuestion.clear();
+      stopVoiceHardware();
+      download.hidden = browser !== 'ready' || !html.hasAttribute('data-judge-package');
+      status.textContent = browser === 'needs-update' ? 'Update Google Chrome to version 157 or later.'
+        : browser === 'unsupported' ? 'Open the review link in desktop Google Chrome.'
+        : download.hidden ? 'This Chrome profile needs the Memoed judge release. The download is unavailable.'
+        : 'Install the Memoed judge release in this Chrome profile to continue.';
+      return false;
+    }
+    if (!booted) { booted = true; boot(); }
+    else if (wasLocked) renderSourceRail();
+    return true;
+  })().finally(() => { checkingInstallation = null; });
+  return checkingInstallation;
+}
+
+if (judgeWorkspace) {
+  document.getElementById('judge-preview-excerpt').textContent = CARMEL_GUIDE_PREVIEW.excerpt;
+  document.getElementById('judge-recheck').addEventListener('click', () => location.reload());
+  window.addEventListener('focus', () => void refreshJudgeInstallation());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshJudgeInstallation();
+  });
+  void refreshJudgeInstallation();
+} else boot();

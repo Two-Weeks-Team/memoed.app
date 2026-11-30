@@ -6,12 +6,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR, JUDGE_CLOUD_ENABLED, REPO_ROOT } from './manifest.mjs';
+import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR, JUDGE_CLOUD_ENABLED, JUDGE_PACKAGE, JUDGE_PACKAGE_OUT, REPO_ROOT } from './manifest.mjs';
 import { assetRoot, validateCorpus } from './collect-demo-corpus.mjs';
 import { bundleDemoAi, bundleGoalSender } from '../../companion/bundle-demo.mjs';
+import { JUDGE_EXTENSION_ID } from '../src/workspace/chrome-setup.js';
 import { CARMEL_GUIDE_PREVIEW } from '../src/workspace/data.js';
 
-const judgeExtensionId = 'oapmbcnpgnghjcnlpmhjigfjfnhmdlgp';
 const judgeOrigin = process.env.MEMOED_JUDGE_WORKSPACE_ORIGIN ?? 'https://memoed.app';
 
 const TEXT_EXTENSIONS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg']);
@@ -249,7 +249,7 @@ export function validateDist(distDir = DIST_DIR) {
     for (const ref of refs) {
       const target = resolveDistPath(ref, relPath);
       if (!target) continue;
-      if (!distSet.has(target)) {
+      if (!distSet.has(target) && (path.extname(target) || !distSet.has(target + '.html'))) {
         errors.push(`[broken-ref] ${relPath}: "${ref}" resolved to "${target}", which does not exist in dist`);
       }
     }
@@ -266,10 +266,13 @@ export function validateDist(distDir = DIST_DIR) {
 
 export async function buildWeb({ quiet = false } = {}) {
   validateCorpus(DEMO_CORPUS, path.join(assetRoot, 'originals'));
+  if (process.env.MEMOED_JUDGE_RELEASE === '1' && (!JUDGE_PACKAGE || !JUDGE_CLOUD_ENABLED || judgeOrigin !== 'https://memoed.app')) {
+    throw new Error('Judge release requires the verified Chrome ZIP and production Firebase Cloud configuration');
+  }
   if (JUDGE_CLOUD_ENABLED) {
     if (process.env.MEMOED_APPCHECK_DEBUG === '1') throw new Error('Judge cloud requires production App Check');
     execFileSync(process.execPath, [path.join(REPO_ROOT, 'apps', 'companion', 'build.mjs')], {
-      env: { ...process.env, MEMOED_CHROME_EXTENSION_ID: judgeExtensionId, MEMOED_JUDGE_WORKSPACE_ORIGIN: judgeOrigin },
+      env: { ...process.env, MEMOED_CHROME_EXTENSION_ID: JUDGE_EXTENSION_ID, MEMOED_JUDGE_WORKSPACE_ORIGIN: judgeOrigin },
       stdio: quiet ? 'pipe' : 'inherit',
     });
   }
@@ -295,13 +298,17 @@ export async function buildWeb({ quiet = false } = {}) {
     if (item.group === 'demo-sdk') buf = await bundleDemoAi(item.src);
     else if (item.group === 'goal-sender') buf = await bundleGoalSender(item.src);
     else if (item.group === 'judge-local-sdk') buf = await bundleDemoAi(item.src, {
-      MEMOED_CHROME_EXTENSION_ORIGIN: JSON.stringify('chrome-extension://' + judgeExtensionId),
+      MEMOED_CHROME_EXTENSION_ORIGIN: JSON.stringify('chrome-extension://' + JUDGE_EXTENSION_ID),
       MEMOED_JUDGE_WORKSPACE_ORIGIN: JSON.stringify(judgeOrigin),
       MEMOED_LOCAL_FIREBASE_CONFIG: JSON.stringify({ apiKey: 'local-only', appId: 'memoed-judge-local', projectId: 'memoed-judge-local' }),
       MEMOED_KOREAN_ON_DEVICE: 'false',
     });
-    else if (item.group === 'workspace-html' && JUDGE_CLOUD_ENABLED) buf = Buffer.from(fs.readFileSync(item.src, 'utf8')
-      .replace('<html lang="en">', '<html lang="en" data-judge-cloud>'));
+    else if (item.group === 'workspace-html') {
+      const capabilities = (JUDGE_CLOUD_ENABLED ? ' data-judge-cloud="/workspace/companion/cloud/"' : '') + (JUDGE_PACKAGE ? ' data-judge-package' : '');
+      let html = fs.readFileSync(item.src, 'utf8').replace('<html lang="en">', `<html lang="en"${capabilities}>`);
+      if (JUDGE_PACKAGE) html = html.replace('id="judge-download"', `id="judge-download" href="/${JUDGE_PACKAGE_OUT}"`);
+      buf = Buffer.from(html);
+    }
     else if (item.group === 'judge-cloud-html') buf = Buffer.from(fs.readFileSync(item.src, 'utf8')
       .replace('/companion.css', '/workspace/companion/companion.css'));
     else if (item.group === 'judge-local-html') buf = Buffer.from(fs.readFileSync(item.src, 'utf8')
@@ -315,6 +322,10 @@ export async function buildWeb({ quiet = false } = {}) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, buf);
     const hash = sha256Buffer(buf);
+    if (item.group === 'judge-package' && (!/^[a-f0-9]{64}$/.test(process.env.MEMOED_JUDGE_PACKAGE_SHA256 ?? '')
+      || hash !== process.env.MEMOED_JUDGE_PACKAGE_SHA256 || buf.readUInt32LE(0) !== 0x04034b50)) {
+      throw new Error('Judge Chrome ZIP does not match its required SHA-256');
+    }
     totalBytes += buf.byteLength;
     records.push({ out: item.out, group: item.group, bytes: buf.byteLength, sha256: hash });
   }

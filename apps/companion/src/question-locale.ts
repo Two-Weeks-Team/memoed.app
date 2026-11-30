@@ -91,6 +91,8 @@ export const uiText = {
   cloudTitle: t('Memoed cloud question', 'Memoed 클라우드 질문'),
   cloudHeading: t('Ask Gemini in the cloud', '클라우드의 Gemini에 묻기'),
   checkingBrowser: t('Checking this browser.', '이 브라우저를 확인하는 중입니다.'),
+  extensionRequired: t('Install Memoed in this Chrome profile to continue.', '계속하려면 이 Chrome 프로필에 Memoed를 설치하세요.'),
+  extension_required: t('Install Memoed in this Chrome profile to continue.', '계속하려면 이 Chrome 프로필에 Memoed를 설치하세요.'),
   deviceModelPrepare: t('Prepare English on-device model', '영어 기기 내 모델 준비'),
   deviceModelPreparing: t('Preparing the on-device model…', '기기 내 모델을 준비하는 중…'),
   deviceModelReady: t('The English on-device model is ready.', '영어 기기 내 모델이 준비되었습니다.'),

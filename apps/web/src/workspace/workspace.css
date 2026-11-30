@@ -3210,3 +3210,22 @@ a {
 .source-question h4, .source-question p { margin: 0; }
 .source-question input { width: 100%; padding: 8px; font: inherit; }
 .source-question [data-result] p { margin-block: 6px; }
+
+.judge-setup { display: none; }
+[data-judge-locked] :is(.ws-shell, .ws-mobile-header, .ws-mobile-nav, .skip-link, .modal-backdrop, .toast-region) {
+  display: none;
+}
+[data-judge-locked] .judge-setup {
+  display: block;
+  width: min(42rem, calc(100% - 2.5rem));
+  margin: clamp(2rem, 8vh, 5rem) auto;
+  padding-bottom: 2rem;
+}
+[data-judge-locked] body { overflow: auto !important; }
+.judge-brand { font-weight: 700; color: inherit; }
+.judge-setup h1 { font-size: clamp(2.35rem, 6vw, 3.5rem); line-height: 1.05; margin-block: 1rem; }
+.judge-setup ol { padding-inline-start: 1.25rem; line-height: 1.55; }
+.judge-setup li + li { margin-top: .45rem; }
+.judge-reading-preview { border-top: 1px solid #d8d7d3; margin-top: 1.5rem; }
+.judge-reading-preview h2 { font-size: 1.15rem; }
+.judge-reading-preview blockquote { margin-inline: 0; padding-inline-start: .85rem; border-inline-start: 2px solid #a78b61; }

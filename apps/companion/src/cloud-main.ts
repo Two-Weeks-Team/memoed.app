@@ -9,6 +9,7 @@
  * starts checked. With consent given, the Goal runs PREFER_ON_DEVICE through the official
  * SDK under the same server authority, and the page shows which side answered
  * from the SDK's inferenceSource. */
+import { hasJudgeInstallation } from '../../web/src/workspace/chrome-setup.js';
 import * as firebaseAi from 'firebase/ai';
 import { SDK_VERSION, initializeApp } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
@@ -49,6 +50,7 @@ document.documentElement.lang = language;
 localizeTree(document, language);
 const cancelPreparation = connectDeviceModelPreparation(byId<HTMLButtonElement>('prepare-device'), byId('device-model-state'), {
   firebaseAi,
+  isAllowed: MEMOED_JUDGE_WORKSPACE_ORIGIN ? hasJudgeInstallation : undefined,
   createAi: () => {
     if (!MEMOED_LOCAL_FIREBASE_CONFIG) throw new Error('not_configured');
     return firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG, 'memoed-chrome-local'));
@@ -121,7 +123,7 @@ async function registration(ownerId: string, sendAuthority: Send) {
 }
 
 const RESULT_KEYS = new Set<string>(['answered', 'cancelled', 'consent_withdrawn', 'consent_required', 'sign_in_required',
-  'app_check_unavailable', 'enrollment_failed', 'authority_denied', 'offer_timeout']);
+  'extension_required', 'app_check_unavailable', 'enrollment_failed', 'authority_denied', 'offer_timeout']);
 const message = (code: string) => say(RESULT_KEYS.has(code) ? code as TextKey : 'cloudUnavailable');
 const failed = (reason: string): GoalResult => ({ status: 'failed', reason });
 
@@ -150,6 +152,10 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       showRoute(result?.status === 'answered' ? lastTrace : null);
     },
     async run(goal, signal) {
+      if (MEMOED_JUDGE_WORKSPACE_ORIGIN && !await hasJudgeInstallation()) {
+        return {status: 'deferred', reason: 'extension_required'};
+      }
+      if (signal.aborted) return {status: 'cancelled', reason: 'cancelled'};
       // Runs inside the Send click: sign-in opens its popup within that activation.
       const { auth } = startFirebase();
       try {
