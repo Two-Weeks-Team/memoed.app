@@ -34,6 +34,9 @@ for (const path of ['/workspace/workspace.js', '/%77orkspace/workspace.js', '/de
   assert.equal((await request(path)).status, 401, path);
 }
 assert.equal((await request('/api/demo/status', { headers: { Cookie: cookie } })).status, 404);
+assert.equal((await request('/api/judge/authority/control', {
+  method: 'POST', headers: { Cookie: cookie, Origin: 'https://other.example' },
+})).status, 403);
 assert.equal((await request(judgeDestination, { headers: { Cookie: cookie + 'a' } })).status, 303);
 const expired = cookie.replace(/=\d+\./, '=1000000000.');
 assert.equal((await request(judgeDestination, { headers: { Cookie: expired } })).status, 303);

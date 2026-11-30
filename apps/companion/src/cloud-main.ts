@@ -17,7 +17,7 @@ import type { AppCheck } from 'firebase/app-check';
 import { GoogleAuthProvider, browserPopupRedirectResolver, indexedDBLocalPersistence, initializeAuth, signInWithPopup, signOut } from 'firebase/auth';
 import type { Auth } from 'firebase/auth';
 import loadWasm from '#memoed-wasm';
-import { CLOUD_GOAL_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
+import { CLOUD_GOAL_CHANNEL, JUDGE_CLOUD_CHANNEL, listenForChromeGoal } from './chrome-goal-channel.ts';
 import type { GoalResult } from './chrome-goal-channel.ts';
 import { runChromeGoal } from './chrome-goal-run.ts';
 import { runCloudGoal } from './cloud/cloud-goal-run.ts';
@@ -31,6 +31,7 @@ import { connectDeviceModelPreparation } from './device-model.ts';
 import type { TextKey } from './question-locale.ts';
 
 const WORKSPACE = 'chrome-cloud-v1';
+const judgeOrigin = MEMOED_JUDGE_WORKSPACE_ORIGIN;
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const output = byId('session');
 const goalSection = byId('goal');
@@ -129,7 +130,8 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
 } else {
   output.textContent = say('waitingMemoed');
   const channel = listenForChromeGoal({
-    host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN, channel: CLOUD_GOAL_CHANNEL,
+    host: window, extensionOrigin: MEMOED_CHROME_EXTENSION_ORIGIN,
+    ...(judgeOrigin ? { workspaceOrigin: judgeOrigin, channel: JUDGE_CLOUD_CHANNEL } : { channel: CLOUD_GOAL_CHANNEL }),
     onReady(goal) {
       question.textContent = goal.question;
       question.lang = goal.locale;
@@ -164,7 +166,8 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       if (!consented || signal.aborted) return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
       try { await credentials(); } catch { return failed('app_check_unavailable'); }
       const ownerId = auth.currentUser!.uid;
-      const sendAuthority = httpsSend(MEMOED_CLOUD_OPTIONS!.authorityOrigin, fetch, { deadline: goal.deadline, signal });
+      const authorityOrigin = judgeOrigin ?? MEMOED_CLOUD_OPTIONS!.authorityOrigin;
+      const sendAuthority = httpsSend(authorityOrigin, fetch, { deadline: goal.deadline, signal }, !!judgeOrigin);
       let device;
       try { device = await registration(ownerId, sendAuthority); } catch { return failed('enrollment_failed'); }
       if (signal.aborted || Date.now() >= goal.deadline || !consented) {
@@ -174,7 +177,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,
         send: sendAuthority,
-        cleanupSend: httpsSend(reg.authorityOrigin),
+        cleanupSend: httpsSend(authorityOrigin, fetch, undefined, !!judgeOrigin),
         requireCurrent: () => {
           if (!consented) throw Object.assign(new Error('consent_withdrawn'), { code: 'consent_withdrawn' });
           if (auth.currentUser?.uid !== ownerId) throw Object.assign(new Error('authority_denied'), { code: 'authority_denied' });
@@ -189,8 +192,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
         signReceipt: (values: Parameters<typeof signDeviceReceipt>[1]) => signDeviceReceipt(key, values), consented: () => consented,
       };
       try {
-        if (!preferDevice.checked) return await runCloudGoal(goal, signal, host, trace);
-        return await runHybridGoal(goal, signal, {
+        const result = !preferDevice.checked ? await runCloudGoal(goal, signal, host, trace) : await runHybridGoal(goal, signal, {
           ...host,
           // Without consent the request is ONLY_ON_DEVICE: the existing local run, which needs this
           // document's no-cloud guard (absent on this page) and so sends nothing.
@@ -199,12 +201,20 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
             createAi: () => firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG!, 'memoed-chrome-local')),
           }),
         }, trace);
+        if (!judgeOrigin || result.status !== 'answered') return result;
+        if (!trace.requestedMode || (trace.selectedMode !== 'prefer_on_device' && trace.selectedMode !== 'only_in_cloud')) {
+          return failed('cloud_run_failed');
+        }
+        return { ...result, requestedMode: trace.requestedMode, selectedMode: trace.selectedMode,
+          inferenceSource: trace.provenance ?? 'unknown', fallbackObserved: trace.fallbackObserved ?? null,
+          cloudMeasured: trace.cloudMeasured === true };
       } finally {
         document.body.dataset.cloudTrace = JSON.stringify(trace);
       }
     },
   });
-  if (!channel) {
+  if (!channel && judgeOrigin) output.textContent = say('openFromMemoed');
+  if (!channel && !judgeOrigin) {
     // Opened directly (not from Memoed): only account controls. Firebase starts on a click, and
     // signing in sends no question or reading. The sign-in stays for this origin (IndexedDB).
     output.textContent = say('openFromMemoed');

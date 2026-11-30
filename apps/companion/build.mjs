@@ -46,6 +46,10 @@ if (process.env.MEMOED_CLOUD_OPTIONS) {
   cloud = raw;
 }
 const appCheckDebug = process.env.MEMOED_APPCHECK_DEBUG === '1';
+const judgeOrigin = process.env.MEMOED_JUDGE_WORKSPACE_ORIGIN ?? null;
+if (judgeOrigin && (new URL(judgeOrigin).origin !== judgeOrigin || !judgeOrigin.startsWith('https://') || appCheckDebug)) {
+  throw new Error('INVALID_JUDGE_WORKSPACE_ORIGIN');
+}
 // D-24: the on-device Translator route for Korean Goals is off unless explicitly enabled.
 const koreanOnDevice = process.env.MEMOED_KOREAN_ON_DEVICE === '1';
 if (appCheckDebug && !cloud) throw new Error('APPCHECK_DEBUG_WITHOUT_CLOUD');
@@ -67,12 +71,13 @@ if(cloud){
   await build({absWorkingDir:here,entryPoints:['src/cloud-main.ts'],outfile:'dist/cloud/main.js',bundle:true,format:'esm',platform:'browser',
     target:'chrome157',legalComments:'eof',logLevel:'error',loader:{'.wasm':'binary'},plugins:[await wasmBuild({enabled:true})],
     define:{MEMOED_CHROME_EXTENSION_ORIGIN:JSON.stringify(extensionOrigin),MEMOED_LOCAL_FIREBASE_CONFIG:JSON.stringify(config),
-      MEMOED_CLOUD_OPTIONS:JSON.stringify(cloud),MEMOED_APPCHECK_DEBUG:JSON.stringify(appCheckDebug),MEMOED_KOREAN_ON_DEVICE:'false'}});
+      MEMOED_CLOUD_OPTIONS:JSON.stringify(cloud),MEMOED_APPCHECK_DEBUG:JSON.stringify(appCheckDebug),MEMOED_KOREAN_ON_DEVICE:'false',
+      MEMOED_JUDGE_WORKSPACE_ORIGIN:JSON.stringify(judgeOrigin)}});
   const project=config.projectId;
   if(!/^[a-z0-9-]{6,30}$/.test(project))throw new Error('CLOUD_PAGE_UNEXPECTED');
   const csp=["default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval' https://apis.google.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/",
-    'connect-src '+['https://firebasevertexai.googleapis.com','https://content-firebaseappcheck.googleapis.com','https://identitytoolkit.googleapis.com',
+    'connect-src '+[...(judgeOrigin ? ["'self'"] : []),'https://firebasevertexai.googleapis.com','https://content-firebaseappcheck.googleapis.com','https://identitytoolkit.googleapis.com',
       'https://securetoken.googleapis.com','https://www.google.com/recaptcha/',cloud.authorityOrigin].join(' '),
     "frame-src 'self' https://"+project+".firebaseapp.com https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/",
     "img-src 'self' data: https://www.gstatic.com/recaptcha/","style-src 'self' 'unsafe-inline'","base-uri 'none'","form-action 'none'"].join('; ');

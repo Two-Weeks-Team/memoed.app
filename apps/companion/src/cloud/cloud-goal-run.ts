@@ -87,6 +87,7 @@ export interface CloudTrace {
   selectedMode?: string | null;
   /** True when a PREFER generation was answered in the cloud (the SDK's own branch); false when no SDK fallback happened. */
   fallbackObserved?: boolean | null;
+  cloudMeasured?: boolean;
   /** Local model state observed before the hybrid run (`available`, `downloadable`, `api_missing`, ...). */
   localAvailability?: string | null;
   /** The Core's published semantic answer, distinct from successful SDK routing. No answer text is recorded. */
@@ -289,6 +290,9 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
                 : { type: 'sdk_failed', effectId: id, error: 'unavailable', noDispatchVerified: true };
             }
             const event = await sdk(effect, { signal: AbortSignal.any([signal, ...(context?.signal ? [context.signal] : [])]) });
+            if (event.type === 'input_measured' && Array.isArray(event.measurements)) {
+              trace.cloudMeasured ||= event.measurements.some(row => row?.method === 'firebase_cloud_count_tokens');
+            }
             // A local tokenizer refusal is Core's normal PREFER narrowing, not
             // the terminal cloud failure this trace is intended to diagnose.
             if (event.type === 'input_measurement_failed' && event.localUnavailable === true) delete trace.sdkFailure;

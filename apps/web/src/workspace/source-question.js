@@ -8,6 +8,7 @@ const reasonMessages = {
   sign_in_required: 'Google sign-in is needed for this cloud question.',
   app_check_unavailable: 'The cloud could not verify this browser.',
   enrollment_failed: 'This browser could not be registered for the cloud question.',
+  quota_unavailable: 'Cloud capacity is unavailable. Try again later.',
   authority_denied: 'The cloud request was not authorized.',
 };
 
@@ -74,6 +75,7 @@ export function createSourceQuestion() {
       <input id="source-ai-question" maxlength="300" />
       <div class="rail-actions-row">
         <button type="button" class="btn btn-primary" data-local>On-device only</button>
+        <button type="button" class="btn btn-outline" data-cloud hidden>Try hybrid with cloud consent</button>
         <button type="button" class="btn btn-outline" data-stop>Stop question</button>
       </div>
       <p role="status" data-readiness>Checking the English on-device model…</p>
@@ -129,6 +131,9 @@ export function createSourceQuestion() {
       }
     }
     local.onclick = () => { if (available) start('/workspace/companion/local/', 'memoed-judge-local-v1'); };
+    const cloud = container.querySelector('[data-cloud]');
+    cloud.hidden = !document.documentElement.hasAttribute('data-judge-cloud');
+    cloud.onclick = () => start('/workspace/companion/cloud/', 'memoed-judge-cloud-v1');
     container.querySelector('[data-stop]').onclick = () => active.run?.cancel();
     show(active.result);
   }

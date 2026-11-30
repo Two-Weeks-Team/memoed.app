@@ -27,6 +27,29 @@ try {
   await page.getByRole('button', { name: 'Save reading locally' }).click();
   await page.getByRole('heading', { name: 'Ask about this reading' }).waitFor();
   await page.getByRole('textbox', { name: 'Question' }).fill('What does the guide recommend?');
+  const cloud = page.getByRole('button', { name: 'Try hybrid with cloud consent' });
+  if (await cloud.isVisible()) {
+    const requests = [];
+    const record = request => {
+      if (new URL(request.url()).origin !== base.origin || request.url().includes('/api/judge/authority/')) {
+        requests.push(request.url());
+      }
+    };
+    context.on('request', record);
+    try {
+      const [cloudTab] = await Promise.all([page.waitForEvent('popup'), cloud.click()]);
+      assert.equal(new URL(cloudTab.url()).pathname, '/workspace/companion/cloud/');
+      await cloudTab.locator('#question').filter({ hasText: 'What does the guide recommend?' }).waitFor();
+      assert.match(await cloudTab.locator('#reference').innerText(), /morning walks/);
+      assert.equal(await cloudTab.locator('#consent').isChecked(), false);
+      assert.equal(await cloudTab.locator('#send').isEnabled(), false);
+      await cloudTab.locator('#cancel').click();
+      await cloudTab.close();
+      assert.deepEqual(requests, []);
+    } finally {
+      context.off('request', record);
+    }
+  }
   const [popup] = await Promise.all([
     page.waitForEvent('popup'), page.getByRole('button', { name: 'On-device only' }).click(),
   ]);

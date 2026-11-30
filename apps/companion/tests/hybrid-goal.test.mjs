@@ -128,6 +128,7 @@ test('consent and a ready local model: PREFER_ON_DEVICE, answered on the device,
  assert.equal(stub.calls.generateContent,1);assert.equal(t.dispatches,1);
  // Core's PREFER measurement: Chrome's local tokenizer and the SDK countTokens (cloud under PREFER, see contract §2.4).
  assert.equal(local.counts.localMeasure,1);assert.equal(stub.calls.countTokens,1);
+ assert.equal(t.cloudMeasured,true);
  assert.equal(t.requestedMode,'prefer_on_device');assert.equal(t.selectedMode,'prefer_on_device');
  assert.equal(t.provenance,'on_device');assert.equal(t.fallbackObserved,false);assert.equal(t.localAvailability,'available');
  assert.equal(t.answerStatus,'grounded_evidence');assert.equal(t.answerReason,null);

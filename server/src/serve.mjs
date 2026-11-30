@@ -21,6 +21,7 @@ export const serveVariables = Object.freeze([
   'MEMOED_RELAY_SIGNING_KEY_FILE', 'MEMOED_RELAY_SIGNER_KEY_ID',
   'MEMOED_ALLOW_DEBUG_ANDROID_APP', 'MEMOED_ANDROID_ALLOW_UNVERIFIED_BOOT',
   'MEMOED_IOS_APPS', 'MEMOED_ALLOW_DEBUG_IOS_ENROLLMENT', 'MEMOED_IOS_DEBUG_ALLOWED_UIDS', 'MEMOED_WEB_APPS', 'MEMOED_WEB_ORIGINS',
+  'MEMOED_JUDGE_AUTHORITY_PROXY_KEY', 'MEMOED_JUDGE_WEB_OPERATOR_UIDS',
   'MEMOED_DEVICE_CHALLENGE_PER_MINUTE', 'MEMOED_DEVICE_CHALLENGE_PER_DAY', 'MEMOED_SYNC_ACCOUNT_MAX_SOURCES',
   'MEMOED_SYNC_UPLOAD_IDLE_MS', 'MEMOED_SYNC_UPLOAD_MIN_BYTES_PER_SECOND', 'MEMOED_SYNC_UPLOAD_FIRST_BYTE_MS',
   'MEMOED_SYNC_UPLOAD_FAILURE_COOLDOWN_MS',
@@ -140,6 +141,12 @@ export function readServeConfig(env) {
   const webOrigins = optional('MEMOED_WEB_ORIGINS')?.split(',') ?? null;
   if ((webOrigins === null) !== (webApps === null)) throw refuse(webApps === null ? 'MEMOED_WEB_APPS' : 'MEMOED_WEB_ORIGINS');
   if (webOrigins && !validWebOrigins(webOrigins)) throw refuse('MEMOED_WEB_ORIGINS');
+  const judgeKey = optional('MEMOED_JUDGE_AUTHORITY_PROXY_KEY');
+  const judgeOperators = optional('MEMOED_JUDGE_WEB_OPERATOR_UIDS')?.split(',') ?? [];
+  if (judgeKey && (!webApps || !/^[A-Za-z0-9_-]{32,128}$/.test(judgeKey))) throw refuse('MEMOED_JUDGE_AUTHORITY_PROXY_KEY');
+  if ((!judgeKey && judgeOperators.length) || judgeOperators.length > 64
+    || new Set(judgeOperators).size !== judgeOperators.length
+    || !judgeOperators.every(uid => /^[A-Za-z0-9._:-]{1,128}$/.test(uid))) throw refuse('MEMOED_JUDGE_WEB_OPERATOR_UIDS');
   const originalsRoot = env.MEMOED_SYNC_ORIGINALS_DIR;
   if (!absolutePath(originalsRoot)) throw refuse('MEMOED_SYNC_ORIGINALS_DIR');
   const keyFile = env.MEMOED_RELAY_SIGNING_KEY_FILE;
@@ -154,7 +161,8 @@ export function readServeConfig(env) {
     // Present only when the lane is configured, so the Android-only configuration keeps its shape.
     ...(iosApps ? { ios: { appIds: iosApps, allowDebugEnrollment: allowDebugIosEnrollment,
       ...(allowedUids ? { allowedUids } : {}) } } : {}),
-    ...(webApps ? { web: { appIds: webApps, origins: webOrigins } } : {}),
+    ...(webApps ? { web: { appIds: webApps, origins: webOrigins,
+      ...(judgeKey ? { judgeAdmission: { key: judgeKey, operators: judgeOperators } } : {}) } } : {}),
     policyCatalog: { file: catalogFile, sha256: catalogSha256 },
     relaySigner: keyFile === undefined ? null : { keyFile, keyId },
   };

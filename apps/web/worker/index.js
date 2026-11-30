@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { seedRevision } from '../assets/demo/corpus.json';
 import { createDemoRoomPolicy } from './demo-room.js';
 import { isJudge, judgeDenied, judgeDestination, judgeEntry, judgeRedirect, privateJudgeResponse } from './judge-access.js';
+import { forwardJudgeAuthority } from './judge-authority.js';
 
 const routePrefix = '/api/demo/';
 const cookieName = 'memoed_demo_lease';
@@ -140,6 +141,7 @@ export default {
     const legacyEntry = /^\/demo(?:\/index(?:\.html)?|\/?)$/.test(path);
     if (legacyEntry) return judgeRedirect(admitted ? judgeDestination : '/for-judge/');
     if (!admitted) return navigation ? judgeRedirect('/for-judge/') : judgeDenied();
+    if (path.startsWith('/api/judge/authority/')) return forwardJudgeAuthority(request, env, url, path);
     if (legacy || api) return judgeDenied(404);
     return privateJudgeResponse(await env.ASSETS.fetch(request));
   },

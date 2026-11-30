@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { pipeline } from 'node:stream/promises';
@@ -160,7 +160,7 @@ async function serveSync(request, response, sync) {
 // authenticateAccount serves owner routes marked account: true (a Google sign-in account).
 export function createAuthorityHttpServer({ authority, authenticate, authenticateOwner, authenticateAccount,
   relayRoutes = new Map(), questionVerification, androidQuestionVerification, iosQuestionVerification,
-  webQuestionVerification, webOrigins = [], questionEvents, windowsQuestionRoute = true, healthPath, sync,
+  webQuestionVerification, webOrigins = [], judgeWebAdmission, questionEvents, windowsQuestionRoute = true, healthPath, sync,
   requestTimeoutMs = 15_000, log }) {
   if (typeof authority?.execute !== 'function' || typeof authenticate !== 'function'
     || (healthPath !== undefined && (typeof healthPath !== 'string' || !healthPath.startsWith('/')))
@@ -171,6 +171,8 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
     throw new TypeError('invalid_authority_service');
   }
   const admittedOperations = new Set([...operations, ...relayRoutes.keys()]);
+  const judgeKey = judgeWebAdmission && createHash('sha256').update(judgeWebAdmission.key).digest();
+  const judgeOperators = new Set(judgeWebAdmission?.operators);
   const verifyAndroidQuestion = createAndroidQuestionVerification({ authority, verification: androidQuestionVerification });
   const verificationRoutes = new Map([
     [androidQuestionPath, { operations: androidQuestionOperations, execute: verifyAndroidQuestion, role: 'android_requester' }],
@@ -250,6 +252,15 @@ export function createAuthorityHttpServer({ authority, authenticate, authenticat
           bodySha256: parsed.bodySha256,
         };
         actor = await check(credentials);
+        const judgeWeb = route?.role === 'web_requester' || actor?.role === 'web_requester'
+          || command.operation === 'begin_web_enrollment' || command.operation === 'register_web_device'
+          || (command.operation === 'issue_device_challenge' && command.role === 'web_requester');
+        if (judgeKey && judgeWeb && !judgeOperators.has(actor?.ownerId)) {
+          const supplied = request.headers['x-memoed-judge-proxy'];
+          if (typeof supplied !== 'string' || !timingSafeEqual(judgeKey, createHash('sha256').update(supplied).digest())) {
+            throw rejected('authority_denied');
+          }
+        }
         const result = route ? await route.execute(actor, command, { appCheckToken: credentials.appCheckToken })
           : await authority.execute(actor, command);
         reply(response, 200, { result });
@@ -446,6 +457,7 @@ async function assembleAuthorityService(ports, { policies, clock, relay, questio
       globalLimiter: createRateLimiter({ ...allRefusalEventRate, clock }), log });
     const http = createAuthorityHttpServer({ authority, relayRoutes, questionVerification, androidQuestionVerification,
       iosQuestionVerification: lanes.lanes.ios, webQuestionVerification: lanes.lanes.web, webOrigins: web?.origins ?? [],
+      judgeWebAdmission: web?.judgeAdmission,
       questionEvents, windowsQuestionRoute, healthPath, sync, requestTimeoutMs, log,
       authenticate: ports.authenticate, authenticateOwner: ports.authenticateOwner,
       authenticateAccount: ports.authenticateAccount });

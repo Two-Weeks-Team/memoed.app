@@ -258,7 +258,7 @@ function remainingGoalTime(goal: AuthorityGoal): number {
 
 /** HTTPS sender for the authority origin (§3). A stopped Goal starts no new requests.
  * Already-sent requests retain a bounded 4 s receipt window after Stop/deadline. */
-export function httpsSend(origin: string, fetcher: typeof fetch = fetch, goal?: AuthorityGoal): Send {
+export function httpsSend(origin: string, fetcher: typeof fetch = fetch, goal?: AuthorityGoal, judgeProxy = false): Send {
   const parsed = URL.parse(origin);
   if (parsed?.protocol !== 'https:' || parsed.origin !== origin) throw new TypeError('INVALID_AUTHORITY_ORIGIN');
   return async (path, body, credentials, proof) => {
@@ -280,8 +280,9 @@ export function httpsSend(origin: string, fetcher: typeof fetch = fetch, goal?: 
     };
     goal?.signal.addEventListener('abort', stopped, {once:true});
     try {
-      const response = await fetcher(origin + path, {
-        method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      const target = judgeProxy ? (path === CONTROL_PATH ? '/api/judge/authority/control' : '/api/judge/authority/verify') : path;
+      const response = await fetcher(origin + target, {
+        method: 'POST', mode: judgeProxy ? 'same-origin' : 'cors', credentials: judgeProxy ? 'same-origin' : 'omit', redirect: 'error', cache: 'no-store',
         referrerPolicy: 'no-referrer', body, headers, signal: controller.signal,
       });
       if (response.status !== 200 && (response.status < 400 || response.status > 599)) fail('INVALID_RESPONSE');

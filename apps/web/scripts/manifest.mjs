@@ -12,6 +12,8 @@ export const REPO_ROOT = path.resolve(APP_ROOT, '..', '..');
 export const DIST_DIR = path.join(APP_ROOT, 'dist');
 export const DEMO_CORPUS = JSON.parse(readFileSync(path.join(assetRoot, 'corpus.json'), 'utf8'));
 
+export const JUDGE_CLOUD_ENABLED = Boolean(process.env.MEMOED_CLOUD_OPTIONS);
+
 export const DEPLOY_MANIFEST = [
   // Core web app shell, landing (/), workspace (/workspace/), and compatibility redirect (/workspace.html)
   { src: path.join(APP_ROOT, 'src', 'index.html'), out: 'index.html', group: 'app' },
@@ -21,7 +23,7 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(APP_ROOT, 'src', 'favicon.svg'), out: 'favicon.svg', group: 'app' },
   { src: path.join(APP_ROOT, 'src', '404.html'), out: '404.html', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace.html'), out: 'workspace.html', group: 'compat' },
-  { src: path.join(APP_ROOT, 'src', 'workspace', 'index.html'), out: 'workspace/index.html', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'workspace', 'index.html'), out: 'workspace/index.html', group: 'workspace-html' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'workspace.css'), out: 'workspace/workspace.css', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'workspace.js'), out: 'workspace/workspace.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'data.js'), out: 'workspace/data.js', group: 'app' },
@@ -32,6 +34,11 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'index.html'), out: 'workspace/companion/local/index.html', group: 'judge-local-html' },
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'companion.css'), out: 'workspace/companion/companion.css', group: 'app' },
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'main.ts'), out: 'workspace/companion/local/main.js', group: 'judge-local-sdk' },
+  ...(JUDGE_CLOUD_ENABLED ? ['index.html', 'main.js'].map(name => ({
+    src: path.join(REPO_ROOT, 'apps', 'companion', 'dist', 'cloud', name),
+    out: 'workspace/companion/cloud/' + name,
+    group: name === 'index.html' ? 'judge-cloud-html' : 'judge-cloud-sdk',
+  })) : []),
   { src: path.join(REPO_ROOT, 'docs', 'demo', 'carmel-guide.html'), out: 'samples/carmel-guide.html', group: 'sample-example' },
   { src: path.join(APP_ROOT, 'src', '_headers'), out: '_headers', group: 'sample-example' },
 
