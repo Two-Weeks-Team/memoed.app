@@ -126,8 +126,8 @@ flowchart TD
     end
     classDef step fill:#ffffff,stroke:#D0D7DE,stroke-width:1.5px,color:#1F2328
     classDef decide fill:#ffffff,stroke:#8C959F,stroke-width:1.5px,color:#1F2328
-    classDef device fill:#EDF6EE,stroke:#2F6B3F,stroke-width:2px,color:#2F5D3A,font-family:ui-monospace,SFMono-Regular,Menlo,monospace,font-weight:bold
-    classDef cloud fill:#FBF3E4,stroke:#C07A2C,stroke-width:2px,color:#8A4B10,font-family:ui-monospace,SFMono-Regular,Menlo,monospace,font-weight:bold
+    classDef device fill:#EDF6EE,stroke:#2F6B3F,stroke-width:2px,color:#2F5D3A,font-family:monospace,font-weight:bold
+    classDef cloud fill:#FBF3E4,stroke:#C07A2C,stroke-width:2px,color:#8A4B10,font-family:monospace,font-weight:bold
     classDef answer fill:#1B2420,stroke:#2F6B3F,stroke-width:2px,color:#ffffff
     class A,B,C,G step
     class D decide
