@@ -1,6 +1,14 @@
 # Judge workspace acceptance
 
-Checked November 30, 2026. This record covers the protected HTTPS candidate on loopback. The original Worker and standalone Companion are still the production services. See [production identities and recovery](../build/operations-handoff.md).
+Checked November 30, 2026. The protected on-device workspace is live on [memoed.app](https://memoed.app/for-judge/). The existing standalone Companion remains available at its original origin. See [production identities and recovery](../build/operations-handoff.md).
+
+## Live verification
+
+- Worker `1ea9f388-e86e-44d5-bc8b-412b3fff0303` served source `df131451c756d3ffc4f149e75ecf4bbdb6d6ed67`. A valid private invitation opened the existing workspace with a clean URL. Anonymous workspace and legacy demo requests redirected to the public entry. Anonymous ZIP and Authority requests were denied. A modified session cookie was denied.
+- The authenticated ZIP SHA-256 was `96e0374c2dbe72701fb9c4310d401dedd64d86597a793c847f1d6c2c09ddeea0`. On actual Google Chrome 158.0.8127.38, installation unlocked the workspace. A Chrome toolbar selection was saved, sent to the workspace, opened from the same source after a reload, and highlighted again on the original. Uninstalling the extension locked the workspace.
+- In a fresh headed profile with Gemma 4 enabled, Chrome reported the English Prompt API as `unavailable`. The device-only answer stayed locked. The live cloud route is pending a verified billing boundary, authorized domain and Authority update. The production Firebase project was observed with billing enabled, and `memoed.app` was absent from its Firebase Auth and reCAPTCHA Enterprise domain lists.
+
+## Candidate verification
 
 | Check | Result |
 | --- | --- |
@@ -10,7 +18,7 @@ Checked November 30, 2026. This record covers the protected HTTPS candidate on l
 | Consent boundary | The HTTPS Cloud Companion showed the same question and quoted reading. Sending started disabled. Cancelling before consent produced zero external page requests or Authority calls. Companion tests cover withdrawal, loss of extension activation before generation, provider dispatch, and verified generation provenance using controlled SDK results. |
 | Actual on-device response | In a new headed Google Chrome 158.0.8127.38 profile on macOS 27.2, the English Prompt API reported `unavailable`. Enabling the Gemma 4 flag and restarting gave the same result. The workspace kept the device-only route locked. No live answer or installed Nano version was established in this profile. |
 | Live Firebase AI Logic | New-account Google sign-in, production App Check, Authority enrollment, live `PREFER_ON_DEVICE` execution, and a cloud answer for this candidate remain unverified. The local harness uses synthetic configuration and does not make those live calls. |
-| Windows and production | Windows installation and handoff remain unverified. The candidate has not been deployed or submitted. |
+| Windows | Windows installation and handoff remain unverified. |
 
 The independent Chrome workspace regression passed. The low-level CDP test timed out at the concurrent-workspace readiness check on both the baseline and the candidate. The candidate’s build, workspace state, and HTTP checks passed.
 

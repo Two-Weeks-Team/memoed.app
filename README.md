@@ -6,7 +6,7 @@ Plan your next trip with photos, recordings, and saved reading you can trace bac
 
 Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rules](https://firebasehybridaihackathon.devpost.com/rules) · [Work period and prior work](docs/submission/work-period-and-prior-work.en.md)
 
-**For judge** · See the private testing instructions in the Devpost submission.
+[**For judge**](https://memoed.app/for-judge/) · Use the private invitation in the Devpost testing instructions.
 
 [Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Why a shared Rust Core](#why-a-shared-rust-core) · [Install and build](#try-it-now)
 
