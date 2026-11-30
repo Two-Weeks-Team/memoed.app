@@ -4,6 +4,8 @@ Checked November 30, 2026. The protected on-device workspace is live on [memoed.
 
 ## Live verification
 
+- Worker `2f7f7c8c-6af3-4b88-83c3-69893afb00be` served the [public installation guide](https://memoed.app/for-judge/) from source `043b78ea89d51aad5e06565092823c6b520b8b2b`. The public Chrome ZIP and Android APK links responded, and the iPhone link opened the source and signing instructions. Chrome at 320, 390, and 1440 px confirmed the landing actions, guide layout, and private invitation redirect.
+
 - Worker `a5ca4591-8f0b-4518-b015-24f4f52bd390` restored the [public Capture preview](https://memoed.app/workspace/?view=capture) from source `fed3b2444761c6c82db71873de876f10048b2498`. In Chrome without an invitation, **Open workspace** opened Capture and a synthetic note remained visible after a reload. The authenticated Chrome handoff still opened question controls in the judge workspace. Opening the same original from the public preview offered the original link and kept the question controls hidden.
 
 - Worker `1ea9f388-e86e-44d5-bc8b-412b3fff0303` served source `df131451c756d3ffc4f149e75ecf4bbdb6d6ed67`. A valid private invitation opened the existing workspace with a clean URL. Anonymous workspace and legacy demo requests redirected to the public entry. Anonymous ZIP and Authority requests were denied. A modified session cookie was denied.
