@@ -45,6 +45,7 @@ export function createSourceQuestion(confirmInstallation) {
   function clear() {
     const previous = current;
     current = undefined;
+    output?.replaceChildren();
     output = undefined;
     mountEvents?.abort();
     previous?.run?.cancel();
@@ -100,6 +101,7 @@ export function createSourceQuestion(confirmInstallation) {
       if (same) return;
       const previous = active.run;
       active.run = undefined;
+      active.pending = null;
       active.results.clear();
       active.comparison = null;
       active.status = '';
@@ -124,12 +126,20 @@ export function createSourceQuestion(confirmInstallation) {
     async function start(path, channel) {
       const question = normalizeQuestion(input.value);
       if (!question) { input.focus(); return; }
-      if (!await confirmInstallation() || current !== active || !container.isConnected) return;
-      const identity = await comparisonKey(source, question);
-      if (current !== active || normalizeQuestion(active.question) !== question) return;
-      if (channel === 'memoed-judge-local-v1' && (await readChromeSetup()).model !== 'available') { void check(); return; }
-      if (current !== active || normalizeQuestion(active.question) !== question) return;
+      const pending = Symbol();
       active.run?.cancel();
+      active.pending = pending;
+      const stillPending = () => current === active && active.pending === pending && container.isConnected;
+      if (!await confirmInstallation() || !stillPending()) return;
+      const identity = await comparisonKey(source, question);
+      if (!stillPending()) return;
+      if (channel === 'memoed-judge-local-v1' && (await readChromeSetup()).model !== 'available') {
+        if (stillPending()) active.pending = null;
+        void check();
+        return;
+      }
+      if (!stillPending()) return;
+      active.pending = null;
       if (identity !== active.comparison) active.results.clear();
       active.comparison = identity;
       active.status = 'Follow the prompts in the Memoed question tab.';
@@ -162,7 +172,14 @@ export function createSourceQuestion(confirmInstallation) {
     const cloudPath = document.documentElement.dataset.judgeCloud;
     cloud.hidden = !cloudPath;
     if (cloudPath) cloud.onclick = () => void start(cloudPath, 'memoed-judge-cloud-v1');
-    container.querySelector('[data-stop]').onclick = () => active.run?.cancel();
+    container.querySelector('[data-stop]').onclick = () => {
+      if (active.pending) {
+        active.pending = null;
+        active.status = 'Question stopped.';
+        render();
+      }
+      active.run?.cancel();
+    };
     render();
   }
   return { mount, clear };

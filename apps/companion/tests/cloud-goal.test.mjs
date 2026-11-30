@@ -90,6 +90,23 @@ test('consent withdrawn after the dispatch claim and before generation: no gener
  assert.equal(s.server.log.some(r=>r.operation==='question_verify_invocation'),false);
 });
 
+test('judge extension removed after the dispatch claim stops generation', async () => {
+ const s = await setup(), goal = makeGoal(), stub = planStub(goal), t = trace();
+ const host = s.host(goal, stub);
+ let installed = true;
+ host.installed = async () => installed;
+ host.authority = {...s.authority, async submit(command) {
+  const response = await s.authority.submit(command);
+  if (command.operation === 'claim_dispatch') installed = false;
+  return response;
+ }};
+ assert.deepEqual(await runCloudGoal(goal, new AbortController().signal, host, t),
+  { status: 'deferred', reason: 'extension_required' });
+ assert.equal(stub.calls.countTokens, 1);
+ assert.equal(stub.calls.generateContent, 0);
+ assert.equal(t.dispatches, 0);
+});
+
 test('a denied dispatch claim leaves the SDK untouched and returns a deferred answer',async()=>{
  const s=await setup({deny:new Set(['claim_dispatch'])}),goal=makeGoal(),stub=planStub(goal),t=trace();
  assert.deepEqual(await runCloudGoal(goal,new AbortController().signal,s.host(goal,stub),t),{status:'deferred',reason:'authority_denied'});

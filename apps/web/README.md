@@ -1,8 +1,8 @@
 # Memoed web
 
-The landing page at `/` introduces capture, memory and preparation. `/workspace/` opens a browser-local workspace with sample records. Personal recordings, photos and notes persist in the browser that captured them.
+The landing page at `/` introduces capture, memory and preparation. The hosted **For judge** entry admits invited reviewers into the existing browser-local `/workspace/`. Reviewers install the judge extension in desktop Google Chrome before using the workspace. Personal captures remain in the browser that created them.
 
-`/demo/` opens Coastal journeys, a collection of 140 CC0 references and 30 authored fictional records. The room admits one visitor at a time. Search, original access and preparation work in a regular browser. Supported desktop Chrome can also answer an English question about an opened text original on the device. Demo notes, corrections and answers live only in the temporary session.
+The hosted `/demo/` route forwards to the judge entry. The local regression room contains the Coastal journeys fixtures. See [judge setup](../../docs/user/getting-started.md#judge-access).
 
 Generate the browser-target Core WASM with the first two commands in the [Chrome build guide](../chrome/README.md#build). Then, from the repository root, use Node 26.13.1 and npm 11.20.0.
 
@@ -22,6 +22,6 @@ Run `npm run test:demo` for corpus integrity, room policy and AI question bounda
 
 ### Deployment
 
-Use the existing `memoed-web` Worker account to deploy a verified build. `wrangler.jsonc` routes `/api/demo/*` to one SQLite-backed room and serves the site and corpus as static assets. Provide the deployment account and authentication through your approved Wrangler environment. Set `dist/revision.txt` to the verified source commit before deploying, then confirm it and the demo seed on the live domain. [Deployment and rollback guidance](../../docs/build/deployment.md).
+Use the existing `memoed-web` Worker account and the verified release build. Set `MEMOED_JUDGE_RELEASE=1` when building the hosted review, with the correct ZIP, SHA-256, and Firebase configuration. Record the serving source in `dist/revision.txt` and verify the deployed identity from a clean browser. [Judge release and recovery](../../docs/build/operations-handoff.md#judge-workspace-release).
 
 For recovery across the initial room migration, redeploy the archived static site with the applied migration and `DemoRoom` class intact. Use a Worker entry point that serves only the archived assets. [Cloudflare rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#bindings).

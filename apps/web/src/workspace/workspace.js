@@ -727,6 +727,7 @@ async function applyCorrection(sourceId) {
   const stamp = formatCaptureTimestamps();
   const meta = ensureMeta();
 
+  if (state.selectedId === sourceId) sourceQuestion.clear();
   state.corrections[sourceId] = {
     text: text && text !== src.excerpt ? text : undefined,
     placeId: src.overlapsNeighbor || src.placeId ? nextPlace : src.placeId,
@@ -827,6 +828,7 @@ async function confirmDeleteSource(sourceId) {
 
   const remaining = activeSources();
   if (state.selectedId === sourceId) {
+    sourceQuestion.clear();
     state.selectedId = remaining[0]?.id || null;
     if (isMobileLayout()) closeSourceViewer();
   }
@@ -2793,6 +2795,8 @@ function refreshJudgeInstallation() {
     if (!installed) {
       sourceQuestion.clear();
       stopVoiceHardware();
+      railEl.hidden = false;
+      railHeaderTitleEl.textContent = 'Original source';
       download.hidden = browser !== 'ready' || !html.hasAttribute('data-judge-package');
       status.textContent = browser === 'needs-update' ? 'Update Google Chrome to version 157 or later.'
         : browser === 'unsupported' ? 'Open the review link in desktop Google Chrome.'
@@ -2801,7 +2805,7 @@ function refreshJudgeInstallation() {
       return false;
     }
     if (!booted) { booted = true; await boot(); }
-    else if (wasLocked) renderSourceRail();
+    else if (wasLocked) { renderNavChrome(); renderSourceRail(); }
     if (pendingChromeReading) await importChromeReading();
     return true;
   })().finally(() => { checkingInstallation = null; });
@@ -2810,6 +2814,8 @@ function refreshJudgeInstallation() {
 
 if (judgeWorkspace) {
   document.getElementById('judge-preview-excerpt').textContent = CARMEL_GUIDE_PREVIEW.excerpt;
+  document.getElementById('judge-preview-question').textContent = sampleQuestion;
+  document.querySelectorAll('[data-brand-mark]').forEach(el => { el.innerHTML = BRAND_MARK_SVG; });
   document.getElementById('judge-recheck').addEventListener('click', () => location.reload());
   window.addEventListener('focus', () => void refreshJudgeInstallation());
   document.addEventListener('visibilitychange', () => {

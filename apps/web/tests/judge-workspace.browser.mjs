@@ -45,6 +45,8 @@ try {
   await page.goto(new URL(judgeDestination, base).href);
   const setup = page.getByRole('heading', { name: 'Install in Chrome' });
   await setup.waitFor();
+  await page.getByRole('heading', { name: 'Memories', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Original source', exact: true }).waitFor();
   assert.match(await page.locator('#judge-preview-excerpt').innerText(), /white-sand cove.+morning walks/);
   assert.equal(await page.getByTestId('nav-capture').isVisible(), false);
   const [download] = await Promise.all([
@@ -149,6 +151,27 @@ try {
   await page.getByRole('textbox', { name: 'Question' }).fill('What does the guide recommend?');
   const cloud = page.getByRole('button', { name: 'Try hybrid with cloud consent' });
   if (await cloud.isVisible()) {
+    // Delay only the response from the genuinely installed extension. Stop must
+    // invalidate a pending start before any Companion tab is opened.
+    await page.evaluate(() => {
+      const runtime = chrome.runtime;
+      const original = runtime.sendMessage;
+      runtime.sendMessage = (id, message, callback) => original.call(runtime, id, message, reply => {
+        if (message.type !== 'memoed.judge.status.v1') { callback(reply); return; }
+        globalThis.releaseJudgeStatus = () => {
+          runtime.sendMessage = original;
+          callback(reply);
+        };
+      });
+    });
+    await cloud.click();
+    await page.waitForFunction(() => typeof globalThis.releaseJudgeStatus === 'function');
+    await page.getByRole('button', { name: 'Stop question' }).click();
+    const unexpectedTab = page.waitForEvent('popup', { timeout: 600 }).then(() => true, () => false);
+    await page.evaluate(() => globalThis.releaseJudgeStatus());
+    assert.equal(await unexpectedTab, false);
+    await page.getByText('Question stopped.', { exact: true }).waitFor();
+
     const requests = [];
     const record = request => {
       if (new URL(request.url()).origin !== base.origin || request.url().includes('/api/judge/authority/')) requests.push(request.url());

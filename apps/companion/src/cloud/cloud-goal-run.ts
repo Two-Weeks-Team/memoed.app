@@ -55,6 +55,7 @@ export interface CloudGoalHost {
   signReceipt: (values: ReceiptValues) => Promise<string>;
   /** True only while the user's cloud consent for this Goal stands. */
   consented: () => boolean;
+  installed?: () => Promise<boolean>;
   clock?: () => number;
   store?: CompanionStore;
   /** Synthetic tests only: observe raw SDK responses. */
@@ -282,7 +283,11 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
         async execute(effect: Dict, context: { signal?: AbortSignal }): Promise<CoreEvent> {
           const id = effect.id;
           if (SDK_KINDS.has(effect.kind)) {
-            try { await admit(effect); }
+            try {
+              await admit(effect);
+              if (host.installed && !await host.installed()) throw failure('extension_required');
+              live();
+            }
             catch (error) {
               trace.error ??= (error as { code?: string })?.code ?? 'QUESTION_DISPATCH_DENIED';
               return effect.kind === 'measure_input'
@@ -394,6 +399,7 @@ export async function runCloudGoal(goal: ChromeGoal, signal: AbortSignal, host: 
       // Cloud-only: one cloud answer and nothing local. Hybrid: whichever branch the SDK took.
       const answeredBy = route === 'prefer_on_device' ? local + cloud >= 1 : cloud >= 1 && local === 0;
       if (!['completed', 'partial'].includes(view.status) || !answeredBy) {
+        if (trace.error === 'extension_required') return { status: 'deferred', reason: 'extension_required' };
         return { status: 'deferred', reason: trace.error && DENIALS.has(trace.error) ? 'authority_denied' : 'no_cloud_answer' };
       }
       if (view.artifact?.answer?.status === 'insufficient_evidence') return {status: 'deferred', reason: 'no_grounded_answer'};

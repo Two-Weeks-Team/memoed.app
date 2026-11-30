@@ -33,6 +33,7 @@ import type { TextKey } from './question-locale.ts';
 
 const WORKSPACE = 'chrome-cloud-v1';
 const judgeOrigin = MEMOED_JUDGE_WORKSPACE_ORIGIN;
+const installed = judgeOrigin ? hasJudgeInstallation : undefined;
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const output = byId('session');
 const goalSection = byId('goal');
@@ -152,7 +153,7 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       showRoute(result?.status === 'answered' ? lastTrace : null);
     },
     async run(goal, signal) {
-      if (MEMOED_JUDGE_WORKSPACE_ORIGIN && !await hasJudgeInstallation()) {
+      if (installed && !await installed()) {
         return {status: 'deferred', reason: 'extension_required'};
       }
       const isCurrent = () => consented && !signal.aborted && Date.now() < goal.deadline;
@@ -174,6 +175,8 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
         return failed('sign_in_required');
       }
       if (!isCurrent()) return cancelled();
+      if (installed && !await installed()) return failed('extension_required');
+      if (!isCurrent()) return cancelled();
       try { await credentials(); } catch { return isCurrent() ? failed('app_check_unavailable') : cancelled(); }
       if (!isCurrent()) return cancelled();
       const ownerId = auth.currentUser!.uid;
@@ -181,6 +184,8 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       const sendAuthority = httpsSend(authorityOrigin, fetch, { deadline: goal.deadline, signal }, !!judgeOrigin);
       let device;
       try { device = await registration(ownerId, sendAuthority); } catch { return isCurrent() ? failed('enrollment_failed') : cancelled(); }
+      if (!isCurrent()) return cancelled();
+      if (installed && !await installed()) return failed('extension_required');
       if (!isCurrent()) return cancelled();
       const { key, registration: reg } = device;
       output.textContent = say('sending');
@@ -198,7 +203,8 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       const host = {
         process_bytes, firebaseAi, sdkVersion: SDK_VERSION, authority, registration: reg,
         createAi: () => firebaseAi.getAI(firebase!.app, { backend: new firebaseAi.GoogleAIBackend(), useLimitedUseAppCheckTokens: true }),
-        signReceipt: (values: Parameters<typeof signDeviceReceipt>[1]) => signDeviceReceipt(key, values), consented: () => consented,
+        signReceipt: (values: Parameters<typeof signDeviceReceipt>[1]) => signDeviceReceipt(key, values),
+        consented: () => consented, installed,
       };
       try {
         const result = !preferDevice.checked ? await runCloudGoal(goal, signal, host, trace) : await runHybridGoal(goal, signal, {
@@ -212,8 +218,12 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
         }, trace);
         if (!judgeOrigin) return result;
         if (result.status !== 'answered') {
+          if (result.status !== 'cancelled' && trace.sdkFailure?.causeCode?.startsWith('appCheck/')) {
+            return failed('app_check_unavailable');
+          }
           return result.status !== 'cancelled' && trace.sdkFailure?.httpStatus === 429 ? failed('quota_unavailable') : result;
         }
+        if (trace.settled !== true) return failed('outcome_not_durable');
         if (!trace.requestedMode || (trace.selectedMode !== 'prefer_on_device' && trace.selectedMode !== 'only_in_cloud')) {
           return failed('cloud_run_failed');
         }

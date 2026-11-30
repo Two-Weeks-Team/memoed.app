@@ -14,26 +14,6 @@
   <body class="workspace-body">
     <a class="skip-link" href="#ws-main">Skip to workspace</a>
 
-    <section id="judge-setup" class="judge-setup" aria-labelledby="judge-setup-title">
-      <a class="judge-brand" href="/">Memoed</a>
-      <h1 id="judge-setup-title">Install in Chrome</h1>
-      <p id="judge-setup-status" role="status">Checking this Chrome profile…</p>
-      <div class="rail-actions-row">
-        <a class="btn btn-primary" id="judge-download" download hidden>Download Memoed for Chrome</a>
-        <button class="btn btn-outline" id="judge-recheck" type="button">Check installation</button>
-      </div>
-      <ol>
-        <li>Extract the ZIP. If Memoed is already installed unpacked, update its folder and choose Reload in Chrome to keep your saved readings.</li>
-        <li>Open <code>chrome://extensions</code> in this profile and turn on Developer mode.</li>
-        <li>Choose <b>Load unpacked</b> and select the extracted folder. If your current Memoed installation is managed, use a separate Chrome profile for this review.</li>
-        <li>Return here and check the installation. Open the guide, select the sample passage, then click Memoed in the Chrome toolbar to save it.</li>
-      </ol>
-      <article class="judge-reading-preview">
-        <h2><a href="/samples/carmel-guide" target="_blank" rel="noopener">Carmel Beach Guide</a></h2>
-        <blockquote id="judge-preview-excerpt"></blockquote>
-      </article>
-    </section>
-
     <!-- Mobile Sticky Top Bar -->
     <header class="ws-mobile-header" aria-label="Memoed workspace header">
       <a class="brand-lockup" href="/" aria-label="Back to Memoed landing">
@@ -153,6 +133,21 @@
 
       <!-- Center Workspace Canvas -->
       <main class="ws-main" id="ws-main" tabindex="-1">
+        <section id="judge-setup" class="judge-setup" aria-labelledby="judge-setup-title">
+          <div class="ws-view-head"><h1 class="ws-view-title">Memories</h1></div>
+          <h2 id="judge-setup-title">Install in Chrome</h2>
+          <p id="judge-setup-status" role="status">Checking this Chrome profile…</p>
+          <div class="rail-actions-row">
+            <a class="btn btn-primary" id="judge-download" download hidden>Download Memoed for Chrome</a>
+            <button class="btn btn-outline" id="judge-recheck" type="button">Check installation</button>
+          </div>
+          <ol>
+            <li>Extract the ZIP. If Memoed is already installed unpacked, update its folder and choose Reload in Chrome to keep your saved readings.</li>
+            <li>Open <code>chrome://extensions</code> in this profile and turn on Developer mode.</li>
+            <li>Choose <b>Load unpacked</b> and select the extracted folder. If your current Memoed installation is managed, use a separate Chrome profile for this review.</li>
+            <li>Return here and check the installation. Open the guide, select the sample passage, then click Memoed in the Chrome toolbar to save it.</li>
+          </ol>
+        </section>
         <div class="ws-main-inner" id="ws-canvas" data-testid="ws-canvas"></div>
       </main>
 
@@ -186,6 +181,13 @@
         </div>
 
         <div class="rail-content" id="rail-content" data-testid="rail-content"></div>
+        <article class="rail-content judge-reading-preview">
+          <h3 class="rail-source-title"><a href="/samples/carmel-guide" target="_blank" rel="noopener">Carmel Beach Guide</a></h3>
+          <div class="article-context">
+            <p class="article-context-p is-highlighted" id="judge-preview-excerpt"></p>
+          </div>
+          <p id="judge-preview-question"></p>
+        </article>
       </aside>
     </div>
 
