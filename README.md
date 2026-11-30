@@ -111,18 +111,13 @@ Memoed uses **Firebase AI Logic** to keep private personal memories on-device by
 
 The configured Chrome Cloud Companion displays the question and saved passage before sending. A hybrid question requires explicit consent and the on-device preference; sign-in, App Check, enrollment, and Authority permission still apply. The separate on-device Companion for the public ZIP runs `ONLY_ON_DEVICE` under a [no-cloud document policy](apps/companion/firebase.json#L15-L19). **Find evidence** and **Open original** always work independently of model access. ([Consent control](apps/companion/src/cloud-main.ts#L239-L257) · [Chrome local route](apps/companion/src/chrome-goal-run.ts#L97-L107))
 
-```mermaid
-flowchart TD
-    A["Consented Chrome hybrid question"] --> B["Sign-in, App Check, enrollment"]
-    B --> C["Authority scope and lease"]
-    C --> D{"Core selects mode"}
-    D -->|"Ready or API absent, if eligible"| E["PREFER_ON_DEVICE"]
-    D -->|"Other cloud-eligible requests"| F["ONLY_IN_CLOUD"]
-    E --> G["Valid reservation and SDK claim"]
-    F --> G
-    G --> H["Firebase AI Logic generation"]
-    H --> I["Verify provenance and return a checked answer"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hybrid-routing-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/hybrid-routing-light.svg" />
+    <img src="docs/assets/readme/hybrid-routing-light.svg" width="100%" alt="Firebase AI Logic hybrid routing flowchart: Consented Chrome hybrid question -> Sign-in, App Check, enrollment -> Authority scope and lease -> Core selects mode (PREFER_ON_DEVICE or ONLY_IN_CLOUD) -> Valid reservation and SDK claim -> Firebase AI Logic -> Verify provenance and return a checked answer." />
+  </picture>
+</p>
 
 If the local Prompt API is absent and the request meets fallback rules, Core keeps `PREFER_ON_DEVICE` so the pinned Web SDK takes its cloud branch. When the API exists but the model is unready or input is ineligible for the device, Core selects `ONLY_IN_CLOUD` if cloud checks pass. ([Core mode selection](crates/memoed-core/src/runtime/policy.rs#L435-L488) · [SDK fallback eligibility](crates/memoed-core/src/runtime/policy.rs#L340-L352) · [Scope & lease](apps/companion/src/cloud/cloud-goal-run.ts#L181-L204) · [Reservation & claim](apps/companion/src/cloud/cloud-goal-run.ts#L223-L260) · [Result verification](apps/companion/src/cloud/cloud-goal-run.ts#L262-L275))
 
