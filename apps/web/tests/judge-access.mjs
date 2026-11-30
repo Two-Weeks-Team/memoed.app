@@ -17,10 +17,10 @@ assert.equal((await request('/workspace/workspace.js')).status, 200);
 
 const publicSamples = [
   '/workspace/?preview=1&view=memories',
-  '/workspace/?preview=1&view=memories&open=src-w-sunrise',
+  '/workspace/?preview=1&view=memories&open=src-w-carmel-guide',
   '/workspace/?preview=1&view=preparation',
-  '/workspace/?preview=1&view=preparation&open=src-gp-voice2',
-  '/workspace/?preview=1&q=lodging+parking&open=src-np-voice',
+  '/workspace/?preview=1&view=preparation&open=src-cb-dawn',
+  '/workspace/?preview=1&q=inn+parking&open=src-inn-voice',
 ];
 for (const path of publicSamples) {
   const response = await request(path);
@@ -80,13 +80,13 @@ const notice = await request('/for-judge/');
 assert.equal(notice.status, 200);
 const publicJudgePage = await notice.text();
 assert.match(publicJudgePage, /Devpost/);
-assert.match(publicJudgePage, /Install Memoed for Chrome/);
+assert.match(publicJudgePage, /Load the extension/);
 assert.match(publicJudgePage, /\/releases\/download\/v0\.1\.0\/memoed-chrome-on-device\.zip/);
 assert.match(publicJudgePage, /Developer mode/);
 assert.match(publicJudgePage, /Load unpacked/);
-assert.match(publicJudgePage, /Install on Android/);
+assert.match(publicJudgePage, /Install the APK/);
 assert.match(publicJudgePage, /memoed-android-arm64[.]apk/);
-assert.match(publicJudgePage, /Install on iPhone/);
+assert.match(publicJudgePage, /Build with Xcode/);
 assert.match(publicJudgePage, /#ios-source-and-signing/);
 assert.equal(notice.headers.get('referrer-policy'), 'no-referrer');
 
@@ -97,8 +97,8 @@ try {
   await preview.goto(base.href);
   await preview.getByText('Firebase AI Logic', { exact: true }).waitFor();
   const previewButton = preview.getByTestId('header-workspace-cta');
-  assert.equal((await previewButton.innerText()).trim(), 'Open Preview');
-  const colors = await preview.locator('.header-actions a').evaluateAll(links => links.map(link => getComputedStyle(link).backgroundColor));
+  assert.equal((await previewButton.innerText()).trim(), 'Preview');
+  const colors = await preview.locator('.header-actions > a.header-btn').evaluateAll(links => links.map(link => getComputedStyle(link).backgroundColor));
   assert.equal(colors.length, 2);
   assert.ok(colors.every(color => color !== 'rgba(0, 0, 0, 0)'));
   assert.notEqual(colors[0], colors[1]);
@@ -114,26 +114,31 @@ try {
   await preview.getByText('Public preview note', { exact: true }).first().waitFor();
   assert.equal(await preview.getByRole('heading', { name: 'Install in Chrome' }).isVisible(), false);
   await preview.goto(new URL(publicSamples[1], base).href);
-  await preview.getByTestId('rail-source-title').filter({ hasText: 'Gyeongpo sunrise without the crowd' }).waitFor();
+  await preview.getByTestId('rail-source-title').filter({ hasText: 'Carmel Beach Guide' }).waitFor();
   await preview.close();
 
   for (const width of [320, 390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, ignoreHTTPSErrors });
     await page.goto(base.href);
-    const button = page.locator('header').getByRole('link', { name: 'For judge', exact: true });
-    await button.waitFor();
-    for (const link of [page.getByTestId('header-workspace-cta'), button]) {
-      const bounds = await link.boundingBox();
-      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+    if (width >= 960) {
+      const button = page.locator('header').getByTestId('nav-for-judges');
+      await button.waitFor();
+      for (const link of [page.getByTestId('header-workspace-cta'), button]) {
+        const bounds = await link.boundingBox();
+        assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      }
+      await button.focus();
+      await Promise.all([page.waitForURL('**/for-judge/'), page.keyboard.press('Enter')]);
+    } else {
+      await page.locator('#nav-menu summary').click();
+      await Promise.all([page.waitForURL('**/for-judge/'), page.locator('.nav-menu-panel a[href="/for-judge/"]').click()]);
     }
-    await button.focus();
-    await Promise.all([page.waitForURL('**/for-judge/'), page.keyboard.press('Enter')]);
     assert.equal(new URL(page.url()).pathname, '/for-judge/');
-    await page.getByRole('heading', { name: 'For judge' }).waitFor();
-    await page.getByRole('heading', { name: 'Install Memoed for Chrome' }).waitFor();
-    assert.equal(await page.getByRole('link', { name: 'Download Chrome ZIP' }).isVisible(), true);
-    assert.equal(await page.getByRole('link', { name: 'Download Android APK' }).isVisible(), true);
-    assert.equal(await page.getByRole('link', { name: 'Build with Xcode' }).isVisible(), true);
+    await page.getByRole('heading', { name: /Everything you need/ }).waitFor();
+    await page.getByRole('heading', { name: 'Load the extension' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Download ZIP' }).isVisible(), true);
+    assert.equal(await page.getByRole('link', { name: 'Download APK' }).isVisible(), true);
+    assert.equal(await page.getByRole('link', { name: /iOS build & signing guide/ }).isVisible(), true);
     await page.waitForLoadState('load');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await enterJudge(page.context(), base);

@@ -1,75 +1,327 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex" />
-    <title>For judge | Memoed</title>
-    <link rel="icon" href="/favicon.svg" />
-    <link rel="stylesheet" href="/landing.css" />
+    <title>For Judges — Memoed · #BuildHybridAI 2026</title>
+    <meta
+      name="description"
+      content="Judge guide for Memoed: the official demo film, submission links, three hybrid AI checks, and install steps for Android, iOS, the Chrome Extension, and the Web."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/shared-chrome.css" />
+    <link rel="stylesheet" href="/for-judge/judge.css" />
   </head>
-  <body>
-    <header class="site-header">
+  <body class="judge-body">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header" data-testid="site-header">
       <div class="header-inner">
-        <a class="brand" href="/"><img class="brand-mark" src="/favicon.svg" alt="" />Memoed</a>
+        <a class="brand" href="/" aria-label="Memoed home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 100 100" fill="currentColor">
+              <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+              <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+              <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+            </svg>
+          </span>
+          <span>Memoed</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Sections">
+          <a href="/#capture">Capture</a>
+          <a href="/#memory">Memory</a>
+          <a href="/#preparation">Preparation</a>
+          <a href="/#hybrid">Hybrid AI</a>
+        </nav>
+
+        <div class="header-actions">
+          <a class="header-btn header-btn-primary" href="/workspace/?view=capture" data-testid="header-workspace-cta">Preview</a>
+          <a class="header-btn header-btn-secondary" href="/for-judge/" data-testid="nav-for-judges" aria-current="page">For Judges</a>
+          <details class="nav-menu" id="nav-menu">
+            <summary aria-label="Open navigation menu"><span aria-hidden="true"></span>Menu</summary>
+            <div class="nav-menu-panel">
+              <a href="/#capture">Capture</a>
+              <a href="/#memory">Memory</a>
+              <a href="/#preparation">Preparation</a>
+              <a href="/#hybrid">Hybrid AI</a>
+              <hr />
+              <a href="/workspace/?view=capture">Preview</a>
+              <a href="/for-judge/" aria-current="page">For Judges</a>
+            </div>
+          </details>
+        </div>
       </div>
     </header>
-    <main class="judge-entry">
-      <h1>For judge</h1>
-      <p class="judge-invitation">Judges can open the private link in the Devpost submission to enter the judge workspace.</p>
 
-      <div class="judge-installations">
-        <section class="judge-install" aria-labelledby="chrome-install-title">
-          <h2 id="chrome-install-title">Install Memoed for Chrome</h2>
-          <p>Use desktop Google Chrome 157 or later. The public ZIP opens questions on a ready English model. Judges download their workspace build from the private invitation.</p>
-          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-chrome-on-device.zip">
-            Download Chrome ZIP
-          </a>
-          <ol>
-            <li>Extract the downloaded ZIP.</li>
-            <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</li>
-            <li>Choose <strong>Load unpacked</strong> and select the folder containing <code>manifest.json</code>.</li>
-          </ol>
-          <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/user/getting-started.md#chrome-extension-and-companion">
-            Chrome setup guide
-          </a>
+    <main id="main" class="judge">
+      <div class="wrap">
+        <section class="judge-hero" aria-labelledby="judge-title">
+          <div class="judge-head">
+            <p class="eyebrow">#BuildHybridAI 2026 · For Judges</p>
+            <h1 class="judge-title" id="judge-title">Everything you need <em>to check our work.</em></h1>
+            <p class="judge-lede">
+              Memoed proves every answer against your unmodified original. It runs on-device first and uses
+              Gemini in the cloud through Firebase AI Logic only with explicit consent. One MIT-licensed Rust
+              core powers all four qualifying surfaces.
+            </p>
+            <ul class="judge-surfaces" aria-label="Qualifying surfaces" data-testid="judge-surfaces">
+              <li>Android</li>
+              <li>iOS</li>
+              <li>Chrome Extension</li>
+              <li>Web</li>
+            </ul>
+          </div>
+
+          <div class="judge-top" id="links">
+            <figure class="film" id="film" data-state="poster" data-testid="film-facade">
+              <div class="film-frame" id="film-frame">
+                <button type="button" class="film-play" id="film-play" data-testid="film-play" aria-label="Play the 2 minute 50 second Memoed demo film from YouTube">
+                  <img
+                    class="film-poster"
+                    src="/assets/images/hero-video-poster.webp"
+                    width="1600"
+                    height="900"
+                    alt="Presenter on a couch with the caption: so we built Memoed on Firebase AI Logic to prove every answer."
+                  />
+                  <span class="film-shade" aria-hidden="true"></span>
+                  <span class="film-cta-pill" aria-hidden="true">
+                    <span class="film-cta-icon"></span>
+                    <span class="film-cta-label">Play demo film</span>
+                    <span class="film-cta-time">2:50</span>
+                  </span>
+                  <span class="film-meta-pill" aria-hidden="true">4K<span class="film-meta-long"> · #BuildHybridAI 2026</span></span>
+                </button>
+              </div>
+              <figcaption class="film-caption">
+                <span>Plays from YouTube (privacy-enhanced mode) only after you press play.</span>
+                <a href="https://youtu.be/QgEnE1_rjAY" rel="noopener" data-testid="judge-youtube">youtu.be/QgEnE1_rjAY ↗</a>
+              </figcaption>
+            </figure>
+
+            <nav class="judge-links" aria-label="Submission links">
+              <p class="judge-links-label">Submission links</p>
+              <a class="judge-link judge-link-primary" href="https://youtu.be/QgEnE1_rjAY" rel="noopener" data-testid="judge-link-video">
+                <span class="judge-link-num" aria-hidden="true">01</span>
+                <span class="judge-link-text"><strong>Official 2:50 4K demo video</strong><span>youtu.be/QgEnE1_rjAY</span></span>
+                <span class="judge-link-arrow" aria-hidden="true">↗</span>
+              </a>
+              <a class="judge-link" href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener" data-testid="judge-link-repo">
+                <span class="judge-link-num" aria-hidden="true">02</span>
+                <span class="judge-link-text"><strong>Public MIT repository</strong><span>github.com/Two-Weeks-Team/memoed.app</span></span>
+                <span class="judge-link-arrow" aria-hidden="true">↗</span>
+              </a>
+              <a class="judge-link" href="https://memoed.app/demo/" data-testid="judge-link-demo">
+                <span class="judge-link-num" aria-hidden="true">03</span>
+                <span class="judge-link-text"><strong>Live interactive demo</strong><span>memoed.app/demo/ · Coastal journeys</span></span>
+                <span class="judge-link-arrow" aria-hidden="true">↗</span>
+              </a>
+              <a class="judge-link" href="/workspace/?view=capture" data-testid="judge-link-workspace">
+                <span class="judge-link-num" aria-hidden="true">04</span>
+                <span class="judge-link-text"><strong>Local workspace</strong><span>memoed.app/workspace/ · stored in your browser</span></span>
+                <span class="judge-link-arrow" aria-hidden="true">→</span>
+              </a>
+              <a class="judge-link" href="https://memoed-app-20261125.web.app/" rel="noopener" data-testid="judge-link-firebase">
+                <span class="judge-link-num" aria-hidden="true">05</span>
+                <span class="judge-link-text"><strong>Firebase Web preview</strong><span>memoed-app-20261125.web.app</span></span>
+                <span class="judge-link-arrow" aria-hidden="true">↗</span>
+              </a>
+            </nav>
+          </div>
         </section>
 
-        <section class="judge-install" aria-labelledby="android-install-title">
-          <h2 id="android-install-title">Install on Android</h2>
-          <p>Use an ARM64 phone running Android 8.0 or later. The public APK includes the local library. Firebase AI Logic requires a configured Debug build.</p>
-          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-android-arm64.apk">
-            Download Android APK
-          </a>
-          <ol>
-            <li>Open the downloaded APK on your phone.</li>
-            <li>Confirm the installation and open Memoed.</li>
-          </ol>
-          <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/user/getting-started.md#android">
-            Android setup guide
-          </a>
+        <section class="judge-section" id="verify" aria-labelledby="verify-title">
+          <header class="judge-section-head">
+            <p class="eyebrow">Hybrid AI · Firebase AI Logic</p>
+            <h2 class="judge-section-title" id="verify-title">Verify the hybrid AI in three checks</h2>
+            <p class="judge-section-lede">
+              Firebase AI Logic routes each question. These are the shortest paths to see each route for yourself.
+            </p>
+          </header>
+
+          <div class="verify-grid">
+            <article class="verify-card" data-testid="verify-on-device">
+              <div class="verify-card-top">
+                <span class="verify-num" aria-hidden="true">01</span>
+                <p class="proof-stat tnum">cloudRequests: 0</p>
+              </div>
+              <h3>On-device first</h3>
+              <ol>
+                <li>In the Chrome Extension, keep cloud consent off and ask about a saved page.</li>
+                <li>The Firebase AI Logic SDK runs with <code>prefer_on_device</code> on Gemini Nano.</li>
+                <li>On Android, Gemini Nano 4 answers through AICore; on iOS 27+, Apple Foundation Models.</li>
+              </ol>
+              <p class="verify-note">With consent off, requests fail closed—nothing reaches the cloud.</p>
+            </article>
+
+            <article class="verify-card" data-testid="verify-cloud">
+              <div class="verify-card-top">
+                <span class="verify-num" aria-hidden="true">02</span>
+                <p class="proof-stat">2-step consent</p>
+              </div>
+              <h3>Consented cloud Gemini</h3>
+              <ol>
+                <li>Turn on cloud AI and confirm the second consent step.</li>
+                <li>Ask again. The status reads “Answered in the cloud (Gemini via Firebase AI Logic).”</li>
+                <li>Each call carries an App Check token (reCAPTCHA Enterprise, <code>debug: false</code>).</li>
+              </ol>
+              <p class="verify-note">Sync and Share keep separate permissions; each question has its own budget.</p>
+            </article>
+
+            <article class="verify-card" data-testid="verify-rust">
+              <div class="verify-card-top">
+                <span class="verify-num" aria-hidden="true">03</span>
+                <p class="proof-stat">memoed-core · MIT</p>
+              </div>
+              <h3>One Rust core</h3>
+              <ol>
+                <li>Clone the repository and run<code class="cmd">cargo test --workspace --locked</code></li>
+                <li>The same core compiles for Swift (C ABI), Android (JNI), and the Chrome Extension and Web (WASM).</li>
+                <li>Run <code>npm test</code> in <code>apps/web</code> for this site.</li>
+              </ol>
+              <p class="verify-note">Originals stay SHA-256 immutable; leases are content-hashed and crash-safe.</p>
+            </article>
+          </div>
         </section>
 
-        <section class="judge-install" aria-labelledby="iphone-install-title">
-          <h2 id="iphone-install-title">Install on iPhone</h2>
-          <p>Build from source with Xcode 27 and sign for your iPhone running iOS 26 or later. On-device AI requires iOS 27 or later and a ready Apple Intelligence model.</p>
-          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/build#ios-source-and-signing">
-            Build with Xcode
-          </a>
-          <ol>
-            <li>Build the shared library and open the Memoed project in Xcode.</li>
-            <li>Select your iPhone and your development signing team.</li>
-            <li>Choose <strong>Run</strong> to install and launch Memoed.</li>
-          </ol>
+        <section class="judge-section" id="install" aria-labelledby="install-title">
+          <header class="judge-section-head">
+            <p class="eyebrow">Four qualifying surfaces</p>
+            <h2 class="judge-section-title" id="install-title">Install on each surface</h2>
+            <p class="judge-section-lede">
+              Judges can also open the private link in the Devpost submission to enter the judge workspace.
+            </p>
+          </header>
+
+          <div class="install-grid">
+            <section class="install-card" aria-labelledby="android-install-badge android-install-title">
+              <span class="install-badge" id="android-install-badge"><span class="install-badge-num">01</span> · Android</span>
+              <h3 id="android-install-title">Install the APK</h3>
+              <p>ARM64 phone running Android 8.0 or later. The public APK includes the local library; Firebase AI Logic requires a configured Debug build.</p>
+              <ol>
+                <li>Open the downloaded APK on your phone.</li>
+                <li>Confirm the installation and open Memoed.</li>
+              </ol>
+              <div class="install-foot">
+                <a class="btn btn-ink" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-android-arm64.apk">Download APK</a>
+                <a class="text-link" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/user/getting-started.md#android">Android setup guide →</a>
+              </div>
+            </section>
+
+            <section class="install-card" aria-labelledby="ios-install-badge ios-install-title">
+              <span class="install-badge" id="ios-install-badge"><span class="install-badge-num">02</span> · iOS</span>
+              <h3 id="ios-install-title">Build with Xcode</h3>
+              <p>Build from source with Xcode 27 for an iPhone on iOS 26 or later. On-device AI needs iOS 27 or later and a ready Apple Intelligence model.</p>
+              <ol>
+                <li>Build the shared library and open the project.</li>
+                <li>Select your iPhone and signing team.</li>
+                <li>Choose Run to install Memoed.</li>
+              </ol>
+              <div class="install-foot">
+                <a class="btn btn-ink" href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener">Clone the source</a>
+                <a class="text-link" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/build#ios-source-and-signing">iOS build &amp; signing guide →</a>
+              </div>
+            </section>
+
+            <section class="install-card" aria-labelledby="chrome-install-badge chrome-install-title">
+              <span class="install-badge" id="chrome-install-badge"><span class="install-badge-num">03</span> · Chrome Extension</span>
+              <h3 id="chrome-install-title">Load the extension</h3>
+              <p>Google Chrome 157 or later. The public ZIP answers questions on a ready English on-device model.</p>
+              <ol>
+                <li>Extract the ZIP.</li>
+                <li>Open <code>chrome://extensions</code> and turn on Developer mode.</li>
+                <li>Choose Load unpacked and select the folder with <code>manifest.json</code>.</li>
+              </ol>
+              <div class="install-foot">
+                <a class="btn btn-ink" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-chrome-on-device.zip">Download ZIP</a>
+                <a class="text-link" href="https://github.com/Two-Weeks-Team/memoed.app/tree/main/docs/user/getting-started.md#chrome-extension-and-companion">Chrome setup guide →</a>
+              </div>
+            </section>
+
+            <section class="install-card" aria-labelledby="web-install-badge web-install-title">
+              <span class="install-badge" id="web-install-badge"><span class="install-badge-num">04</span> · Web</span>
+              <h3 id="web-install-title">Open in any browser</h3>
+              <p>No install. The live demo and the local workspace run in any current browser; workspace records stay in that browser.</p>
+              <ol>
+                <li>Try the Carmel Beach questions in the live demo.</li>
+                <li>Open the <a href="/workspace/?preview=1&amp;view=memories">local workspace</a> to inspect originals.</li>
+              </ol>
+              <div class="install-foot">
+                <a class="btn btn-ink" href="https://memoed.app/demo/">Open live demo</a>
+                <a class="text-link" href="https://memoed-app-20261125.web.app/" rel="noopener">Firebase Web preview →</a>
+              </div>
+            </section>
+          </div>
+
+          <p class="judge-foot">
+            <a class="text-link" href="https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0">Release notes and SHA-256 checksums →</a>
+          </p>
         </section>
       </div>
-
-      <p class="judge-release-links">
-        <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0">
-          Release notes and SHA-256 checksums
-        </a>
-      </p>
     </main>
+
+    <footer class="site-footer" data-testid="site-footer">
+      <div class="wrap">
+        <div class="footer-grid">
+          <div class="footer-col footer-brand">
+            <a class="brand" href="/" aria-label="Memoed home">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 100 100" fill="currentColor">
+                  <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                  <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                  <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                </svg>
+              </span>
+              <span>Memoed</span>
+            </a>
+            <p class="footer-tagline">Find the memory. Check the original. Prepare for what comes next.</p>
+            <ul class="footer-pills" aria-label="Qualifying surfaces">
+              <li>Android</li>
+              <li>iOS</li>
+              <li>Chrome Extension</li>
+              <li>Web</li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Explore</h3>
+            <ul class="footer-links">
+              <li><a href="/">Overview</a></li>
+              <li><a href="https://memoed.app/demo/">Live Demo</a></li>
+              <li><a href="/workspace/?view=capture">Local Workspace</a></li>
+              <li><a href="https://youtu.be/QgEnE1_rjAY" rel="noopener">4K Demo Film (2:50)</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">For Judges &amp; Builders</h3>
+            <ul class="footer-links">
+              <li><a href="/for-judge/">Judge Guide</a></li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener">Public MIT Repo</a></li>
+              <li><a href="https://memoed-app-20261125.web.app/" rel="noopener">Firebase Web Preview</a></li>
+              <li><a href="/#hybrid">Hybrid AI Architecture</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Hackathon &amp; License</h3>
+            <ul class="footer-meta">
+              <li><strong>#BuildHybridAI 2026</strong> · Built by Two-Weeks-Team</li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/LICENSE" rel="noopener">MIT License</a> · Open source</li>
+              <li class="footer-disclosure">Honest disclosure: Sample records on this site are synthetic.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <p class="footer-copy">Built by Two-Weeks-Team · Original media, interpretations, and corrections stay separate.</p>
+          <p class="footer-surfaces" data-testid="footer-surfaces">Android · iOS · Chrome Extension · Web · MIT Open Source</p>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/for-judge/judge.js"></script>
   </body>
 </html>

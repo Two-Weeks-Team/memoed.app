@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { enterJudge } from './judge-session.mjs';
 
@@ -9,11 +8,7 @@ const base = new URL(process.argv[2] || 'http://127.0.0.1:8787/');
 const browser = await chromium.launch({
   channel: 'chromium',
   executablePath: process.env.CHROME_PATH || undefined,
-  args: [
-    '--use-fake-device-for-media-stream',
-    '--use-fake-ui-for-media-stream',
-    '--use-file-for-fake-audio-capture=' + fileURLToPath(new URL('../assets/audio/gangmun-voice.wav', import.meta.url)),
-  ],
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
 });
 const failures = [];
 
@@ -32,23 +27,41 @@ try {
   const page = await context.newPage();
   watch(page);
   await page.goto(base.href);
-  await page.waitForFunction(() => Number(document.querySelector('#vm-wave-track')?.getAttribute('aria-valuenow')) > 0.1);
-  const spokenCue = page.waitForFunction(() => {
-    const audio = document.querySelector('#vm-audio');
-    const word = document.querySelector('#vm-transcript .is-speaking');
-    return audio && !audio.paused && !audio.muted && audio.currentTime > 2.4 && word?.textContent === 'notebook';
-  }, null, { polling: 30 });
-  await page.getByTestId('hero-play-voice').click();
-  await spokenCue;
-  await page.waitForFunction(() => document.querySelector('#vm-audio').ended && document.querySelector('#vm-prep-dock').dataset.landed === 'true');
+  await page.getByTestId('film-play').waitFor();
+  const assertHeader = async (expectedActive) => {
+    const expected = expectedActive ? [expectedActive] : [];
+    const headerState = await page.evaluate(() => {
+      const header = document.querySelector('header.site-header');
+      const nav = [...document.querySelectorAll('header.site-header .site-nav a')];
+      const actions = [...document.querySelectorAll('header.site-header .header-actions > a.header-btn')];
+      const desktop = [...nav, ...actions];
+      const panel = [...document.querySelectorAll('header.site-header .nav-menu-panel a')];
+      return {
+        text: header?.textContent?.replace(/\s+/g, ' ').trim() || '',
+        nav: nav.map(el => el.textContent.trim()),
+        actions: actions.map(el => el.textContent.trim()),
+        desktopActive: desktop.filter(el => el.getAttribute('aria-current') === 'page').map(el => el.textContent.trim()),
+        panel: panel.map(el => el.textContent.trim()),
+        panelActive: panel.filter(el => el.getAttribute('aria-current') === 'page').map(el => el.textContent.trim()),
+      };
+    });
+    assert.deepEqual(headerState.nav, ['Capture', 'Memory', 'Preparation', 'Hybrid AI']);
+    assert.deepEqual(headerState.actions, ['Preview', 'For Judges']);
+    assert.deepEqual(headerState.desktopActive, expected);
+    assert.deepEqual(headerState.panel, ['Capture', 'Memory', 'Preparation', 'Hybrid AI', 'Preview', 'For Judges']);
+    assert.deepEqual(headerState.panelActive, expected);
+    assert.doesNotMatch(headerState.text, /github/i);
+    assert.doesNotMatch(headerState.text, /try live demo/i);
+  };
+  await assertHeader(null);
+  assert.equal(await page.locator('.browser-url').innerText(), 'coastalguide.example/carmel-beach-guide');
+  assert.equal(await page.getByTestId('footer-surfaces').innerText(), 'Android · iOS · Chrome Extension · Web · MIT Open Source');
 
   const paragraph = page.locator('p.article-p[data-para="¶3"]');
   await paragraph.scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => !document.querySelector('#capture').classList.contains('is-waiting'));
-  await page.locator('#capture').evaluate(section => Promise.all(section.getAnimations().map(animation => animation.finished)));
   const selection = await paragraph.evaluate(element => {
     const text = element.firstChild;
-    const start = text.textContent.indexOf('By 6:25');
+    const start = text.textContent.indexOf('Parking on Scenic');
     const range = document.createRange();
     range.setStart(text, start);
     range.setEnd(text, start + 28);
@@ -60,19 +73,35 @@ try {
   await page.mouse.move(selection.end, selection.y, { steps: 16 });
   await page.mouse.up();
   const selected = await page.evaluate(() => getSelection().toString().trim());
-  assert.ok(selected.startsWith('By 6:25') && selected.length <= 28);
+  assert.ok(selected.startsWith('Parking on Scenic') && selected.length <= 28);
   await page.locator('#clip-save-btn').click();
   const savedExcerpt = await page.locator('#clip-list blockquote').first().textContent();
   assert.equal(savedExcerpt.replace(/^[“"]|[”"]$/g, '').trim(), selected);
 
-  await page.locator('[data-q="visited"]').click();
-  await page.locator('[data-inspect-evidence="sokcho"]').click();
-  assert.match(await page.locator('#mem-evidence-drawer').innerText(), /friend|shared/i);
-  await page.locator('[data-choice="recheck"]').click();
-  assert.match(await page.locator('#prep-live-decision').innerText(), /on site/i);
-  for (const quote of ['#prep-src-voice blockquote', '#prep-src-article blockquote']) {
-    assert.ok((await page.locator(quote).textContent()).trim());
+  assert.match(await page.locator('#clip-list .tag').first().innerText(), /Saved reading/);
+
+  await page.locator('[data-q="beach"]').click();
+  assert.match(await page.getByTestId('ans-saved-reading').innerText(), /not a confirmed visit/i);
+  assert.match(await page.getByTestId('ans-excluded').innerText(), /Pfeiffer Beach sign/);
+  await page.locator('[data-q="gate"]').click();
+  assert.equal(await page.getByTestId('answer-illustrative').textContent(), 'Illustrative offline scenario');
+  await page.locator('[data-q="milo"]').click();
+  assert.match(await page.getByTestId('answer-illustrative').textContent(), /^Illustrative scenario/);
+  await page.getByTestId('fix-apply').click();
+  assert.equal(await page.getByTestId('prep-dawn-status').innerText(), 'Needs review');
+  assert.equal(await page.getByTestId('prep-parking-status').innerText(), 'Untouched');
+  for (const quote of ['[data-testid="prep-card-dawn"] blockquote', '[data-testid="prep-card-parking"] blockquote']) {
+    assert.ok((await page.locator(quote).first().textContent()).trim());
   }
+  await page.getByTestId('fix-undo').click();
+
+  await page.goto(new URL('for-judge/', base).href);
+  await assertHeader('For Judges');
+  assert.match(await page.getByTestId('judge-surfaces').innerText(), /Android[\s\S]*iOS[\s\S]*Chrome Extension[\s\S]*Web/);
+  await page.goto(new URL('workspace/?preview=1&view=preparation&open=src-cb-dawn', base).href);
+  await assertHeader('Preview');
+  await page.getByTestId('rail-source-title').filter({ hasText: 'Dawn voice note at the beach' }).waitFor();
+  await page.goto(base.href);
 
   await page.getByTestId('header-workspace-cta').click();
   assert.equal(new URL(page.url()).pathname.replace(/\/$/, ''), '/workspace');
@@ -142,7 +171,7 @@ try {
   }));
   await page.goto(new URL('workspace/?view=memories', base).href);
   for (const title of titles) await page.getByText(title, { exact: true }).first().waitFor();
-  await page.locator('#desktop-options-menu summary').click();
+  await page.locator('#rail-options-menu summary').click();
   await page.locator('#reset-sample-btn').click();
   await page.getByTestId('toast').filter({ hasText: /sample (?:was )?reset|sample restored/i }).waitFor();
   await page.goto(new URL('workspace/?view=memories', base).href);
@@ -150,8 +179,8 @@ try {
   await page.locator('[data-testid^="feed-row-src-user-photo-"][data-open-source]').first().click();
   assert.equal(await page.locator('#ws-source-rail .rail-photo-wrap img').evaluate(readMediaHash), expectedHash);
   await page.getByTestId('nav-capture').filter({ visible: true }).first().click();
-  await page.locator('#desktop-options-menu summary').click();
-  await page.locator('#desktop-empty-toggle').click();
+  await page.locator('#rail-options-menu summary').click();
+  await page.locator('#rail-empty-toggle').click();
   await page.getByTestId('toast').filter({ hasText: /sample hidden/i }).waitFor();
   const newTitle = 'Personal notebook without the sample';
   await page.getByTestId('capture-note-btn').click();
@@ -167,17 +196,14 @@ try {
   await context.close();
 
   const phone = await browser.newPage({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
-  await enterJudge(phone.context(), base);
   watch(phone);
   await phone.goto(base.href);
-  await phone.locator('#vm-transcript span').first().waitFor();
+  await phone.getByTestId('film-play').waitFor();
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 320);
-  assert.ok(await phone.locator('#vm-prep-dock').evaluate(element => element.getBoundingClientRect().bottom <= innerHeight));
-  await phone.getByTestId('hero-play-voice').tap();
-  await phone.waitForFunction(() => !document.querySelector('#vm-audio').paused && document.querySelector('#vm-audio').currentTime > 0.1);
-  await phone.waitForFunction(() => document.querySelector('#vm-audio').ended);
+  await phone.locator('#nav-menu summary').tap();
+  await phone.locator('.nav-menu-panel a[href="/for-judge/"]').waitFor();
   assert.deepEqual(failures, []);
-  console.log('Verified playback, motion, clipping, preparation, saved media, concurrent notes, sample reset and mobile playback.');
+  console.log('Verified Carmel clipping, memory answers, correction, judges page, deep-links, saved media, concurrent notes, sample reset and mobile layout.');
 } finally {
   await browser.close();
 }

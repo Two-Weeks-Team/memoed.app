@@ -9,49 +9,87 @@
       content="Memoed browser-local workspace: capture voice, photos, notes, and saved reading locally, browse chronological memories, inspect originals, and prepare with real consequences."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/shared-chrome.css" />
     <link rel="stylesheet" href="/workspace/workspace.css" />
   </head>
   <body class="workspace-body">
     <a class="skip-link" href="#ws-main">Skip to workspace</a>
 
-    <!-- Mobile Sticky Top Bar -->
-    <header class="ws-mobile-header" aria-label="Memoed workspace header">
-      <a class="brand-lockup" href="/" aria-label="Back to Memoed landing">
-        <span class="brand-mark-box is-ink" data-brand-mark></span>
-        <span class="brand-wordmark">Memoed</span>
-      </a>
-      <div class="ws-mobile-header-actions">
-        <a class="ws-mobile-overview-link" href="/">Overview</a>
-        <details class="ws-options-menu" id="mobile-options-menu">
-          <summary class="ws-options-trigger" aria-label="Workspace options" data-testid="mobile-options-trigger">
-            <span data-ico="more"></span>
-          </summary>
-          <div class="ws-options-popover">
-            <div class="ws-options-note" id="mobile-storage-note">Stored locally in this browser · no sync</div>
-            <button
-              type="button"
-              class="ws-options-item"
-              id="mobile-empty-toggle"
-              data-testid="mobile-empty-toggle"
-            >
-              Start blank workspace
-            </button>
-            <button type="button" class="ws-options-item" id="mobile-reset-sample-btn">
-              Reset Gangneung sample
-            </button>
-          </div>
-        </details>
+    <header class="site-header" data-testid="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/" aria-label="Memoed home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 100 100" fill="currentColor">
+              <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+              <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+              <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+            </svg>
+          </span>
+          <span>Memoed</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Sections">
+          <a href="/#capture">Capture</a>
+          <a href="/#memory">Memory</a>
+          <a href="/#preparation">Preparation</a>
+          <a href="/#hybrid">Hybrid AI</a>
+        </nav>
+
+        <div class="header-actions">
+          <a class="header-btn header-btn-primary" href="/workspace/?view=capture" data-testid="header-workspace-cta" aria-current="page">Preview</a>
+          <a class="header-btn header-btn-secondary" href="/for-judge/" data-testid="nav-for-judges">For Judges</a>
+          <details class="nav-menu" id="nav-menu">
+            <summary aria-label="Open navigation menu"><span aria-hidden="true"></span>Menu</summary>
+            <div class="nav-menu-panel">
+              <a href="/#capture">Capture</a>
+              <a href="/#memory">Memory</a>
+              <a href="/#preparation">Preparation</a>
+              <a href="/#hybrid">Hybrid AI</a>
+              <hr />
+              <a href="/workspace/?view=capture" aria-current="page">Preview</a>
+              <a href="/for-judge/">For Judges</a>
+            </div>
+          </details>
+        </div>
       </div>
     </header>
 
+    <!-- Narrow-layout secondary workspace bar (below the shared site header) -->
+    <div class="ws-mobile-header" role="region" aria-label="Workspace controls">
+      <p class="ws-mobile-context">
+        <span class="ws-local-dot" aria-hidden="true"></span>
+        <span><strong>Local workspace</strong> · browser-only</span>
+      </p>
+      <details class="ws-options-menu" id="mobile-options-menu">
+        <summary class="ws-options-trigger" aria-label="Workspace options" data-testid="mobile-options-trigger">
+          <span data-ico="more"></span>
+        </summary>
+        <div class="ws-options-popover">
+          <div class="ws-options-note" id="mobile-storage-note">Stored locally in this browser · no sync</div>
+          <button
+            type="button"
+            class="ws-options-item"
+            id="mobile-empty-toggle"
+            data-testid="mobile-empty-toggle"
+          >
+            Start blank workspace
+          </button>
+          <button type="button" class="ws-options-item" id="mobile-reset-sample-btn">
+            Reset Carmel sample
+          </button>
+        </div>
+      </details>
+    </div>
+
     <div class="ws-shell" id="ws-shell">
-      <!-- Desktop Left Navigation Rail -->
+      <!-- Wide-Layout Left Navigation Rail -->
       <aside class="ws-nav-rail" aria-label="Workspace navigation">
-        <div class="ws-nav-brand">
-          <a class="brand-lockup" href="/" aria-label="Memoed landing">
-            <span class="brand-mark-box is-ink" data-brand-mark></span>
-            <span class="brand-wordmark">Memoed</span>
-          </a>
+        <div class="ws-nav-context">
+          <p class="ws-nav-kicker">Local workspace</p>
+          <p class="ws-nav-status">
+            <span class="ws-local-dot" aria-hidden="true"></span>
+            <span id="rail-storage-note">Stored locally in this browser</span>
+          </p>
         </div>
 
         <nav class="ws-nav-list" aria-label="Sections">
@@ -96,30 +134,27 @@
         </nav>
 
         <div class="ws-nav-foot">
-          <details class="ws-rail-options" id="desktop-options-menu">
-            <summary class="ws-foot-link" data-testid="desktop-options-trigger">
+          <details class="ws-rail-options" id="rail-options-menu">
+            <summary class="ws-foot-link" data-testid="rail-options-trigger">
               <span data-ico="more"></span>
               <span>Workspace options</span>
             </summary>
             <div class="ws-rail-options-body">
-              <div class="ws-local-tag">
-                <span class="ws-local-dot" aria-hidden="true"></span>
-                <span id="desktop-storage-note">Stored locally · no sync</span>
-              </div>
+              <p class="ws-options-hint">No sync · records stay in this browser</p>
 
               <button
                 type="button"
                 class="ws-foot-link"
-                id="desktop-empty-toggle"
+                id="rail-empty-toggle"
                 data-testid="toggle-empty-state"
               >
                 <span data-ico="doc"></span>
-                <span id="desktop-empty-label">Start blank workspace</span>
+                <span id="rail-empty-label">Start blank workspace</span>
               </button>
 
               <button type="button" class="ws-foot-link" id="reset-sample-btn" data-testid="reset-sample">
                 <span data-ico="rotate"></span>
-                <span>Reset Gangneung sample</span>
+                <span>Reset Carmel sample</span>
               </button>
             </div>
           </details>
@@ -151,7 +186,7 @@
         <div class="ws-main-inner" id="ws-canvas" data-testid="ws-canvas"></div>
       </main>
 
-      <!-- Desktop Right Original Source Rail / Mobile Slide-Over Sheet -->
+      <!-- Wide-Layout Right Original Source Rail / Mobile Slide-Over Sheet -->
       <aside
         class="ws-source-rail"
         id="ws-source-rail"
@@ -190,6 +225,66 @@
         </article>
       </aside>
     </div>
+
+    <footer class="site-footer" data-testid="site-footer">
+      <div class="wrap">
+        <div class="footer-grid">
+          <div class="footer-col footer-brand">
+            <a class="brand" href="/" aria-label="Memoed home">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 100 100" fill="currentColor">
+                  <path d="M9.5,24.8 C14,24.3 18.4,23 22.2,21.2 V77.5 H9.5 Z" />
+                  <path d="M26.2,34.4 C30.4,25.4 36.6,21.8 43.6,21.8 C51.6,21.8 56.3,27.2 56.3,37.4 V77.5 H43.6 V38.6 C43.6,32.6 41,29.4 36.4,29.4 C32,29.4 28.6,32.8 26.2,39.4 Z" />
+                  <path d="M60.3,34.4 C64.5,25.4 70.7,21.8 77.7,21.8 C85.7,21.8 90.5,27.2 90.5,37.4 V77.5 H77.8 V38.6 C77.8,32.6 75.2,29.4 70.6,29.4 C66.2,29.4 62.8,32.8 60.3,39.4 Z" />
+                </svg>
+              </span>
+              <span>Memoed</span>
+            </a>
+            <p class="footer-tagline">Find the memory. Check the original. Prepare for what comes next.</p>
+            <ul class="footer-pills" aria-label="Qualifying surfaces">
+              <li>Android</li>
+              <li>iOS</li>
+              <li>Chrome Extension</li>
+              <li>Web</li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Explore</h3>
+            <ul class="footer-links">
+              <li><a href="/">Overview</a></li>
+              <li><a href="https://memoed.app/demo/">Live Demo</a></li>
+              <li><a href="/workspace/?view=capture">Local Workspace</a></li>
+              <li><a href="https://youtu.be/QgEnE1_rjAY" rel="noopener">4K Demo Film (2:50)</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">For Judges &amp; Builders</h3>
+            <ul class="footer-links">
+              <li><a href="/for-judge/">Judge Guide</a></li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app" rel="noopener">Public MIT Repo</a></li>
+              <li><a href="https://memoed-app-20261125.web.app/" rel="noopener">Firebase Web Preview</a></li>
+              <li><a href="/#hybrid">Hybrid AI Architecture</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-heading">Hackathon &amp; License</h3>
+            <ul class="footer-meta">
+              <li><strong>#BuildHybridAI 2026</strong> · Built by Two-Weeks-Team</li>
+              <li><a href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/LICENSE" rel="noopener">MIT License</a> · Open source</li>
+              <li class="footer-disclosure">Honest disclosure: Sample records on this site are synthetic.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <p class="footer-copy">Built by Two-Weeks-Team · Original media, interpretations, and corrections stay separate.</p>
+          <p class="footer-surfaces" data-testid="footer-surfaces">Android · iOS · Chrome Extension · Web · MIT Open Source</p>
+        </div>
+      </div>
+    </footer>
 
     <!-- Mobile Fixed Bottom Navigation -->
     <nav class="ws-mobile-nav" aria-label="Workspace sections">

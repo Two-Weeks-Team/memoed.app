@@ -17,13 +17,16 @@ export const JUDGE_PACKAGE_OUT = 'workspace/downloads/memoed-chrome-judge.zip';
 export const JUDGE_CLOUD_ENABLED = Boolean(process.env.MEMOED_CLOUD_OPTIONS);
 
 export const DEPLOY_MANIFEST = [
-  // Core web app shell, landing (/), workspace (/workspace/), and compatibility redirect (/workspace.html)
+  // Core web app shell, landing (/), judges page (/for-judge/), workspace (/workspace/), and compatibility redirect (/workspace.html)
   { src: path.join(APP_ROOT, 'src', 'index.html'), out: 'index.html', group: 'app' },
-  { src: path.join(APP_ROOT, 'src', 'for-judge', 'index.html'), out: 'for-judge/index.html', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'shared-chrome.css'), out: 'shared-chrome.css', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'landing.css'), out: 'landing.css', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'landing.js'), out: 'landing.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'favicon.svg'), out: 'favicon.svg', group: 'app' },
   { src: path.join(APP_ROOT, 'src', '404.html'), out: '404.html', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'for-judge', 'index.html'), out: 'for-judge/index.html', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'for-judge', 'judge.css'), out: 'for-judge/judge.css', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'for-judge', 'judge.js'), out: 'for-judge/judge.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace.html'), out: 'workspace.html', group: 'compat' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'index.html'), out: 'workspace/index.html', group: 'workspace-html' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'workspace.css'), out: 'workspace/workspace.css', group: 'app' },
@@ -49,15 +52,65 @@ export const DEPLOY_MANIFEST = [
 
   ...(JUDGE_PACKAGE ? [{ src: path.resolve(JUDGE_PACKAGE), out: JUDGE_PACKAGE_OUT, group: 'judge-package' }] : []),
 
-  // Approved new public-safe product assets (owned inside apps/web/assets)
+  // Approved public-safe product assets (owned inside apps/web/assets)
   {
-    src: path.join(APP_ROOT, 'assets', 'audio', 'gangmun-voice.wav'),
-    out: 'assets/audio/gangmun-voice.wav',
+    src: path.join(APP_ROOT, 'assets', 'images', 'hero-video-poster.webp'),
+    out: 'assets/images/hero-video-poster.webp',
     group: 'approved-asset',
   },
   {
-    src: path.join(APP_ROOT, 'assets', 'audio', 'gangmun-cues.json'),
-    out: 'assets/audio/gangmun-cues.json',
+    src: path.join(APP_ROOT, 'assets', 'images', 'carmel-beach-dawn.webp'),
+    out: 'assets/images/carmel-beach-dawn.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'pfeiffer-beach-sign.webp'),
+    out: 'assets/images/pfeiffer-beach-sign.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'cypress-inn-parking.webp'),
+    out: 'assets/images/cypress-inn-parking.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'carmel-lagoon-lookout.webp'),
+    out: 'assets/images/carmel-lagoon-lookout.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'device-ios-prep.webp'),
+    out: 'assets/images/device-ios-prep.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'device-android-review.webp'),
+    out: 'assets/images/device-android-review.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'capture-chrome-save.webp'),
+    out: 'assets/images/capture-chrome-save.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'capture-chrome-sidepanel.webp'),
+    out: 'assets/images/capture-chrome-sidepanel.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'proof-nano-sdk.webp'),
+    out: 'assets/images/proof-nano-sdk.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'proof-cloud-gemini.webp'),
+    out: 'assets/images/proof-cloud-gemini.webp',
+    group: 'approved-asset',
+  },
+  {
+    src: path.join(APP_ROOT, 'assets', 'images', 'proof-rust-arch.webp'),
+    out: 'assets/images/proof-rust-arch.webp',
     group: 'approved-asset',
   },
   {
@@ -71,45 +124,26 @@ export const DEPLOY_MANIFEST = [
     group: 'approved-asset',
   },
 
-  // Exact tracked sample media actually rendered by landing & workspace (from git-tracked preview/public/media)
-  {
-    src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'web', 'sunrise.jpg'),
-    out: 'media/web/sunrise.jpg',
-    group: 'sample-media',
-  },
+  // Synthetic sample media rendered by the workspace (from git-tracked preview/public/media),
+  // published under neutral Carmel sample names. carmel-beach-0816-waves.mp4 also backs the HTTP Range 206 gate.
   {
     src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'web', 'checklist.jpg'),
     out: 'media/web/checklist.jpg',
     group: 'sample-media',
   },
   {
-    src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'capture', 'parking.webp'),
-    out: 'media/capture/parking.webp',
-    group: 'sample-media',
-  },
-  {
-    src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'gangmun-0817.jpg'),
-    out: 'media/gangmun-0817.jpg',
-    group: 'sample-media',
-  },
-  {
     src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'gyeongpo-0816.jpg'),
-    out: 'media/gyeongpo-0816.jpg',
+    out: 'media/carmel-beach-0816.jpg',
     group: 'sample-media',
   },
   {
     src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'gyeongpo-0816-waves.mp4'),
-    out: 'media/gyeongpo-0816-waves.mp4',
+    out: 'media/carmel-beach-0816-waves.mp4',
     group: 'sample-media',
   },
   {
     src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'sokcho-0620.jpg'),
-    out: 'media/sokcho-0620.jpg',
-    group: 'sample-media',
-  },
-  {
-    src: path.join(REPO_ROOT, 'preview', 'public', 'media', 'hyeopjae-0503.jpg'),
-    out: 'media/hyeopjae-0503.jpg',
+    out: 'media/monterey-harbor-0620.jpg',
     group: 'sample-media',
   },
   {
