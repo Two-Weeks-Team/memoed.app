@@ -6,8 +6,7 @@ Plan your next trip with photos, recordings, and saved reading you can trace bac
 
 Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rules](https://firebasehybridaihackathon.devpost.com/rules) · [Work period and prior work](docs/submission/work-period-and-prior-work.en.md)
 
-[**For judge**](https://memoed.app/for-judge/) · Open the private link in the Devpost submission to enter Memoed.
-
+**For judge** · See the private testing instructions in the Devpost submission.
 
 [Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Why a shared Rust Core](#why-a-shared-rust-core) · [Install and build](#try-it-now)
 
@@ -107,7 +106,7 @@ The [tracked Rust files under `crates/`](https://github.com/Two-Weeks-Team/memoe
 | **Chrome on-device** [Carmel walkthrough](docs/demo/README.md#judge-walkthrough) | Save reading and reopen its highlighted original. Answers need supported desktop Chrome and a ready English model. The ZIP answered in a fresh Chrome 158 profile without Google sign-in. [Model and run evidence](docs/evidence/README.md#chrome) |
 | **Chrome Cloud preview** [Setup and access conditions](docs/user/getting-started.md#chrome-cloud-preview) | The separate ZIP opens the consent screen. Cloud access depends on eligible sign-in, App Check, enrollment and consent. New-user sign-in and Cloud generation were unverified. |
 
-Open [Coastal journeys](https://memoed.app/demo/) to search 170 records, reopen originals and see which preparation choice changes after a correction. If the shared room is occupied, [open the independent workspace or run a separate Carmel room](docs/demo/README.md#run-coastal-journeys-in-your-browser). Supported desktop Chrome can also [answer a question on-device](docs/demo/README.md#optional-on-device-answer-in-the-browser-demo) once its model is ready. [Demo verification](docs/evidence/demo.md).
+The [Coastal journeys verification](docs/evidence/demo.md) documents how search across 170 records, reopening originals, and corrections work in the browser.
 
 Start with the [Chrome Carmel walkthrough](docs/demo/README.md#judge-walkthrough) or the [mobile preparation and correction walkthrough](docs/demo/README.md#check-what-a-correction-changes). For model access, follow the [Android configured Debug](docs/user/getting-started.md#android), [iOS source and signing](docs/user/getting-started.md#ios), or [Chrome model setup](docs/user/getting-started.md#chrome-extension-and-companion). [Chrome Cloud preview and access requirements](docs/user/getting-started.md#chrome-cloud-preview). The [v0.1.0 release](https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0) provides the Android APK and Chrome ZIPs. [Build from source](docs/build/README.md).
 
