@@ -7,6 +7,14 @@ const invite = judgeTestUrl(base);
 const request = (path, options = {}) => fetch(new URL(path, base), { redirect: 'manual', ...options });
 const getCookie = response => response.headers.get('set-cookie')?.split(';')[0];
 
+const captureUrl = '/workspace/?view=capture';
+const publicCapture = await request(captureUrl);
+assert.equal(publicCapture.status, 200, 'The Capture preview opens without an invitation');
+assert.match(await publicCapture.text(), /<title>Memoed — Workspace<\/title>/);
+assert.equal(getCookie(publicCapture), undefined);
+assert.equal((await request(captureUrl, { method: 'HEAD' })).status, 200);
+assert.equal((await request('/workspace/workspace.js')).status, 200);
+
 const entries = await Promise.all([request(invite), request(invite)]);
 for (const entry of entries) {
   assert.equal(entry.status, 303, 'A valid invitation should establish a session');
@@ -24,12 +32,13 @@ assert.equal(admitted.headers.get('cache-control'), 'private, no-store');
 assert.match(await admitted.text(), /Memoed — Workspace/);
 assert.equal((await request('/demo/', { headers: { Cookie: cookie } })).headers.get('location'), judgeDestination);
 
-for (const path of ['/workspace/', '/workspace', '/workspace.html', '/workspace/index.html', '/%77orkspace/', '/demo/']) {
+for (const path of ['/workspace/', '/workspace', '/workspace.html', '/workspace/index.html', '/%77orkspace/',
+  '/workspace/?view=memories', '/workspace/?view=preparation', '/workspace/?view=capture&view=memories', '/demo/']) {
   const response = await request(path);
   assert.equal(response.status, 303, path);
   assert.equal(response.headers.get('location'), '/for-judge/');
 }
-for (const path of ['/workspace/workspace.js', '/%77orkspace/workspace.js', '/demo/originals/sample-carmel-dawn.txt',
+for (const path of ['/workspace/companion/local/', '/workspace/companion/cloud/', '/demo/originals/sample-carmel-dawn.txt',
   '/api/demo/status', '/api/judge/authority/control', '/workspace/downloads/memoed-chrome-judge.zip']) {
   assert.equal((await request(path)).status, 401, path);
 }
@@ -57,6 +66,21 @@ assert.equal(notice.headers.get('referrer-policy'), 'no-referrer');
 
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
+  const preview = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await preview.goto(base.href);
+  await preview.getByTestId('header-workspace-cta').click();
+  assert.equal(preview.url(), new URL(captureUrl, base).href);
+  await preview.getByTestId('capture-note-btn').click();
+  await preview.locator('#note-title-input').fill('Public preview note');
+  await preview.getByTestId('note-body-input').fill('This preview note should survive a reload.');
+  await preview.getByTestId('save-note-btn').click();
+  await preview.getByTestId('rail-source-title').filter({ hasText: 'Public preview note' }).waitFor();
+  await preview.reload();
+  await preview.getByTestId('nav-memories').click();
+  await preview.getByText('Public preview note', { exact: true }).first().waitFor();
+  assert.equal(await preview.getByRole('heading', { name: 'Install in Chrome' }).isVisible(), false);
+  await preview.close();
+
   for (const width of [320, 390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     await page.goto(base.href);

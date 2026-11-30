@@ -9,6 +9,19 @@ const cookieName = 'memoed_demo_lease';
 const routes = new Map([['status', 'GET'], ['claim', 'POST'], ['activity', 'POST'], ['release', 'POST']]);
 const tabHeader = 'X-Memoed-Demo-Tab';
 
+const workspaceClientAssets = new Set([
+  '/workspace/workspace.css',
+  '/workspace/workspace.js',
+  '/workspace/data.js',
+  '/workspace/shared.js',
+  '/workspace/storage.js',
+  '/workspace/chrome-setup.js',
+  '/workspace/chrome-reading.js',
+  '/workspace/judge-comparison.js',
+  '/workspace/source-question.js',
+  '/workspace/open-goal.js',
+]);
+
 function json(value, status = 200, extra = {}) {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...extra } });
 }
@@ -136,6 +149,11 @@ export default {
     }
     const api = /^\/api\/(?:demo|judge)(?:\/|$)/.test(path);
     if (!workspace && !legacy && !api) return env.ASSETS.fetch(request);
+
+    const capturePreview = url.pathname === '/workspace/' && url.search === '?view=capture';
+    if ((request.method === 'GET' || request.method === 'HEAD') && (capturePreview || workspaceClientAssets.has(path))) {
+      return env.ASSETS.fetch(request);
+    }
 
     const admitted = await isJudge(request, env);
     const navigation = workspace && /^\/workspace(?:\.html|\/index(?:\.html)?|\/?)$/.test(path);

@@ -131,6 +131,13 @@ try {
   await again.close();
   await page.reload();
   await assertOriginal(page);
+  const preview = await context.newPage();
+  await preview.goto(new URL('/workspace/?view=capture', base).href);
+  await preview.getByTestId('nav-memories').click();
+  await preview.locator('[data-open-source="src-chrome-' + stored.id + '"]').click();
+  await preview.getByRole('link', { name: 'Open original', exact: true }).waitFor();
+  assert.equal(await preview.getByRole('heading', { name: 'Ask about this reading' }).isVisible(), false);
+  await preview.close();
   const sourceUrl = outside.url();
   await outside.close();
   const [original] = await Promise.all([

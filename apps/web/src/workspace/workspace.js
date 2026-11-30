@@ -27,7 +27,7 @@ import { getChromeReading, isChromeReading, markChromeReadingSaved, takeChromeRe
 
 const judgeWorkspace = document.documentElement.hasAttribute('data-judge-locked');
 let pendingChromeReading = judgeWorkspace ? takeChromeReadingTicket() : null;
-const sourceQuestion = createSourceQuestion(() => judgeWorkspace ? refreshJudgeInstallation() : Promise.resolve(true));
+const sourceQuestion = createSourceQuestion(refreshJudgeInstallation);
 
 const MAX_PHOTO_BYTES = 16 * 1024 * 1024;
 const MAX_INLINE_PHOTO_DATA_URL_LEN = 2 * 1024 * 1024;
@@ -2105,7 +2105,7 @@ function renderSourceRail() {
     `}
   `;
   sourceQuestion.mount(railContentEl.querySelector('[data-source-question]'),
-    continuedReading && !isCorrected ? src : null);
+    judgeWorkspace && continuedReading && !isCorrected ? src : null);
 }
 
 // ── Rendering: Modals (Local Share Preview / Delete Confirm) ──
