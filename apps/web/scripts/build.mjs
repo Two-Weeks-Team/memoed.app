@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { DEMO_CORPUS, DEPLOY_MANIFEST, DIST_DIR, JUDGE_CLOUD_ENABLED, JUDGE_PACKAGE, JUDGE_PACKAGE_OUT, REPO_ROOT } from './manifest.mjs';
 import { assetRoot, validateCorpus } from './collect-demo-corpus.mjs';
 import { bundleDemoAi, bundleGoalSender } from '../../companion/bundle-demo.mjs';
-import { JUDGE_EXTENSION_ID } from '../src/workspace/chrome-setup.js';
+import { JUDGE_EXTENSION_ID, JUDGE_EXTENSION_VERSION } from '../src/workspace/chrome-setup.js';
 import { CARMEL_GUIDE_PREVIEW } from '../src/workspace/data.js';
 
 const judgeOrigin = process.env.MEMOED_JUDGE_WORKSPACE_ORIGIN ?? 'https://memoed.app';
@@ -268,6 +268,10 @@ export async function buildWeb({ quiet = false } = {}) {
   validateCorpus(DEMO_CORPUS, path.join(assetRoot, 'originals'));
   if (process.env.MEMOED_JUDGE_RELEASE === '1' && (!JUDGE_PACKAGE || !JUDGE_CLOUD_ENABLED || judgeOrigin !== 'https://memoed.app')) {
     throw new Error('Judge release requires the verified Chrome ZIP and production Firebase Cloud configuration');
+  }
+  if (JUDGE_PACKAGE) {
+    execFileSync('python3', [path.join(REPO_ROOT, 'scripts', 'package_chrome.py'), JUDGE_PACKAGE,
+      '--verify', judgeOrigin, JUDGE_EXTENSION_VERSION, JUDGE_EXTENSION_ID], { stdio: 'inherit' });
   }
   if (JUDGE_CLOUD_ENABLED) {
     if (process.env.MEMOED_APPCHECK_DEBUG === '1') throw new Error('Judge cloud requires production App Check');

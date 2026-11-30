@@ -177,7 +177,7 @@ async function handleReading(message: Record<string, unknown>, tabId: number) {
   }
   if (pending.ticket !== message.ticket) return null;
   const reading = await getReading(pending.readingId);
-  if (!reading || !/^[a-f0-9]{64}$/.test(reading.originalSha256)) return null;
+  if (!reading || Date.now() >= pending.expiresAt || !/^[a-f0-9]{64}$/.test(reading.originalSha256)) return null;
   if (message.type === JUDGE_READING) {
     const {id: readingId, url, title, quote, before, after, recordedAtMs, originalSha256} = reading;
     return {readingId, url, title, quote, before, after, recordedAtMs, originalSha256};

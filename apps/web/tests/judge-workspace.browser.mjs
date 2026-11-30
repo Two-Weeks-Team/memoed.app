@@ -8,18 +8,35 @@ import { chromium } from 'playwright';
 import { enterJudge, judgeDestination } from './judge-session.mjs';
 
 const base = new URL(process.argv[2]);
+const useRealModel = process.env.MEMOED_JUDGE_TEST_REAL_MODEL === '1';
 const expectedDigest = process.env.MEMOED_JUDGE_PACKAGE_SHA256;
 assert.match(expectedDigest ?? '', /^[a-f0-9]{64}$/);
 const dir = await mkdtemp(join(tmpdir(), 'memoed-judge-browser-'));
 let context;
 try {
-  context = await chromium.launchPersistentContext(join(dir, 'profile'), {
-    channel: 'chrome', ignoreHTTPSErrors: true, locale: 'en-US',
+  const options = {
+    channel: 'chrome', headless: !useRealModel, ignoreHTTPSErrors: true, locale: 'en-US',
     acceptDownloads: true,
     ignoreDefaultArgs: ['--disable-extensions'],
-    args: ['--enable-unsafe-extension-debugging', '--disable-background-networking', '--no-proxy-server'],
-  });
-  await context.addInitScript(() => {
+    args: ['--enable-unsafe-extension-debugging', '--no-proxy-server', ...(!useRealModel ? ['--disable-background-networking'] : [])],
+  };
+  const profile = join(dir, 'profile');
+  context = await chromium.launchPersistentContext(profile, options);
+  if (useRealModel && process.env.MEMOED_JUDGE_TEST_GEMMA4 === '1') {
+    const settings = context.pages()[0];
+    await settings.goto('chrome://flags/#gemma4-for-built-in-ai');
+    const gemma = settings.getByRole('combobox', { name: 'Gemma 4 for Built-in AI' });
+    await gemma.selectOption({ label: 'Enabled' });
+    assert.equal(await gemma.evaluate(select => select.selectedOptions[0].textContent.trim()), 'Enabled');
+    await context.close();
+    context = await chromium.launchPersistentContext(profile, options);
+    await context.pages()[0].goto('chrome://flags/#gemma4-for-built-in-ai');
+    const enabled = await context.pages()[0].getByRole('combobox', { name: 'Gemma 4 for Built-in AI' })
+      .evaluate(select => select.selectedOptions[0].textContent.trim());
+    assert.equal(enabled, 'Enabled');
+    console.log(JSON.stringify({ gemma4BrowserFlag: enabled }));
+  }
+  if (!useRealModel) await context.addInitScript(() => {
     Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, value: { availability: async () => 'available' } });
   });
   await enterJudge(context, base);
@@ -151,11 +168,52 @@ try {
       context.off('request', record);
     }
   }
-  const [popup] = await Promise.all([
-    page.waitForEvent('popup'), page.getByRole('button', { name: 'On-device only' }).click(),
-  ]);
-  assert.equal(new URL(popup.url()).pathname, '/workspace/companion/local/');
-  await popup.close();
+  const ready = () => page.evaluate(async () => {
+    const { readChromeSetup } = await import('/workspace/chrome-setup.js');
+    return readChromeSetup();
+  });
+  let readiness = await ready();
+  if (useRealModel) {
+    console.log(JSON.stringify({ chrome: context.browser().version(), initial: readiness }));
+    if (['downloadable', 'downloading'].includes(readiness.model)) {
+      const preparation = await context.newPage();
+      await preparation.goto(new URL('/workspace/companion/local/', base).href);
+      await preparation.locator('#prepare-device').click();
+      await preparation.waitForFunction(() => {
+        const state = document.querySelector('#device-model-state')?.dataset.state;
+        return state && state !== 'preparing';
+      }, null, { timeout: 45_000 }).catch(() => {});
+      const state = await preparation.locator('#device-model-state').getAttribute('data-state');
+      console.log(JSON.stringify({ preparation: state }));
+      await preparation.close();
+      await page.bringToFront();
+      await page.evaluate(() => dispatchEvent(new Event('focus')));
+      readiness = await ready();
+    }
+  }
+  if (readiness.model === 'available') {
+    const external = [];
+    const record = request => {
+      const url = new URL(request.url());
+      if (url.origin !== base.origin || url.pathname.startsWith('/api/')) external.push(url.origin + url.pathname);
+    };
+    context.on('request', record);
+    const [popup] = await Promise.all([
+      page.waitForEvent('popup'), page.getByRole('button', { name: 'On-device only' }).click(),
+    ]);
+    assert.equal(new URL(popup.url()).pathname, '/workspace/companion/local/');
+    if (useRealModel) {
+      await popup.locator('#continue').click();
+      await page.getByText('Answered on this device', { exact: true }).waitFor({ timeout: 90_000 });
+      assert.deepEqual(external, []);
+      console.log(JSON.stringify({ onDeviceAnswer: true, externalQuestionRequests: external.length }));
+    }
+    context.off('request', record);
+    await popup.close();
+  } else {
+    assert.equal(await page.getByRole('button', { name: 'On-device only' }).isEnabled(), false);
+    console.log(JSON.stringify({ actualOnDeviceAnswer: false, readiness }));
+  }
   await browserCdp.send('Extensions.uninstall', { id });
   await page.bringToFront();
   await page.evaluate(() => dispatchEvent(new Event('focus')));

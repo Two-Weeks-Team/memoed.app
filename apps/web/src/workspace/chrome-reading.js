@@ -51,7 +51,6 @@ export async function getChromeReading(ticket) {
 
 export async function markChromeReadingSaved(ticket, { readingId, originalSha256 }) {
   const receipt = await askJudgeExtension({ type: JUDGE_READING_SAVED, ticket, readingId, originalSha256 });
-  if (receipt?.saved !== true) return false;
-  try { sessionStorage.removeItem(ticketKey); } catch { /* The extension ticket is already closed. */ }
-  return true;
+  try { sessionStorage.removeItem(ticketKey); } catch { /* The reading has already been saved. */ }
+  return receipt?.saved === true;
 }

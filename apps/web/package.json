@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "verify": "node scripts/verify.mjs",
-    "test": "node scripts/verify.mjs",
+    "test": "node --test tests/judge-chrome.test.mjs tests/judge-comparison.test.mjs && node scripts/verify.mjs",
     "test:demo": "node --test tests/demo-corpus.test.mjs tests/demo-session.test.mjs tests/demo-ai-lease.test.mjs",
     "serve": "node scripts/serve.mjs"
   },

@@ -155,30 +155,33 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
       if (MEMOED_JUDGE_WORKSPACE_ORIGIN && !await hasJudgeInstallation()) {
         return {status: 'deferred', reason: 'extension_required'};
       }
-      if (signal.aborted) return {status: 'cancelled', reason: 'cancelled'};
+      const isCurrent = () => consented && !signal.aborted && Date.now() < goal.deadline;
+      const cancelled = (): GoalResult => ({status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn'});
+      if (!isCurrent()) return cancelled();
       // Runs inside the Send click: sign-in opens its popup within that activation.
       const { auth } = startFirebase();
       try {
         // initializeAuth restores a kept sign-in asynchronously: wait for it, or a signed-in
         // user is asked again on every question.
         await auth.authStateReady();
+        if (!isCurrent()) return cancelled();
         if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider());
       } catch (error) {
+        if (!isCurrent()) return cancelled();
         // Firebase error code only (e.g. auth/popup-closed-by-user), for the evidence runner.
         const code = (error as { code?: unknown })?.code;
         document.body.dataset.signInError = typeof code === 'string' ? code.slice(0, 64) : 'unknown';
         return failed('sign_in_required');
       }
-      if (!consented || signal.aborted) return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
-      try { await credentials(); } catch { return failed('app_check_unavailable'); }
+      if (!isCurrent()) return cancelled();
+      try { await credentials(); } catch { return isCurrent() ? failed('app_check_unavailable') : cancelled(); }
+      if (!isCurrent()) return cancelled();
       const ownerId = auth.currentUser!.uid;
       const authorityOrigin = judgeOrigin ?? MEMOED_CLOUD_OPTIONS!.authorityOrigin;
       const sendAuthority = httpsSend(authorityOrigin, fetch, { deadline: goal.deadline, signal }, !!judgeOrigin);
       let device;
-      try { device = await registration(ownerId, sendAuthority); } catch { return failed('enrollment_failed'); }
-      if (signal.aborted || Date.now() >= goal.deadline || !consented) {
-        return { status: 'cancelled', reason: consented ? 'cancelled' : 'consent_withdrawn' };
-      }
+      try { device = await registration(ownerId, sendAuthority); } catch { return isCurrent() ? failed('enrollment_failed') : cancelled(); }
+      if (!isCurrent()) return cancelled();
       const { key, registration: reg } = device;
       output.textContent = say('sending');
       const authority = createWebAuthority({ ownerId, workspaceId: reg.workspaceId, sessionId: reg.sessionId, key, credentials,

@@ -68,3 +68,16 @@ Before recovery, verify a locally retained prior image against its recorded immu
     docker compose up -d --wait --no-deps --no-build --pull never authority
 )
 ```
+
+## Judge workspace release
+
+Use the verified judge release package and the production Firebase Web application assigned to this review. The local candidate results are in [Judge workspace evidence](../evidence/judge-access.md).
+
+1. Before rollout, record the current Worker version and Authority image digest. Retain the Worker and its Durable Object binding, the Authority policy catalog and the Originals volume for recovery.
+2. Verify the Firebase Auth authorized domain, Auth handler, and reCAPTCHA Enterprise site for `memoed.app`. Confirm App Check and Web requester registration use the same Web app ID. Confirm the configured cloud model is available within the approved Firebase project’s free limits before making a live call.
+3. Build the Chrome ZIP with `MEMOED_JUDGE_WORKSPACE_ORIGIN=https://memoed.app`. Calculate SHA-256 and set `MEMOED_JUDGE_PACKAGE` and `MEMOED_JUDGE_PACKAGE_SHA256`. Set the public configuration paths `MEMOED_LOCAL_FIREBASE_CONFIG` and `MEMOED_CLOUD_OPTIONS` and run the Web build with `MEMOED_JUDGE_RELEASE=1`. App Check debug must be off. Run Wrangler with `--dry-run` against the exact build.
+4. Configure the matching private `MEMOED_JUDGE_AUTHORITY_PROXY_KEY` in Worker secrets and the Authority server. Apply the Authority change before switching Worker traffic. Set `MEMOED_JUDGE_WEB_OPERATOR_UIDS` only for existing, verified operator accounts that need the legacy direct Web route. Check a new account cannot enroll directly.
+5. Provision a random invitation code. Put its SHA-256 in `MEMOED_JUDGE_CODE_SHA256`, a separate signing secret in `MEMOED_JUDGE_SESSION_KEY`, and the agreed end in `MEMOED_JUDGE_ACCESS_END_UTC`. Keep request URLs for the entry route out of access logs, analytics, and exception reports. Send the full invitation link through the Devpost private testing instructions.
+6. From a clean desktop Chrome profile, verify the clean URL, installed ZIP, real saved passage, explicit consent, and the same question in each supported execution mode. Record the observed inference source, token measurement, and original check. A clean Windows profile also needs installation and original handoff verification.
+
+To stop judge admissions, disable the invitation by rotating the code hash and session key or ending access. Revert the Worker deployment and then the compatible Authority build using the recovery procedures above. Recheck the public landing page, the legacy release and Authority health. Preserve existing data and revocations during the recovery.

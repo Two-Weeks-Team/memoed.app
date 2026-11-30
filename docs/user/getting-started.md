@@ -13,10 +13,11 @@ Use a clean Chrome profile or a device you own. The [Carmel walkthrough](../demo
 
 Open the private link in the Devpost submission details in desktop Google Chrome 157 or later. The workspace checks the installed Memoed build in that Chrome profile.
 
-1. From **Install in Chrome**, download and extract the judge ZIP. If Memoed is already installed, note its folder before replacing it. The judge release uses the same extension ID.
+1. From **Install in Chrome**, download and extract the judge ZIP. The judge release uses the existing extension ID. For an unpacked installation, update its folder and reload it in place to retain saved readings. A separate Chrome profile also works.
 2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder. Return to the workspace and choose **Check installation**.
-3. Open **Carmel Beach Guide**, select the passage about morning walks, and open Memoed from the Chrome toolbar to save it.
+3. Open **Carmel Beach Guide**, select the passage about morning walks, and open Memoed from the Chrome toolbar. Choose **Save selection** and then **Open in workspace** on that reading.
 4. Prepare the English on-device model when prompted. If Chrome requires it, enable **Gemma 4 for Built-in AI** in `chrome://flags` and restart Chrome. Follow the [Chrome Prompt API setup guide](https://developer.chrome.com/docs/ai/prompt-api).
+5. Ask the same question in **On-device only** and **Try hybrid with cloud consent**. Read the question and reading before choosing whether to send them. For a separate cloud answer, clear the device-first option in the consent screen. Reopen the original and use **Locate passage** from Memoed on the page.
 
 ## Chrome extension and Companion
 
