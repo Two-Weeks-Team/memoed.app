@@ -5,7 +5,7 @@ Checked November 30, 2026. The protected on-device workspace is live on [memoed.
 ## Live verification
 
 - Worker `1ea9f388-e86e-44d5-bc8b-412b3fff0303` served source `df131451c756d3ffc4f149e75ecf4bbdb6d6ed67`. A valid private invitation opened the existing workspace with a clean URL. Anonymous workspace and legacy demo requests redirected to the public entry. Anonymous ZIP and Authority requests were denied. A modified session cookie was denied.
-- The authenticated ZIP SHA-256 was `96e0374c2dbe72701fb9c4310d401dedd64d86597a793c847f1d6c2c09ddeea0`. On actual Google Chrome 158.0.8127.38, installation unlocked the workspace. A Chrome toolbar selection was saved, sent to the workspace, opened from the same source after a reload, and highlighted again on the original. Uninstalling the extension locked the workspace.
+- The authenticated ZIP SHA-256 was `96e0374c2dbe72701fb9c4310d401dedd64d86597a793c847f1d6c2c09ddeea0`. On actual Google Chrome 158.0.8127.38, installation unlocked the workspace. A Chrome toolbar selection was saved, sent to the workspace, opened from the same source after a reload, and highlighted again on the original. A synthetic note created through Capture persisted after a reload. Uninstalling the extension locked the workspace.
 - In a fresh headed profile with Gemma 4 enabled, Chrome reported the English Prompt API as `unavailable`. The device-only answer stayed locked. The live cloud route is pending a verified billing boundary, authorized domain and Authority update. The production Firebase project was observed with billing enabled, and `memoed.app` was absent from its Firebase Auth and reCAPTCHA Enterprise domain lists.
 
 ## Candidate verification
