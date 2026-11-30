@@ -126,13 +126,14 @@ export default {
     if (path === '/for-judge' || path === '/for-judge/' || path === '/for-judge/index.html') {
       return judgeEntry(request, env, url);
     }
+    const workspace = /^\/workspace(?:\.html|\/|$)/.test(path);
     const legacy = path === '/demo' || path.startsWith('/demo/') || path.startsWith(routePrefix);
     const localLegacy = String(env.MEMOED_LEGACY_DEMO_LOCAL) === '1' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if (legacy && localLegacy) {
+    // The isolated legacy test uses a personal workspace on the same loopback origin.
+    if (localLegacy && (legacy || workspace)) {
       if (path.startsWith(routePrefix)) return env.DEMO_ROOM.getByName('public-demo-v1').fetch(request);
       return env.ASSETS.fetch(request);
     }
-    const workspace = /^\/workspace(?:\.html|\/|$)/.test(path);
     const api = /^\/api\/(?:demo|judge)(?:\/|$)/.test(path);
     if (!workspace && !legacy && !api) return env.ASSETS.fetch(request);
 
