@@ -16,7 +16,7 @@ npx wrangler dev --local
 
 Open the URL printed by Wrangler. Edit the pages in `src/` and their media in `assets/`. The build includes the shared product fixtures listed in `scripts/manifest.mjs`.
 
-Open `/demo/` at the local URL to try the coastal collection in your own SQLite-backed room. In a supported desktop Chrome profile, use **Prepare English on-device model** before **Start demo**. Choose **Dawn at Carmel**, open its original, ask an English question, then select **View answer’s original**. After saving a correction, compare it with the saved original. The question form is available for uncorrected text originals. The demo uses the Companion’s Firebase AI Logic local route with Core WASM. It uses no Firebase project credentials and makes no cloud inference requests. For the separate installed extension path, see the [Carmel guide](../../docs/demo/README.md#judge-walkthrough). [Corpus sources and rights](assets/demo/CC0.md).
+For the independent legacy room tests, run `npx wrangler dev --local --host 127.0.0.1 --var MEMOED_LEGACY_DEMO_LOCAL:1`. The hosted `/demo/` entry forwards to the judge workspace. In the local room on supported desktop Chrome, prepare the English on-device model before starting, open **Dawn at Carmel** and select **View answer’s original** after answering. [Corpus sources and rights](assets/demo/CC0.md).
 
 Run `npm run test:demo` for corpus integrity, room policy and AI question boundary tests. With the local Worker running, run `node tests/demo-ai-browser.mjs http://127.0.0.1:8789 --correction-only` to verify the correction interface without generating an answer. Substitute the URL printed by Wrangler. [Browser verification](../../docs/evidence/demo.md#reproduce).
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { judgeTestUrl } from './judge-session.mjs';
 
 const origin = new URL(process.argv[2]).origin;
 const a = { tab: randomUUID() };
@@ -47,7 +48,14 @@ assert.equal((await request('activity',winner,{generation:granted.generation,kin
 assert.ok((await request('status',loser)).state.mine);
 await request('release',loser,{generation:next.generation});
 assert.equal((await request('status')).state.state,'available');
-for (const path of ['/','/workspace/']) assert.equal((await fetch(origin + path)).status,200);
+let workspaceHeaders;
+if (process.env.MEMOED_JUDGE_TEST_CODE) {
+  const invite = await fetch(judgeTestUrl(origin), { redirect: 'manual' });
+  assert.equal(invite.status, 303);
+  workspaceHeaders = { Cookie: invite.headers.get('set-cookie').split(';')[0] };
+}
+assert.equal((await fetch(origin)).status, 200);
+assert.equal((await fetch(origin + '/workspace/', { headers: workspaceHeaders })).status, 200);
 
 console.log(JSON.stringify({concurrentGrants:1,waitingBound:true,refreshSameDeadline:true,staleGenerationRejected:true,
   pollingDoesNotRenew:true,returnedAvailable:true,originalRoutesReachable:true},null,2));

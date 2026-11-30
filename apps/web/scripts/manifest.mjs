@@ -15,6 +15,7 @@ export const DEMO_CORPUS = JSON.parse(readFileSync(path.join(assetRoot, 'corpus.
 export const DEPLOY_MANIFEST = [
   // Core web app shell, landing (/), workspace (/workspace/), and compatibility redirect (/workspace.html)
   { src: path.join(APP_ROOT, 'src', 'index.html'), out: 'index.html', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'for-judge', 'index.html'), out: 'for-judge/index.html', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'landing.css'), out: 'landing.css', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'landing.js'), out: 'landing.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'favicon.svg'), out: 'favicon.svg', group: 'app' },

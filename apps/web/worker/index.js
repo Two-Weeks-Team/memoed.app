@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { seedRevision } from '../assets/demo/corpus.json';
 import { createDemoRoomPolicy } from './demo-room.js';
+import { isJudge, judgeDenied, judgeDestination, judgeEntry, judgeRedirect, privateJudgeResponse } from './judge-access.js';
 
 const routePrefix = '/api/demo/';
 const cookieName = 'memoed_demo_lease';
@@ -112,8 +113,34 @@ export class DemoRoom extends DurableObject {
 }
 
 export default {
-  fetch(request, env) {
-    if (!new URL(request.url).pathname.startsWith(routePrefix)) return env.ASSETS.fetch(request);
-    return env.DEMO_ROOM.getByName('public-demo-v1').fetch(request);
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    let path;
+    try {
+      path = decodeURIComponent(url.pathname).replace(/[/\\]+/g, '/');
+      path = new URL(url.origin + path).pathname;
+    } catch {
+      return new Response(null, { status: 400 });
+    }
+    if (path === '/for-judge' || path === '/for-judge/' || path === '/for-judge/index.html') {
+      return judgeEntry(request, env, url);
+    }
+    const legacy = path === '/demo' || path.startsWith('/demo/') || path.startsWith(routePrefix);
+    const localLegacy = String(env.MEMOED_LEGACY_DEMO_LOCAL) === '1' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (legacy && localLegacy) {
+      if (path.startsWith(routePrefix)) return env.DEMO_ROOM.getByName('public-demo-v1').fetch(request);
+      return env.ASSETS.fetch(request);
+    }
+    const workspace = /^\/workspace(?:\.html|\/|$)/.test(path);
+    const api = /^\/api\/(?:demo|judge)(?:\/|$)/.test(path);
+    if (!workspace && !legacy && !api) return env.ASSETS.fetch(request);
+
+    const admitted = await isJudge(request, env);
+    const navigation = workspace && /^\/workspace(?:\.html|\/index(?:\.html)?|\/?)$/.test(path);
+    const legacyEntry = /^\/demo(?:\/index(?:\.html)?|\/?)$/.test(path);
+    if (legacyEntry) return judgeRedirect(admitted ? judgeDestination : '/for-judge/');
+    if (!admitted) return navigation ? judgeRedirect('/for-judge/') : judgeDenied();
+    if (legacy || api) return judgeDenied(404);
+    return privateJudgeResponse(await env.ASSETS.fetch(request));
   },
 };

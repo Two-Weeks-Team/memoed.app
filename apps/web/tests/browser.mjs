@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { enterJudge } from './judge-session.mjs';
 
 const base = new URL(process.argv[2] || 'http://127.0.0.1:8787/');
 const browser = await chromium.launch({
@@ -27,6 +28,7 @@ function watch(page) {
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
+  await enterJudge(context, base);
   const page = await context.newPage();
   watch(page);
   await page.goto(base.href);
@@ -165,6 +167,7 @@ try {
   await context.close();
 
   const phone = await browser.newPage({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  await enterJudge(phone.context(), base);
   watch(phone);
   await phone.goto(base.href);
   await phone.locator('#vm-transcript span').first().waitFor();

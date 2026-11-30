@@ -6,9 +6,8 @@ Plan your next trip with photos, recordings, and saved reading you can trace bac
 
 Built for **#BuildHybridAI 2026** across Android, iOS, and Chrome. [Official rules](https://firebasehybridaihackathon.devpost.com/rules) · [Work period and prior work](docs/submission/work-period-and-prior-work.en.md)
 
-[**Try the demo**](https://memoed.app/demo/) · **Search → Open original → Prepare & correct** · [Browser walkthrough](docs/demo/README.md#browser-walkthrough)
+[**For judge**](https://memoed.app/for-judge/) · Open the private link in the Devpost submission to enter Memoed.
 
-The room admits one visitor at a time. Search and originals work without AI. Answers require a ready on-device model in supported desktop Chrome.
 
 [Hybrid routes](#firebase-ai-logic-hybrid-at-a-glance) · [Why a shared Rust Core](#why-a-shared-rust-core) · [Install and build](#try-it-now)
 

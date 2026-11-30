@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { enterJudge } from './judge-session.mjs';
 
 const base = new URL(process.argv[2] ?? 'http://127.0.0.1:8789');
 const output = process.argv[3];
@@ -50,6 +51,7 @@ const find = async (page, query, scope = 'all') => {
 try {
   const contextA = await browser.newContext({viewport:{width:1280,height:900}});
   const contextB = await browser.newContext({viewport:{width:390,height:844},colorScheme:'dark'});
+  await Promise.all([enterJudge(contextA, base), enterJudge(contextB, base)]);
   const privatePage = await contextA.newPage();
   await privatePage.goto(new URL('/workspace/',base).href);
   await privatePage.getByTestId('capture-note-btn').click();

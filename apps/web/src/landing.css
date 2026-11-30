@@ -171,6 +171,12 @@ a {
   color: var(--ink);
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .header-cta {
   display: inline-flex;
   align-items: center;
@@ -188,6 +194,53 @@ a {
 
 .header-cta:hover {
   background: var(--accent);
+}
+
+.header-cta-secondary {
+  color: var(--ink);
+  background: transparent;
+}
+
+.header-cta-secondary:hover {
+  color: var(--ink);
+  background: var(--stone);
+}
+
+.header-cta-judge {
+  background: var(--accent);
+}
+
+.header-cta-judge:hover {
+  background: var(--accent-hover);
+}
+
+.judge-entry {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(32px, 8vw, 100px) 24px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  align-items: center;
+  gap: clamp(24px, 7vw, 92px);
+}
+
+.judge-entry h1 {
+  margin: 0 0 16px;
+  font: 400 clamp(3rem, 7vw, 5.25rem)/1 var(--serif);
+  letter-spacing: -.045em;
+}
+
+.judge-entry p {
+  max-width: 32ch;
+  margin: 0;
+  font-size: 1.13rem;
+}
+
+.judge-entry img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 22px;
 }
 
 /* ==========================================================================
@@ -2018,6 +2071,13 @@ a {
   }
   .header-inner {
     padding: 10px 12px;
+    gap: 8px;
+  }
+  .header-actions {
+    gap: 4px;
+  }
+  .header-cta {
+    padding-inline: 8px;
   }
   .hero-wrap,
   .ch-inner {
