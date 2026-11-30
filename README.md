@@ -6,6 +6,8 @@
   <img alt="Memoed — Say it once. Prove it later. Powered by Firebase AI Logic" src="docs/assets/readme/hero-banner-light.svg" width="100%" />
 </picture>
 
+<p><strong>Memo it! → Open the original → Prepare → Review what a correction changes</strong></p>
+
 <br />
 
 <p>
