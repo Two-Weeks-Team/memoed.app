@@ -30,7 +30,7 @@ for (const path of ['/workspace/', '/workspace', '/workspace.html', '/workspace/
   assert.equal(response.headers.get('location'), '/for-judge/');
 }
 for (const path of ['/workspace/workspace.js', '/%77orkspace/workspace.js', '/demo/originals/sample-carmel-dawn.txt',
-  '/api/demo/status', '/api/judge/authority/control']) {
+  '/api/demo/status', '/api/judge/authority/control', '/workspace/downloads/memoed-chrome-judge.zip']) {
   assert.equal((await request(path)).status, 401, path);
 }
 assert.equal((await request('/api/demo/status', { headers: { Cookie: cookie } })).status, 404);
@@ -70,7 +70,8 @@ try {
     await page.getByRole('heading', { name: 'For judge' }).waitFor();
     await page.goto(invite.href);
     assert.equal(page.url(), new URL(judgeDestination, base).href);
-    await page.getByRole('heading', { name: 'Memories', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Install in Chrome', exact: true }).waitFor();
+    assert.equal(await page.getByTestId('nav-capture').isVisible(), false);
     await page.close();
   }
 } finally {

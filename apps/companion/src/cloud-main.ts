@@ -123,7 +123,7 @@ async function registration(ownerId: string, sendAuthority: Send) {
 }
 
 const RESULT_KEYS = new Set<string>(['answered', 'cancelled', 'consent_withdrawn', 'consent_required', 'sign_in_required',
-  'extension_required', 'app_check_unavailable', 'enrollment_failed', 'authority_denied', 'offer_timeout']);
+  'extension_required', 'quota_unavailable', 'app_check_unavailable', 'enrollment_failed', 'authority_denied', 'offer_timeout']);
 const message = (code: string) => say(RESULT_KEYS.has(code) ? code as TextKey : 'cloudUnavailable');
 const failed = (reason: string): GoalResult => ({ status: 'failed', reason });
 
@@ -207,7 +207,10 @@ if (!MEMOED_CHROME_EXTENSION_ORIGIN || !MEMOED_LOCAL_FIREBASE_CONFIG || !MEMOED_
             createAi: () => firebaseAi.getAI(initializeApp(MEMOED_LOCAL_FIREBASE_CONFIG!, 'memoed-chrome-local')),
           }),
         }, trace);
-        if (!judgeOrigin || result.status !== 'answered') return result;
+        if (!judgeOrigin) return result;
+        if (result.status !== 'answered') {
+          return result.status !== 'cancelled' && trace.sdkFailure?.httpStatus === 429 ? failed('quota_unavailable') : result;
+        }
         if (!trace.requestedMode || (trace.selectedMode !== 'prefer_on_device' && trace.selectedMode !== 'only_in_cloud')) {
           return failed('cloud_run_failed');
         }

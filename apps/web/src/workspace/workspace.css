@@ -3229,3 +3229,7 @@ a {
 .judge-reading-preview { border-top: 1px solid #d8d7d3; margin-top: 1.5rem; }
 .judge-reading-preview h2 { font-size: 1.15rem; }
 .judge-reading-preview blockquote { margin-inline: 0; padding-inline-start: .85rem; border-inline-start: 2px solid #a78b61; }
+
+.reading-original-link p, .source-question [data-readiness] { color: var(--ink-soft); font-size: .88rem; }
+.source-question [data-result] article { border-top: 1px solid #d8d7d3; padding-block: .9rem; }
+.source-question [data-result] article h5 { margin: 0 0 .4rem; font-size: .85rem; }

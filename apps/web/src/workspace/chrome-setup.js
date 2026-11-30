@@ -2,6 +2,9 @@ export const JUDGE_EXTENSION_ID = 'oapmbcnpgnghjcnlpmhjigfjfnhmdlgp';
 export const JUDGE_EXTENSION_VERSION = '0.1.1';
 export const JUDGE_EXTENSION_RELEASE = 'memoed-judge-v1';
 export const JUDGE_STATUS = 'memoed.judge.status.v1';
+export const JUDGE_READING = 'memoed.judge.reading.v1';
+export const JUDGE_READING_SAVED = 'memoed.judge.reading.saved.v1';
+export const judgeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export const englishText = () => ({
   expectedInputs: [{ type: 'text', languages: ['en'] }],

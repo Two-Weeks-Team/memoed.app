@@ -23,8 +23,10 @@ import { BRAND_MARK_SVG, esc, highlightText, icon, originMeta, renderBadge } fro
 import { STORAGE_KEY, createInitialSyncMeta, createUniqueId, createWorkspaceStorage } from './storage.js';
 import { createSourceQuestion, sampleQuestion } from './source-question.js';
 import { judgeBrowser, checkJudgeExtension } from './chrome-setup.js';
+import { getChromeReading, isChromeReading, markChromeReadingSaved, takeChromeReadingTicket } from './chrome-reading.js';
 
 const judgeWorkspace = document.documentElement.hasAttribute('data-judge-locked');
+let pendingChromeReading = judgeWorkspace ? takeChromeReadingTicket() : null;
 const sourceQuestion = createSourceQuestion(() => judgeWorkspace ? refreshJudgeInstallation() : Promise.resolve(true));
 
 const MAX_PHOTO_BYTES = 16 * 1024 * 1024;
@@ -1831,6 +1833,7 @@ function renderSourceRail() {
   const displayExcerpt = getDisplayExcerpt(src, state);
   const userCorr = state.corrections[src.id];
   const isCorrected = hasUserCorrection(src, state);
+  const continuedReading = isChromeReading(src);
 
   railHeaderTitleEl.textContent = src.origin === 'savedWeb' ? 'Saved reading original' : 'Original source';
 
@@ -2078,6 +2081,11 @@ function renderSourceRail() {
         <a class="btn btn-primary" href="/samples/carmel-guide" target="_blank" rel="noopener">Open Carmel Beach Guide</a>
         <p>${sampleQuestion}</p>
       </div>` : `
+    ${continuedReading ? `
+      <div class="reading-original-link">
+        <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">Open original</a>
+        <p>On the original page, open Memoed from the Chrome toolbar and choose <b>Locate passage</b> to check the saved text.</p>
+      </div>` : ''}
     <div data-source-question class="source-question"></div>
     <div class="rail-actions">
       <button type="button" class="btn btn-primary" id="rail-use-prep" data-testid="rail-use-prep">
@@ -2095,7 +2103,7 @@ function renderSourceRail() {
     `}
   `;
   sourceQuestion.mount(railContentEl.querySelector('[data-source-question]'),
-    src.origin === 'savedWeb' && src.isUserCapture && !isCorrected ? src : null);
+    continuedReading && !isCorrected ? src : null);
 }
 
 // ── Rendering: Modals (Local Share Preview / Delete Confirm) ──
@@ -2699,7 +2707,7 @@ function boot() {
     }
   });
 
-  storage
+  return storage
     .hydrateDurable(state, createInitialState)
     .then(({ updated, objectUrls }) => {
       for (const u of objectUrls) trackObjectUrl(u);
@@ -2710,6 +2718,65 @@ function boot() {
     });
 }
 
+
+async function importChromeReading() {
+  const ticket = pendingChromeReading;
+  if (!ticket) return;
+  pendingChromeReading = null;
+  const retry = () => showToast('The saved reading could not be opened. Try again or reopen it from Memoed in Chrome.', 'Retry', () => {
+    pendingChromeReading = ticket;
+    void refreshJudgeInstallation();
+  });
+  const row = await getChromeReading(ticket);
+  if (!row) { retry(); return; }
+  const { readingId, url, before, after, quote, originalSha256, recordedAtMs } = row;
+  const id = 'src-chrome-' + readingId;
+  const existing = getSource(id);
+  if (existing && (!isChromeReading(existing) || existing.originalSha256 !== originalSha256)) {
+    showToast('This source does not match the original saved in Memoed for Chrome.');
+    return;
+  }
+  const removed = state.removedSourceIds.includes(id);
+  if (!existing || removed) {
+    const stamp = formatCaptureTimestamps(new Date(recordedAtMs));
+    const hostname = new URL(url).hostname;
+    const title = row.title || hostname;
+    if (!existing) {
+      state.sources.unshift({
+        id, chromeReadingId: readingId, originalSha256, quoteAnchor: { before, after },
+        isUserCapture: true, kind: 'web', origin: 'savedWeb', placeId: null, title, url,
+        siteName: hostname, excerpt: quote, articleParagraphs: [before, quote, after].filter(Boolean),
+        highlightParagraph: before ? 1 : 0, analysisStatus: 'saved-passage',
+        occurredIso: stamp.occurredIso, dayKey: stamp.dayKey, dayLabel: stamp.dayLabel,
+        timeLabel: 'Saved · ' + stamp.timeClock, recordedAtMs, createdAtMs: stamp.nowMs, updatedAtMs: stamp.nowMs,
+        searchTerms: (title + ' ' + quote + ' ' + hostname).toLowerCase(),
+      });
+    }
+    if (removed) {
+      state.removedSourceIds = state.removedSourceIds.filter(value => value !== id);
+      ensureMeta().removedMeta[id] = { removed: false, updatedAtMs: stamp.nowMs };
+    }
+    const saved = await persistState();
+    if (!saved.ok) {
+      if (!existing) state.sources = state.sources.filter(value => value.id !== id);
+      if (removed && !state.removedSourceIds.includes(id)) {
+        state.removedSourceIds.push(id);
+        ensureMeta().removedMeta[id] = { removed: true, updatedAtMs: nextMutationMs() };
+      }
+      retry();
+      return;
+    }
+  }
+  if (!isSourceVisible(getSource(id))) { retry(); return; }
+  // Show the imported identity in the local URL, after durable persistence.
+  const destination = new URL(location.href);
+  destination.searchParams.set('view', 'memories');
+  destination.searchParams.set('open', id);
+  history.replaceState(history.state, '', destination);
+  state.view = 'memories';
+  openSourceViewer(id);
+  await markChromeReadingSaved(ticket, row);
+}
 
 let booted = false;
 let checkingInstallation;
@@ -2733,8 +2800,9 @@ function refreshJudgeInstallation() {
         : 'Install the Memoed judge release in this Chrome profile to continue.';
       return false;
     }
-    if (!booted) { booted = true; boot(); }
+    if (!booted) { booted = true; await boot(); }
     else if (wasLocked) renderSourceRail();
+    if (pendingChromeReading) await importChromeReading();
     return true;
   })().finally(() => { checkingInstallation = null; });
   return checkingInstallation;

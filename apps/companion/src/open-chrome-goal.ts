@@ -3,7 +3,7 @@ import type {ChromeGoal, GoalChannel, GoalResult} from './chrome-goal-channel.ts
 
 const REASONS = new Set(['browser_unsupported', 'not_configured', 'availability', 'readiness', 'language',
   'no_local_answer', 'no_grounded_answer', 'cancelled', 'local_run_failed', 'goal_already_used',
-  'support', 'user_activation', 'input', 'no_cloud_guard', 'outcome_not_durable',
+  'support', 'extension_required', 'quota_unavailable', 'user_activation', 'input', 'no_cloud_guard', 'outcome_not_durable',
   // Cloud page (D-13) only.
   'consent_required', 'consent_withdrawn', 'sign_in_required', 'app_check_unavailable', 'enrollment_failed',
   'authority_denied', 'no_cloud_answer', 'cloud_run_failed']);

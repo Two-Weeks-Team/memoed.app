@@ -30,7 +30,7 @@ localizeTree(document, language);
 const windowId = (await chrome.windows.getCurrent()).id;
 const read = (type: string, fields: Record<string, unknown> = {}) => chrome.runtime.sendMessage({type, windowId, ...fields});
 const STATUS_KEYS = new Set<string>(['saved', 'already_saved', 'no_selection', 'permission', 'changed', 'no_page_text',
-  'invalid_question', 'reading_missing', 'removed', 'found', 'opened', 'wrong_page', 'missing', 'ambiguous', 'failed']);
+  'invalid_question', 'reading_missing', 'removed', 'found', 'opened', 'wrong_page', 'missing', 'ambiguous', 'workspace_opened', 'failed']);
 let target: Reading | null = null;
 let goal: Omit<ChromeGoal, 'deadline'> | null = null;
 let active: ReturnType<typeof openCompanion> | null = null;
@@ -71,6 +71,9 @@ function card(reading: Reading) {
   quote.textContent = reading.quote;
   const actions = document.createElement('div');
   actions.className = 'reading-actions';
+  if (MEMOED_JUDGE_WORKSPACE_ORIGIN) {
+    actions.append(button(say('openWorkspace'), () => void original(reading.id, 'open_workspace')));
+  }
   actions.append(
     button(say('openOriginal'), () => void original(reading.id, 'open')),
     button(say('locatePassage'), () => void original(reading.id, 'locate')),

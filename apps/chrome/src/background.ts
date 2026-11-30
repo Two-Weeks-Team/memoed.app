@@ -1,4 +1,4 @@
-import {JUDGE_EXTENSION_RELEASE, JUDGE_STATUS} from '../../web/src/workspace/chrome-setup.js';
+import {JUDGE_EXTENSION_RELEASE, JUDGE_READING, JUDGE_READING_SAVED, JUDGE_STATUS, judgeUuid} from '../../web/src/workspace/chrome-setup.js';
 import {pageUrl} from './anchor.ts';
 import {findEvidence, getReading, listReadings, removeReading, saveReading} from './library.ts';
 import type {QuoteAnchor} from './anchor.ts';
@@ -98,6 +98,9 @@ async function handle(message: Record<string, any>) {
     await announceLibraryChange();
     return {status: 'removed'};
   }
+  if (message.type === 'open_workspace' && MEMOED_JUDGE_WORKSPACE_ORIGIN && typeof message.id === 'string' && judgeUuid.test(message.id)) {
+    return openInWorkspace(message.id);
+  }
   if (!Number.isSafeInteger(message.windowId)) return {status: 'failed'};
   const tab = await activeTab(message.windowId);
   switch (message.type) {
@@ -135,7 +138,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 });
 
 const judgePages = new Set(['/workspace/', '/workspace/companion/local/', '/workspace/companion/cloud/']);
-const judgeNonce = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function judgeSender(sender: chrome.runtime.MessageSender) {
   if (!MEMOED_JUDGE_WORKSPACE_ORIGIN || sender.frameId !== 0 || sender.tab?.id === undefined || !sender.url
     || sender.origin !== MEMOED_JUDGE_WORKSPACE_ORIGIN) return null;
@@ -143,7 +145,60 @@ function judgeSender(sender: chrome.runtime.MessageSender) {
   return url.origin === MEMOED_JUDGE_WORKSPACE_ORIGIN && judgePages.has(url.pathname) ? url : null;
 }
 
-if (MEMOED_JUDGE_WORKSPACE_ORIGIN) chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
-  if (!judgeSender(sender) || message?.type !== JUDGE_STATUS || typeof message.nonce !== 'string' || !judgeNonce.test(message.nonce)) return;
-  reply({ nonce: message.nonce, version: chrome.runtime.getManifest().version, release: JUDGE_EXTENSION_RELEASE });
-});
+type ReadingTicket = {ticket: string; readingId: string; expiresAt: number};
+const ticketStorageKey = (tabId: number) => 'judge-reading:' + tabId;
+
+async function openInWorkspace(readingId: string) {
+  if (!await getReading(readingId)) return {status: 'reading_missing'};
+  const url = new URL('/workspace/?view=memories', MEMOED_JUDGE_WORKSPACE_ORIGIN!);
+  const ticket = crypto.randomUUID();
+  url.hash = 'chrome-reading=' + ticket;
+  const tab = await chrome.tabs.create({url: 'about:blank'});
+  if (tab.id === undefined) return {status: 'failed'};
+  const key = ticketStorageKey(tab.id);
+  try {
+    await chrome.storage.session.set({[key]: {ticket, readingId, expiresAt: Date.now() + 5 * 60_000}});
+    await chrome.tabs.update(tab.id, {url: url.href});
+    return {status: 'workspace_opened'};
+  } catch {
+    await chrome.storage.session.remove(key).catch(() => {});
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    return {status: 'failed'};
+  }
+}
+
+async function handleReading(message: Record<string, unknown>, tabId: number) {
+  const key = ticketStorageKey(tabId);
+  const pending = (await chrome.storage.session.get(key))[key] as ReadingTicket | undefined;
+  if (!pending) return null;
+  if (Date.now() >= pending.expiresAt) {
+    await chrome.storage.session.remove(key);
+    return null;
+  }
+  if (pending.ticket !== message.ticket) return null;
+  const reading = await getReading(pending.readingId);
+  if (!reading || !/^[a-f0-9]{64}$/.test(reading.originalSha256)) return null;
+  if (message.type === JUDGE_READING) {
+    const {id: readingId, url, title, quote, before, after, recordedAtMs, originalSha256} = reading;
+    return {readingId, url, title, quote, before, after, recordedAtMs, originalSha256};
+  }
+  if (message.readingId !== reading.id || message.originalSha256 !== reading.originalSha256) return null;
+  await chrome.storage.session.remove(key);
+  return {saved: true};
+}
+
+if (MEMOED_JUDGE_WORKSPACE_ORIGIN) {
+  chrome.tabs.onRemoved.addListener(tabId => void chrome.storage.session.remove(ticketStorageKey(tabId)).catch(() => {}));
+  chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
+    const url = judgeSender(sender);
+    if (!url) return;
+    if (message?.type === JUDGE_STATUS && typeof message.nonce === 'string' && judgeUuid.test(message.nonce)) {
+      reply({nonce: message.nonce, version: chrome.runtime.getManifest().version, release: JUDGE_EXTENSION_RELEASE});
+      return;
+    }
+    if (url.pathname !== '/workspace/' || (message?.type !== JUDGE_READING && message?.type !== JUDGE_READING_SAVED)
+      || typeof message.ticket !== 'string' || !judgeUuid.test(message.ticket)) return;
+    void handleReading(message, sender.tab!.id!).then(reply, () => reply(null));
+    return true;
+  });
+}

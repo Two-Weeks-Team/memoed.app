@@ -23,7 +23,7 @@ try {
     Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, value: { availability: async () => 'available' } });
   });
   await enterJudge(context, base);
-  const page = context.pages()[0];
+  let page = context.pages()[0];
   context.setDefaultTimeout(7000);
   await page.goto(new URL(judgeDestination, base).href);
   const setup = page.getByRole('heading', { name: 'Install in Chrome' });
@@ -68,15 +68,67 @@ try {
   const outside = await context.newPage();
   await outside.goto(new URL('/samples/carmel-guide', base).href);
   assert.equal(await outside.evaluate(() => Boolean(globalThis.chrome?.runtime?.sendMessage)), false);
+  assert.equal(await page.getByRole('heading', { name: 'Ask about this reading' }).isVisible(), false);
+  const panel = await context.newPage();
+  await panel.goto('chrome-extension://' + id + '/sidepanel.html');
+  const tabSession = await context.newCDPSession(outside);
+  const { targetInfo } = await tabSession.send('Target.getTargetInfo');
+  const { targetInfos } = await browserCdp.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+  const sourceTab = targetInfos.find(tab => tab.targetId === targetInfo.parentId || tab.url === outside.url());
+  assert.ok(sourceTab, 'the original has a real Chrome tab');
+  await outside.bringToFront();
+  await browserCdp.send('Extensions.triggerAction', { id, targetId: sourceTab.targetId });
+  const quote = await outside.locator('main p').first().evaluate(paragraph => {
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return range.toString();
+  });
+  await panel.getByRole('button', { name: 'Save selection' }).click();
+  const card = panel.locator('#readings li').filter({ hasText: quote });
+  await card.waitFor();
+  const [stored] = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'list' }))).readings;
+  const openWorkspace = () => Promise.all([
+    context.waitForEvent('page'), card.getByRole('button', { name: 'Open in workspace' }).click(),
+  ]).then(([tab]) => tab);
+  async function assertOriginal(tab) {
+    await tab.getByRole('heading', { name: 'Ask about this reading' }).waitFor();
+    assert.equal(new URL(tab.url()).hash, '');
+    assert.equal(new URL(tab.url()).searchParams.get('open'), 'src-chrome-' + stored.id);
+    assert.equal(await tab.locator('.article-context-p.is-highlighted').innerText(), quote);
+    assert.equal(await tab.getByRole('link', { name: 'Open original', exact: true }).getAttribute('href'), outside.url());
+    const state = await tab.evaluate(() => JSON.parse(localStorage.getItem('memoed.web.workspace.v1')));
+    const reading = state.userSources.filter(source => source.id === new URL(tab.url()).searchParams.get('open'));
+    assert.equal(reading.length, 1);
+    assert.equal(reading[0].originalSha256, stored.originalSha256);
+    assert.deepEqual(reading[0].quoteAnchor, { before: stored.before, after: stored.after });
+    assert.equal(reading[0].url, stored.url);
+  }
+  page = await openWorkspace();
+  await assertOriginal(page);
+  const again = await openWorkspace();
+  await assertOriginal(again);
+  await again.close();
+  await page.reload();
+  await assertOriginal(page);
+  const sourceUrl = outside.url();
   await outside.close();
-
-  await page.getByTestId('nav-capture').filter({ visible: true }).first().click();
-  await page.getByRole('button', { name: 'Save reading', exact: true }).click();
-  await page.getByLabel('Verbatim passage').fill('The guide recommends morning walks.');
-  await page.getByLabel('Title (optional)').fill('Judge rehearsal reading');
-  await page.getByLabel('Source URL (optional)').fill(new URL('/samples/carmel-guide', base).href);
-  await page.getByRole('button', { name: 'Save reading locally' }).click();
-  await page.getByRole('heading', { name: 'Ask about this reading' }).waitFor();
+  const [original] = await Promise.all([
+    context.waitForEvent('page'), page.getByRole('link', { name: 'Open original', exact: true }).click(),
+  ]);
+  await original.waitForURL(sourceUrl);
+  const originalSession = await context.newCDPSession(original);
+  const { targetInfo: originalTarget } = await originalSession.send('Target.getTargetInfo');
+  const { targetInfos: originalTabs } = await browserCdp.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+  const originalTab = originalTabs.find(tab => tab.targetId === originalTarget.parentId || tab.url === sourceUrl);
+  assert.ok(originalTab, 'the reopened original has its own Chrome tab');
+  await original.bringToFront();
+  await browserCdp.send('Extensions.triggerAction', { id, targetId: originalTab.targetId });
+  await card.getByRole('button', { name: 'Locate passage' }).click();
+  await original.waitForFunction(() => CSS.highlights.has('memoed-original'));
+  assert.equal(await original.evaluate(() => [...CSS.highlights.get('memoed-original')][0].toString()), quote);
+  await original.close();
   await page.getByRole('textbox', { name: 'Question' }).fill('What does the guide recommend?');
   const cloud = page.getByRole('button', { name: 'Try hybrid with cloud consent' });
   if (await cloud.isVisible()) {
@@ -107,10 +159,10 @@ try {
   await browserCdp.send('Extensions.uninstall', { id });
   await page.bringToFront();
   await page.evaluate(() => dispatchEvent(new Event('focus')));
-  await setup.waitFor();
+  await page.getByRole('heading', { name: 'Install in Chrome' }).waitFor();
   assert.equal(await page.getByTestId('nav-capture').isVisible(), false);
 } finally {
   await context?.close();
   await rm(dir, { recursive: true, force: true });
 }
-console.log('The downloaded judge release unlocks the workspace only while installed in this Chrome profile.');
+console.log('The installed judge release hands off a single real Chrome reading and reopens its exact passage.');

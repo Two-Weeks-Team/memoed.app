@@ -31,6 +31,8 @@ export const DEPLOY_MANIFEST = [
   { src: path.join(APP_ROOT, 'src', 'workspace', 'data.js'), out: 'workspace/data.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'shared.js'), out: 'workspace/shared.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'storage.js'), out: 'workspace/storage.js', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'workspace', 'judge-comparison.js'), out: 'workspace/judge-comparison.js', group: 'app' },
+  { src: path.join(APP_ROOT, 'src', 'workspace', 'chrome-reading.js'), out: 'workspace/chrome-reading.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'chrome-setup.js'), out: 'workspace/chrome-setup.js', group: 'app' },
   { src: path.join(APP_ROOT, 'src', 'workspace', 'source-question.js'), out: 'workspace/source-question.js', group: 'app' },
   { src: path.join(REPO_ROOT, 'apps', 'companion', 'src', 'open-chrome-goal.ts'), out: 'workspace/open-goal.js', group: 'goal-sender' },

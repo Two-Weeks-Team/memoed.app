@@ -1,7 +1,9 @@
 import { openChromeGoal } from './open-goal.js';
+import { readChromeSetup } from './chrome-setup.js';
+import { comparisonKey, normalizeQuestion, recordComparison } from './judge-comparison.js';
 
 export const sampleQuestion = 'What does the saved Carmel Beach guide say about morning walks?';
-import { readChromeSetup } from './chrome-setup.js';
+const labels = { device: 'On-device only', prefer: 'Firebase AI Logic hybrid', cloud: 'Cloud generation' };
 const reasonMessages = {
   extension_required: 'Install the Memoed judge release in this profile to continue.',
   readiness: 'Prepare the English on-device model and try again.',
@@ -11,9 +13,32 @@ const reasonMessages = {
   enrollment_failed: 'This browser could not be registered for the cloud question.',
   quota_unavailable: 'Cloud capacity is unavailable. Try again later.',
   authority_denied: 'The cloud request was not authorized.',
+  consent_withdrawn: 'Cloud consent withdrawn.',
 };
 
-export function createSourceQuestion(confirmInstallation = async () => true) {
+function appendText(parent, tag, text) {
+  const row = document.createElement(tag);
+  row.textContent = text;
+  parent.append(row);
+}
+
+function renderAnswer(parent, title, result) {
+  const card = document.createElement('article');
+  const location = result.inferenceSource === 'on_device' ? 'Answered on this device'
+    : result.inferenceSource === 'in_cloud' ? 'Answered in the cloud' : 'Execution location unverified';
+  appendText(card, 'h5', title);
+  appendText(card, 'strong', location);
+  if (result.cloudMeasured) appendText(card, 'p', 'Tokens were measured in the cloud.');
+  if (result.requestedMode === 'prefer_on_device' && result.selectedMode === 'only_in_cloud') {
+    appendText(card, 'p', 'The on-device model was not ready. Memoed selected cloud execution.');
+  } else if (result.fallbackObserved === true) {
+    appendText(card, 'p', 'Firebase AI Logic fell back to cloud execution.');
+  }
+  for (const line of result.lines) appendText(card, 'p', line);
+  parent.append(card);
+}
+
+export function createSourceQuestion(confirmInstallation) {
   let current;
   let output;
   let mountEvents;
@@ -24,52 +49,32 @@ export function createSourceQuestion(confirmInstallation = async () => true) {
     mountEvents?.abort();
     previous?.run?.cancel();
   }
-  function show(result) {
-    if (!output || !result) return;
+  function render() {
+    if (!output || !current) return;
     output.replaceChildren();
-    if (result.status !== 'answered') {
-      output.textContent = reasonMessages[result.reason] ?? (result.status === 'cancelled' ? 'Question stopped.' : 'The question could not be answered.');
-      return;
+    if (current.status) appendText(output, 'p', current.status);
+    if (!current.results.size) return;
+    const shown = new Set();
+    for (const [route, title] of Object.entries(labels)) {
+      const result = current.results.get(route);
+      if (!result || shown.has(result)) continue;
+      shown.add(result);
+      renderAnswer(output, result === current.results.get('prefer') && result === current.results.get('cloud')
+        ? 'Firebase AI Logic hybrid · cloud generation' : title, result);
     }
-    const provenance = document.createElement('strong');
-    provenance.textContent = result.inferenceSource === 'on_device' ? 'Answered on this device'
-      : result.inferenceSource === 'in_cloud' ? 'Answered in the cloud' : 'Execution location unverified';
-    output.append(provenance);
-    if (result.cloudMeasured) {
-      const measurement = document.createElement('p');
-      measurement.textContent = 'Tokens were measured in the cloud.';
-      output.append(measurement);
-    }
-    if (result.requestedMode === 'prefer_on_device' && result.selectedMode === 'only_in_cloud') {
-      const selection = document.createElement('p');
-      selection.textContent = 'The on-device model was not ready. Memoed selected cloud execution.';
-      output.append(selection);
-    } else if (result.fallbackObserved === true) {
-      const fallback = document.createElement('p');
-      fallback.textContent = 'Firebase AI Logic fell back to cloud execution.';
-      output.append(fallback);
-    }
-    for (const line of result.lines) {
-      const row = document.createElement('p');
-      row.textContent = line;
-      output.append(row);
-    }
-    const original = document.createElement('a');
-    original.href = current.url;
-    original.target = '_blank';
-    original.rel = 'noopener noreferrer';
-    original.textContent = 'Open original';
-    output.append(original);
+    if (!current.results.has('device')) appendText(output, 'p', 'On-device-only answer pending for this passage and question.');
+    if (!current.results.has('prefer')) appendText(output, 'p', 'Firebase AI Logic hybrid answer pending.');
+    if (!current.results.has('cloud')) appendText(output, 'p', 'Cloud generation pending.');
+    if (current.results.size === 3) appendText(output, 'p', 'Open the original and locate the saved passage to finish the comparison.');
   }
   function mount(container, source) {
-    const url = source?.url && URL.parse(source.url, location.href);
-    const key = source?.excerpt && url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
-      ? JSON.stringify([source.id, source.excerpt, source.originalSha256 ?? null]) : null;
+    const key = source ? JSON.stringify([source.chromeReadingId, source.originalSha256, source.excerpt, source.url]) : null;
     if (!key || current?.key !== key) clear();
     if (!container || !key) return;
     mountEvents?.abort();
     mountEvents = new AbortController();
-    current ??= { key, url: url.href, question: source.id.startsWith('src-chrome-') ? sampleQuestion : '', result: null };
+    const sample = source.url === new URL('/samples/carmel-guide', location.href).href;
+    current ??= { key, question: sample ? sampleQuestion : '', results: new Map(), status: '' };
     container.innerHTML = `
       <h4>Ask about this reading</h4>
       <label for="source-ai-question">Question</label>
@@ -90,12 +95,16 @@ export function createSourceQuestion(confirmInstallation = async () => true) {
     output = container.querySelector('[data-result]');
     input.value = active.question;
     input.oninput = () => {
+      const same = normalizeQuestion(active.question) === normalizeQuestion(input.value);
+      active.question = input.value;
+      if (same) return;
       const previous = active.run;
       active.run = undefined;
-      active.question = input.value;
-      active.result = null;
+      active.results.clear();
+      active.comparison = null;
+      active.status = '';
       previous?.cancel();
-      output.replaceChildren();
+      render();
     };
     let available = false;
     async function check() {
@@ -113,35 +122,48 @@ export function createSourceQuestion(confirmInstallation = async () => true) {
     void check();
     window.addEventListener('focus', check, { signal: mountEvents.signal });
     async function start(path, channel) {
-      const question = input.value.trim().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, ' ');
+      const question = normalizeQuestion(input.value);
       if (!question) { input.focus(); return; }
       if (!await confirmInstallation() || current !== active || !container.isConnected) return;
+      const identity = await comparisonKey(source, question);
+      if (current !== active || normalizeQuestion(active.question) !== question) return;
+      if (channel === 'memoed-judge-local-v1' && (await readChromeSetup()).model !== 'available') { void check(); return; }
+      if (current !== active || normalizeQuestion(active.question) !== question) return;
       active.run?.cancel();
-      active.result = null;
-      output.textContent = 'Follow the prompts in the Memoed question tab.';
+      if (identity !== active.comparison) active.results.clear();
+      active.comparison = identity;
+      active.status = 'Follow the prompts in the Memoed question tab.';
+      render();
       try {
         const run = openChromeGoal({
           target: new URL(path, location.href).href, channel,
           goal: { id: crypto.randomUUID(), deadline: Date.now() + 90_000, question, excerpt: source.excerpt, locale: 'en' },
           onResult(result) {
-            if (current !== active || active.run !== run) return;
+            if (current !== active || active.run !== run || active.comparison !== identity) return;
             active.run = undefined;
-            active.result = result;
-            show(result);
+            if (result.status === 'answered') {
+              recordComparison(active.results, result);
+              active.status = result.inferenceSource === 'unknown' ? 'Execution location unverified.' : '';
+            } else {
+              active.status = reasonMessages[result.reason] ?? (result.status === 'cancelled'
+                ? 'Question stopped.' : 'The question could not be answered.');
+            }
+            render();
           },
         });
         active.run = run;
       } catch {
-        output.textContent = 'Allow the Memoed question tab and try again.';
+        active.status = 'Allow the Memoed question tab and try again.';
+        render();
       }
     }
-    local.onclick = () => { if (available) start('/workspace/companion/local/', 'memoed-judge-local-v1'); };
+    local.onclick = () => { if (available) void start('/workspace/companion/local/', 'memoed-judge-local-v1'); };
     const cloud = container.querySelector('[data-cloud]');
     const cloudPath = document.documentElement.dataset.judgeCloud;
     cloud.hidden = !cloudPath;
-    if (cloudPath) cloud.onclick = () => start(cloudPath, 'memoed-judge-cloud-v1');
+    if (cloudPath) cloud.onclick = () => void start(cloudPath, 'memoed-judge-cloud-v1');
     container.querySelector('[data-stop]').onclick = () => active.run?.cancel();
-    show(active.result);
+    render();
   }
   return { mount, clear };
 }

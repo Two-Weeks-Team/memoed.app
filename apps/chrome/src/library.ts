@@ -7,7 +7,7 @@ import {pageUrl} from './anchor.ts';
 import type {QuoteAnchor} from './anchor.ts';
 
 export interface Article {url: string; title: string;}
-export interface Reading extends Article, QuoteAnchor {id: string; recordedAtMs: number;}
+export interface Reading extends Article, QuoteAnchor {id: string; recordedAtMs: number; originalSha256: string;}
 const OWNER = 'chrome-local-reader';
 const DATABASE = 'memoed-chrome-sources-v1';
 const encoder = new TextEncoder();
@@ -64,7 +64,7 @@ async function reading(db: Store, id: string): Promise<Reading | null> {
     throw new Error('INVALID_READING');
   }
   return {id, recordedAtMs: source.recordedAtMs, title: fields.title, url: fields.url,
-    before: fields.before, after: fields.after, quote};
+    before: fields.before, after: fields.after, quote, originalSha256: source.original.sha256};
 }
 
 async function list(db: Store) {
