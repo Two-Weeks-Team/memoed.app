@@ -115,7 +115,7 @@ try {
     await tab.getByRole('heading', { name: 'Ask about this reading' }).waitFor();
     assert.equal(new URL(tab.url()).hash, '');
     assert.equal(new URL(tab.url()).searchParams.get('open'), 'src-chrome-' + stored.id);
-    assert.equal(await tab.locator('.article-context-p.is-highlighted').innerText(), quote);
+    assert.equal(await tab.getByTestId('rail-article-context').locator('.article-context-p.is-highlighted').innerText(), quote);
     assert.equal(await tab.getByRole('link', { name: 'Open original', exact: true }).getAttribute('href'), outside.url());
     const state = await tab.evaluate(() => JSON.parse(localStorage.getItem('memoed.web.workspace.v1')));
     const reading = state.userSources.filter(source => source.id === new URL(tab.url()).searchParams.get('open'));
