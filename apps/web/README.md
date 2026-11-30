@@ -1,6 +1,6 @@
 # Memoed web
 
-The landing page at `/` introduces capture, memory and preparation. [Open Preview](https://memoed.app/workspace/?view=capture) opens the browser-local Capture preview. The hosted **For judge** entry admits invited reviewers into the workspace with the Chrome extension and judge features. Personal captures remain in the browser that created them.
+The landing page at `/` introduces capture, memory and preparation. [Open Preview](https://memoed.app/workspace/?view=capture) opens the browser-local Capture preview. The hosted **For judge** page offers public setup for Chrome, Android, and iPhone. Private invitations admit reviewers into the judge workspace. Personal captures remain in the browser that created them.
 
 The hosted `/demo/` route forwards to the judge entry. The local regression room contains the Coastal journeys fixtures. See [judge setup](../../docs/user/getting-started.md#judge-access).
 

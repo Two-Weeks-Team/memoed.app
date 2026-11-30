@@ -67,6 +67,10 @@ assert.match(publicJudgePage, /Install Memoed for Chrome/);
 assert.match(publicJudgePage, /\/releases\/download\/v0\.1\.0\/memoed-chrome-on-device\.zip/);
 assert.match(publicJudgePage, /Developer mode/);
 assert.match(publicJudgePage, /Load unpacked/);
+assert.match(publicJudgePage, /Install on Android/);
+assert.match(publicJudgePage, /memoed-android-arm64[.]apk/);
+assert.match(publicJudgePage, /Install on iPhone/);
+assert.match(publicJudgePage, /#ios-source-and-signing/);
 assert.equal(notice.headers.get('referrer-policy'), 'no-referrer');
 
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -107,6 +111,10 @@ try {
     await page.getByRole('heading', { name: 'For judge' }).waitFor();
     await page.getByRole('heading', { name: 'Install Memoed for Chrome' }).waitFor();
     assert.equal(await page.getByRole('link', { name: 'Download Chrome ZIP' }).isVisible(), true);
+    assert.equal(await page.getByRole('link', { name: 'Download Android APK' }).isVisible(), true);
+    assert.equal(await page.getByRole('link', { name: 'Build with Xcode' }).isVisible(), true);
+    await page.waitForLoadState('load');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     await page.goto(invite.href);
     assert.equal(page.url(), new URL(judgeDestination, base).href);
     await page.getByRole('heading', { name: 'Install in Chrome', exact: true }).waitFor();

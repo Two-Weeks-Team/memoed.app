@@ -216,17 +216,30 @@ a {
 .judge-entry {
   max-width: 1080px;
   margin: 0 auto;
-  padding: clamp(32px, 8vw, 100px) 24px;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  align-items: center;
-  gap: clamp(24px, 7vw, 92px);
+  padding: clamp(32px, 8vw, 80px) 24px;
 }
 
 .judge-entry h1 {
-  margin: 0 0 16px;
+  margin: 0 0 12px;
   font: 400 clamp(3rem, 7vw, 5.25rem)/1 var(--serif);
   letter-spacing: -.045em;
+}
+
+.judge-invitation {
+  max-width: 62ch;
+  margin: 0 0 32px;
+  color: var(--muted);
+}
+
+.judge-installations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 28px;
+}
+
+.judge-install {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
 }
 
 .judge-install h2 {
@@ -253,18 +266,8 @@ a {
   text-underline-offset: 3px;
 }
 
-.judge-invitation {
-  margin: 24px 0 0;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-}
-
-.judge-entry img {
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
-  border-radius: 22px;
+.judge-release-links {
+  margin: 32px 0 0;
 }
 
 /* ==========================================================================

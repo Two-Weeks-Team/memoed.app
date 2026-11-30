@@ -16,8 +16,10 @@
       </div>
     </header>
     <main class="judge-entry">
-      <div>
-        <h1>For judge</h1>
+      <h1>For judge</h1>
+      <p class="judge-invitation">Judges can open the private link in the Devpost submission to enter the judge workspace.</p>
+
+      <div class="judge-installations">
         <section class="judge-install" aria-labelledby="chrome-install-title">
           <h2 id="chrome-install-title">Install Memoed for Chrome</h2>
           <p>Use desktop Google Chrome 157 or later.</p>
@@ -33,9 +35,41 @@
             Chrome setup guide
           </a>
         </section>
-        <p class="judge-invitation">Judges can open the private link in the Devpost submission to enter the judge workspace.</p>
+
+        <section class="judge-install" aria-labelledby="android-install-title">
+          <h2 id="android-install-title">Install on Android</h2>
+          <p>Use an ARM64 phone running Android 8.0 or later.</p>
+          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/releases/download/v0.1.0/memoed-android-arm64.apk">
+            Download Android APK
+          </a>
+          <ol>
+            <li>Open the downloaded APK on your phone.</li>
+            <li>Confirm the installation and open Memoed.</li>
+          </ol>
+          <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/user/getting-started.md#android">
+            Android setup guide
+          </a>
+        </section>
+
+        <section class="judge-install" aria-labelledby="iphone-install-title">
+          <h2 id="iphone-install-title">Install on iPhone</h2>
+          <p>Use an iPhone running iOS 26 or later and a Mac with Xcode 27.</p>
+          <a class="header-cta header-cta-preview" href="https://github.com/Two-Weeks-Team/memoed.app/blob/main/docs/build/README.md#ios-source-and-signing">
+            Build with Xcode
+          </a>
+          <ol>
+            <li>Build the shared library and open the Memoed project in Xcode.</li>
+            <li>Select your iPhone and your development signing team.</li>
+            <li>Choose <strong>Run</strong> to install and launch Memoed.</li>
+          </ol>
+        </section>
       </div>
-      <img src="/assets/images/field-notes.webp" alt="" />
+
+      <p class="judge-release-links">
+        <a class="judge-guide-link" href="https://github.com/Two-Weeks-Team/memoed.app/releases/tag/v0.1.0">
+          Release notes and SHA-256 checksums
+        </a>
+      </p>
     </main>
   </body>
 </html>
